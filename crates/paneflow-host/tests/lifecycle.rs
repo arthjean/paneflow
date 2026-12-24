@@ -326,7 +326,7 @@ fn a_confirmed_restart_reopens_a_floating_terminal_without_an_orphan() {
     let before = control.call("layout.view", json!({})).unwrap();
     let workspace = &before["view"]["state"]["workspaces"][0];
     let pane = &workspace["tabs"][0]["root"];
-    let surface = &pane["surfaces"][0];
+    let surface = &pane["surface"];
     let session = serde_json::from_value(surface["definition"]["session"].clone()).unwrap();
     let mut host = HostClient::connect(&endpoint, &hello).unwrap();
     let original = host.inspect(&session).unwrap().manifest;
@@ -366,9 +366,9 @@ fn a_confirmed_restart_reopens_a_floating_terminal_without_an_orphan() {
     assert_eq!(floating.len(), 1);
     let floating = &floating[0]["root"];
     assert_eq!(floating["id"], pane["id"]);
-    assert_eq!(floating["surfaces"][0]["id"], surface["id"]);
+    assert_eq!(floating["surface"]["id"], surface["id"]);
     assert_eq!(
-        floating["surfaces"][0]["definition"]["session"],
+        floating["surface"]["definition"]["session"],
         session.as_str()
     );
     let live_sessions: Vec<_> = sessions

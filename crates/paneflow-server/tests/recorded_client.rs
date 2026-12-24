@@ -210,6 +210,160 @@ fn event_name(payload: &Value) -> String {
         .map_or_else(|| kind.to_owned(), |inner| format!("{kind}/{inner}"))
 }
 
+const IDENTIFIERS: [&str; 4] = ["workspace_id", "tab_id", "pane_id", "surface_id"];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    workspace: u64,
+    tab: u64,
+    pane: u64,
+    surface: u64,
+    focused: bool,
+}
+
+struct LayoutWitness {
+    control: Box<Control>,
+    places: BTreeSet<Place>,
+    looks: Vec<Look>,
+    logged: HashMap<u64, Value>,
+}
+
+#[derive(Default)]
+struct Look {
+    held: BTreeSet<u64>,
+    focused: BTreeSet<(u64, u64)>,
+}
+
+struct Named {
+    event: Value,
+    answered_between: Option<(usize, usize)>,
+}
+
+impl LayoutWitness {
+    fn open(server: &Server) -> Self {
+        let newest = paneflow_api::history::API_REVISION;
+        let hello = paneflow_wire::client::hello(newest, newest, None);
+        let opened = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap();
+        let Opened::Welcome(mut control) = opened else {
+            panic!("the server refused its own revision");
+        };
+        let follow = json!({"method": "events.follow", "params": {}});
+        let following = control.call("client.follow", follow).unwrap();
+        assert!(following["error"].is_null(), "{following}");
+        Self {
+            control,
+            places: BTreeSet::new(),
+            looks: Vec::new(),
+            logged: HashMap::new(),
+        }
+    }
+
+    fn read_the_log(&mut self) {
+        self.control.call("system.ping", json!({})).unwrap();
+        self.control.set_timeout(Duration::from_millis(1));
+        while let Ok(mut event) = self.control.event() {
+            let logged = event["payload"]["payload"].take();
+            if let Some(seq) = logged["seq"].as_u64() {
+                self.logged.insert(seq, logged);
+            }
+        }
+    }
+
+    fn tells_the_log(&self, event: &Value) -> bool {
+        let Some(seq) = event["seq"].as_u64() else {
+            return true;
+        };
+        self.logged.get(&seq).is_some_and(|logged| {
+            event["pane_id"] == logged["slot_id"]
+                && ["workspace_id", "tab_id", "surface_id"]
+                    .iter()
+                    .all(|field| event.get(field) == logged.get(field))
+        })
+    }
+
+    fn look(&mut self) {
+        let answer = self.control.call("layout.view", json!({})).unwrap();
+        let mut look = Look::default();
+        let id = |value: &Value| value.as_u64().unwrap();
+        for workspace in answer["payload"]["view"]["state"]["workspaces"]
+            .as_array()
+            .unwrap()
+        {
+            for tab in workspace["tabs"].as_array().unwrap() {
+                let mut panes = Vec::new();
+                panes_under(&tab["root"], &mut panes);
+                for layer in tab["floating"].as_array().into_iter().flatten() {
+                    panes_under(&layer["root"], &mut panes);
+                }
+                if let Some(slot) = tab["focused"].as_u64() {
+                    look.focused.insert((id(&tab["id"]), slot));
+                }
+                for pane in panes {
+                    let place = Place {
+                        workspace: id(&workspace["id"]),
+                        tab: id(&tab["id"]),
+                        pane: id(&pane["slot"]),
+                        surface: id(&pane["surface"]["id"]),
+                        focused: tab["focused"] == pane["slot"],
+                    };
+                    look.held.extend([place.pane, place.surface]);
+                    self.places.insert(place);
+                }
+            }
+        }
+        self.looks.push(look);
+    }
+
+    fn knows(&self, event: &Value, answered_between: Option<(usize, usize)>) -> bool {
+        let named = |field: &str| event[field].as_u64();
+        let kind = event["type"].as_str().unwrap();
+        let subject = if kind.starts_with("pane.") {
+            "pane_id"
+        } else {
+            "surface_id"
+        };
+        let Some(subject) = named(subject) else {
+            return false;
+        };
+        let around =
+            answered_between.map(|(asked, answered)| (&self.looks[asked], &self.looks[answered]));
+        let lived = around.is_none_or(|(before, after)| match kind.rsplit('.').next().unwrap() {
+            "created" => !before.held.contains(&subject) && after.held.contains(&subject),
+            "closed" => before.held.contains(&subject) && !after.held.contains(&subject),
+            "focused" => after
+                .focused
+                .contains(&(named("tab_id").unwrap_or_default(), subject)),
+            _ => true,
+        });
+        lived
+            && self.tells_the_log(event)
+            && self.places.iter().any(|place| {
+                let ids = [place.workspace, place.tab, place.pane, place.surface];
+                IDENTIFIERS
+                    .iter()
+                    .zip(ids)
+                    .all(|(field, id)| event.get(field).is_none_or(|named| *named == id))
+                    && (kind != "pane.focused" || place.focused)
+            })
+    }
+}
+
+fn panes_under<'a>(node: &'a Value, found: &mut Vec<&'a Value>) {
+    if node["kind"] == "pane" {
+        found.push(node);
+    }
+    found.extend(node["panes"].as_array().into_iter().flatten());
+    for child in node["children"].as_array().into_iter().flatten() {
+        panes_under(&child["node"], found);
+    }
+}
+
+fn names_a_pane(event: &Value) -> bool {
+    event["type"]
+        .as_str()
+        .is_some_and(|kind| kind.starts_with("pane.") || kind.starts_with("surface."))
+}
+
 struct Recorded {
     control: Box<Control>,
     unheard: Vec<(String, Value)>,
@@ -221,12 +375,15 @@ struct Replay<'a> {
     recording: Value,
     clients: BTreeMap<String, Recorded>,
     methods: HashMap<u64, String>,
+    asked_at: HashMap<u64, usize>,
     names: HashMap<String, Value>,
     device: Option<paneflow_host::pairing::Pending>,
     changes: BTreeSet<String>,
     fields: Fields,
     speaks: Option<u32>,
     heard: Vec<Value>,
+    witness: LayoutWitness,
+    named: Vec<Named>,
 }
 
 impl Replay<'_> {
@@ -245,11 +402,23 @@ impl Replay<'_> {
             fields,
             clients: BTreeMap::new(),
             methods: HashMap::new(),
+            asked_at: HashMap::new(),
             names: HashMap::new(),
             device: None,
             changes: BTreeSet::new(),
             speaks: None,
             heard: Vec::new(),
+            witness: LayoutWitness::open(server),
+            named: Vec::new(),
+        }
+    }
+
+    fn remember(&mut self, event: &Value, answered_between: Option<(usize, usize)>) {
+        if names_a_pane(event) {
+            self.named.push(Named {
+                event: event.clone(),
+                answered_between,
+            });
         }
     }
 
@@ -314,6 +483,7 @@ impl Replay<'_> {
         recorded
             .unheard
             .push((name.clone(), payload["payload"].clone()));
+        self.remember(&payload["payload"], None);
         match self.recording["events"].get(&name).cloned() {
             Some(shape) => self.compare(&name, client, &shape, &payload["payload"]),
             None => {
@@ -352,6 +522,9 @@ impl Replay<'_> {
 
     fn step(&mut self, step: &Value) {
         let client = step["client"].as_str().unwrap();
+        if step["event"].is_null() {
+            self.witness.look();
+        }
         if step["hello"].is_object() {
             return self.open(client, &step["hello"]);
         }
@@ -373,6 +546,7 @@ impl Replay<'_> {
         if let Some(id) = step["send"].as_u64() {
             let method = step["method"].as_str().unwrap();
             self.methods.insert(id, method.to_owned());
+            self.asked_at.insert(id, self.witness.looks.len() - 1);
             let params = self.live(&step["params"]);
             let control = &mut self.clients.get_mut(client).unwrap().control;
             return control
@@ -393,7 +567,20 @@ impl Replay<'_> {
         let caller = format!("{client} {id}");
         if step["error"].is_null() && answer["error"].is_null() {
             self.compare(&method, &caller, &step["shape"], &answer["payload"]);
-            self.learn(step, &answer["payload"]);
+            let known = match self.speaks {
+                Some(_) => History::shipped().down_result(
+                    &Layouts::default(),
+                    2,
+                    &method,
+                    answer["payload"].clone(),
+                ),
+                None => answer["payload"].clone(),
+            };
+            self.learn(step, &known);
+            let between = (self.asked_at[&id], self.witness.looks.len());
+            for event in answer["payload"]["events"].as_array().into_iter().flatten() {
+                self.remember(event, Some(between));
+            }
         } else if step["error"] == answer["error"]["code"] {
             self.compare(&method, &caller, &step["shape"], &answer["error"]);
         } else {
@@ -401,6 +588,46 @@ impl Replay<'_> {
                 "{caller}: {method} recorded error {}, now {answer}",
                 step["error"]
             ));
+        }
+    }
+
+    fn check_the_identifiers(&mut self) {
+        let mut shifted_in: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for Named {
+            event,
+            answered_between,
+        } in &self.named
+        {
+            let kind = event["type"].as_str().unwrap();
+            if !event["pane_id"].is_u64() || !self.witness.knows(event, *answered_between) {
+                self.changes
+                    .insert(format!("{kind}: it names no such object, {event}"));
+            }
+            for field in IDENTIFIERS {
+                let Some(id) = event[field].as_u64() else {
+                    continue;
+                };
+                let mut shifted = event.clone();
+                shifted[field] = json!(id + 1);
+                assert!(
+                    !self.witness.knows(&shifted, *answered_between),
+                    "{field} shifted by one goes unnoticed: {event}"
+                );
+                shifted_in.insert((kind, field));
+            }
+        }
+        for kind in [
+            "pane.created",
+            "pane.closed",
+            "pane.focused",
+            "surface.created",
+            "surface.closed",
+            "surface.renamed",
+        ] {
+            assert!(
+                shifted_in.contains(&(kind, "pane_id")),
+                "the replay never checked the pane of {kind}"
+            );
         }
     }
 
@@ -415,6 +642,9 @@ impl Replay<'_> {
 
     fn finish(mut self) -> BTreeSet<String> {
         self.drain();
+        self.witness.look();
+        self.witness.read_the_log();
+        self.check_the_identifiers();
         let mut recorded = self.fields.varies.clone();
         let events = self.recording["events"].as_object().unwrap();
         for (name, shape) in events.iter().chain(&self.fields.records) {

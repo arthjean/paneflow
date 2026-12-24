@@ -48,15 +48,15 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
             let Some(tab_id) = tab["id"].as_u64() else {
                 continue;
             };
-            let mut panes = Vec::new();
-            collect_panes(&tab["root"], &mut panes);
+            let mut places = Vec::new();
+            collect_places(&tab["root"], &mut places);
             for layer in array(&tab["floating"]) {
-                collect_panes(&layer["root"], &mut panes);
+                collect_places(&layer["root"], &mut places);
             }
             if workspace_index == active_workspace {
-                active_pane_count += panes.len();
+                active_pane_count += places.len();
             }
-            for surface in panes.into_iter().flat_map(|pane| array(&pane["surfaces"])) {
+            for surface in places.into_iter().flatten().map(|pane| &pane["surface"]) {
                 let Some(surface_id) = surface["id"].as_u64() else {
                     continue;
                 };
@@ -90,12 +90,13 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
     }
 }
 
-fn collect_panes<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+fn collect_places<'a>(node: &'a Value, out: &mut Vec<&'a [Value]>) {
     match node["kind"].as_str() {
-        Some("pane") => out.push(node),
+        Some("pane") => out.push(std::slice::from_ref(node)),
+        Some("group") => out.push(array(&node["panes"])),
         Some("split") => {
             for child in array(&node["children"]) {
-                collect_panes(&child["node"], out);
+                collect_places(&child["node"], out);
             }
         }
         _ => {}
@@ -288,10 +289,9 @@ mod tests {
 
     #[test]
     fn the_layout_walk_reads_split_trees_and_skips_markdown_sessions() {
-        let pane =
-            |id: u64, surfaces: Value| json!({"kind": "pane", "id": id, "surfaces": surfaces});
+        let pane = |id: u64, surface: Value| json!({"kind": "pane", "id": id, "slot": id + 100, "surface": surface});
         let view = json!({"state": {"active_workspace": 1, "workspaces": [
-            {"id": 2, "title": "other", "tabs": [{"id": 7, "title": "", "root": pane(8, json!([]))}]},
+            {"id": 2, "title": "other", "tabs": [{"id": 7, "title": "", "root": null}]},
             {
                 "id": 6,
                 "title": "probe",
@@ -300,12 +300,12 @@ mod tests {
                     "id": 5,
                     "title": "main",
                     "root": {"kind": "split", "id": 8, "children": [
-                        {"node": pane(3, json!([
-                            {"id": 1, "definition": {"surface_type": "terminal", "name": "shell", "custom_name": "tests", "session": "s-1"}},
-                            {"id": 9, "definition": {"surface_type": "markdown", "name": "notes", "session": "s-9"}}
-                        ]))},
+                        {"node": {"kind": "group", "id": 3, "active": 0, "panes": [
+                            {"id": 12, "slot": 3, "surface": {"id": 1, "definition": {"surface_type": "terminal", "name": "shell", "custom_name": "tests", "session": "s-1"}}},
+                            {"id": 13, "slot": 3, "surface": {"id": 9, "definition": {"surface_type": "markdown", "name": "notes", "session": "s-9"}}}
+                        ]}},
                         {"node": {"kind": "split", "id": 10, "children": [
-                            {"node": pane(4, json!([{"id": 2, "definition": {"name": "caller", "session": "s-2"}}]))}
+                            {"node": pane(4, json!({"id": 2, "definition": {"name": "caller", "session": "s-2"}}))}
                         ]}}
                     ]}
                 }]

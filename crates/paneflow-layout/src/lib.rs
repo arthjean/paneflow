@@ -12,12 +12,12 @@ use paneflow_config::schema::SessionId;
 
 pub use events::{Event, EventScope};
 pub use ids::{
-    IdBlock, IdSource, LEASE_BLOCK, LayerId, PaneId, SplitId, SurfaceId, TabId, WorkspaceId,
+    IdBlock, IdSource, LEASE_BLOCK, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId,
 };
 pub use model::{
-    Bounds, Child, Direction, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node,
-    Pane, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras, Workspace,
-    WorkspaceExtras,
+    Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
+    Node, Pane, Slot, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras,
+    Workspace, WorkspaceExtras,
 };
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
@@ -89,7 +89,7 @@ pub struct Applied {
     pub events: Vec<Event>,
     pub scopes: Vec<EventScope>,
     pub effects: Vec<Effect>,
-    pub focus: Option<PaneId>,
+    pub focus: Option<SlotId>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -199,7 +199,7 @@ impl Model {
         definitions: Vec<paneflow_config::schema::SurfaceDefinition>,
         active: usize,
     ) -> NewPane {
-        let id = PaneId(self.reserve());
+        let id = SlotId(self.reserve());
         NewPane {
             id,
             surfaces: definitions
@@ -382,8 +382,7 @@ fn collect_ids(state: &State) -> Vec<u64> {
             }
         }
         for pane in ws.panes() {
-            ids.push(pane.id.get());
-            ids.extend(pane.surfaces.iter().map(|surface| surface.id.get()));
+            ids.extend(pane.owned_ids());
         }
     }
     ids

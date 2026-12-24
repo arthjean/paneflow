@@ -95,6 +95,7 @@ fn inside_a_pane_an_omitted_surface_or_workspace_comes_from_the_pane() {
     backend.context = PaneContext {
         surface_id: Some(12),
         pane_id: Some(5),
+        slot_id: Some(6),
         tab_id: Some(4),
         workspace_id: Some(2),
     };
@@ -107,7 +108,7 @@ fn inside_a_pane_an_omitted_surface_or_workspace_comes_from_the_pane() {
     ));
     assert_eq!(
         value,
-        json!({"surface_id": 12, "pane_id": 5, "tab_id": 4, "workspace_id": 2, "origin": "cli"})
+        json!({"surface_id": 12, "pane_id": 5, "slot_id": 6, "tab_id": 4, "workspace_id": 2, "origin": "cli"})
     );
     let calls = harness.backend.calls();
     assert_eq!(

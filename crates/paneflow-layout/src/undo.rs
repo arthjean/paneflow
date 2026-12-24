@@ -3,7 +3,7 @@ use std::collections::{HashSet, VecDeque};
 
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
-use crate::ids::{LayerId, PaneId, TabId, WorkspaceId};
+use crate::ids::{LayerId, SlotId, TabId, WorkspaceId};
 use crate::model::{Bounds, Pane, SurfaceKind, WorkspaceExtras};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
@@ -76,25 +76,22 @@ impl ClosedRecord {
     pub fn sessions(&self) -> Vec<SessionId> {
         self.panes()
             .iter()
-            .flat_map(|pane| pane.surfaces.iter())
-            .filter_map(|surface| surface.session().cloned())
+            .filter_map(|pane| pane.surface.session().cloned())
             .collect()
     }
 
     fn can_come_back(&self, held: &[HeldSession]) -> bool {
-        self.panes()
-            .iter()
-            .flat_map(|pane| pane.surfaces.iter())
-            .any(|surface| match surface.kind() {
-                SurfaceKind::Terminal => surface
-                    .session()
-                    .is_some_and(|session| held.iter().any(|kept| &kept.session == session)),
-                SurfaceKind::Markdown => true,
-            })
+        self.panes().iter().any(|pane| match pane.surface.kind() {
+            SurfaceKind::Terminal => pane
+                .surface
+                .session()
+                .is_some_and(|session| held.iter().any(|kept| &kept.session == session)),
+            SurfaceKind::Markdown => true,
+        })
     }
 
-    pub fn pane_ids(&self) -> Vec<PaneId> {
-        self.panes().iter().map(|pane| pane.id).collect()
+    pub fn slot_ids(&self) -> Vec<SlotId> {
+        self.panes().iter().map(|pane| pane.slot).collect()
     }
 
     fn layer_ids(&self) -> Vec<u64> {
@@ -114,9 +111,10 @@ impl ClosedRecord {
         };
         owned
             || self.layer_ids().contains(&id)
-            || self.panes().iter().any(|pane| {
-                pane.id.get() == id || pane.surfaces.iter().any(|surface| surface.id.get() == id)
-            })
+            || self
+                .panes()
+                .iter()
+                .any(|pane| pane.owned_ids().contains(&id))
     }
 }
 
@@ -145,10 +143,7 @@ impl UndoHistory {
                 };
                 tab.into_iter()
                     .chain(record.layer_ids())
-                    .chain(record.panes().iter().flat_map(|pane| {
-                        std::iter::once(pane.id.get())
-                            .chain(pane.surfaces.iter().map(|surface| surface.id.get()))
-                    }))
+                    .chain(record.panes().iter().flat_map(Pane::owned_ids))
             })
             .max()
             .unwrap_or(0)
@@ -252,7 +247,7 @@ impl UndoHistory {
                 ClosedRecord::Pane(closed) => std::slice::from_mut(&mut closed.pane),
                 ClosedRecord::Tab(closed) => &mut closed.panes,
             };
-            for surface in panes.iter_mut().flat_map(|pane| pane.surfaces.iter_mut()) {
+            for surface in panes.iter_mut().map(|pane| &mut pane.surface) {
                 if surface
                     .definition
                     .session

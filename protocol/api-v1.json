@@ -923,12 +923,169 @@
       "stream": false
     },
     {
-      "description": "A pane was added to a tab. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "description": "A place was added to a tab: it holds one pane, or a group of panes. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "examples": [
+        {
+          "data": {},
+          "seq": 42,
+          "slot_id": 4,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "slot.created",
+          "workspace_id": 1
+        }
+      ],
+      "name": "slot.created",
+      "payload": {
+        "$defs": {
+          "NoData": {
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/NoData"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "slot.created"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data",
+          "slot_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 4,
+      "stream": false
+    },
+    {
+      "description": "A place was removed from a tab. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "examples": [
+        {
+          "data": {},
+          "seq": 42,
+          "slot_id": 4,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "slot.closed",
+          "workspace_id": 1
+        }
+      ],
+      "name": "slot.closed",
+      "payload": {
+        "$defs": {
+          "NoData": {
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/NoData"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "slot.closed"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data",
+          "slot_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 4,
+      "stream": false
+    },
+    {
+      "description": "A pane was added to a place. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
       "examples": [
         {
           "data": {},
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.created",
@@ -960,6 +1117,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "tab_id": {
             "format": "uint64",
@@ -1006,6 +1172,7 @@
           "data": {},
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.closed",
@@ -1037,6 +1204,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "tab_id": {
             "format": "uint64",
@@ -1080,9 +1256,12 @@
       "description": "Another pane of the tab has the focus. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
       "examples": [
         {
-          "data": {},
+          "data": {
+            "same_slot": false
+          },
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.focused",
@@ -1092,14 +1271,23 @@
       "name": "pane.focused",
       "payload": {
         "$defs": {
-          "NoData": {
+          "PaneFocus": {
+            "properties": {
+              "same_slot": {
+                "description": "Whether the focus stayed in its place and moved to another pane of the group there",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "same_slot"
+            ],
             "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "data": {
-            "$ref": "#/$defs/NoData"
+            "$ref": "#/$defs/PaneFocus"
           },
           "pane_id": {
             "format": "uint64",
@@ -1114,6 +1302,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "tab_id": {
             "format": "uint64",
@@ -1161,6 +1358,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -1198,6 +1396,15 @@
             "description": "The terminal session id the host assigned",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -1255,6 +1462,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -1292,6 +1500,15 @@
             "description": "The terminal session id the host assigned",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -1349,6 +1566,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -1386,6 +1604,15 @@
             "description": "The terminal session id the host assigned",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -3812,8 +4039,27 @@
         },
         {
           "data": {},
+          "seq": 42,
+          "slot_id": 4,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "slot.created",
+          "workspace_id": 1
+        },
+        {
+          "data": {},
+          "seq": 42,
+          "slot_id": 4,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "slot.closed",
+          "workspace_id": 1
+        },
+        {
+          "data": {},
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.created",
@@ -3823,15 +4069,19 @@
           "data": {},
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.closed",
           "workspace_id": 1
         },
         {
-          "data": {},
+          "data": {
+            "same_slot": false
+          },
           "pane_id": 5,
           "seq": 42,
+          "slot_id": 4,
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "pane.focused",
@@ -3842,6 +4092,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -3853,6 +4104,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -3864,6 +4116,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -4007,6 +4260,7 @@
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
           "surface_id": 7,
           "tab_id": 2,
           "ts": 1763600000000,
@@ -4565,6 +4819,18 @@
                 "description": "The process that set the terminal's title"
               }
             },
+            "type": "object"
+          },
+          "PaneFocus": {
+            "properties": {
+              "same_slot": {
+                "description": "Whether the focus stayed in its place and moved to another pane of the group there",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "same_slot"
+            ],
             "type": "object"
           },
           "PlanState": {
@@ -5586,6 +5852,116 @@
               "data": {
                 "$ref": "#/$defs/NoData"
               },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "slot.created"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "slot_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/NoData"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "slot.closed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "slot_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/NoData"
+              },
               "pane_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -5599,6 +5975,15 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "tab_id": {
                 "format": "uint64",
@@ -5654,6 +6039,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "tab_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -5692,7 +6086,7 @@
           {
             "properties": {
               "data": {
-                "$ref": "#/$defs/NoData"
+                "$ref": "#/$defs/PaneFocus"
               },
               "pane_id": {
                 "format": "uint64",
@@ -5707,6 +6101,15 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "tab_id": {
                 "format": "uint64",
@@ -5766,6 +6169,15 @@
                 "description": "The terminal session id the host assigned",
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -5838,6 +6250,15 @@
                   "null"
                 ]
               },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "surface_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -5904,6 +6325,15 @@
                 "description": "The terminal session id the host assigned",
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -6510,6 +6940,15 @@
                 "description": "The terminal session id the host assigned",
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -9399,22 +9838,21 @@
                 "name": null,
                 "panes": [
                   {
-                    "active_surface_id": 4,
                     "pane_id": 3,
-                    "surfaces": [
-                      {
-                        "kind": "terminal",
-                        "name": null,
-                        "owner": null,
-                        "session": null,
-                        "surface_id": 4
-                      }
-                    ]
+                    "slot_id": 5,
+                    "surface": {
+                      "kind": "terminal",
+                      "name": null,
+                      "owner": null,
+                      "session": null,
+                      "surface_id": 4
+                    }
                   }
                 ],
                 "root": {
                   "kind": "pane",
-                  "pane_id": 3
+                  "pane_id": 3,
+                  "slot_id": 5
                 },
                 "tab_id": 2,
                 "zoomed_floating_pane_id": null,
@@ -9451,7 +9889,7 @@
       "result": {
         "$defs": {
           "ModelWorkspace": {
-            "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it",
+            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots",
             "type": "object"
           },
           "ViewBounds": {
@@ -9532,6 +9970,7 @@
           "ViewNode": {
             "oneOf": [
               {
+                "description": "A place that holds one pane",
                 "properties": {
                   "kind": {
                     "const": "pane",
@@ -9541,11 +9980,53 @@
                     "format": "uint64",
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
                   }
                 },
                 "required": [
                   "kind",
+                  "slot_id",
                   "pane_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32",
+                "properties": {
+                  "active_pane_id": {
+                    "description": "The pane on screen",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "group",
+                    "type": "string"
+                  },
+                  "pane_ids": {
+                    "description": "The panes of the group, in tab order",
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_ids",
+                  "active_pane_id"
                 ],
                 "type": "object"
               },
@@ -9584,30 +10065,26 @@
           "ViewPane": {
             "additionalProperties": false,
             "properties": {
-              "active_surface_id": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
               "pane_id": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
-              "surfaces": {
-                "items": {
-                  "$ref": "#/$defs/ViewSurface"
-                },
-                "type": "array"
+              "slot_id": {
+                "description": "The pane's place in the split tree, which the panes of a group share",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surface": {
+                "$ref": "#/$defs/ViewSurface",
+                "description": "The one surface the pane holds"
               }
             },
             "required": [
               "pane_id",
-              "active_surface_id",
-              "surfaces"
+              "slot_id",
+              "surface"
             ],
             "type": "object"
           },
@@ -9679,7 +10156,7 @@
                 ]
               },
               "panes": {
-                "description": "Every pane of the tab, tiled and floating",
+                "description": "Every pane of the tab, tiled and floating; the panes of a group follow each other in tab order",
                 "items": {
                   "$ref": "#/$defs/ViewPane"
                 },
@@ -9782,7 +10259,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace."
+      "summary": "Return one workspace's view: its tabs, split trees, groups, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace."
     },
     {
       "audience": "anyone",
@@ -10006,7 +10483,7 @@
             "type": "object"
           },
           "ModelWorkspace": {
-            "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it",
+            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots",
             "type": "object"
           },
           "SpaceRef": {
@@ -10103,6 +10580,7 @@
           "ViewNode": {
             "oneOf": [
               {
+                "description": "A place that holds one pane",
                 "properties": {
                   "kind": {
                     "const": "pane",
@@ -10112,11 +10590,53 @@
                     "format": "uint64",
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
                   }
                 },
                 "required": [
                   "kind",
+                  "slot_id",
                   "pane_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32",
+                "properties": {
+                  "active_pane_id": {
+                    "description": "The pane on screen",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "group",
+                    "type": "string"
+                  },
+                  "pane_ids": {
+                    "description": "The panes of the group, in tab order",
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_ids",
+                  "active_pane_id"
                 ],
                 "type": "object"
               },
@@ -10155,30 +10675,26 @@
           "ViewPane": {
             "additionalProperties": false,
             "properties": {
-              "active_surface_id": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
               "pane_id": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
-              "surfaces": {
-                "items": {
-                  "$ref": "#/$defs/ViewSurface"
-                },
-                "type": "array"
+              "slot_id": {
+                "description": "The pane's place in the split tree, which the panes of a group share",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surface": {
+                "$ref": "#/$defs/ViewSurface",
+                "description": "The one surface the pane holds"
               }
             },
             "required": [
               "pane_id",
-              "active_surface_id",
-              "surfaces"
+              "slot_id",
+              "surface"
             ],
             "type": "object"
           },
@@ -10250,7 +10766,7 @@
                 ]
               },
               "panes": {
-                "description": "Every pane of the tab, tiled and floating",
+                "description": "Every pane of the tab, tiled and floating; the panes of a group follow each other in tab order",
                 "items": {
                   "$ref": "#/$defs/ViewPane"
                 },
@@ -15499,7 +16015,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": true,
-      "summary": "Stream the worker's numbered event log: a following header, then every event with consecutive seq values, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}."
+      "summary": "Stream the worker's numbered event log: a following header, then every event with rising seq values, consecutive when nothing is filtered or hidden from an older API revision, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}."
     },
     {
       "audience": "anyone",
@@ -17295,7 +17811,7 @@
               "state": {
                 "active_space": null,
                 "active_workspace": 0,
-                "version": 3,
+                "version": 4,
                 "workspaces": []
               },
               "undo": {
@@ -17331,7 +17847,7 @@
       "result": {
         "$defs": {
           "LayoutSnapshot": {
-            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id",
+            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split",
             "type": "object"
           }
         },
@@ -17393,7 +17909,7 @@
               "state": {
                 "active_space": null,
                 "active_workspace": 0,
-                "version": 3,
+                "version": 4,
                 "workspaces": []
               }
             }
@@ -17423,7 +17939,7 @@
       "result": {
         "$defs": {
           "LayoutSnapshot": {
-            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id",
+            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split",
             "type": "object"
           }
         },
@@ -17521,8 +18037,11 @@
           "result": {
             "events": [
               {
-                "data": {},
+                "data": {
+                  "same_slot": false
+                },
                 "pane_id": 5,
+                "slot_id": 8,
                 "tab_id": 2,
                 "type": "pane.focused",
                 "workspace_id": 1
@@ -17552,7 +18071,7 @@
       "params": {
         "$defs": {
           "LayoutOp": {
-            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on",
+            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, or the id of any pane in that slot; the pane a client creates names a new slot, and each surface it lists becomes one pane of it",
             "type": "object"
           }
         },
@@ -17618,6 +18137,15 @@
                   "null"
                 ]
               },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "surface_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -17635,7 +18163,7 @@
                 ]
               },
               "type": {
-                "description": "A layout event type: workspace.*, tab.*, pane.*, surface.* or layout.*",
+                "description": "A layout event type: workspace.*, tab.*, slot.*, pane.*, surface.* or layout.*",
                 "type": "string"
               },
               "workspace_id": {
@@ -17703,7 +18231,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot, and an op whose pane field names a slot acts on the whole group, while close_pane on one pane of a group stops only that pane and focus_pane brings it to the front. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",
@@ -17716,7 +18244,7 @@
               "state": {
                 "active_space": null,
                 "active_workspace": 0,
-                "version": 3,
+                "version": 4,
                 "workspaces": []
               }
             }
@@ -17736,7 +18264,7 @@
       "params": {
         "$defs": {
           "LayoutSnapshot": {
-            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id",
+            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split",
             "type": "object"
           }
         },
@@ -17764,7 +18292,7 @@
       "result": {
         "$defs": {
           "LayoutSnapshot": {
-            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id",
+            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split",
             "type": "object"
           }
         },
@@ -17939,6 +18467,15 @@
                   "null"
                 ]
               },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "surface_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -17956,7 +18493,7 @@
                 ]
               },
               "type": {
-                "description": "A layout event type: workspace.*, tab.*, pane.*, surface.* or layout.*",
+                "description": "A layout event type: workspace.*, tab.*, slot.*, pane.*, surface.* or layout.*",
                 "type": "string"
               },
               "workspace_id": {

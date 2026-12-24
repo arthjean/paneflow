@@ -5,10 +5,10 @@ use paneflow_config::schema::{
     WorkspaceSession,
 };
 
-use crate::ids::{IdSource, LayerId, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
+use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
-    Bounds, Child, Direction, Layer, MAX_PANE_SURFACES, MAX_TABS_PER_WORKSPACE, Node, Pane, Split,
-    State, Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Bounds, Child, Direction, Group, Layer, MAX_TABS_PER_WORKSPACE, Node, Pane, Slot, Split, State,
+    Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::{Model, UndoHistory};
 
@@ -132,7 +132,7 @@ fn load_tab(tab: &TabSession, claims: &mut Claims) -> Tab {
     let ids = tab.layout_ids.as_ref();
     let id = TabId(claims.claim(ids.map(|ids| ids.tab)));
     let leaf_count = tab.layout.as_ref().map_or(0, LayoutNode::leaf_count);
-    let shaped = ids.filter(|ids| ids.panes.len() == leaf_count);
+    let shaped = ids.filter(|ids| ids.slots.len() == leaf_count);
     if ids.is_some() && shaped.is_none() {
         claims.reassigned += 1;
     }
@@ -168,15 +168,34 @@ fn load_tab(tab: &TabSession, claims: &mut Claims) -> Tab {
 
 #[derive(Clone, Copy)]
 struct StatedIds<'a> {
-    panes: &'a [u64],
+    slots: &'a [u64],
+    panes: &'a [Vec<u64>],
     surfaces: &'a [Vec<u64>],
 }
 
 impl<'a> From<&'a TabLayoutIds> for StatedIds<'a> {
     fn from(ids: &'a TabLayoutIds) -> Self {
         Self {
+            slots: &ids.slots,
             panes: &ids.panes,
             surfaces: &ids.surfaces,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct StatedSlot<'a> {
+    slot: Option<u64>,
+    panes: Option<&'a [u64]>,
+    surfaces: Option<&'a [u64]>,
+}
+
+impl<'a> StatedIds<'a> {
+    fn leaf(self, index: usize) -> StatedSlot<'a> {
+        StatedSlot {
+            slot: self.slots.get(index).copied(),
+            panes: self.panes.get(index).map(Vec::as_slice),
+            surfaces: self.surfaces.get(index).map(Vec::as_slice),
         }
     }
 }
@@ -188,7 +207,8 @@ fn load_layer(saved: &FloatingLayerSession, claims: &mut Claims) -> Layer {
         width: saved.width,
         height: saved.height,
     };
-    let stated = (saved.panes.len() == saved.layout.leaf_count()).then_some(StatedIds {
+    let stated = (saved.slots.len() == saved.layout.leaf_count()).then_some(StatedIds {
+        slots: &saved.slots,
         panes: &saved.panes,
         surfaces: &saved.surfaces,
     });
@@ -223,12 +243,8 @@ fn load_node(
         LayoutNode::Pane { surfaces } => {
             let index = *leaf;
             *leaf += 1;
-            Node::Pane(load_pane(
-                surfaces,
-                ids.and_then(|ids| ids.panes.get(index).copied()),
-                ids.and_then(|ids| ids.surfaces.get(index).map(Vec::as_slice)),
-                claims,
-            ))
+            let stated = ids.map(|ids| ids.leaf(index)).unwrap_or_default();
+            load_slot(surfaces, stated, claims)
         }
         LayoutNode::Split {
             direction,
@@ -253,39 +269,47 @@ fn load_node(
     }
 }
 
-fn load_pane(
-    surfaces: &[SurfaceDefinition],
-    pane: Option<u64>,
-    stated: Option<&[u64]>,
-    claims: &mut Claims,
-) -> Pane {
-    let pane = PaneId(claims.claim(pane));
-    let shaped = stated.filter(|stated| stated.len() == surfaces.len().min(MAX_PANE_SURFACES));
-    if stated.is_some() && shaped.is_none() {
-        claims.reassigned += 1;
-    }
-    let mut definitions: Vec<SurfaceDefinition> =
-        surfaces.iter().take(MAX_PANE_SURFACES).cloned().collect();
-    if definitions.is_empty() {
-        definitions.push(SurfaceDefinition::default());
-    }
+fn load_slot(surfaces: &[SurfaceDefinition], stated: StatedSlot<'_>, claims: &mut Claims) -> Node {
+    let slot = SlotId(claims.claim(stated.slot));
+    let mut shaped = |ids: Option<&'_ [u64]>| -> Vec<Option<u64>> {
+        match ids {
+            Some(ids) if ids.len() == surfaces.len() => ids.iter().copied().map(Some).collect(),
+            Some(_) => {
+                claims.reassigned += 1;
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    };
+    let (pane_ids, surface_ids) = (shaped(stated.panes), shaped(stated.surfaces));
+    let fallback = [SurfaceDefinition::default()];
+    let definitions = if surfaces.is_empty() {
+        &fallback
+    } else {
+        surfaces
+    };
     let active = definitions
         .iter()
         .position(|surface| surface.focus == Some(true))
         .unwrap_or(0);
-    let surfaces = definitions
-        .into_iter()
+    let panes = definitions
+        .iter()
         .enumerate()
-        .map(|(i, definition)| Surface {
-            id: SurfaceId(claims.claim(shaped.and_then(|ids| ids.get(i).copied()))),
-            definition,
+        .map(|(i, definition)| Pane {
+            id: PaneId(claims.claim(pane_ids.get(i).copied().flatten())),
+            slot,
+            surface: Box::new(Surface {
+                id: SurfaceId(claims.claim(surface_ids.get(i).copied().flatten())),
+                definition: definition.clone(),
+            }),
         })
         .collect();
-    Pane {
-        id: pane,
-        surfaces,
+    Group {
+        id: slot,
+        panes,
         active,
     }
+    .into_node()
 }
 
 fn fill_workspace(ws: &mut Workspace, counter: &IdSource) {
@@ -305,13 +329,17 @@ fn fill_workspace(ws: &mut Workspace, counter: &IdSource) {
             fill_node(root, counter);
         }
         tab.show_a_layer_when_nothing_is_tiled();
-        tab.focused = tab.first_shown_pane();
+        tab.focused = tab.first_shown_slot();
     }
 }
 
 fn fill_node(node: &mut Node, counter: &IdSource) {
     match node {
-        Node::Pane(pane) => fill_pane(pane, counter),
+        Node::Pane(pane) => {
+            let mut slot = pane.slot;
+            fill_slot(&mut slot, std::slice::from_mut(pane), counter);
+        }
+        Node::Group(group) => fill_slot(&mut group.id, &mut group.panes, counter),
         Node::Split(split) => {
             split.id = SplitId(counter.allocate());
             for child in &mut split.children {
@@ -321,13 +349,17 @@ fn fill_node(node: &mut Node, counter: &IdSource) {
     }
 }
 
-fn fill_pane(pane: &mut Pane, counter: &IdSource) {
-    if pane.id.0 == 0 {
-        pane.id = PaneId(counter.allocate());
+fn fill_slot(slot: &mut SlotId, panes: &mut [Pane], counter: &IdSource) {
+    if slot.0 == 0 {
+        *slot = SlotId(counter.allocate());
     }
-    for surface in &mut pane.surfaces {
-        if surface.id.0 == 0 {
-            surface.id = SurfaceId(counter.allocate());
+    for pane in panes {
+        pane.slot = *slot;
+        if pane.id.0 == 0 {
+            pane.id = PaneId(counter.allocate());
+        }
+        if pane.surface.id.0 == 0 {
+            pane.surface.id = SurfaceId(counter.allocate());
         }
     }
 }
@@ -363,7 +395,11 @@ fn export_workspace(ws: &Workspace) -> WorkspaceSession {
 }
 
 fn export_tab(tab: &Tab) -> TabSession {
-    let (panes, surfaces) = tab.root.as_ref().map(export_ids).unwrap_or_default();
+    let ExportedIds {
+        slots,
+        panes,
+        surfaces,
+    } = tab.root.as_ref().map(export_ids).unwrap_or_default();
     TabSession {
         name: tab.name.clone(),
         title: tab.name.clone().unwrap_or_default(),
@@ -377,26 +413,38 @@ fn export_tab(tab: &Tab) -> TabSession {
         dock: tab.extras.dock.clone(),
         layout_ids: Some(TabLayoutIds {
             tab: tab.id.0,
+            slots,
             panes,
             surfaces,
         }),
     }
 }
 
-fn export_ids(root: &Node) -> (Vec<u64>, Vec<Vec<u64>>) {
-    root.panes()
-        .into_iter()
-        .map(|pane| {
-            (
-                pane.id.0,
-                pane.surfaces.iter().map(|surface| surface.id.0).collect(),
-            )
-        })
-        .unzip()
+#[derive(Default)]
+struct ExportedIds {
+    slots: Vec<u64>,
+    panes: Vec<Vec<u64>>,
+    surfaces: Vec<Vec<u64>>,
+}
+
+fn export_ids(root: &Node) -> ExportedIds {
+    let mut ids = ExportedIds::default();
+    for slot in root.slots() {
+        ids.slots.push(slot.id.0);
+        ids.panes
+            .push(slot.panes.iter().map(|pane| pane.id.0).collect());
+        ids.surfaces
+            .push(slot.surfaces().map(|surface| surface.id.0).collect());
+    }
+    ids
 }
 
 fn export_layer(layer: &Layer) -> FloatingLayerSession {
-    let (panes, surfaces) = export_ids(&layer.root);
+    let ExportedIds {
+        slots,
+        panes,
+        surfaces,
+    } = export_ids(&layer.root);
     FloatingLayerSession {
         layer: Some(layer.id.0),
         x: layer.bounds.x,
@@ -405,6 +453,7 @@ fn export_layer(layer: &Layer) -> FloatingLayerSession {
         height: layer.bounds.height,
         minimized: layer.minimized,
         layout: export_node(&layer.root),
+        slots,
         panes,
         surfaces,
     }
@@ -412,8 +461,8 @@ fn export_layer(layer: &Layer) -> FloatingLayerSession {
 
 pub fn export_node(node: &Node) -> LayoutNode {
     match node {
-        Node::Pane(pane) => LayoutNode::Pane {
-            surfaces: export_surfaces(pane),
+        Node::Pane(_) | Node::Group(_) => LayoutNode::Pane {
+            surfaces: node.as_slot().map(export_surfaces).unwrap_or_default(),
         },
         Node::Split(split) => LayoutNode::Split {
             direction: split.direction.as_layout_str().to_string(),
@@ -434,12 +483,11 @@ pub fn export_node(node: &Node) -> LayoutNode {
     }
 }
 
-fn export_surfaces(pane: &Pane) -> Vec<SurfaceDefinition> {
-    pane.surfaces
-        .iter()
+fn export_surfaces(slot: Slot<'_>) -> Vec<SurfaceDefinition> {
+    slot.surfaces()
         .enumerate()
         .map(|(index, surface)| SurfaceDefinition {
-            focus: Some(index == pane.active),
+            focus: Some(index == slot.active),
             ..surface.definition.clone()
         })
         .collect()
@@ -463,7 +511,8 @@ mod tests {
                 }),
                 layout_ids: Some(TabLayoutIds {
                     tab,
-                    panes: vec![tab + 1],
+                    slots: vec![tab + 1],
+                    panes: Vec::new(),
                     surfaces: vec![vec![tab + 2]],
                 }),
                 ..TabSession::default()
@@ -483,7 +532,7 @@ mod tests {
     #[test]
     fn a_duplicated_id_is_reported_by_one_warning() {
         let state = SessionState {
-            version: 3,
+            version: paneflow_config::schema::SESSION_SCHEMA_VERSION,
             active_workspace: 0,
             workspaces: vec![workspace(Some(1), 10), workspace(Some(1), 20)],
             active_space: None,

@@ -1,5 +1,5 @@
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
-use paneflow_layout::{Direction, Edge, Node, Op, PaneId, Tab};
+use paneflow_layout::{Direction, Edge, Node, Op, SlotId, Tab};
 
 use super::geometry::{dock_anchor, floated, frame_of};
 
@@ -8,10 +8,14 @@ const ASSUMED_TAB: Size<Pixels> = Size {
     height: px(800.),
 };
 
-fn collect_frames(node: &Node, frame: Bounds<Pixels>, frames: &mut Vec<(PaneId, Bounds<Pixels>)>) {
+fn collect_frames(node: &Node, frame: Bounds<Pixels>, frames: &mut Vec<(SlotId, Bounds<Pixels>)>) {
     let split = match node {
         Node::Pane(pane) => {
-            frames.push((pane.id, frame));
+            frames.push((pane.slot, frame));
+            return;
+        }
+        Node::Group(group) => {
+            frames.push((group.id, frame));
             return;
         }
         Node::Split(split) => split,
@@ -39,7 +43,7 @@ fn collect_frames(node: &Node, frame: Bounds<Pixels>, frames: &mut Vec<(PaneId, 
     }
 }
 
-pub(crate) fn toggle_op(tab: &Tab, pane: PaneId) -> Option<Op> {
+pub(crate) fn toggle_op(tab: &Tab, pane: SlotId) -> Option<Op> {
     let mut tiled = Vec::new();
     if let Some(root) = &tab.root {
         let whole = Bounds {

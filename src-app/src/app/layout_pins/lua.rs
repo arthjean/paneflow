@@ -1229,7 +1229,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
             .unwrap();
         for _ in 1..panes {
             let view = remote(i, "workspace.view", json!({"workspace_id": workspace[i]}));
-            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0]["surface_id"];
+            let surface = &view["tabs"][0]["panes"][0]["surface"]["surface_id"];
             remote(
                 i,
                 "surface.split",

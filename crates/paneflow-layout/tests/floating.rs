@@ -4,7 +4,7 @@ use crate::common;
 
 use common::{Fixture, effects, session};
 use paneflow_layout::{
-    Applied, Bounds, Direction, Edge, Event, LayerId, Node, Op, OpError, PaneId, Tab, TabId,
+    Applied, Bounds, Direction, Edge, Event, LayerId, Node, Op, OpError, SlotId, Tab, TabId,
     export, load,
 };
 
@@ -15,7 +15,7 @@ const CENTERED: Bounds = Bounds {
     height: 0.6,
 };
 
-fn two_panes() -> (Fixture, PaneId, PaneId) {
+fn two_panes() -> (Fixture, SlotId, SlotId) {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
     fx.split("a", Direction::Vertical, "b");
@@ -27,23 +27,23 @@ fn tab(fx: &Fixture) -> &Tab {
     &fx.model.state().workspaces[0].tabs[0]
 }
 
-fn tiled(fx: &Fixture) -> Vec<PaneId> {
+fn tiled(fx: &Fixture) -> Vec<SlotId> {
     tab(fx)
         .root
         .as_ref()
-        .map(Node::pane_ids)
+        .map(Node::slot_ids)
         .unwrap_or_default()
 }
 
-fn layers(fx: &Fixture) -> Vec<Vec<PaneId>> {
+fn layers(fx: &Fixture) -> Vec<Vec<SlotId>> {
     tab(fx)
         .floating
         .iter()
-        .map(|layer| layer.root.pane_ids())
+        .map(|layer| layer.root.slot_ids())
         .collect()
 }
 
-fn float(fx: &mut Fixture, pane: PaneId) -> LayerId {
+fn float(fx: &mut Fixture, pane: SlotId) -> LayerId {
     fx.apply(Op::FloatPane {
         pane,
         bounds: CENTERED,
@@ -78,7 +78,7 @@ fn floating_a_pane_keeps_it_running_in_its_tab_and_closes_the_gap() {
             .iter()
             .any(|event| matches!(event, Event::PaneClosed { .. } | Event::PaneCreated { .. }))
     );
-    assert_eq!(fx.model.state().find_pane(b), Some((0, 0)));
+    assert_eq!(fx.model.state().find_slot(b), Some((0, 0)));
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn an_undone_tab_close_brings_its_layers_back() {
         .flat_map(|ws| &ws.tabs)
         .find(|tab| tab.id == id)
         .unwrap();
-    assert_eq!(restored.root.as_ref().unwrap().pane_ids(), [a]);
+    assert_eq!(restored.root.as_ref().unwrap().slot_ids(), [a]);
     assert_eq!(restored.floating.len(), 1);
     assert_eq!(restored.floating[0].id, layer);
     assert!(restored.floating[0].minimized);
@@ -357,17 +357,21 @@ fn layers_follow_their_tab_and_survive_a_restart() {
         workspace: other,
         index: None,
     });
-    assert_eq!(fx.model.state().find_pane(b).map(|(ws, _)| ws), {
+    assert_eq!(fx.model.state().find_slot(b).map(|(ws, _)| ws), {
         fx.model.state().workspace_index(other)
     });
     let loaded = load(&export(&fx.model));
     assert_eq!(loaded.reassigned, 0);
-    let tab = loaded.model.state().tab_of_pane(b).unwrap();
-    assert_eq!(tab.root.as_ref().unwrap().pane_ids(), [a]);
+    let tab = loaded.model.state().tab_of_slot(b).unwrap();
+    assert_eq!(tab.root.as_ref().unwrap().slot_ids(), [a]);
     let held = tab.layer(layer).unwrap();
     assert_eq!((held.bounds, held.minimized), (CENTERED, true));
     assert_eq!(
-        held.root.panes()[0].surfaces[0].definition.session,
+        held.root.slots()[0]
+            .active_surface()
+            .unwrap()
+            .definition
+            .session,
         Some(session("b"))
     );
     assert!(loaded.model.next_id() > layer.get());
@@ -387,6 +391,6 @@ fn a_floating_pane_can_leave_for_a_tab_of_its_own() {
     });
     assert_eq!(tiled(&fx), [a]);
     assert!(tab(&fx).floating.is_empty());
-    let moved = fx.model.state().tab_of_pane(b).unwrap();
+    let moved = fx.model.state().tab_of_slot(b).unwrap();
     assert_eq!((moved.id, moved.focused), (tab_id, Some(b)));
 }

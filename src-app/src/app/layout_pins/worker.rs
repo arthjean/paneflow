@@ -293,7 +293,7 @@ fn ratios_of(snapshot: &Snapshot) -> Vec<f32> {
         .and_then(|tab| tab.root.as_ref())
         .map(|root| match root {
             Node::Split(split) => split.children.iter().map(|child| child.ratio).collect(),
-            Node::Pane(_) => Vec::new(),
+            Node::Pane(_) | Node::Group(_) => Vec::new(),
         })
         .unwrap_or_default()
 }
@@ -509,8 +509,8 @@ fn sessions_of(snapshot: &Snapshot) -> Vec<Option<paneflow_config::schema::Sessi
         .iter()
         .flat_map(|ws| ws.tabs.iter())
         .filter_map(|tab| tab.root.as_ref())
-        .flat_map(Node::panes)
-        .flat_map(|pane| pane.surfaces.iter())
+        .flat_map(Node::slots)
+        .flat_map(|slot| slot.surfaces())
         .map(|surface| surface.definition.session.clone())
         .collect()
 }
@@ -725,8 +725,8 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
         .first()
         .and_then(|ws| ws.tabs.first())
         .and_then(|tab| tab.root.as_ref())
-        .and_then(Node::first_pane)
-        .and_then(|pane| pane.surfaces.first())
+        .and_then(Node::first_slot)
+        .and_then(|slot| slot.surfaces().next())
         .map(|surface| surface.id.0)
         .expect("alpha holds a surface");
     let mut anchor = first;
@@ -949,8 +949,8 @@ fn shown_surfaces(app: &PaneFlowApp) -> usize {
         .iter()
         .flat_map(|ws| ws.tabs.iter())
         .filter_map(|tab| tab.root.as_ref())
-        .flat_map(Node::panes)
-        .map(|pane| pane.surfaces.len())
+        .flat_map(Node::slots)
+        .map(|slot| slot.panes.len())
         .sum()
 }
 
@@ -1253,8 +1253,8 @@ fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
         .tabs
         .first()
         .and_then(|tab| tab.root.as_ref())
-        .and_then(Node::first_pane)
-        .and_then(|pane| pane.surfaces.first())
+        .and_then(Node::first_slot)
+        .and_then(|slot| slot.surfaces().next())
         .map(|surface| surface.id.0)
         .expect("the remote workspace holds a surface");
     let split = call(
@@ -1607,8 +1607,8 @@ fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &m
             .iter()
             .flat_map(|ws| ws.tabs.iter())
             .filter_map(|tab| tab.root.as_ref())
-            .flat_map(Node::panes)
-            .flat_map(|pane| pane.surfaces.iter())
+            .flat_map(Node::slots)
+            .flat_map(|slot| slot.surfaces())
             .map(|surface| surface.definition.session.clone())
             .collect()
     };
@@ -1719,9 +1719,9 @@ fn pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold(
     let pane = model_pane(&mut rig, "b");
     let surface = server_view(&home)
         .state
-        .pane(paneflow_layout::PaneId(pane))
+        .slot(paneflow_layout::SlotId(pane))
+        .and_then(|slot| slot.surfaces().next())
         .expect("the server holds the pane")
-        .surfaces[0]
         .id
         .0;
     call(
@@ -1782,7 +1782,7 @@ fn pin_a_moved_tab_keeps_its_pane_when_the_source_view_lands_first(cx: &mut Test
         .root
         .as_ref()
         .expect("the moved tab holds a pane")
-        .panes()[0]
+        .slots()[0]
         .id;
     let alpha = alpha.id;
     let tab = moved.id;

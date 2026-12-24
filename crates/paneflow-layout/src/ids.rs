@@ -24,6 +24,7 @@ macro_rules! layout_id {
 
 layout_id!(WorkspaceId);
 layout_id!(TabId);
+layout_id!(SlotId);
 layout_id!(PaneId);
 layout_id!(SurfaceId);
 layout_id!(SplitId);

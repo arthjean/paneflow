@@ -1,0 +1,523 @@
+{
+  "version": 3,
+  "active_workspace": 0,
+  "workspaces": [
+    {
+      "id": "c963cfe0-afae-4a3b-b909-6a04e7d80068",
+      "title": "app",
+      "cwd": "/work/app",
+      "tabs": [
+        {
+          "title": "build",
+          "title_source": "user",
+          "layout": {
+            "type": "split",
+            "direction": "vertical",
+            "ratios": [
+              0.2,
+              0.2,
+              0.2,
+              0.2,
+              0.2
+            ],
+            "children": [
+              {
+                "type": "pane",
+                "surfaces": [
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t0",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "session": "26b563b1-e794-4e14-a145-4c40c439f34a"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t1",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": true,
+                    "custom_name": "p0t1",
+                    "session": "d96e5adf-a2be-4e31-ac8b-e7d742840d2b"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t2",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "scrollback": "$ ls\nCargo.toml  src\n",
+                    "session": "53d23c0b-df43-4fb2-99fc-fc64e7aa8576"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t3",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "session": "06e82a01-2b5c-4cd1-a7ca-430e92ac3d42"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t4",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p0t4",
+                    "session": "1333bc1c-fe6c-4b03-a820-212c69599354"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t5",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "font_size": 15.0,
+                    "session": "7972a36d-51b3-4a6c-a005-0ed31a6e72b9"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t6",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "session": "6977a41b-730b-4d9c-94a6-7f00f335c357"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p0t7",
+                    "command": null,
+                    "cwd": "/work/app/p0",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p0t7",
+                    "session": "a0187b4d-5120-4e8f-b327-26d0356a4152"
+                  }
+                ]
+              },
+              {
+                "type": "pane",
+                "surfaces": [
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t0",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "session": "542861cd-55e7-467e-ae6a-c4a9e89c5bc7"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t1",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p1t1",
+                    "session": "8491cabe-a0af-4356-97bc-c74d6d683cf8"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t2",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "scrollback": "$ ls\nCargo.toml  src\n",
+                    "session": "67a9b05c-7dfb-47e8-9775-f593ce3ad2b2"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t3",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "session": "3e1dcfb5-92bd-431c-b4d2-ea1614daf467"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t4",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": true,
+                    "custom_name": "p1t4",
+                    "agent": "claude",
+                    "agent_session": {
+                      "runtime": "claude",
+                      "id": "1570bc62-1832-49e2-b3aa-391808fc2081",
+                      "cwd": "/work/app"
+                    },
+                    "session": "c3b1b366-b185-4ac8-80e0-529930b9f609"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t5",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "font_size": 15.0,
+                    "session": "41bc858e-b0b4-462e-8e18-a3634891a61b"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t6",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "session": "e7db270d-1e21-4216-9fbb-a63829d144e4"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p1t7",
+                    "command": null,
+                    "cwd": "/work/app/p1",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p1t7",
+                    "session": "3be4c78b-b4ae-4dd3-847e-604605f9eb87"
+                  }
+                ]
+              },
+              {
+                "type": "pane",
+                "surfaces": [
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t0",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "session": "92ed2607-383c-417b-9756-a407dbeece42"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t1",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p2t1",
+                    "session": "cc8fc526-0352-49bf-8e56-d5813cd158af"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t2",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "scrollback": "$ ls\nCargo.toml  src\n",
+                    "session": "4786a228-4cfd-41e7-9e1f-cc46a5157170"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t3",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "session": "55fac783-a599-4165-b1dd-1b80230a102c"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t4",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p2t4",
+                    "session": "e810b08a-7288-4e4a-b8a6-acd699882356"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t5",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "font_size": 15.0,
+                    "session": "4617edaa-a37f-4ba2-ac24-6343272be0ea"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t6",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": false,
+                    "session": "281f772f-6ed2-49e4-9532-b79f8e41a78f"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p2t7",
+                    "command": null,
+                    "cwd": "/work/app/p2",
+                    "env": null,
+                    "focus": true,
+                    "custom_name": "p2t7",
+                    "session": "b4ec0652-edc8-4441-a7e0-e2a62a27ead5"
+                  }
+                ]
+              },
+              {
+                "type": "pane",
+                "surfaces": [
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t0",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "session": "200c54e9-b096-4bf5-9efc-20c9dcf8bef6"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t1",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p3t1",
+                    "session": "6db56e5b-9492-4216-879f-25eefefa0243"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t2",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": true,
+                    "scrollback": "$ ls\nCargo.toml  src\n",
+                    "session": "e8245819-1dc9-4357-b959-999c584355b8"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t3",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "session": "31826e0a-84fd-4ec5-8d44-edc59b914a48"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t4",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p3t4",
+                    "session": "2c1d8f47-fe1d-415b-ac1d-87286fba579b"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t5",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "font_size": 15.0,
+                    "session": "c8b05024-1d65-47e2-94bc-028ad6e8541a"
+                  },
+                  {
+                    "surface_type": "markdown",
+                    "name": "p3t6",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "path": "/work/app/README.md"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p3t7",
+                    "command": null,
+                    "cwd": "/work/app/p3",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p3t7",
+                    "session": "cf5d777f-0083-4f1b-8b21-6f91e25bd3ab"
+                  }
+                ]
+              },
+              {
+                "type": "pane",
+                "surfaces": [
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t0",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "session": "ac19c0e8-50b9-4098-8c61-175da6c67d82"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t1",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p4t1",
+                    "session": "75187d21-f3d9-4801-a6ef-bf7cbad32fc0"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t2",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "scrollback": "$ ls\nCargo.toml  src\n",
+                    "session": "b9b8a314-c34e-4d45-81aa-598c87c4ebf1"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t3",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "session": "2a0227c8-aad7-4c97-95f8-822f0dea8095"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t4",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p4t4",
+                    "session": "8ea995cd-7489-49b0-b025-f1e11e177c0b"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t5",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": true,
+                    "font_size": 15.0,
+                    "session": "92e62e72-12b6-4519-833e-86fd556205aa"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t6",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "session": "55311d24-17e0-4e58-9bcd-4b53bf4b099c"
+                  },
+                  {
+                    "surface_type": "terminal",
+                    "name": "p4t7",
+                    "command": null,
+                    "cwd": "/work/app/p4",
+                    "env": null,
+                    "focus": false,
+                    "custom_name": "p4t7",
+                    "session": "f4c926dd-15fe-4be2-a487-c24241df2a81"
+                  }
+                ]
+              }
+            ]
+          },
+          "worktree": null
+        },
+        {
+          "title": "notes",
+          "title_source": "process",
+          "layout": {
+            "type": "pane",
+            "surfaces": [
+              {
+                "surface_type": "terminal",
+                "name": "p7t0",
+                "command": null,
+                "cwd": "/work/app/p7",
+                "env": null,
+                "focus": true,
+                "session": "a9e493f0-4d0e-4c27-87f9-9687a98b1a93"
+              }
+            ]
+          },
+          "worktree": null,
+          "unread": true,
+          "dock": {
+            "open": true,
+            "tabs": [
+              {
+                "kind": "changes"
+              },
+              {
+                "kind": "file",
+                "path": "src/main.rs"
+              }
+            ],
+            "active": 1
+          }
+        }
+      ],
+      "active_tab": 0
+    },
+    {
+      "id": "31c43b40-06f2-40d0-89a2-0e340b589fd6",
+      "title": "site",
+      "cwd": "/work/site",
+      "tabs": [
+        {
+          "title": "",
+          "title_source": "preset",
+          "layout": {
+            "type": "pane",
+            "surfaces": [
+              {
+                "surface_type": "terminal",
+                "name": "p8t0",
+                "command": null,
+                "cwd": "/work/app/p8",
+                "env": null,
+                "focus": true,
+                "session": "b3664327-81b3-4c2b-835c-8065383a102d"
+              }
+            ]
+          },
+          "worktree": null
+        }
+      ],
+      "sidebar_collapsed": true
+    }
+  ],
+  "detached_panes": [
+    {
+      "location": {
+        "mode": "cli",
+        "workspace": 0,
+        "tab": 0,
+        "leaf": 2
+      },
+      "layout_leaf_count": 5,
+      "x": 120.0,
+      "y": 80.0,
+      "width": 900.0,
+      "height": 600.0
+    }
+  ]
+}

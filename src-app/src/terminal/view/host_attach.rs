@@ -1029,7 +1029,7 @@ mod tests {
             let deadline = Instant::now() + wait;
             let surface = loop {
                 let view = call("workspace.view", json!({"workspace_id":workspace}));
-                let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+                let surface = &view["tabs"][0]["panes"][0]["surface"];
                 if surface["session"].is_string() {
                     break surface.clone();
                 }

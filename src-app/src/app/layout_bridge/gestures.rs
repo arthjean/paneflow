@@ -47,7 +47,7 @@ impl PaneFlowApp {
             return false;
         };
         let state = self.layout.model.state();
-        let Some((ws, tab)) = state.find_pane(id) else {
+        let Some((ws, tab)) = state.find_slot(id) else {
             return false;
         };
         if state.workspaces[ws].tabs[tab].focused == Some(id) {
@@ -332,9 +332,9 @@ impl PaneFlowApp {
 
     fn preview_node(&self, node: &paneflow_layout::Node) -> Option<crate::layout::LayoutTree> {
         match node {
-            paneflow_layout::Node::Pane(pane) => self
+            paneflow_layout::Node::Pane(_) | paneflow_layout::Node::Group(_) => self
                 .layout
-                .pane(pane.id)
+                .pane(node.as_slot()?.id)
                 .map(crate::layout::LayoutTree::Leaf),
             paneflow_layout::Node::Split(split) => {
                 let children = split
@@ -379,7 +379,7 @@ impl PaneFlowApp {
             (
                 model_direction(direction),
                 if before { Edge::Before } else { Edge::After },
-                paneflow_layout::PaneId(self.layout.model.reserve()),
+                paneflow_layout::SlotId(self.layout.model.reserve()),
             )
         });
         match self.apply_layout_op(
@@ -437,7 +437,7 @@ impl PaneFlowApp {
         if self
             .layout
             .pane_id(pane)
-            .is_none_or(|pane| self.layout.model.state().pane(pane).is_none())
+            .is_none_or(|pane| self.layout.model.state().slot(pane).is_none())
         {
             return;
         }

@@ -7,8 +7,8 @@ use gpui::{
 };
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{
-    Bounds, Direction, Edge, NewPane, NewSurface, Node, Op, PaneId, SurfaceId, Tab, Workspace,
-    WorkspaceId,
+    Bounds, Direction, Edge, NewPane, NewSurface, Node, Op, Slot, SlotId, SurfaceId, Tab,
+    Workspace, WorkspaceId,
 };
 
 use super::{LayoutLink, LayoutSync, RemoteHosts};
@@ -53,7 +53,7 @@ pub(super) struct Page {
     terminals: HashMap<SurfaceId, (SessionId, Entity<TerminalView>)>,
     launched: HashMap<SessionId, LaunchedProgram>,
     focus: Option<SurfaceId>,
-    focus_asked: Option<PaneId>,
+    focus_asked: Option<SlotId>,
     notice: bool,
 }
 
@@ -100,7 +100,7 @@ impl Page {
         })
     }
 
-    fn ask_for_the_focus(&mut self, pane: PaneId, workspace: u64, sync: &mut LayoutSync) {
+    fn ask_for_the_focus(&mut self, pane: SlotId, workspace: u64, sync: &mut LayoutSync) {
         self.focus_asked = Some(pane);
         sync.submit(&Op::FocusPane { pane }, Some(workspace));
     }
@@ -194,17 +194,17 @@ impl Page {
     }
 }
 
-fn shown_panes(tab: &Tab) -> impl Iterator<Item = &paneflow_layout::Pane> {
-    tab.panes().filter(|pane| tab.shows(pane.id))
+fn shown_panes(tab: &Tab) -> impl Iterator<Item = Slot<'_>> {
+    tab.slots().filter(|slot| tab.shows(slot.id))
 }
 
-fn pane_showing(tab: &Tab, surface: Option<SurfaceId>) -> Option<PaneId> {
+fn pane_showing(tab: &Tab, surface: Option<SurfaceId>) -> Option<SlotId> {
     shown_panes(tab)
         .find(|pane| surface.is_some() && pane.active_surface().map(|s| s.id) == surface)
         .map(|pane| pane.id)
 }
 
-pub(super) fn split(target: PaneId, direction: Direction) -> Op {
+pub(super) fn split(target: SlotId, direction: Direction) -> Op {
     Op::Split {
         target,
         direction,
@@ -216,7 +216,7 @@ pub(super) fn split(target: PaneId, direction: Direction) -> Op {
 
 fn terminal_pane(pane: u64, surface: u64) -> NewPane {
     NewPane {
-        id: PaneId(pane),
+        id: SlotId(pane),
         active: 0,
         surfaces: vec![NewSurface {
             id: SurfaceId(surface),
@@ -442,7 +442,7 @@ impl RemoteHosts {
                 let focused = pane_showing(tab, used)
                     .filter(|_| keeps_the_pane_in_use)
                     .or(tab.focused)
-                    .or_else(|| tab.first_shown_pane());
+                    .or_else(|| tab.first_shown_slot());
                 for pane in shown_panes(tab) {
                     let Some(surface) = pane.active_surface() else {
                         continue;
@@ -644,7 +644,7 @@ impl Route {
         }
     }
 
-    fn focus_pane(&self, hosts: &mut RemoteHosts, pane: PaneId) {
+    fn focus_pane(&self, hosts: &mut RemoteHosts, pane: SlotId) {
         if let Some(host) = self.host(hosts) {
             host.page
                 .ask_for_the_focus(pane, self.workspace, &mut host.sync);
@@ -653,7 +653,7 @@ impl Route {
 
     fn tab(&self, tab: &Tab, page: &Page, cx: &Context<PaneFlowApp>) -> AnyElement {
         let ui = crate::theme::active_palette();
-        let draw = |root: &Node, zoomed: Option<PaneId>| match zoomed.and_then(|id| root.pane(id)) {
+        let draw = |root: &Node, zoomed: Option<SlotId>| match zoomed.and_then(|id| root.slot(id)) {
             Some(pane) => self.pane(tab, pane, page, cx),
             None => self.node(tab, root, page, cx),
         };
@@ -757,14 +757,17 @@ impl Route {
                         .child(self.node(tab, &child.node, page, cx))
                 }))
                 .into_any_element(),
-            Node::Pane(pane) => self.pane(tab, pane, page, cx),
+            Node::Pane(_) | Node::Group(_) => match node.as_slot() {
+                Some(slot) => self.pane(tab, slot, page, cx),
+                None => div().into_any_element(),
+            },
         }
     }
 
     fn pane(
         &self,
         tab: &Tab,
-        pane: &paneflow_layout::Pane,
+        pane: Slot<'_>,
         page: &Page,
         cx: &Context<PaneFlowApp>,
     ) -> AnyElement {
@@ -804,8 +807,8 @@ impl Route {
                 route.apply(&mut app.remote_hosts, Op::MinimizeLayer { layer })
             }));
         }
-        if pane.surfaces.len() > 1 {
-            for (i, surface) in pane.surfaces.iter().enumerate() {
+        if pane.panes.len() > 1 {
+            for (i, surface) in pane.surfaces().enumerate() {
                 let route = self.clone();
                 let surface = surface.id;
                 header = header.child(button(format!("Surface {}", i + 1), cx, move |app| {
@@ -882,7 +885,7 @@ mod tests {
                         .sync
                         .views
                         .values()
-                        .any(|view| view.tabs[0].panes[0].surfaces[0].session.is_some())
+                        .any(|view| view.tabs[0].panes[0].surface.session.is_some())
             });
             let workspace = hosts.hosts[0].rows()[0].workspace_id;
             hosts.select("lab", workspace);
@@ -894,7 +897,7 @@ mod tests {
                 serde_json::from_value(serde_json::Value::Object(layout)).unwrap();
             ws.tabs.remove(0)
         };
-        let pane = PaneId(windows[0].hosts[0].sync.views[&workspace].tabs[0].panes[0].pane_id);
+        let pane = SlotId(windows[0].hosts[0].sync.views[&workspace].tabs[0].panes[0].slot_id);
         assert_eq!(
             toggle_op(&shown(&windows[0].hosts), pane),
             None,
@@ -911,7 +914,7 @@ mod tests {
         let toggle = |tab: &Tab| toggle_op(tab, pane).unwrap();
         let layer = |tab: &Tab| tab.layer_of(pane).unwrap().id;
         steps(&|_| split(pane, Direction::Vertical), &|tab| {
-            tab.pane_count() == 2
+            tab.slot_count() == 2
         });
         steps(&toggle, &|tab| tab.layer_of(pane).is_some());
         steps(&|tab| Op::MinimizeLayer { layer: layer(tab) }, &|tab| {
@@ -971,7 +974,7 @@ mod tests {
                 && sync
                     .views
                     .values()
-                    .all(|v| v.tabs[0].panes[0].surfaces[0].session.is_some())
+                    .all(|v| v.tabs[0].panes[0].surface.session.is_some())
         });
         let host = &mut hosts.hosts[0];
         let link = host.sync.link.as_ref().unwrap().control().unwrap();
@@ -979,7 +982,7 @@ mod tests {
             let view = host.sync.views.values().find(|v| v.title == title).unwrap();
             let ws: Workspace =
                 serde_json::from_value(serde_json::Value::Object(view.layout.0.clone())).unwrap();
-            let surface = ws.tabs[0].root.as_ref().unwrap().panes()[0]
+            let surface = ws.tabs[0].root.as_ref().unwrap().slots()[0]
                 .active_surface()
                 .unwrap();
             let session = surface.session().unwrap().clone();
@@ -1068,7 +1071,7 @@ mod tests {
         };
         receive_until(host, &|host, _| {
             host.sync.is_settled()
-                && shown(host).is_some_and(|(_, ws)| ws.tabs[0].pane_count() == 2)
+                && shown(host).is_some_and(|(_, ws)| ws.tabs[0].slot_count() == 2)
         });
         host.page.workspace = shown(host);
         key(&host.page, "z");

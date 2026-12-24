@@ -147,7 +147,7 @@ impl Server {
             .unwrap();
         wait_for("the pane's session", || {
             let view = self.call("workspace.view", json!({"workspace_id": workspace}));
-            view["tabs"][0]["panes"][0]["surfaces"][0]["session"]
+            view["tabs"][0]["panes"][0]["surface"]["session"]
                 .as_str()
                 .map(str::to_string)
         })

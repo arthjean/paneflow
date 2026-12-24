@@ -55,6 +55,7 @@ enum Subject {
     Nothing,
     Workspace,
     Tab,
+    Slot,
     Pane,
     Surface,
     Session,
@@ -66,6 +67,7 @@ impl Subject {
             Self::Nothing => None,
             Self::Workspace => Some("workspace_id"),
             Self::Tab => Some("tab_id"),
+            Self::Slot => Some("slot_id"),
             Self::Pane => Some("pane_id"),
             Self::Surface => Some("surface_id"),
             Self::Session => Some("session"),
@@ -77,8 +79,16 @@ impl Subject {
             Self::Nothing => &[],
             Self::Workspace => &["workspace_id"],
             Self::Tab => &["workspace_id", "tab_id"],
-            Self::Pane => &["workspace_id", "tab_id", "pane_id"],
-            Self::Surface => &["workspace_id", "tab_id", "pane_id", "surface_id", "session"],
+            Self::Slot => &["workspace_id", "tab_id", "slot_id"],
+            Self::Pane => &["workspace_id", "tab_id", "slot_id", "pane_id"],
+            Self::Surface => &[
+                "workspace_id",
+                "tab_id",
+                "slot_id",
+                "pane_id",
+                "surface_id",
+                "session",
+            ],
             Self::Session => &["workspace_id", "surface_id", "session"],
         }
     }
@@ -154,10 +164,13 @@ logged_events! {
         "A tab has another name, or none.", TabName { name: Some("tests".into()) };
     TabSelected(NoData) = "tab.selected", Layout, Tab,
         "Another tab became the active one of its workspace.", NoData {};
-    PaneCreated(NoData) = "pane.created", Layout, Pane, "A pane was added to a tab.", NoData {};
+    SlotCreated(NoData) = "slot.created", Layout, Slot,
+        "A place was added to a tab: it holds one pane, or a group of panes.", NoData {};
+    SlotClosed(NoData) = "slot.closed", Layout, Slot, "A place was removed from a tab.", NoData {};
+    PaneCreated(NoData) = "pane.created", Layout, Pane, "A pane was added to a place.", NoData {};
     PaneClosed(NoData) = "pane.closed", Layout, Pane, "A pane was removed.", NoData {};
-    PaneFocused(NoData) = "pane.focused", Layout, Pane,
-        "Another pane of the tab has the focus.", NoData {};
+    PaneFocused(PaneFocus) = "pane.focused", Layout, Pane,
+        "Another pane of the tab has the focus.", PaneFocus { same_slot: false };
     SurfaceCreated(NoData) = "surface.created", Layout, Surface,
         "A surface was added to a pane.", NoData {};
     SurfaceClosed(NoData) = "surface.closed", Layout, Surface, "A surface was removed.", NoData {};
@@ -317,6 +330,14 @@ pub struct TabName {
         description = "The name the user gave the tab; absent when it has none and shows a title of its own"
     )]
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaneFocus {
+    #[schemars(
+        description = "Whether the focus stayed in its place and moved to another pane of the group there"
+    )]
+    pub same_slot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -640,6 +661,7 @@ impl LoggedEvent {
             ids: EventIds {
                 workspace_id: id("workspace_id", 1),
                 tab_id: id("tab_id", 2),
+                slot_id: id("slot_id", 4),
                 pane_id: id("pane_id", 5),
                 surface_id: id("surface_id", 7),
                 session: ids
@@ -684,7 +706,14 @@ pub fn logged_descriptions() -> Vec<Value> {
         .collect()
 }
 
-const EVENT_ID_NAMES: &[&str] = &["workspace_id", "tab_id", "pane_id", "surface_id", "session"];
+const EVENT_ID_NAMES: &[&str] = &[
+    "workspace_id",
+    "tab_id",
+    "slot_id",
+    "pane_id",
+    "surface_id",
+    "session",
+];
 
 pub struct ClientEvent {
     pub name: &'static str,
@@ -969,6 +998,11 @@ pub struct EventIds {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The place in the split tree that holds the pane; the panes of a group share it"
+    )]
+    pub slot_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_id: Option<u64>,
@@ -1068,7 +1102,7 @@ pub struct FollowHeader {
 method! {
     Follow {
         name: "events.follow",
-        summary: "Stream the worker's numbered event log: a following header, then every event with consecutive seq values, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}.",
+        summary: "Stream the worker's numbered event log: a following header, then every event with rising seq values, consecutive when nothing is filtered or hidden from an older API revision, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}.",
         owner: Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -1083,7 +1117,7 @@ method! {
 pub struct PublishedEvent {
     #[serde(rename = "type")]
     #[schemars(
-        description = "A layout event type: workspace.*, tab.*, pane.*, surface.* or layout.*"
+        description = "A layout event type: workspace.*, tab.*, slot.*, pane.*, surface.* or layout.*"
     )]
     pub kind: String,
     #[serde(flatten)]

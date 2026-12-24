@@ -7,7 +7,14 @@ use super::{CliError, EXIT_OK};
 
 const FRAME_WAIT: Duration = Duration::from_millis(250);
 
-const ID_FIELDS: &[&str] = &["workspace_id", "tab_id", "pane_id", "surface_id", "session"];
+const ID_FIELDS: &[&str] = &[
+    "workspace_id",
+    "tab_id",
+    "slot_id",
+    "pane_id",
+    "surface_id",
+    "session",
+];
 
 pub(super) fn request(
     types: &[String],

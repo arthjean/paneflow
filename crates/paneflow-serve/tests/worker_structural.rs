@@ -43,7 +43,12 @@ impl Client {
 fn surfaces(view: &Value) -> Vec<Value> {
     fn walk(node: &Value, found: &mut Vec<Value>) {
         match node["kind"].as_str() {
-            Some("pane") => found.extend(node["surfaces"].as_array().unwrap().iter().cloned()),
+            Some("pane") => found.push(node["surface"].clone()),
+            Some("group") => {
+                for pane in node["panes"].as_array().unwrap() {
+                    found.push(pane["surface"].clone());
+                }
+            }
             Some("split") => {
                 for child in node["children"].as_array().unwrap() {
                     walk(&child["node"], found);

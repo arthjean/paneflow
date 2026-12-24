@@ -285,7 +285,7 @@ impl JsonSchema for ModelWorkspace {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "object",
-            "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it"
+            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots"
         })
     }
 }
@@ -308,8 +308,12 @@ pub struct ViewSurface {
 #[serde(deny_unknown_fields)]
 pub struct ViewPane {
     pub pane_id: u64,
-    pub active_surface_id: Option<u64>,
-    pub surfaces: Vec<ViewSurface>,
+    #[schemars(
+        description = "The pane's place in the split tree, which the panes of a group share"
+    )]
+    pub slot_id: u64,
+    #[schemars(description = "The one surface the pane holds")]
+    pub surface: ViewSurface,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -323,8 +327,17 @@ pub struct ViewChild {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewNode {
-    Pane {
-        pane_id: u64,
+    #[schemars(description = "A place that holds one pane")]
+    Pane { slot_id: u64, pane_id: u64 },
+    #[schemars(
+        description = "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32"
+    )]
+    Group {
+        slot_id: u64,
+        #[schemars(description = "The panes of the group, in tab order")]
+        pane_ids: Vec<u64>,
+        #[schemars(description = "The pane on screen")]
+        active_pane_id: u64,
     },
     Split {
         split_id: u64,
@@ -369,8 +382,42 @@ pub struct ViewTab {
     pub root: Option<ViewNode>,
     #[schemars(description = "The floating layers, from the one at the back to the one in front")]
     pub floating: Vec<ViewLayer>,
-    #[schemars(description = "Every pane of the tab, tiled and floating")]
+    #[schemars(
+        description = "Every pane of the tab, tiled and floating; the panes of a group follow each other in tab order"
+    )]
     pub panes: Vec<ViewPane>,
+}
+
+impl ViewNode {
+    fn active_pane_of(&self, slot: u64) -> Option<u64> {
+        match self {
+            Self::Pane { slot_id, pane_id } => (*slot_id == slot).then_some(*pane_id),
+            Self::Group {
+                slot_id,
+                active_pane_id,
+                ..
+            } => (*slot_id == slot).then_some(*active_pane_id),
+            Self::Split { children, .. } => children
+                .iter()
+                .find_map(|child| child.node.active_pane_of(slot)),
+        }
+    }
+}
+
+impl ViewTab {
+    pub fn active_pane_of(&self, slot: u64) -> Option<&ViewPane> {
+        let active = self
+            .root
+            .iter()
+            .chain(self.floating.iter().map(|layer| &layer.root))
+            .find_map(|root| root.active_pane_of(slot))?;
+        self.panes.iter().find(|pane| pane.pane_id == active)
+    }
+
+    pub fn shows(&self, pane: &ViewPane) -> bool {
+        self.active_pane_of(pane.slot_id)
+            .is_some_and(|active| active.pane_id == pane.pane_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -447,7 +494,7 @@ pub struct Bootstrap {
 method! {
     View {
         name: "workspace.view",
-        summary: "Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.",
+        summary: "Return one workspace's view: its tabs, split trees, groups, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -460,9 +507,9 @@ method! {
             "title": "paneflow",
             "active_tab_id": 2,
             "tabs": [{"tab_id": 2, "name": null, "focused_pane_id": 3, "zoomed_pane_id": null, "zoomed_floating_pane_id": null,
-                "root": {"kind": "pane", "pane_id": 3}, "floating": [],
-                "panes": [{"pane_id": 3, "active_surface_id": 4,
-                    "surfaces": [{"surface_id": 4, "kind": "terminal", "name": null, "owner": null, "session": null}]}]}],
+                "root": {"kind": "pane", "slot_id": 5, "pane_id": 3}, "floating": [],
+                "panes": [{"pane_id": 3, "slot_id": 5,
+                    "surface": {"surface_id": 4, "kind": "terminal", "name": null, "owner": null, "session": null}}]}],
             "layout": {"id": 1, "title": "paneflow"}
         })],
     }

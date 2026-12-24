@@ -1,5 +1,5 @@
-use crate::ids::{PaneId, SplitId};
-use crate::model::{Child, Direction, Node, Pane, Split};
+use crate::ids::{SlotId, SplitId};
+use crate::model::{Child, Direction, Group, Node, Pane, Slot, Split};
 
 pub(crate) fn normalize_ratios(children: &mut [Child]) {
     let sum: f32 = children.iter().map(|child| child.ratio).sum();
@@ -73,7 +73,7 @@ pub(crate) fn redistribute_equal(children: &mut [Child], removed_ratio: f32) {
     }
 }
 
-fn insert_sibling(children: &mut Vec<Child>, idx: usize, new_pane: Pane) {
+fn insert_sibling(children: &mut Vec<Child>, idx: usize, added: Group) {
     let Some(target) = children.get_mut(idx) else {
         return;
     };
@@ -86,7 +86,7 @@ fn insert_sibling(children: &mut Vec<Child>, idx: usize, new_pane: Pane) {
     children.insert(
         idx + 1,
         Child {
-            node: Node::Pane(new_pane),
+            node: added.into_node(),
             ratio: half,
         },
     );
@@ -109,19 +109,19 @@ pub(crate) fn new_split(id: SplitId, direction: Direction, first: Node, second: 
     })
 }
 
-pub(crate) fn equal_split(id: SplitId, direction: Direction, panes: Vec<Pane>) -> Option<Node> {
-    match panes.len() {
+pub(crate) fn equal_split(id: SplitId, direction: Direction, slots: Vec<Group>) -> Option<Node> {
+    match slots.len() {
         0 => None,
-        1 => panes.into_iter().next().map(Node::Pane),
+        1 => slots.into_iter().next().map(Group::into_node),
         n => {
             let ratio = 1.0 / n as f32;
             Some(Node::Split(Split {
                 id,
                 direction,
-                children: panes
+                children: slots
                     .into_iter()
-                    .map(|pane| Child {
-                        node: Node::Pane(pane),
+                    .map(|slot| Child {
+                        node: slot.into_node(),
                         ratio,
                     })
                     .collect(),
@@ -131,23 +131,23 @@ pub(crate) fn equal_split(id: SplitId, direction: Direction, panes: Vec<Pane>) -
 }
 
 pub(crate) fn main_vertical(
-    main: Pane,
-    others: Vec<Pane>,
+    main: Group,
+    others: Vec<Group>,
     mut next_split: impl FnMut() -> SplitId,
 ) -> Node {
     if others.is_empty() {
-        return Node::Pane(main);
+        return main.into_node();
     }
     let right_id = next_split();
     let Some(right) = equal_split(right_id, Direction::Horizontal, others) else {
-        return Node::Pane(main);
+        return main.into_node();
     };
     Node::Split(Split {
         id: next_split(),
         direction: Direction::Vertical,
         children: vec![
             Child {
-                node: Node::Pane(main),
+                node: main.into_node(),
                 ratio: 0.5,
             },
             Child {
@@ -158,11 +158,11 @@ pub(crate) fn main_vertical(
     })
 }
 
-pub(crate) fn tiled(panes: Vec<Pane>, mut next_split: impl FnMut() -> SplitId) -> Option<Node> {
-    let n = panes.len();
+pub(crate) fn tiled(slots: Vec<Group>, mut next_split: impl FnMut() -> SplitId) -> Option<Node> {
+    let n = slots.len();
     match n {
         0 => return None,
-        1 => return panes.into_iter().next().map(Node::Pane),
+        1 => return slots.into_iter().next().map(Group::into_node),
         _ => {}
     }
     let mut rows = 1usize;
@@ -175,10 +175,10 @@ pub(crate) fn tiled(panes: Vec<Pane>, mut next_split: impl FnMut() -> SplitId) -
         }
     }
     if rows == 1 {
-        return equal_split(next_split(), Direction::Vertical, panes);
+        return equal_split(next_split(), Direction::Vertical, slots);
     }
     let row_ratio = 1.0 / rows as f32;
-    let mut remaining = panes.into_iter();
+    let mut remaining = slots.into_iter();
     let mut row_children = Vec::with_capacity(rows);
     for row in 0..rows {
         let in_row = if row < rows - 1 {
@@ -186,9 +186,9 @@ pub(crate) fn tiled(panes: Vec<Pane>, mut next_split: impl FnMut() -> SplitId) -
         } else {
             n - cols * (rows - 1)
         };
-        let row_panes: Vec<Pane> = remaining.by_ref().take(in_row).collect();
+        let row_slots: Vec<Group> = remaining.by_ref().take(in_row).collect();
         let row_id = next_split();
-        if let Some(node) = equal_split(row_id, Direction::Vertical, row_panes) {
+        if let Some(node) = equal_split(row_id, Direction::Vertical, row_slots) {
             row_children.push(Child {
                 node,
                 ratio: row_ratio,
@@ -202,57 +202,122 @@ pub(crate) fn tiled(panes: Vec<Pane>, mut next_split: impl FnMut() -> SplitId) -
     }))
 }
 
+pub(crate) fn swap_slots<'a>(roots: impl Iterator<Item = &'a mut Node>, a: SlotId, b: SlotId) {
+    let mut leaves = Vec::new();
+    for root in roots {
+        root.collect_leaves_mut(&mut leaves);
+    }
+    let mut swapped = leaves
+        .into_iter()
+        .filter(|leaf| leaf.is_slot(a) || leaf.is_slot(b));
+    if let (Some(first), Some(second)) = (swapped.next(), swapped.next()) {
+        std::mem::swap(first, second);
+    }
+}
+
 pub(crate) struct Closed {
     pub(crate) node: Option<Node>,
     pub(crate) closed: bool,
-    pub(crate) focus: Option<PaneId>,
-    pub(crate) pane: Option<Pane>,
+    pub(crate) focus: Option<SlotId>,
+    pub(crate) slot: Option<Group>,
 }
 
 impl Node {
     pub fn leaf_count(&self) -> usize {
         match self {
-            Node::Pane(_) => 1,
+            Node::Pane(_) | Node::Group(_) => 1,
             Node::Split(split) => split.children.iter().map(|c| c.node.leaf_count()).sum(),
         }
     }
 
-    pub fn contains(&self, id: PaneId) -> bool {
-        self.pane(id).is_some()
+    pub fn contains(&self, id: SlotId) -> bool {
+        self.slot(id).is_some()
     }
 
-    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+    pub fn as_slot(&self) -> Option<Slot<'_>> {
         match self {
-            Node::Pane(pane) => (pane.id == id).then_some(pane),
-            Node::Split(split) => split.children.iter().find_map(|c| c.node.pane(id)),
+            Node::Pane(pane) => Some(Slot {
+                id: pane.slot,
+                panes: std::slice::from_ref(pane),
+                active: 0,
+            }),
+            Node::Group(group) => Some(group.as_slot()),
+            Node::Split(_) => None,
         }
     }
 
-    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+    fn is_slot(&self, id: SlotId) -> bool {
+        self.as_slot().is_some_and(|slot| slot.id == id)
+    }
+
+    pub fn slot(&self, id: SlotId) -> Option<Slot<'_>> {
         match self {
-            Node::Pane(pane) => (pane.id == id).then_some(pane),
-            Node::Split(split) => split.children.iter_mut().find_map(|c| c.node.pane_mut(id)),
+            Node::Split(split) => split.children.iter().find_map(|c| c.node.slot(id)),
+            leaf => leaf.as_slot().filter(|slot| slot.id == id),
         }
     }
 
-    pub fn panes(&self) -> Vec<&Pane> {
+    fn slot_node_mut(&mut self, id: SlotId) -> Option<&mut Node> {
+        if self.is_slot(id) {
+            return Some(self);
+        }
+        match self {
+            Node::Split(split) => split
+                .children
+                .iter_mut()
+                .find_map(|c| c.node.slot_node_mut(id)),
+            Node::Pane(_) | Node::Group(_) => None,
+        }
+    }
+
+    fn take_node(&mut self) -> Node {
+        std::mem::replace(
+            self,
+            Node::Split(Split {
+                id: SplitId(0),
+                direction: Direction::Horizontal,
+                children: Vec::new(),
+            }),
+        )
+    }
+
+    pub(crate) fn edit_slot<T>(
+        &mut self,
+        id: SlotId,
+        edit: impl FnOnce(&mut Group) -> T,
+    ) -> Option<T> {
+        let held = self.slot_node_mut(id)?;
+        let mut group = match held.take_node() {
+            Node::Pane(pane) => Group::alone(pane),
+            Node::Group(group) => group,
+            split @ Node::Split(_) => {
+                *held = split;
+                return None;
+            }
+        };
+        let edited = edit(&mut group);
+        *held = group.into_node();
+        Some(edited)
+    }
+
+    pub fn slots(&self) -> Vec<Slot<'_>> {
         let mut out = Vec::new();
-        self.collect_panes(&mut out);
+        self.collect_slots(&mut out);
         out
     }
 
-    fn collect_panes<'a>(&'a self, out: &mut Vec<&'a Pane>) {
+    fn collect_slots<'a>(&'a self, out: &mut Vec<Slot<'a>>) {
         match self {
-            Node::Pane(pane) => out.push(pane),
             Node::Split(split) => {
                 for child in &split.children {
-                    child.node.collect_panes(out);
+                    child.node.collect_slots(out);
                 }
             }
+            leaf => out.extend(leaf.as_slot()),
         }
     }
 
-    pub fn panes_mut(&mut self) -> Vec<&mut Pane> {
+    pub(crate) fn panes_mut(&mut self) -> Vec<&mut Pane> {
         let mut out = Vec::new();
         self.collect_panes_mut(&mut out);
         out
@@ -261,6 +326,7 @@ impl Node {
     fn collect_panes_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Pane>) {
         match self {
             Node::Pane(pane) => out.push(pane),
+            Node::Group(group) => out.extend(&mut group.panes),
             Node::Split(split) => {
                 for child in &mut split.children {
                     child.node.collect_panes_mut(out);
@@ -269,27 +335,27 @@ impl Node {
         }
     }
 
-    pub fn pane_ids(&self) -> Vec<PaneId> {
-        self.panes().into_iter().map(|pane| pane.id).collect()
+    pub fn slot_ids(&self) -> Vec<SlotId> {
+        self.slots().into_iter().map(|slot| slot.id).collect()
     }
 
-    pub fn first_pane(&self) -> Option<&Pane> {
+    pub fn first_slot(&self) -> Option<Slot<'_>> {
         match self {
-            Node::Pane(pane) => Some(pane),
-            Node::Split(split) => split.children.first().and_then(|c| c.node.first_pane()),
+            Node::Split(split) => split.children.first().and_then(|c| c.node.first_slot()),
+            leaf => leaf.as_slot(),
         }
     }
 
-    pub fn last_pane(&self) -> Option<&Pane> {
+    pub fn last_slot(&self) -> Option<Slot<'_>> {
         match self {
-            Node::Pane(pane) => Some(pane),
-            Node::Split(split) => split.children.last().and_then(|c| c.node.last_pane()),
+            Node::Split(split) => split.children.last().and_then(|c| c.node.last_slot()),
+            leaf => leaf.as_slot(),
         }
     }
 
     pub fn split(&self, id: SplitId) -> Option<&Split> {
         match self {
-            Node::Pane(_) => None,
+            Node::Pane(_) | Node::Group(_) => None,
             Node::Split(split) if split.id == id => Some(split),
             Node::Split(split) => split.children.iter().find_map(|c| c.node.split(id)),
         }
@@ -299,11 +365,11 @@ impl Node {
         if matches!(self, Node::Split(split) if split.id == id) {
             return match self {
                 Node::Split(split) => Some(split),
-                Node::Pane(_) => None,
+                Node::Pane(_) | Node::Group(_) => None,
             };
         }
         match self {
-            Node::Pane(_) => None,
+            Node::Pane(_) | Node::Group(_) => None,
             Node::Split(split) => split.children.iter_mut().find_map(|c| c.node.split_mut(id)),
         }
     }
@@ -323,127 +389,107 @@ impl Node {
         }
     }
 
-    pub fn into_panes(self) -> Vec<Pane> {
+    pub(crate) fn into_slots(self) -> Vec<Group> {
         let mut out = Vec::new();
-        self.drain_panes(&mut out);
+        self.drain_slots(&mut out);
         out
     }
 
-    fn drain_panes(self, out: &mut Vec<Pane>) {
+    fn drain_slots(self, out: &mut Vec<Group>) {
         match self {
-            Node::Pane(pane) => out.push(pane),
+            Node::Pane(pane) => out.push(Group::alone(pane)),
+            Node::Group(group) => out.push(group),
             Node::Split(split) => {
                 for child in split.children {
-                    child.node.drain_panes(out);
+                    child.node.drain_slots(out);
                 }
             }
         }
     }
 
-    pub(crate) fn split_at_pane(
+    pub(crate) fn split_at_slot(
         &mut self,
-        target: PaneId,
+        target: SlotId,
         direction: Direction,
-        new_pane: Pane,
+        added: Group,
         next_split: &mut impl FnMut() -> SplitId,
-    ) -> Result<(), Pane> {
-        match self {
-            Node::Pane(pane) if pane.id == target => {
-                let placeholder = Node::Split(Split {
-                    id: SplitId(0),
-                    direction,
-                    children: Vec::new(),
-                });
-                let old = std::mem::replace(self, placeholder);
-                *self = new_split(next_split(), direction, old, Node::Pane(new_pane));
-                Ok(())
-            }
-            Node::Pane(_) => Err(new_pane),
-            Node::Split(split) => {
-                if split.direction == direction
-                    && let Some(idx) = split
-                        .children
-                        .iter()
-                        .position(|c| matches!(&c.node, Node::Pane(p) if p.id == target))
-                {
-                    insert_sibling(&mut split.children, idx, new_pane);
-                    return Ok(());
-                }
-                let mut carried = new_pane;
-                for child in &mut split.children {
-                    match child
-                        .node
-                        .split_at_pane(target, direction, carried, next_split)
-                    {
-                        Ok(()) => return Ok(()),
-                        Err(back) => carried = back,
-                    }
-                }
-                Err(carried)
+    ) -> Result<(), Group> {
+        if self.is_slot(target) {
+            let old = self.take_node();
+            *self = new_split(next_split(), direction, old, added.into_node());
+            return Ok(());
+        }
+        let Node::Split(split) = self else {
+            return Err(added);
+        };
+        if split.direction == direction
+            && let Some(idx) = split.children.iter().position(|c| c.node.is_slot(target))
+        {
+            insert_sibling(&mut split.children, idx, added);
+            return Ok(());
+        }
+        let mut carried = added;
+        for child in &mut split.children {
+            match child
+                .node
+                .split_at_slot(target, direction, carried, next_split)
+            {
+                Ok(()) => return Ok(()),
+                Err(back) => carried = back,
             }
         }
+        Err(carried)
     }
 
     pub(crate) fn split_first_leaf(
         &mut self,
         direction: Direction,
-        new_pane: Pane,
+        added: Group,
         next_split: &mut impl FnMut() -> SplitId,
     ) {
-        match self {
-            Node::Pane(_) => {
-                let placeholder = Node::Split(Split {
-                    id: SplitId(0),
-                    direction,
-                    children: Vec::new(),
-                });
-                let old = std::mem::replace(self, placeholder);
-                *self = new_split(next_split(), direction, old, Node::Pane(new_pane));
-            }
-            Node::Split(split) => {
-                if split.direction == direction
-                    && matches!(split.children.first(), Some(c) if matches!(c.node, Node::Pane(_)))
-                {
-                    insert_sibling(&mut split.children, 0, new_pane);
-                    return;
-                }
-                if let Some(first) = split.children.first_mut() {
-                    first.node.split_first_leaf(direction, new_pane, next_split);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn swap_panes(&mut self, a: PaneId, b: PaneId) -> bool {
-        if a == b || !self.contains(a) || !self.contains(b) {
-            return false;
-        }
-        let (Some(pane_a), Some(pane_b)) = (self.pane(a).cloned(), self.pane(b).cloned()) else {
-            return false;
+        let Node::Split(split) = self else {
+            let old = self.take_node();
+            *self = new_split(next_split(), direction, old, added.into_node());
+            return;
         };
-        for pane in self.panes_mut() {
-            if pane.id == a {
-                *pane = pane_b.clone();
-            } else if pane.id == b {
-                *pane = pane_a.clone();
-            }
+        if split.direction == direction
+            && split
+                .children
+                .first()
+                .is_some_and(|c| c.node.as_slot().is_some())
+        {
+            insert_sibling(&mut split.children, 0, added);
+            return;
         }
-        true
+        if let Some(first) = split.children.first_mut() {
+            first.node.split_first_leaf(direction, added, next_split);
+        }
     }
 
-    pub(crate) fn close_pane(self, target: PaneId) -> Closed {
+    fn collect_leaves_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Node>) {
         match self {
-            Node::Pane(pane) if pane.id == target => Closed {
+            Node::Split(split) => {
+                for child in &mut split.children {
+                    child.node.collect_leaves_mut(out);
+                }
+            }
+            leaf => out.push(leaf),
+        }
+    }
+
+    pub(crate) fn close_slot(self, target: SlotId) -> Closed {
+        match self {
+            leaf @ (Node::Pane(_) | Node::Group(_)) if leaf.is_slot(target) => Closed {
                 node: None,
                 closed: true,
                 focus: None,
-                pane: Some(pane),
+                slot: leaf.into_slots().pop(),
             },
-            Node::Pane(pane) => Closed {
-                node: Some(Node::Pane(pane)),
+            leaf @ (Node::Pane(_) | Node::Group(_)) => Closed {
+                node: Some(leaf),
                 closed: false,
                 focus: None,
-                pane: None,
+                slot: None,
             },
             Node::Split(Split {
                 id,
@@ -455,19 +501,19 @@ impl Node {
                 let mut closed_idx = None;
                 let mut removed_ratio = 0.0_f32;
                 let mut focus = None;
-                let mut removed_pane = None;
+                let mut removed_slot = None;
                 for (i, child) in children.into_iter().enumerate() {
                     if closed {
                         kept.push(child);
                         continue;
                     }
                     let ratio = child.ratio;
-                    let result = child.node.close_pane(target);
+                    let result = child.node.close_slot(target);
                     if result.closed {
                         closed = true;
                         closed_idx = Some(i);
                         focus = result.focus;
-                        removed_pane = result.pane;
+                        removed_slot = result.slot;
                         match result.node {
                             Some(node) => kept.push(Child { node, ratio }),
                             None => removed_ratio = ratio,
@@ -485,7 +531,7 @@ impl Node {
                         })),
                         closed: false,
                         focus: None,
-                        pane: None,
+                        slot: None,
                     };
                 }
                 if focus.is_none()
@@ -493,10 +539,12 @@ impl Node {
                 {
                     focus = if idx > 0 {
                         kept.get(idx - 1)
-                            .and_then(|c| c.node.last_pane())
-                            .map(|p| p.id)
+                            .and_then(|c| c.node.last_slot())
+                            .map(|slot| slot.id)
                     } else {
-                        kept.first().and_then(|c| c.node.first_pane()).map(|p| p.id)
+                        kept.first()
+                            .and_then(|c| c.node.first_slot())
+                            .map(|slot| slot.id)
                     };
                 }
                 match kept.len() {
@@ -504,13 +552,13 @@ impl Node {
                         node: None,
                         closed: true,
                         focus: None,
-                        pane: removed_pane,
+                        slot: removed_slot,
                     },
                     1 => Closed {
                         node: kept.into_iter().next().map(|c| c.node),
                         closed: true,
                         focus,
-                        pane: removed_pane,
+                        slot: removed_slot,
                     },
                     _ => {
                         if removed_ratio > 0.0 {
@@ -526,7 +574,7 @@ impl Node {
                             })),
                             closed: true,
                             focus,
-                            pane: removed_pane,
+                            slot: removed_slot,
                         }
                     }
                 }
@@ -534,10 +582,12 @@ impl Node {
         }
     }
 
-    pub(crate) fn remove_pane(self, target: PaneId) -> (Option<Node>, Option<Pane>) {
+    pub(crate) fn remove_slot(self, target: SlotId) -> (Option<Node>, Option<Group>) {
         match self {
-            Node::Pane(pane) if pane.id == target => (None, Some(pane)),
-            Node::Pane(pane) => (Some(Node::Pane(pane)), None),
+            leaf @ (Node::Pane(_) | Node::Group(_)) if leaf.is_slot(target) => {
+                (None, leaf.into_slots().pop())
+            }
+            leaf @ (Node::Pane(_) | Node::Group(_)) => (Some(leaf), None),
             Node::Split(Split {
                 id,
                 direction,
@@ -548,9 +598,9 @@ impl Node {
                 let mut removed = None;
                 for child in children {
                     let ratio = child.ratio;
-                    let (node, pane) = child.node.remove_pane(target);
-                    if pane.is_some() {
-                        removed = pane;
+                    let (node, slot) = child.node.remove_slot(target);
+                    if slot.is_some() {
+                        removed = slot;
                     }
                     match node {
                         Some(node) => kept.push(Child { node, ratio }),

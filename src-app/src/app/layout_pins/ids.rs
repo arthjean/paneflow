@@ -62,7 +62,8 @@ fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext)
             .layout_ids
             .clone()
             .expect("the tab carries its ids");
-        assert_eq!(ids.panes.len(), 2);
+        assert_eq!(ids.slots.len(), 2);
+        assert_eq!(ids.panes.concat().len(), 3);
         assert_eq!(ids.surfaces.concat().len(), 3);
         let mut written: Vec<u64> = ids.surfaces.concat();
         written.sort_unstable();
@@ -198,13 +199,13 @@ fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut T
     );
 }
 
-fn floating(rig: &mut Rig<'_>) -> Vec<(bool, Vec<paneflow_layout::PaneId>)> {
+fn floating(rig: &mut Rig<'_>) -> Vec<(bool, Vec<paneflow_layout::SlotId>)> {
     rig.act(|app, _, _| {
         app.layout.model().state().workspaces[0].tabs[0]
             .floating
             .iter()
             .map(|layer| {
-                let panes = layer.root.panes();
+                let panes = layer.root.slots();
                 (
                     layer.minimized,
                     panes.into_iter().map(|pane| pane.id).collect(),
@@ -230,7 +231,7 @@ fn pin_a_floated_pane_leaves_the_tiles_minimizes_and_docks_back(cx: &mut TestApp
     );
 
     split_v(&mut rig);
-    let b = paneflow_layout::PaneId(model_pane_id(&mut rig, "b"));
+    let b = paneflow_layout::SlotId(model_pane_id(&mut rig, "b"));
     toggle_floating(&mut rig, "b");
     assert_eq!(rig.shape(0, 0), "a");
     assert_eq!(floating(&mut rig), [(false, vec![b])]);

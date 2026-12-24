@@ -74,7 +74,7 @@ impl<'a> Bench<'a> {
     fn shown_by_the_server_if_any(&self) -> Option<SessionId> {
         let view = self.layout_of_the_server();
         let pane = view.state.workspaces.first()?.panes().next()?;
-        pane.surfaces.first()?.session().cloned()
+        pane.surface.session().cloned()
     }
 
     fn shown_by_the_server(&self) -> (SurfaceId, Option<SessionId>) {
@@ -84,7 +84,7 @@ impl<'a> Bench<'a> {
             .next()
             .expect("a pane")
             .clone();
-        (pane.surfaces[0].id, pane.surfaces[0].session().cloned())
+        (pane.surface.id, pane.surface.session().cloned())
     }
 
     fn first_window(&mut self) -> Window {
@@ -725,7 +725,7 @@ fn a_terminal_split_in_one_window_shows_alive_in_the_other(cx: &mut TestAppConte
         let state = bench.layout_of_the_server().state;
         let opened = state.workspaces[0]
             .panes()
-            .map(|pane| pane.surfaces[0].id)
+            .map(|pane| pane.surface.id)
             .find(|surface| *surface != known);
         if let Some(opened) = opened {
             break opened;
@@ -766,7 +766,7 @@ fn a_terminal_announced_before_its_program_starts_comes_alive_in_every_window(
     let panes = |bench: &Bench| {
         bench.layout_of_the_server().state.workspaces[0]
             .panes()
-            .map(|pane| (pane.id, pane.surfaces[0].id))
+            .map(|pane| (pane.id, pane.surface.id))
             .collect::<Vec<_>>()
     };
     let session = SessionId::new();

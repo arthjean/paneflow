@@ -4,11 +4,11 @@ use crate::common;
 
 use common::{Fixture, effects, session};
 use paneflow_config::schema::{
-    LayoutNode, SessionState, SpaceId, SurfaceDefinition, TabLayoutIds, TabSession,
-    WorkspaceSession,
+    LayoutNode, SESSION_SCHEMA_VERSION, SessionState, SpaceId, SurfaceDefinition, TabLayoutIds,
+    TabSession, WorkspaceSession,
 };
 use paneflow_layout::{
-    Bounds, Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, PaneId, Preset,
+    Bounds, Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, Preset, SlotId,
     SplitId, TabId, WorkspaceId, export, load,
 };
 
@@ -63,7 +63,7 @@ fn current_release_session() -> SessionState {
         ..TabSession::named(Some(title.into()))
     };
     SessionState {
-        version: 3,
+        version: SESSION_SCHEMA_VERSION,
         active_workspace: 1,
         workspaces: vec![
             WorkspaceSession {
@@ -149,13 +149,15 @@ fn a_current_release_session_gets_ids_and_exports_back_unchanged() {
         ids.push(ws.id.get());
         for tab in &ws.tabs {
             ids.push(tab.id.get());
-            for pane in tab.root.as_ref().map(Node::panes).unwrap_or_default() {
-                ids.push(pane.id.get());
-                ids.extend(pane.surfaces.iter().map(|surface| surface.id.get()));
+            for slot in tab.root.as_ref().map(Node::slots).unwrap_or_default() {
+                ids.push(slot.id.get());
+                for pane in slot.panes {
+                    ids.extend([pane.id.get(), pane.surface.id.get()]);
+                }
             }
         }
     }
-    assert_eq!(ids.len(), 2 + 3 + 3 + 4);
+    assert_eq!(ids.len(), 2 + 3 + 3 + 4 + 4);
     let unique: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
     assert_eq!(unique.len(), ids.len());
     assert!(ids.iter().all(|id| *id > 0 && *id < loaded.model.next_id()));
@@ -191,6 +193,7 @@ fn a_duplicated_or_corrupt_id_gets_a_fresh_one_and_loading_succeeds() {
     saved.workspaces[1].layout_id = Some(tab_one.tab);
     saved.workspaces[0].tabs[1].layout_ids = Some(TabLayoutIds {
         tab: 0,
+        slots: Vec::new(),
         panes: Vec::new(),
         surfaces: Vec::new(),
     });
@@ -248,7 +251,7 @@ fn a_failed_op_leaves_the_model_unchanged_with_a_typed_reason() {
     assert_eq!(fx.model, before);
     assert_eq!(
         fx.try_apply(Op::FocusPane {
-            pane: PaneId(999_999)
+            pane: SlotId(999_999)
         }),
         Err(OpError::NotFound)
     );
@@ -466,7 +469,7 @@ fn closing_a_surface_keeps_the_neighbour_active_and_stops_its_session() {
         surface: Box::new(surface),
     });
     assert_eq!(fx.shape(0, 0), "a+b*");
-    let b = fx.model.state().pane(pane).unwrap().surfaces[1].id;
+    let b = fx.model.state().slot(pane).unwrap().panes[1].surface.id;
     let applied = fx.apply(Op::CloseSurface { surface: b });
     assert_eq!(fx.shape(0, 0), "a");
     assert_eq!(effects(&applied, &fx), ["stop b"]);
@@ -751,7 +754,7 @@ fn swap_and_move_rearrange_inside_one_tab() {
     assert_eq!(
         fx.try_apply(Op::SwapPanes {
             a: fx.pane_id("a"),
-            b: PaneId(777_777),
+            b: SlotId(777_777),
         }),
         Err(OpError::NotFound)
     );
@@ -776,7 +779,7 @@ fn moving_a_surface_out_of_a_pane_joins_another_pane_or_splits_it() {
         split: None,
     });
     assert_eq!(fx.shape(0, 0), "V(0.500 a+c*, 0.500 b)");
-    let new_pane = PaneId(fx.model.reserve());
+    let new_pane = SlotId(fx.model.reserve());
     fx.apply(Op::MoveSurface {
         surface: fx.surface_id("c"),
         target: fx.pane_id("b"),
@@ -1223,7 +1226,7 @@ fn split_id(fx: &Fixture) -> SplitId {
         .unwrap()
     {
         Node::Split(split) => split.id,
-        Node::Pane(_) => panic!("a split root"),
+        Node::Pane(_) | Node::Group(_) => panic!("a split root"),
     }
 }
 
@@ -1581,11 +1584,18 @@ fn check_invariants(model: &paneflow_layout::Model) {
 fn check_node(node: &Node, claim: &mut impl FnMut(u64)) {
     match node {
         Node::Pane(pane) => {
-            claim(pane.id.get());
-            assert!(!pane.surfaces.is_empty());
-            assert!(pane.active < pane.surfaces.len());
-            for surface in &pane.surfaces {
-                claim(surface.id.get());
+            for id in pane.owned_ids() {
+                claim(id);
+            }
+        }
+        Node::Group(group) => {
+            claim(group.id.get());
+            assert!(group.panes.len() > 1, "a group with one pane");
+            assert!(group.active < group.panes.len());
+            for pane in &group.panes {
+                assert_eq!(pane.slot, group.id);
+                claim(pane.id.get());
+                claim(pane.surface.id.get());
             }
         }
         Node::Split(split) => {
@@ -1605,7 +1615,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
     let ws_idx = rng.below(state.workspaces.len());
     let ws = state.workspaces.get(ws_idx)?;
     let tab = &ws.tabs[rng.below(ws.tabs.len())];
-    let panes: Vec<PaneId> = tab.panes().map(|pane| pane.id).collect();
+    let panes: Vec<SlotId> = tab.slots().map(|slot| slot.id).collect();
     let pick = |rng: &mut Rng| panes.get(rng.below(panes.len())).copied();
     let direction = if rng.below(2) == 0 {
         Direction::Vertical
@@ -1727,7 +1737,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         }
         15 => {
             let pane = pick(rng)?;
-            let surfaces = &tab.pane(pane)?.surfaces;
+            let panes = tab.slot(pane)?.panes;
             if rng.below(2) == 0 {
                 let surface = fx.surface(&name);
                 Op::AddSurface {
@@ -1736,7 +1746,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
                 }
             } else {
                 Op::CloseSurface {
-                    surface: surfaces[rng.below(surfaces.len())].id,
+                    surface: panes[rng.below(panes.len())].surface.id,
                 }
             }
         }
@@ -1866,10 +1876,10 @@ fn an_id_held_by_the_undo_history_cannot_be_reserved_again() {
         pane: closed,
         keep_undo: true,
     });
-    assert!(fx.model.state().pane(closed).is_none());
+    assert!(fx.model.state().slot(closed).is_none());
     assert!(!fx.model.reserve_exact(closed.get()));
     fx.apply(Op::UndoClose { tab: None });
-    assert!(fx.model.state().pane(closed).is_some());
+    assert!(fx.model.state().slot(closed).is_some());
 }
 
 #[test]
@@ -1930,15 +1940,19 @@ fn every_event_of_an_op_is_scoped_with_the_ids_it_concerns_even_once_closed() {
     assert_eq!(split.scopes.len(), split.events.len());
     let b = fx.pane_id("b");
     let b_surface = fx.surface_id("b");
+    let b_pane = fx.model.state().slot(b).unwrap().active_pane().unwrap().id;
     for (event, scope) in split.events.iter().zip(&split.scopes) {
         assert_eq!(scope.workspace, Some(workspace), "{event:?}");
         assert_eq!(scope.tab, Some(tab), "{event:?}");
         match event {
-            Event::PaneCreated { pane, .. } | Event::PaneFocused { pane, .. } => {
-                assert_eq!(scope.pane, Some(*pane));
+            Event::SlotCreated { slot, .. } => {
+                assert_eq!((scope.slot, scope.pane), (Some(*slot), None));
+            }
+            Event::PaneCreated { slot, pane, .. } | Event::PaneFocused { slot, pane, .. } => {
+                assert_eq!((scope.slot, scope.pane), (Some(*slot), Some(*pane)));
             }
             Event::SurfaceCreated { surface, .. } => {
-                assert_eq!(scope.pane, Some(b));
+                assert_eq!((scope.slot, scope.pane), (Some(b), Some(b_pane)));
                 assert_eq!(scope.surface, Some(*surface));
                 assert_eq!(scope.session, Some(session("b")));
             }
@@ -1959,7 +1973,7 @@ fn every_event_of_an_op_is_scoped_with_the_ids_it_concerns_even_once_closed() {
     let scope = &closed.scopes[surface_closed];
     assert_eq!(scope.workspace, Some(workspace));
     assert_eq!(scope.tab, Some(tab));
-    assert_eq!(scope.pane, Some(b));
+    assert_eq!((scope.slot, scope.pane), (Some(b), Some(b_pane)));
     assert_eq!(scope.surface, Some(b_surface));
     assert_eq!(
         scope.session,

@@ -72,7 +72,8 @@ fn session_file(title: &str, revision: u64) -> SessionState {
                 }),
                 layout_ids: Some(TabLayoutIds {
                     tab: 11,
-                    panes: vec![12],
+                    slots: vec![12],
+                    panes: Vec::new(),
                     surfaces: vec![vec![13]],
                 }),
                 ..TabSession::default()
@@ -146,18 +147,19 @@ fn surface_names(view: &Value) -> Vec<String> {
     names
 }
 
+fn pane_name(pane: &Value) -> String {
+    let definition = &pane["surface"]["definition"];
+    definition["custom_name"]
+        .as_str()
+        .or(definition["name"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn collect_names(node: &Value, names: &mut Vec<String>) {
     match node["kind"].as_str() {
-        Some("pane") => {
-            for surface in node["surfaces"].as_array().unwrap() {
-                let definition = &surface["definition"];
-                let name = definition["custom_name"]
-                    .as_str()
-                    .or(definition["name"].as_str())
-                    .unwrap_or_default();
-                names.push(name.to_string());
-            }
-        }
+        Some("pane") => names.push(pane_name(node)),
+        Some("group") => names.extend(node["panes"].as_array().unwrap().iter().map(pane_name)),
         Some("split") => {
             for child in node["children"].as_array().unwrap() {
                 collect_names(&child["node"], names);
@@ -211,7 +213,8 @@ fn the_worker_restores_a_minimized_layer_with_its_ids_and_sessions_on_restart() 
                 },
             ],
         },
-        panes: vec![20],
+        slots: vec![20],
+        panes: vec![vec![23, 24]],
         surfaces: vec![vec![21, 22]],
     };
     workspace.tabs[0].floating = vec![layer.clone()];
@@ -219,7 +222,8 @@ fn the_worker_restores_a_minimized_layer_with_its_ids_and_sessions_on_restart() 
     beta.layout_id = Some(15);
     beta.tabs[0].layout_ids = Some(TabLayoutIds {
         tab: 16,
-        panes: vec![17],
+        slots: vec![17],
+        panes: Vec::new(),
         surfaces: vec![vec![18]],
     });
     before.workspaces.push(beta);
@@ -347,9 +351,9 @@ fn a_float_batch_is_all_or_none_and_every_client_reads_the_new_layer() {
     assert_eq!(tab["floating"][0]["minimized"], false);
     assert_eq!(
         tab["floating"][0]["root"],
-        json!({"kind": "pane", "pane_id": 12})
+        json!({"kind": "pane", "slot_id": 12, "pane_id": tab["panes"][0]["pane_id"]})
     );
-    assert_eq!(tab["panes"][0]["surfaces"][0]["surface_id"], 13);
+    assert_eq!(tab["panes"][0]["surface"]["surface_id"], 13);
     assert!(view["revision"].as_u64() > tiled["revision"].as_u64());
     let deadline = Instant::now() + REPLY_WAIT;
     loop {
@@ -791,7 +795,8 @@ fn a_session_file_rewritten_behind_the_worker_is_read_again_only_once_it_keeps_e
     let mut rewritten = session_file("rewritten", 1);
     rewritten.workspaces[0].tabs[0].layout_ids = Some(TabLayoutIds {
         tab: 31,
-        panes: vec![32],
+        slots: vec![32],
+        panes: Vec::new(),
         surfaces: vec![vec![33]],
     });
     write_session(home.path(), &rewritten);
@@ -809,5 +814,163 @@ fn a_session_file_rewritten_behind_the_worker_is_read_again_only_once_it_keeps_e
     let workspace = &attached["view"]["state"]["workspaces"][0];
     assert_eq!(workspace["title"], "rewritten", "{workspace}");
     assert_eq!(workspace["tabs"][0]["id"], 31);
+    worker.stop();
+}
+
+const SAVED_BY_0_20: &str = include_str!("fixtures/session_0_20.json");
+
+fn kept_older_files(home: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(home)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().contains("session.json.v3-"))
+        .collect()
+}
+
+fn tab_bars(node: &Value, bars: &mut Vec<(Vec<String>, u64)>) {
+    match node["kind"].as_str() {
+        Some("split") => {
+            for child in node["children"].as_array().unwrap() {
+                tab_bars(&child["node"], bars);
+            }
+        }
+        _ => {
+            let mut names = Vec::new();
+            collect_names(node, &mut names);
+            bars.push((names, node["active"].as_u64().unwrap_or(0)));
+        }
+    }
+}
+
+fn shown_tab_bars(view: &Value) -> Vec<(Vec<String>, u64)> {
+    let mut bars = Vec::new();
+    let tab = &view["view"]["state"]["workspaces"][0]["tabs"][0];
+    tab_bars(&tab["root"], &mut bars);
+    bars
+}
+
+fn tab_bars_saved_by_0_20() -> Vec<(Vec<String>, u64)> {
+    let saved: Value = serde_json::from_str(SAVED_BY_0_20).unwrap();
+    let panes = &saved["workspaces"][0]["tabs"][0]["layout"]["children"];
+    panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pane| {
+            let surfaces = pane["surfaces"].as_array().unwrap();
+            let names = surfaces
+                .iter()
+                .map(|surface| surface["name"].as_str().unwrap().to_owned())
+                .collect();
+            let active = surfaces
+                .iter()
+                .position(|surface| surface["focus"] == true)
+                .unwrap();
+            (names, active as u64)
+        })
+        .collect()
+}
+
+#[test]
+fn a_0_20_session_keeps_every_tab_and_its_file_stays_beside_the_new_one() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("session.json");
+    std::fs::write(&path, SAVED_BY_0_20).unwrap();
+    let expected = tab_bars_saved_by_0_20();
+    assert_eq!(expected.len(), 5);
+    assert!(expected.iter().all(|(names, _)| names.len() == 8));
+
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
+    let view = client.ok("layout.view", json!({}));
+    assert_eq!(shown_tab_bars(&view), expected);
+    let workspace = view["view"]["state"]["workspaces"][0]["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(kept_older_files(home.path()), Vec::<PathBuf>::new());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SAVED_BY_0_20);
+
+    client.ok(
+        "layout.apply",
+        json!({"op": {"op": "rename_workspace", "workspace": workspace, "title": "renamed"}}),
+    );
+    wait_for("the new format is written", || {
+        read_session(home.path()).is_some_and(|saved| saved.version == SESSION_SCHEMA_VERSION)
+    });
+    let kept = kept_older_files(home.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), SAVED_BY_0_20);
+    worker.stop();
+
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
+    let view = client.ok("layout.view", json!({}));
+    assert_eq!(shown_tab_bars(&view), expected);
+    client.ok(
+        "layout.apply",
+        json!({"op": {"op": "rename_workspace", "workspace": workspace, "title": "again"}}),
+    );
+    worker.stop();
+    assert_eq!(kept_older_files(home.path()), kept);
+}
+
+#[cfg(windows)]
+fn unreadable_until_dropped(path: &Path) -> impl Drop + use<> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_WRITE_AND_DELETE: u32 = 0x2 | 0x4;
+    struct Held(#[expect(dead_code, reason = "its lifetime denies the reads")] std::fs::File);
+    impl Drop for Held {
+        fn drop(&mut self) {}
+    }
+    Held(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_WRITE_AND_DELETE)
+            .open(path)
+            .unwrap(),
+    )
+}
+
+#[cfg(unix)]
+fn unreadable_until_dropped(path: &Path) -> impl Drop + use<> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Denied(PathBuf);
+    impl Drop for Denied {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o200)).unwrap();
+    Denied(path.to_path_buf())
+}
+
+#[test]
+fn an_older_session_file_that_cannot_be_copied_is_not_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("session.json");
+    std::fs::write(&path, SAVED_BY_0_20).unwrap();
+    let worker = support::open(home.path()).unwrap();
+    let client = support::LaneClient::historical(&worker);
+    let view = client.ok("layout.view", json!({}));
+    let workspace = view["view"]["state"]["workspaces"][0]["id"].clone();
+    client.ok("layout.attach", json!({}));
+    let denied = unreadable_until_dropped(&path);
+    client.ok(
+        "layout.apply",
+        json!({"op": {"op": "rename_workspace", "workspace": workspace, "title": "renamed"}}),
+    );
+    wait_for("the refused copy is reported", || {
+        client.ok("worker.status", json!({}))["layout"]["write_error"].is_string()
+    });
+    drop(denied);
+    let status = client.ok("worker.status", json!({}));
+    assert_eq!(status["layout"]["pending_write"], true, "{status}");
+    wait_for("the next attempt keeps the file, then writes", || {
+        read_session(home.path()).is_some_and(|saved| saved.version == SESSION_SCHEMA_VERSION)
+    });
+    let kept = kept_older_files(home.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), SAVED_BY_0_20);
     worker.stop();
 }

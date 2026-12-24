@@ -2,7 +2,9 @@ use super::identity::{SessionId, SpaceId, WorkspaceId};
 use super::layout::{default_layout_pane, LayoutNode, SurfaceDefinition};
 use serde::{Deserialize, Serialize};
 
-pub const SESSION_SCHEMA_VERSION: u32 = 3;
+pub const SESSION_SCHEMA_VERSION: u32 = 4;
+
+pub const SESSION_SCHEMA_VERSION_V3: u32 = 3;
 
 pub const SESSION_SCHEMA_VERSION_V2: u32 = 2;
 
@@ -176,8 +178,10 @@ pub fn settle_tab_names(state: &mut SessionState, is_agent_label: impl Fn(&str) 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TabLayoutIds {
     pub tab: u64,
-    #[serde(default)]
-    pub panes: Vec<u64>,
+    #[serde(default, alias = "panes")]
+    pub slots: Vec<u64>,
+    #[serde(default, rename = "pane_ids")]
+    pub panes: Vec<Vec<u64>>,
     #[serde(default)]
     pub surfaces: Vec<Vec<u64>>,
 }
@@ -246,8 +250,10 @@ pub struct FloatingLayerSession {
     #[serde(default, skip_serializing_if = "is_false")]
     pub minimized: bool,
     pub layout: LayoutNode,
-    #[serde(default)]
-    pub panes: Vec<u64>,
+    #[serde(default, alias = "panes")]
+    pub slots: Vec<u64>,
+    #[serde(default, rename = "pane_ids")]
+    pub panes: Vec<Vec<u64>>,
     #[serde(default)]
     pub surfaces: Vec<Vec<u64>>,
 }
@@ -299,7 +305,26 @@ pub fn migrate_session_v2(state: &mut SessionState) {
         sessions = assigned.sessions,
         "session v2 migration: durable identities assigned"
     );
+    state.version = SESSION_SCHEMA_VERSION_V3;
+    migrate_session_v3(state);
+}
+
+pub fn migrate_session_v3(state: &mut SessionState) {
+    repair_durable_identities(state);
     state.version = SESSION_SCHEMA_VERSION;
+}
+
+pub fn migrate_session(state: &mut SessionState) -> bool {
+    match state.version {
+        SESSION_SCHEMA_VERSION => {
+            repair_durable_identities(state);
+        }
+        SESSION_SCHEMA_VERSION_V3 => migrate_session_v3(state),
+        SESSION_SCHEMA_VERSION_V2 => migrate_session_v2(state),
+        SESSION_SCHEMA_VERSION_V1 => migrate_session_v1(state),
+        _ => return false,
+    }
+    true
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

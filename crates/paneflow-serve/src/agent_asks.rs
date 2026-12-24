@@ -108,13 +108,9 @@ fn place_of_session(state: &State, session: &str) -> Option<Place> {
             .iter()
             .flat_map(|tab| tab.panes().map(|pane| (tab.id.get(), pane)));
         for (tab, pane) in placed {
-            if let Some(surface) = pane
-                .surfaces
-                .iter()
-                .find(|surface| surface.session() == Some(&session))
-            {
+            if pane.surface.session() == Some(&session) {
                 return Some(Place {
-                    surface: surface.id.get(),
+                    surface: pane.surface.id.get(),
                     pane: pane.id.get(),
                     tab,
                     workspace: workspace.id.get(),

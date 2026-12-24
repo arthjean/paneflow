@@ -183,7 +183,7 @@ fn revision(link: &Link, workspace: u64) -> u64 {
 }
 
 fn first_surface(view: &Value) -> u64 {
-    view["tabs"][0]["panes"][0]["surfaces"][0]["surface_id"]
+    view["tabs"][0]["panes"][0]["surface"]["surface_id"]
         .as_u64()
         .unwrap_or_else(|| panic!("the view holds no surface: {view}"))
 }
@@ -194,11 +194,22 @@ fn first_pane(view: &Value) -> u64 {
         .unwrap_or_else(|| panic!("the view holds no pane: {view}"))
 }
 
+fn focused_slot(view: &Value) -> u64 {
+    let tab = &view["tabs"][0];
+    tab["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|pane| pane["pane_id"] == tab["focused_pane_id"])
+        .and_then(|pane| pane["slot_id"].as_u64())
+        .unwrap_or_else(|| panic!("no pane is focused: {view}"))
+}
+
 fn bound_session(link: &Link, workspace: u64) -> String {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let view = view(link, workspace);
-        if let Some(session) = view["tabs"][0]["panes"][0]["surfaces"][0]["session"].as_str() {
+        if let Some(session) = view["tabs"][0]["panes"][0]["surface"]["session"].as_str() {
             return session.to_string();
         }
         assert!(Instant::now() < deadline, "no session was bound: {view}");
@@ -289,14 +300,14 @@ fn workspace_view_returns_the_structure_with_a_revision_that_rises_with_each_lay
     );
     assert!(tab["zoomed_pane_id"].is_null(), "{first}");
     assert!(tab.get("name").is_some(), "{first}");
-    let surface = &tab["panes"][0]["surfaces"][0];
+    let surface = &tab["panes"][0]["surface"];
     assert_eq!(surface["kind"], "terminal", "{first}");
     assert!(
         surface.get("owner").is_some() && surface.get("name").is_some(),
         "{first}"
     );
     assert_eq!(
-        tab["panes"][0]["active_surface_id"], surface["surface_id"],
+        tab["panes"][0]["slot_id"], tab["root"]["slot_id"],
         "{first}"
     );
     let listed = call(&link, "workspace.list", json!({}));
@@ -794,14 +805,14 @@ fn layout_apply_runs_ops_in_order_assigns_every_new_id_and_is_all_or_nothing() {
         "{applied}"
     );
     let after = view(&link, workspace);
-    assert_eq!(after["tabs"][0]["focused_pane_id"], new_pane, "{after}");
+    assert_eq!(focused_slot(&after), new_pane, "{after}");
     assert!(
         after["tabs"][0]["panes"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["pane_id"] == new_pane
-                && entry["surfaces"][0]["surface_id"] == new_surface),
+            .any(|entry| entry["slot_id"] == new_pane
+                && entry["surface"]["surface_id"] == new_surface),
         "{after}"
     );
 
@@ -817,7 +828,7 @@ fn layout_apply_runs_ops_in_order_assigns_every_new_id_and_is_all_or_nothing() {
     assert_eq!(failed.code, "not_found", "{failed}");
     let kept = view(&link, workspace);
     assert_eq!(kept["revision"], unchanged, "{kept}");
-    assert_eq!(kept["tabs"][0]["focused_pane_id"], new_pane, "{kept}");
+    assert_eq!(focused_slot(&kept), new_pane, "{kept}");
 
     let chosen = refusal(
         &link,
@@ -1111,7 +1122,7 @@ fn surface_session(link: &Link, workspace: u64, surface: u64) -> String {
             .into_iter()
             .flatten()
             .flat_map(|tab| tab["panes"].as_array().into_iter().flatten())
-            .flat_map(|pane| pane["surfaces"].as_array().into_iter().flatten())
+            .map(|pane| &pane["surface"])
             .find(|known| known["surface_id"] == surface)
             .and_then(|known| known["session"].as_str().map(str::to_string));
         if let Some(session) = bound {
@@ -1173,7 +1184,7 @@ fn shown_sessions(link: &Link, workspace: u64) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|tab| tab["panes"].as_array().into_iter().flatten())
-        .flat_map(|pane| pane["surfaces"].as_array().into_iter().flatten())
+        .map(|pane| &pane["surface"])
         .filter_map(|surface| surface["session"].as_str().map(str::to_string))
         .collect()
 }
@@ -1501,7 +1512,7 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|pane| pane["surfaces"].as_array().unwrap().iter())
+        .map(|pane| &pane["surface"])
         .find(|entry| entry["surface_id"] == surface)
         .cloned()
         .unwrap();
@@ -1608,8 +1619,7 @@ paneflow.bind('g','finalize')"#;
     call(&link, "workspace.attach_all", json!({}));
     let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
     let session = bound_session(&link, workspace);
-    let surface =
-        view(&link, workspace)["tabs"][0]["panes"][0]["surfaces"][0]["surface_id"].clone();
+    let surface = view(&link, workspace)["tabs"][0]["panes"][0]["surface"]["surface_id"].clone();
     let key = |code: &str, text: &str| {
         json!({
             "workspace_id": workspace, "surface_id": surface,
@@ -2251,7 +2261,7 @@ fn client_key_splits_once_for_a_second_client_without_a_window() {
     assert_eq!(act("u")["tabs"][0]["panes"].as_array().unwrap().len(), 3);
     let opened = act("n");
     assert_eq!(opened["tabs"].as_array().unwrap().len(), 2);
-    let second = opened["tabs"][1]["panes"][0]["surfaces"][0]["surface_id"]
+    let second = opened["tabs"][1]["panes"][0]["surface"]["surface_id"]
         .as_u64()
         .unwrap();
     surface_session(&other, workspace, second);

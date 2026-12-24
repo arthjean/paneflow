@@ -504,9 +504,9 @@ mod tests {
             params: serde_json::Value,
         ) -> Result<serde_json::Value, String> {
             let pane = |id: u64, name: &str| {
-                json!({"kind": "pane", "id": id + 100, "surfaces": [
+                json!({"kind": "pane", "id": id + 100, "slot": id + 200, "surface":
                     {"id": id, "definition": {"surface_type": "terminal", "custom_name": name}}
-                ]})
+                })
             };
             match method {
                 "surface.list" if params["scope"] == "all" => Ok(json!({

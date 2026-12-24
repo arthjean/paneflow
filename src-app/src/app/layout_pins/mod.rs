@@ -1,6 +1,7 @@
 mod accounts;
 mod activity;
 mod create_close;
+mod groups;
 mod ids;
 mod keyboard_copy;
 mod lua;
@@ -285,8 +286,8 @@ impl<'a> Rig<'a> {
                 .iter()
                 .flat_map(|ws| ws.tabs.iter())
                 .filter_map(|tab| tab.root.as_ref())
-                .flat_map(paneflow_layout::Node::panes)
-                .flat_map(|pane| pane.surfaces.iter().map(|surface| surface.id.0))
+                .flat_map(paneflow_layout::Node::slots)
+                .flat_map(|slot| slot.surfaces().map(|surface| surface.id.0))
                 .collect();
             ids.sort_unstable();
             ids

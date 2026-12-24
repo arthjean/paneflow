@@ -108,7 +108,8 @@ fn session_file(cwd: &Path) -> SessionState {
                 }),
                 layout_ids: Some(TabLayoutIds {
                     tab: 11,
-                    panes: vec![12],
+                    slots: vec![12],
+                    panes: Vec::new(),
                     surfaces: vec![vec![13]],
                 }),
                 ..TabSession::default()
@@ -158,7 +159,12 @@ fn terminal_definition() -> Value {
 fn surfaces(view: &Value) -> Vec<Value> {
     fn walk(node: &Value, found: &mut Vec<Value>) {
         match node["kind"].as_str() {
-            Some("pane") => found.extend(node["surfaces"].as_array().unwrap().iter().cloned()),
+            Some("pane") => found.push(node["surface"].clone()),
+            Some("group") => {
+                for pane in node["panes"].as_array().unwrap() {
+                    found.push(pane["surface"].clone());
+                }
+            }
             Some("split") => {
                 for child in node["children"].as_array().unwrap() {
                     walk(&child["node"], found);
@@ -278,9 +284,9 @@ fn a_batch_that_opens_then_floats_launches_in_the_original_worktree() {
         .unwrap();
     assert_eq!(floating["root"], serde_json::Value::Null);
     let entry = &floating["panes"][0];
-    assert_eq!(entry["pane_id"], outcome["ids"][pane.to_string()]);
+    assert_eq!(entry["slot_id"], outcome["ids"][pane.to_string()]);
     assert_eq!(
-        entry["surfaces"][0]["surface_id"],
+        entry["surface"]["surface_id"],
         outcome["ids"][surface.to_string()]
     );
     let requests = starter.created();
@@ -291,7 +297,7 @@ fn a_batch_that_opens_then_floats_launches_in_the_original_worktree() {
         updated_cwd.canonicalize().unwrap()
     );
     assert_eq!(
-        entry["surfaces"][0]["session"],
+        entry["surface"]["session"],
         request.session.as_ref().unwrap().as_str()
     );
     worker.stop();

@@ -7,7 +7,7 @@ use gpui::{Entity, TestAppContext};
 use paneflow_config::schema::{
     SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW, SessionId, SurfaceDefinition,
 };
-use paneflow_layout::{Direction, Edge, NewPane, NewSurface, Op, PaneId, SurfaceId};
+use paneflow_layout::{Direction, Edge, NewPane, NewSurface, Op, SlotId, SurfaceId};
 
 use super::Rig;
 use crate::pane::PaneSurface;
@@ -17,7 +17,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::{ClosePane, UndoClosePane};
 
 const PATIENCE: Duration = Duration::from_secs(60);
-const PANE: PaneId = PaneId(9_000);
+const PANE: SlotId = SlotId(9_000);
 const SURFACE: SurfaceId = SurfaceId(9_001);
 
 fn real(folder: &Path) -> PathBuf {
@@ -100,7 +100,7 @@ impl<'a> Bench<'a> {
     fn show(&mut self, definition: SurfaceDefinition) {
         self.change(|state| Op::Split {
             target: state.workspaces[0]
-                .panes()
+                .slots()
                 .next()
                 .expect("the first pane")
                 .id,
@@ -276,7 +276,7 @@ fn a_floated_pane_docked_again_moves_off_a_removed_worktree_in_its_sandbox(
     bench.change(|state| Op::MovePane {
         pane: PANE,
         target: state.workspaces[0]
-            .panes()
+            .slots()
             .next()
             .expect("the first pane")
             .id,

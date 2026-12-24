@@ -138,7 +138,7 @@ fn create_workspace(control: &mut HostControl, title: &str) -> Value {
                 name: None,
                 worktree: None,
                 root: Some(paneflow_layout::NewNode::Pane(paneflow_layout::NewPane {
-                    id: paneflow_layout::PaneId(start + 2),
+                    id: paneflow_layout::SlotId(start + 2),
                     surfaces: vec![surface],
                     active: 0,
                 })),
@@ -578,7 +578,7 @@ fn the_only_session_a_workspace_shows(endpoint: &Path, workspace: u64) -> ShownS
         .unwrap()
         .iter()
         .flat_map(|tab| tab["panes"].as_array().unwrap())
-        .flat_map(|pane| pane["surfaces"].as_array().unwrap())
+        .map(|pane| &pane["surface"])
         .collect();
     let [surface] = surfaces[..] else {
         panic!("the workspace shows one surface: {view}");

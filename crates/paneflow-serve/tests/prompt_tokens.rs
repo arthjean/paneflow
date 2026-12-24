@@ -75,7 +75,8 @@ fn seed_session(home: &Path) {
                 }),
                 layout_ids: Some(TabLayoutIds {
                     tab: 11,
-                    panes: vec![12],
+                    slots: vec![12],
+                    panes: Vec::new(),
                     surfaces: vec![vec![13]],
                 }),
                 ..TabSession::default()

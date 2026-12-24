@@ -146,7 +146,7 @@ impl<'a> Lab<'a> {
                 && sync
                     .views
                     .values()
-                    .any(|view| view.tabs[0].panes[0].surfaces[0].session.is_some())
+                    .any(|view| view.tabs[0].panes[0].surface.session.is_some())
         });
         lab.workspace = lab.app.update(lab.cx, |app, cx| {
             let id = app.remote_hosts.hosts[0].rows()[0].workspace_id;
@@ -216,7 +216,7 @@ impl<'a> Lab<'a> {
         self.read(|page, _, _| {
             let ws = &page.workspace.as_ref().unwrap().1;
             let root = ws.active_tab().unwrap().root.as_ref().unwrap();
-            root.panes().iter().map(|pane| pane.id.0).collect()
+            root.slots().iter().map(|slot| slot.id.0).collect()
         })
     }
 
@@ -224,7 +224,7 @@ impl<'a> Lab<'a> {
         self.read(|page, _, _| {
             let ws = &page.workspace.as_ref().unwrap().1;
             let root = ws.active_tab().unwrap().root.as_ref().unwrap();
-            let surface = root.pane(PaneId(pane)).unwrap().active_surface().unwrap();
+            let surface = root.slot(SlotId(pane)).unwrap().active_surface().unwrap();
             page.terminals[&surface.id].1.clone()
         })
     }
@@ -832,7 +832,7 @@ fn a_refused_layout_action_leaves_every_workspace_of_the_server_open(cx: &mut Te
         let route = app.remote_hosts.current.clone().unwrap();
         route.apply(
             &mut app.remote_hosts,
-            split(PaneId(first), Direction::Vertical),
+            split(SlotId(first), Direction::Vertical),
         );
     });
     lab.pump("the refusal", |app, _| {

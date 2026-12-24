@@ -266,7 +266,7 @@ fn labelled<'a>(lines: &'a [Value], label: &str) -> &'a Value {
 }
 
 fn first_surface(view: &Value) -> &Value {
-    &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["surfaces"][0]
+    &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["surface"]
 }
 
 fn update(surface: u64, definition: Value) -> Value {

@@ -318,6 +318,7 @@ fn method_names(descriptions: &[Value]) -> Vec<(&str, &Value)> {
 const RUNTIME_STUBS: &str = r#"---@class paneflow.ctx
 ---@field surface_id integer? The surface the script, handler or timer belongs to
 ---@field pane_id integer? The pane that holds it
+---@field slot_id integer? The place the pane takes in its tab, in the handler of a layout event
 ---@field tab_id integer? The tab that holds it
 ---@field workspace_id integer? The layout workspace that holds it
 ---@field origin "cli"|"timer"|"event"|string What started this code

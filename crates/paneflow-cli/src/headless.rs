@@ -262,19 +262,18 @@ mod tests {
         for (workspace_index, ws) in state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {
                 for pane in tab.panes() {
-                    for surface in &pane.surfaces {
-                        surfaces.push(LayoutSurface {
-                            surface_id: surface.id.get(),
-                            session: surface.session().map(ToString::to_string),
-                            name: surface.display_name().map(str::to_owned),
-                            workspace_index,
-                            workspace_id: ws.id.get(),
-                            workspace_title: ws.title.clone(),
-                            space: ws.space.as_ref().map(ToString::to_string),
-                            tab_id: tab.id.get(),
-                            tab_title: tab.name.clone().unwrap_or_default(),
-                        });
-                    }
+                    let surface = &pane.surface;
+                    surfaces.push(LayoutSurface {
+                        surface_id: surface.id.get(),
+                        session: surface.session().map(ToString::to_string),
+                        name: surface.display_name().map(str::to_owned),
+                        workspace_index,
+                        workspace_id: ws.id.get(),
+                        workspace_title: ws.title.clone(),
+                        space: ws.space.as_ref().map(ToString::to_string),
+                        tab_id: tab.id.get(),
+                        tab_title: tab.name.clone().unwrap_or_default(),
+                    });
                 }
             }
         }
@@ -282,7 +281,7 @@ mod tests {
             .workspaces
             .get(state.active_workspace)
             .map_or(0, |ws| {
-                ws.tabs.iter().map(paneflow_layout::Tab::pane_count).sum()
+                ws.tabs.iter().map(paneflow_layout::Tab::slot_count).sum()
             });
         WorkerLayout {
             surfaces,
@@ -311,7 +310,16 @@ mod tests {
     }
 
     fn pane(id: u64, surfaces: Vec<Value>) -> Value {
-        json!({"kind": "pane", "id": id, "surfaces": surfaces, "active": 0})
+        let mut panes: Vec<Value> = surfaces
+            .into_iter()
+            .map(|surface| json!({"id": surface["id"].as_u64().unwrap() + 1000, "slot": id, "surface": surface}))
+            .collect();
+        if panes.len() > 1 {
+            return json!({"kind": "group", "id": id, "panes": panes, "active": 0});
+        }
+        let mut alone = panes.remove(0);
+        alone["kind"] = json!("pane");
+        alone
     }
 
     fn workspace(id: u64, title: &str, space: Option<&SpaceId>, root: Value) -> Value {
@@ -360,7 +368,7 @@ mod tests {
         let view = json!({
             "revision": 4,
             "state": {
-                "version": 3,
+                "version": 4,
                 "workspaces": [
                     workspace(6, "probe", None, split),
                     workspace(20, "work", Some(&work), pane(21, vec![

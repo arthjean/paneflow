@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::history::SharedLayouts;
 use paneflow_api::methods::events::{
-    ChangedRevision, CreatedWorkspace, EventData, EventIds, NoData, PublishedEvent, TabName,
-    WorkspacePlace, WorkspaceTitle,
+    ChangedRevision, CreatedWorkspace, EventData, EventIds, NoData, PaneFocus, PublishedEvent,
+    TabName, WorkspacePlace, WorkspaceTitle,
 };
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
@@ -17,6 +17,7 @@ use paneflow_config::schema::{
     SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SessionState,
     SurfaceDefinition,
 };
+use paneflow_config::session_file::SessionWriteError;
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
@@ -53,6 +54,12 @@ enum Loaded {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum Replaced {
+    Unreadable,
+    Older { version: u32, path: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum HostWork {
     Stop(SessionId),
     Rehome {
@@ -64,7 +71,7 @@ enum HostWork {
 struct Core {
     model: Model,
     loaded: Loaded,
-    aside_pending: bool,
+    replaced: Option<Replaced>,
     dirty_since: Option<Instant>,
     written_revision: Option<u64>,
     clients: BTreeMap<ConnectionId, String>,
@@ -534,9 +541,13 @@ fn event_data(event: &Event, scope: &EventScope, revision: u64) -> EventData {
         Event::TabClosed { .. } => EventData::TabClosed(NoData {}),
         Event::TabRenamed { .. } => EventData::TabRenamed(tab_name()),
         Event::TabSelected { .. } => EventData::TabSelected(NoData {}),
+        Event::SlotCreated { .. } => EventData::SlotCreated(NoData {}),
+        Event::SlotClosed { .. } => EventData::SlotClosed(NoData {}),
         Event::PaneCreated { .. } => EventData::PaneCreated(NoData {}),
         Event::PaneClosed { .. } => EventData::PaneClosed(NoData {}),
-        Event::PaneFocused { .. } => EventData::PaneFocused(NoData {}),
+        Event::PaneFocused { same_slot, .. } => EventData::PaneFocused(PaneFocus {
+            same_slot: *same_slot,
+        }),
         Event::SurfaceCreated { .. } => EventData::SurfaceCreated(NoData {}),
         Event::SurfaceClosed { .. } => EventData::SurfaceClosed(NoData {}),
         Event::SurfaceRenamed { .. } => EventData::SurfaceRenamed(NoData {}),
@@ -557,6 +568,7 @@ pub fn published_events(
                 EventIds {
                     workspace_id: scope.workspace.map(|id| id.get()),
                     tab_id: scope.tab.map(|id| id.get()),
+                    slot_id: scope.slot.map(|id| id.get()),
                     pane_id: scope.pane.map(|id| id.get()),
                     surface_id: scope.surface.map(|id| id.get()),
                     session: scope.session.as_ref().map(ToString::to_string),
@@ -579,15 +591,25 @@ pub fn snapshot_from(value: LayoutSnapshot) -> Result<Snapshot, ServeError> {
         .map_err(|error| invalid_params(format!("the layout view is not a layout model: {error}")))
 }
 
+struct StoredSession {
+    state: SessionState,
+    version: u32,
+    path: PathBuf,
+}
+
 pub fn read_session_file(path: &Path) -> Result<Option<SessionState>, String> {
+    Ok(read_stored(path)?.map(|stored| stored.state))
+}
+
+fn read_stored(path: &Path) -> Result<Option<StoredSession>, String> {
     let pending = paneflow_config::session_file::pending_session_path(path);
-    if let Ok(Some(state)) = read_one(&pending) {
-        return Ok(Some(state));
+    if let Ok(Some(stored)) = read_one(&pending) {
+        return Ok(Some(stored));
     }
     read_one(path)
 }
 
-fn read_one(path: &Path) -> Result<Option<SessionState>, String> {
+fn read_one(path: &Path) -> Result<Option<StoredSession>, String> {
     use std::io::Read;
     let file = match paneflow_home::open_for_reading(path) {
         Ok(file) => file,
@@ -610,20 +632,16 @@ fn read_one(path: &Path) -> Result<Option<SessionState>, String> {
         .map_err(|error| format!("io:{:?}", error.kind()))?;
     let mut state: SessionState =
         serde_json::from_slice(&bytes).map_err(|error| format!("parse:{error}"))?;
-    match state.version {
-        paneflow_config::schema::SESSION_SCHEMA_VERSION => {
-            paneflow_config::schema::repair_durable_identities(&mut state);
-        }
-        paneflow_config::schema::SESSION_SCHEMA_VERSION_V2 => {
-            paneflow_config::schema::migrate_session_v2(&mut state);
-        }
-        paneflow_config::schema::SESSION_SCHEMA_VERSION_V1 => {
-            paneflow_config::schema::migrate_session_v1(&mut state);
-        }
-        other => return Err(format!("unsupported_version:{other}")),
+    let version = state.version;
+    if !paneflow_config::schema::migrate_session(&mut state) {
+        return Err(format!("unsupported_version:{version}"));
     }
     paneflow_config::schema::settle_tab_names(&mut state, paneflow_agent_config::is_runtime_label);
-    Ok(Some(state))
+    Ok(Some(StoredSession {
+        state,
+        version,
+        path: path.to_path_buf(),
+    }))
 }
 
 type FileStamp = (u64, std::time::SystemTime);
@@ -633,23 +651,59 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
-fn model_from_file(path: &Path) -> (Model, Loaded) {
-    match read_session_file(path) {
-        Ok(Some(session)) => {
+fn keep_older_session(home_path: &Path, path: &Path, version: u32) -> std::io::Result<()> {
+    let stamp = crate::state::now_ms();
+    let kept = home_path.with_extension(format!("json.v{version}-{stamp}"));
+    let copied = std::fs::copy(path, &kept)
+        .and_then(|_| std::fs::OpenOptions::new().write(true).open(&kept))
+        .and_then(|file| file.sync_all());
+    match copied {
+        Ok(()) => {
+            log::info!(
+                "paneflow-serve: kept the version {version} session file at {}",
+                kept.display()
+            );
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.exists() => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&kept);
+            Err(error)
+        }
+    }
+}
+
+fn model_from_file(path: &Path) -> (Model, Loaded, Option<Replaced>) {
+    match read_stored(path) {
+        Ok(Some(StoredSession {
+            state: session,
+            version,
+            path: read_from,
+        })) => {
             let model = paneflow_layout::load(&session).model;
             let floor = model.next_id();
             model
                 .ids()
                 .claim(floor.saturating_add(LEASE_BLOCK).saturating_sub(1));
-            (model, Loaded::Read)
+            let older = (version != paneflow_config::schema::SESSION_SCHEMA_VERSION).then_some(
+                Replaced::Older {
+                    version,
+                    path: read_from,
+                },
+            );
+            (model, Loaded::Read, older)
         }
-        Ok(None) => (Model::new(), Loaded::Missing),
+        Ok(None) => (Model::new(), Loaded::Missing, None),
         Err(cause) => {
             log::warn!(
                 "paneflow-serve: {} is unreadable ({cause}); the layout starts empty and the file is kept aside before the first write",
                 path.display()
             );
-            (Model::new(), Loaded::Unreadable(cause))
+            (
+                Model::new(),
+                Loaded::Unreadable(cause),
+                Some(Replaced::Unreadable),
+            )
         }
     }
 }
@@ -661,8 +715,7 @@ fn shown_terminals(
         .workspaces
         .iter()
         .flat_map(paneflow_layout::Workspace::panes)
-        .flat_map(|pane| &pane.surfaces)
-        .filter_map(|surface| Some((surface, surface.session()?)))
+        .filter_map(|pane| Some((pane.surface.as_ref(), pane.surface.session()?)))
 }
 
 fn launched_in(
@@ -720,9 +773,8 @@ impl LayoutAuthority {
         starter: Arc<dyn SessionStarter>,
     ) -> Self {
         let path = paneflow_home::session_path_in(home);
-        let (model, loaded) = model_from_file(&path);
-        let aside_pending = matches!(loaded, Loaded::Unreadable(_));
-        let live_sweep_due = !aside_pending;
+        let (model, loaded, replaced) = model_from_file(&path);
+        let live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
         let stamp = file_stamp(&path);
         let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
         views.refresh(model.state());
@@ -736,7 +788,7 @@ impl LayoutAuthority {
             core: Mutex::new(Core {
                 model,
                 loaded,
-                aside_pending,
+                replaced,
                 dirty_since: None,
                 written_revision: None,
                 clients: BTreeMap::new(),
@@ -904,7 +956,7 @@ impl LayoutAuthority {
         if !core.reload_before_next {
             return;
         }
-        let (mut model, loaded) = model_from_file(&self.path);
+        let (mut model, loaded, replaced) = model_from_file(&self.path);
         if drops_held_tab(core, &model) {
             log::debug!(
                 "paneflow-serve: reading the layout an earlier window wrote waits for the unsaved files it would drop"
@@ -916,8 +968,8 @@ impl LayoutAuthority {
         model.ids().claim(floor.saturating_sub(1));
         let revision = core.model.revision().max(model.revision()) + 1;
         model.set_revision(revision);
-        core.aside_pending = matches!(loaded, Loaded::Unreadable(_));
-        core.live_sweep_due = !core.aside_pending;
+        core.live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
+        core.replaced = replaced;
         core.loaded = loaded;
         core.model = model;
         core.file_stamp = file_stamp(&self.path);
@@ -939,7 +991,7 @@ impl LayoutAuthority {
         if stamp == core.file_stamp {
             return;
         }
-        let (model, loaded) = model_from_file(&self.path);
+        let (model, loaded, replaced) = model_from_file(&self.path);
         if drops_held_tab(core, &model) {
             log::info!(
                 "paneflow-serve: {} changed outside the worker; it is read again once no window holds unsaved files in a tab it drops",
@@ -950,8 +1002,8 @@ impl LayoutAuthority {
         core.file_stamp = stamp;
         let floor = core.model.next_id();
         model.ids().claim(floor.saturating_sub(1));
-        core.aside_pending = matches!(loaded, Loaded::Unreadable(_));
-        core.live_sweep_due = !core.aside_pending;
+        core.live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
+        core.replaced = replaced;
         core.loaded = loaded;
         core.model = model;
         core.dirty_since = None;
@@ -969,17 +1021,10 @@ impl LayoutAuthority {
     pub fn surface_session(&self, workspace: u64, surface: SurfaceId) -> Option<SessionId> {
         let core = self.lock();
         let state = core.model.state();
-        let location = state.find_surface(surface)?;
-        if location.workspace.get() != workspace {
+        if state.find_surface(surface)?.workspace.get() != workspace {
             return None;
         }
-        state
-            .pane(location.pane)?
-            .surfaces
-            .get(location.index)?
-            .definition
-            .session
-            .clone()
+        state.surface(surface)?.definition.session.clone()
     }
 
     pub fn current_state(&self) -> paneflow_layout::State {
@@ -1929,12 +1974,16 @@ impl LayoutAuthority {
         }
     }
 
-    fn take_write(&self, core: &mut Core) -> Option<(SessionState, u64, bool)> {
+    fn take_write(&self, core: &mut Core) -> Option<(SessionState, u64, Option<Replaced>)> {
         core.dirty_since?;
         core.dirty_since = None;
         core.writing = true;
-        let aside = std::mem::take(&mut core.aside_pending);
-        Some((export_for_file(&core.model), core.model.revision(), aside))
+        let replaced = core.replaced.take();
+        Some((
+            export_for_file(&core.model),
+            core.model.revision(),
+            replaced,
+        ))
     }
 
     fn set_aside(&self) {
@@ -1954,12 +2003,26 @@ impl LayoutAuthority {
         }
     }
 
-    fn write(&self, session: &SessionState, revision: u64, aside: bool) {
-        if aside {
-            self.set_aside();
+    fn keep_replaced(&self, replaced: Option<&Replaced>) -> Result<(), SessionWriteError> {
+        match replaced {
+            Some(Replaced::Unreadable) => self.set_aside(),
+            Some(Replaced::Older { version, path }) => {
+                keep_older_session(&self.path, path, *version).map_err(SessionWriteError::Stage)?;
+            }
+            None => {}
         }
-        let outcome = paneflow_config::session_file::write_session_file(&self.path, session);
+        Ok(())
+    }
+
+    fn write(&self, session: &SessionState, revision: u64, replaced: Option<Replaced>) {
+        let kept = self.keep_replaced(replaced.as_ref());
+        let not_kept = kept.is_err().then_some(replaced).flatten();
+        let outcome = kept
+            .and_then(|()| paneflow_config::session_file::write_session_file(&self.path, session));
         let mut core = self.lock();
+        if not_kept.is_some() {
+            core.replaced = not_kept;
+        }
         core.writing = false;
         self.wake.notify_all();
         match outcome {
@@ -1994,17 +2057,21 @@ impl LayoutAuthority {
     pub(crate) fn checkpoint(&self) -> Result<(), String> {
         self.record_sandboxes();
         let mut core = self.wait_for_writer();
-        if core.aside_pending {
+        if core.replaced == Some(Replaced::Unreadable) {
             return Err(format!(
                 "cannot replace the unreadable layout at {}",
                 self.path.display()
             ));
         }
-        paneflow_config::session_file::write_session_file(
-            &self.path,
-            &export_for_file(&core.model),
-        )
-        .map_err(|error| format!("cannot save {}: {error}", self.path.display()))?;
+        self.keep_replaced(core.replaced.as_ref())
+            .and_then(|()| {
+                core.replaced = None;
+                paneflow_config::session_file::write_session_file(
+                    &self.path,
+                    &export_for_file(&core.model),
+                )
+            })
+            .map_err(|error| format!("cannot save {}: {error}", self.path.display()))?;
         core.file_stamp = file_stamp(&self.path);
         core.written_revision = Some(core.model.revision());
         core.dirty_since = None;
@@ -2016,8 +2083,8 @@ impl LayoutAuthority {
     pub fn flush(&self) {
         self.record_sandboxes();
         let taken = self.take_write(&mut self.wait_for_writer());
-        if let Some((session, revision, aside)) = taken {
-            self.write(&session, revision, aside);
+        if let Some((session, revision, replaced)) = taken {
+            self.write(&session, revision, replaced);
         }
     }
 
@@ -2113,8 +2180,8 @@ impl LayoutAuthority {
                 let work: Vec<HostWork> = core.host_work.drain(..).collect();
                 (write, work)
             };
-            if let Some((session, revision, aside)) = write {
-                self.write(&session, revision, aside);
+            if let Some((session, revision, replaced)) = write {
+                self.write(&session, revision, replaced);
             }
             self.run_host_work(work);
         }

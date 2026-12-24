@@ -259,7 +259,8 @@ fn wait_until_printed(host: &mut HostClient, session: &SessionId, marker: &str) 
 }
 
 fn terminals(node: &Value, found: &mut Vec<(u64, Option<String>)>) {
-    for surface in node["surfaces"].as_array().into_iter().flatten() {
+    let grouped = node["panes"].as_array().into_iter().flatten();
+    for surface in grouped.chain([node]).filter_map(|pane| pane.get("surface")) {
         found.push((
             surface["id"].as_u64().unwrap(),
             surface["definition"]["session"]

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::ids::{PaneId, SurfaceId, TabId, WorkspaceId};
-use crate::model::{Node, State, Tab};
+use crate::ids::{PaneId, SlotId, SurfaceId, TabId, WorkspaceId};
+use crate::model::{Node, Slot, State, Tab};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -36,17 +36,26 @@ pub enum Event {
         workspace: WorkspaceId,
         tab: TabId,
     },
-    PaneCreated {
+    SlotCreated {
         tab: TabId,
+        slot: SlotId,
+    },
+    SlotClosed {
+        tab: TabId,
+        slot: SlotId,
+    },
+    PaneCreated {
+        slot: SlotId,
         pane: PaneId,
     },
     PaneClosed {
-        tab: TabId,
+        slot: SlotId,
         pane: PaneId,
     },
     PaneFocused {
-        tab: TabId,
+        slot: SlotId,
         pane: PaneId,
+        same_slot: bool,
     },
     SurfaceCreated {
         pane: PaneId,
@@ -76,6 +85,8 @@ impl Event {
             Self::TabClosed { .. } => "tab.closed",
             Self::TabRenamed { .. } => "tab.renamed",
             Self::TabSelected { .. } => "tab.selected",
+            Self::SlotCreated { .. } => "slot.created",
+            Self::SlotClosed { .. } => "slot.closed",
             Self::PaneCreated { .. } => "pane.created",
             Self::PaneClosed { .. } => "pane.closed",
             Self::PaneFocused { .. } => "pane.focused",
@@ -91,6 +102,7 @@ impl Event {
 pub struct EventScope {
     pub workspace: Option<WorkspaceId>,
     pub tab: Option<TabId>,
+    pub slot: Option<SlotId>,
     pub pane: Option<PaneId>,
     pub surface: Option<SurfaceId>,
     pub session: Option<paneflow_config::schema::SessionId>,
@@ -108,10 +120,15 @@ fn tab_name(state: &State, tab: TabId) -> Option<String> {
     state.workspaces.get(ws)?.tabs.get(index)?.name.clone()
 }
 
-fn pane_owner(state: &State, pane: PaneId) -> Option<(WorkspaceId, TabId)> {
-    let (ws, tab) = state.find_pane(pane)?;
+fn slot_scope(state: &State, slot: SlotId) -> Option<EventScope> {
+    let (ws, tab) = state.find_slot(slot)?;
     let workspace = state.workspaces.get(ws)?;
-    Some((workspace.id, workspace.tabs.get(tab)?.id))
+    Some(EventScope {
+        workspace: Some(workspace.id),
+        tab: Some(workspace.tabs.get(tab)?.id),
+        slot: Some(slot),
+        ..EventScope::default()
+    })
 }
 
 impl Event {
@@ -158,13 +175,19 @@ impl Event {
                 tab: Some(tab),
                 ..EventScope::default()
             },
-            Self::PaneFocused { tab, pane }
-            | Self::PaneCreated { tab, pane }
-            | Self::PaneClosed { tab, pane } => EventScope {
+            Self::SlotCreated { tab, slot } | Self::SlotClosed { tab, slot } => EventScope {
                 workspace: either(&|state| tab_workspace(state, tab)),
                 tab: Some(tab),
-                pane: Some(pane),
+                slot: Some(slot),
                 ..EventScope::default()
+            },
+            Self::PaneFocused { slot, pane, .. }
+            | Self::PaneCreated { slot, pane }
+            | Self::PaneClosed { slot, pane } => EventScope {
+                pane: Some(pane),
+                ..slot_scope(after, slot)
+                    .or_else(|| slot_scope(before, slot))
+                    .unwrap_or_default()
             },
             Self::SurfaceCreated { pane, surface } | Self::SurfaceClosed { pane, surface } => {
                 surface_scope(before, after, Some(pane), surface)
@@ -189,23 +212,26 @@ fn surface_scope(
                 .map(|location| (before, location))
         });
     let pane = pane.or(located.map(|(_, location)| location.pane));
-    let owner = pane.and_then(|pane| pane_owner(after, pane).or_else(|| pane_owner(before, pane)));
+    let owner = pane.and_then(|pane| {
+        [after, before]
+            .into_iter()
+            .find_map(|state| slot_scope(state, state.slot_of_pane(pane)?.id))
+    });
     EventScope {
-        workspace: owner.map(|(workspace, _)| workspace),
-        tab: owner.map(|(_, tab)| tab),
         pane,
         surface: Some(surface),
         session: located
             .and_then(|(state, _)| state.surface(surface))
             .and_then(|known| known.session().cloned()),
-        ..EventScope::default()
+        ..owner.unwrap_or_default()
     }
 }
 
 struct Index<'a> {
     workspaces: BTreeMap<WorkspaceId, &'a str>,
     tabs: BTreeMap<TabId, (WorkspaceId, &'a Tab)>,
-    panes: BTreeMap<PaneId, TabId>,
+    slots: BTreeMap<SlotId, TabId>,
+    panes: BTreeMap<PaneId, SlotId>,
     surfaces: BTreeMap<SurfaceId, (PaneId, Option<&'a str>)>,
 }
 
@@ -213,6 +239,7 @@ fn index(state: &State) -> Index<'_> {
     let mut out = Index {
         workspaces: BTreeMap::new(),
         tabs: BTreeMap::new(),
+        slots: BTreeMap::new(),
         panes: BTreeMap::new(),
         surfaces: BTreeMap::new(),
     };
@@ -220,15 +247,14 @@ fn index(state: &State) -> Index<'_> {
         out.workspaces.insert(ws.id, ws.title.as_str());
         for tab in &ws.tabs {
             out.tabs.insert(tab.id, (ws.id, tab));
-            for pane in tab.panes() {
-                out.panes.insert(pane.id, tab.id);
+            for slot in tab.slots() {
+                out.slots.insert(slot.id, tab.id);
             }
         }
         for pane in ws.panes() {
-            for surface in &pane.surfaces {
-                out.surfaces
-                    .insert(surface.id, (pane.id, surface.display_name()));
-            }
+            out.panes.insert(pane.id, pane.slot);
+            out.surfaces
+                .insert(pane.surface.id, (pane.id, pane.surface.display_name()));
         }
     }
     out
@@ -293,16 +319,6 @@ fn moves(before: &State, after: &State, created: &[WorkspaceId]) -> Vec<Event> {
 
 fn same_shape(before: &Node, after: &Node) -> bool {
     match (before, after) {
-        (Node::Pane(old), Node::Pane(new)) => {
-            old.id == new.id
-                && old.active == new.active
-                && old.surfaces.len() == new.surfaces.len()
-                && old
-                    .surfaces
-                    .iter()
-                    .zip(&new.surfaces)
-                    .all(|(old, new)| old.id == new.id)
-        }
         (Node::Split(old), Node::Split(new)) => {
             old.id == new.id
                 && old.direction == new.direction
@@ -311,8 +327,21 @@ fn same_shape(before: &Node, after: &Node) -> bool {
                     old.ratio.to_bits() == new.ratio.to_bits() && same_shape(&old.node, &new.node)
                 })
         }
-        _ => false,
+        _ => match (before.as_slot(), after.as_slot()) {
+            (Some(old), Some(new)) => same_slot(old, new),
+            _ => false,
+        },
     }
+}
+
+fn same_slot(before: Slot<'_>, after: Slot<'_>) -> bool {
+    let held = |slot: Slot<'_>| -> Vec<(PaneId, SurfaceId)> {
+        slot.panes
+            .iter()
+            .map(|pane| (pane.id, pane.surface.id))
+            .collect()
+    };
+    before.id == after.id && before.active == after.active && held(before) == held(after)
 }
 
 fn arranged_alike(before: &Tab, after: &Tab) -> bool {
@@ -363,10 +392,18 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             Some(_) => {}
         }
     }
-    for (id, tab) in &new.panes {
+    for (id, tab) in &new.slots {
+        if !old.slots.contains_key(id) {
+            events.push(Event::SlotCreated {
+                tab: *tab,
+                slot: *id,
+            });
+        }
+    }
+    for (id, slot) in &new.panes {
         if !old.panes.contains_key(id) {
             events.push(Event::PaneCreated {
-                tab: *tab,
+                slot: *slot,
                 pane: *id,
             });
         }
@@ -391,11 +428,19 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             });
         }
     }
-    for (id, tab) in &old.panes {
+    for (id, slot) in &old.panes {
         if !new.panes.contains_key(id) {
             events.push(Event::PaneClosed {
-                tab: *tab,
+                slot: *slot,
                 pane: *id,
+            });
+        }
+    }
+    for (id, tab) in &old.slots {
+        if !new.slots.contains_key(id) {
+            events.push(Event::SlotClosed {
+                tab: *tab,
+                slot: *id,
             });
         }
     }
@@ -426,10 +471,19 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
         if !arranged_alike(previous, tab) {
             events.push(Event::LayoutChanged { tab: *id });
         }
-        if let Some(pane) = tab.focused
-            && previous.focused != tab.focused
+        let focused = |tab: &Tab| -> Option<(SlotId, PaneId)> {
+            let slot = tab.slot(tab.focused?)?;
+            Some((slot.id, slot.active_pane()?.id))
+        };
+        let (was, is) = (focused(previous), focused(tab));
+        if was != is
+            && let Some((slot, pane)) = is
         {
-            events.push(Event::PaneFocused { tab: *id, pane });
+            events.push(Event::PaneFocused {
+                slot,
+                pane,
+                same_slot: previous.focused == Some(slot),
+            });
         }
     }
     let (old_shown, new_shown) = (shown(before), shown(after));

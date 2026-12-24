@@ -373,28 +373,20 @@ impl PaneFlowApp {
                 (Some(state), None)
             }
             Ok(mut state)
-                if state.version == paneflow_config::schema::SESSION_SCHEMA_VERSION_V2 =>
+                if (paneflow_config::schema::SESSION_SCHEMA_VERSION_V1
+                    ..paneflow_config::schema::SESSION_SCHEMA_VERSION)
+                    .contains(&state.version) =>
             {
                 log::info!(
                     "session load: migrating schema v{} to v{} at {}",
-                    paneflow_config::schema::SESSION_SCHEMA_VERSION_V2,
+                    state.version,
                     paneflow_config::schema::SESSION_SCHEMA_VERSION,
                     path.display()
                 );
-                paneflow_config::schema::migrate_session_v2(&mut state);
-                (Some(state), None)
-            }
-            Ok(mut state)
-                if state.version == paneflow_config::schema::SESSION_SCHEMA_VERSION_V1 =>
-            {
-                log::info!(
-                    "session load: migrating schema v{} to v{} at {}",
-                    paneflow_config::schema::SESSION_SCHEMA_VERSION_V1,
-                    paneflow_config::schema::SESSION_SCHEMA_VERSION,
-                    path.display()
-                );
-                repair_v1_root_terminal_workspaces(&mut state);
-                paneflow_config::schema::migrate_session_v1(&mut state);
+                if state.version == paneflow_config::schema::SESSION_SCHEMA_VERSION_V1 {
+                    repair_v1_root_terminal_workspaces(&mut state);
+                }
+                paneflow_config::schema::migrate_session(&mut state);
                 (Some(state), None)
             }
             Ok(state) => {
@@ -613,11 +605,21 @@ impl PaneFlowApp {
                                 )
                             })
                             .collect();
-                        let pane_id = ids.take(
+                        let slot_id = ids.take(
                             saved_ids
-                                .and_then(|saved| saved.panes.get(pane_index))
+                                .and_then(|saved| saved.slots.get(pane_index))
                                 .copied(),
                         );
+                        let saved_panes = saved_ids
+                            .and_then(|saved| saved.panes.get(pane_index))
+                            .map_or(&[][..], Vec::as_slice);
+                        let pane_ids: std::collections::HashMap<u64, u64> = surface_ids
+                            .iter()
+                            .zip(saved_panes)
+                            .filter_map(|(surface, pane)| {
+                                Some(((*surface)?, ids.take(Some(*pane))?))
+                            })
+                            .collect();
                         pane_index += 1;
                         let pane = Self::spawn_pane_from_surfaces(
                             ws_id,
@@ -626,7 +628,10 @@ impl PaneFlowApp {
                             &ws_cwd,
                             cx,
                         );
-                        pane.update(cx, |pane, _| pane.restored_layout_id = pane_id);
+                        pane.update(cx, |pane, _| {
+                            pane.restored_layout_id = slot_id;
+                            pane.restored_pane_ids = pane_ids;
+                        });
                         pane
                     })
                 });
@@ -804,7 +809,7 @@ impl PaneFlowApp {
     ) -> Entity<Pane> {
         let mut built: Vec<crate::pane::PaneSurface> = Vec::new();
         let mut active = None;
-        for (idx, definition) in surfaces.iter().take(crate::pane::MAX_PANE_TABS).enumerate() {
+        for (idx, definition) in surfaces.iter().enumerate() {
             let build = |cx: &mut Context<Self>| {
                 Self::build_restored_surface(workspace_id, definition, fallback_cwd, cx)
             };

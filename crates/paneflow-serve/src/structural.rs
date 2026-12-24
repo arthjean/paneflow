@@ -5,7 +5,7 @@ use std::sync::Arc;
 use paneflow_api::methods::{ManagedWorktreeSpec, surface, workspace};
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
-    Direction, Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, PaneId, Preset, State,
+    Direction, Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, SlotId, State,
     SurfaceId, TabId, WorkspaceId,
 };
 use serde_json::{Value, json};
@@ -345,15 +345,15 @@ fn type_into(
     }
 }
 
-fn anchor_pane(
+fn anchor_slot(
     state: &State,
     surface: Option<u64>,
-) -> Result<(usize, TabId, Option<PaneId>), ServeError> {
+) -> Result<(usize, TabId, Option<SlotId>), ServeError> {
     if let Some(surface) = surface {
         let location = state
             .find_surface(SurfaceId(surface))
             .ok_or_else(|| invalid(format!("surface_id {surface} not found")))?;
-        return Ok((location.workspace_index, location.tab, Some(location.pane)));
+        return Ok((location.workspace_index, location.tab, Some(location.slot)));
     }
     let index = state.active_workspace;
     let ws = state
@@ -363,13 +363,13 @@ fn anchor_pane(
     let tab = ws
         .active_tab()
         .ok_or_else(|| invalid("No active workspace"))?;
-    let pane = tab.focused.or_else(|| tab.first_shown_pane());
+    let pane = tab.focused.or_else(|| tab.first_shown_slot());
     Ok((index, tab.id, pane))
 }
 
 fn workspace_pane_count(state: &State, index: usize) -> usize {
     state.workspaces.get(index).map_or(0, |ws| {
-        ws.tabs.iter().map(paneflow_layout::Tab::pane_count).sum()
+        ws.tabs.iter().map(paneflow_layout::Tab::slot_count).sum()
     })
 }
 
@@ -410,7 +410,7 @@ fn split(
         authority.refuse_in_sandbox("a worktree")?;
     }
     let state = worker.layout.current_state();
-    let (ws_index, anchor_tab, anchor) = anchor_pane(&state, params.surface_id)?;
+    let (ws_index, anchor_tab, anchor) = anchor_slot(&state, params.surface_id)?;
     let ws = &state.workspaces[ws_index];
     let request = params.worktree.clone().map(|request| {
         let anchor_worktree = ws
@@ -456,7 +456,7 @@ fn split(
     )?;
     let workspace_id = ws.id;
     let surface = SurfaceId(worker.layout.reserve_id());
-    let pane = PaneId(worker.layout.reserve_id());
+    let pane = SlotId(worker.layout.reserve_id());
     let definition = terminal_definition(
         decision.cwd.as_deref(),
         inherit_sandbox(authority.sandbox.as_ref(), env_map(params.env)),
@@ -479,7 +479,7 @@ fn split(
                 Some(pane) => pane,
                 None => state
                     .tab(tab)
-                    .and_then(|tab| tab.focused.or_else(|| tab.first_shown_pane()))
+                    .and_then(|tab| tab.focused.or_else(|| tab.first_shown_slot()))
                     .ok_or_else(|| invalid("the target tab holds no pane"))?,
             };
             (
@@ -546,12 +546,10 @@ fn surface_or_focused(state: &State, surface: Option<u64>) -> Result<SurfaceId, 
             .map(|_| SurfaceId(surface))
             .ok_or_else(|| invalid(format!("surface_id {surface} not found")));
     }
-    let (_, tab, pane) = anchor_pane(state, None)?;
-    let pane = pane
-        .and_then(|pane| state.pane(pane))
-        .or_else(|| state.tab(tab)?.panes().next())
-        .ok_or_else(|| invalid("no surface is focused"))?;
-    pane.active_surface()
+    let (_, tab, slot) = anchor_slot(state, None)?;
+    slot.and_then(|slot| state.slot(slot))
+        .or_else(|| state.tab(tab)?.slots().next())
+        .and_then(|slot| slot.active_surface())
         .map(|surface| surface.id)
         .ok_or_else(|| invalid("no surface is focused"))
 }
@@ -644,19 +642,19 @@ pub(crate) fn surface_focus(
     ];
     let held = state.tab(tab);
     let hidden_by_a_tile = held.is_some_and(|tab| {
-        tab.zoom_covering(location.pane)
-            .is_some_and(|zoomed| zoomed != location.pane)
+        tab.zoom_covering(location.slot)
+            .is_some_and(|zoomed| zoomed != location.slot)
     });
-    if let Some(layer) = held.and_then(|tab| tab.layer_of(location.pane)) {
+    if let Some(layer) = held.and_then(|tab| tab.layer_of(location.slot)) {
         ops.push(Op::RaiseLayer { layer: layer.id });
     } else if hidden_by_a_tile {
         ops.push(Op::FocusPane {
-            pane: location.pane,
+            pane: location.slot,
         });
         ops.push(Op::SetZoom { tab, pane: None });
     }
     ops.push(Op::FocusPane {
-        pane: location.pane,
+        pane: location.slot,
     });
     ops.push(Op::SelectSurface {
         surface: SurfaceId(sid),
@@ -724,7 +722,7 @@ pub(crate) fn workspace_close(
         .tabs
         .iter()
         .flat_map(paneflow_layout::Tab::panes)
-        .flat_map(|pane| pane.surfaces.iter().filter_map(|s| s.session().cloned()))
+        .filter_map(|pane| pane.surface.session().cloned())
         .collect();
     apply(
         worker,
@@ -909,7 +907,7 @@ fn plant_into(
             } else {
                 surfaces.clone()
             };
-            let pane = PaneId(next());
+            let pane = SlotId(next());
             let active = definitions
                 .iter()
                 .position(|definition| definition.focus == Some(true))
@@ -1231,9 +1229,9 @@ pub(crate) fn workspace_up(
         .iter()
         .map(|_| SurfaceId(worker.layout.reserve_id()))
         .collect();
-    let panes: Vec<PaneId> = planned
+    let panes: Vec<SlotId> = planned
         .iter()
-        .map(|_| PaneId(worker.layout.reserve_id()))
+        .map(|_| SlotId(worker.layout.reserve_id()))
         .collect();
     let mut tabs = Vec::with_capacity(groups.len());
     let mut active_tab = 0;

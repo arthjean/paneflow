@@ -64,7 +64,7 @@ fn workspace_value(
     let panes: usize = workspace
         .tabs
         .iter()
-        .map(paneflow_layout::Tab::pane_count)
+        .map(paneflow_layout::Tab::slot_count)
         .sum();
     let space = workspace
         .space

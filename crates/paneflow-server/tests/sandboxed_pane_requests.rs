@@ -766,7 +766,7 @@ impl Bench {
             .unwrap();
         wait_for("the pane's session", || {
             let view = self.as_window("workspace.view", json!({"workspace_id": workspace}));
-            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+            let surface = &view["tabs"][0]["panes"][0]["surface"];
             Some(Terminal {
                 workspace,
                 surface: surface["surface_id"].as_u64()?,
@@ -908,7 +908,7 @@ impl Bench {
         let list = self.as_window("workspace.list", json!({}));
         let workspace = list["workspaces"][front]["workspace_id"].as_u64().unwrap();
         let shown = self.as_window("workspace.view", json!({"workspace_id": workspace}));
-        let session = &shown["tabs"][0]["panes"][0]["surfaces"][0]["session"];
+        let session = &shown["tabs"][0]["panes"][0]["surface"]["session"];
         session.as_str().unwrap().to_string()
     }
 
@@ -1497,7 +1497,7 @@ impl SandboxedPane<'_> {
             json!({"surface_id": target.surface, "name": "renamed"}),
         );
         let pane = bench.first_pane_of(target.workspace);
-        assert_eq!(pane["surfaces"][0]["name"], "renamed", "{pane}");
+        assert_eq!(pane["surface"]["name"], "renamed", "{pane}");
 
         let before = inspect();
         self.acts("session.stop", session.clone());

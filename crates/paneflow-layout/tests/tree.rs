@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::Fixture;
-use paneflow_layout::{Direction, Op, OpError, PaneId, Preset};
+use paneflow_layout::{Direction, Op, OpError, Preset, SlotId};
 
 fn three_equal() -> Fixture {
     let mut fx = Fixture::new();
@@ -37,7 +37,7 @@ fn removing_an_absent_pane_is_refused_and_keeps_the_layout() {
     let revision = fx.model.revision();
     assert_eq!(
         fx.try_apply(Op::ClosePane {
-            pane: PaneId(777_777),
+            pane: SlotId(777_777),
             keep_undo: false,
         })
         .err(),
@@ -54,7 +54,7 @@ fn swapping_with_an_absent_source_is_refused_and_keeps_the_order() {
     fx.split("a", Direction::Vertical, "b");
     assert_eq!(
         fx.try_apply(Op::SwapPanes {
-            a: PaneId(777_777),
+            a: SlotId(777_777),
             b: fx.pane_id("b"),
         })
         .err(),

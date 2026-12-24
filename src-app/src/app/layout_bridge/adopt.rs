@@ -1,8 +1,8 @@
 use gpui::{App, Context, Entity};
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_layout::{
-    Child, Direction, Layer, Node, Pane, PaneId, Split, SplitId, State, Surface, SurfaceId, Tab,
-    TabExtras, TabId, Workspace, WorkspaceExtras, WorkspaceId,
+    Child, Direction, Group, Layer, Node, Pane, PaneId, SlotId, Split, SplitId, State, Surface,
+    SurfaceId, Tab, TabExtras, TabId, Workspace, WorkspaceExtras, WorkspaceId,
 };
 
 use super::LayoutBridge;
@@ -45,7 +45,7 @@ impl LayoutBridge {
 
     fn unclaimed(&self, id: u64) -> bool {
         id != 0
-            && !self.panes.contains_key(&PaneId(id))
+            && !self.panes.contains_key(&SlotId(id))
             && !self.surfaces.contains_key(&SurfaceId(id))
             && !self.workspaces.contains_key(&WorkspaceId(id))
             && !self.tabs.contains_key(&TabId(id))
@@ -101,16 +101,16 @@ impl LayoutBridge {
         Surface { id, definition }
     }
 
-    fn adopt_pane(&mut self, pane: &Entity<crate::pane::Pane>, cx: &App) -> Pane {
-        let id = match self.pane_ids.get(&pane.entity_id()) {
+    fn adopt_pane(&mut self, pane: &Entity<crate::pane::Pane>, cx: &App) -> Node {
+        let slot = match self.pane_ids.get(&pane.entity_id()) {
             Some(id) => *id,
             None => {
                 let id = pane
                     .read(cx)
                     .restored_layout_id
-                    .map(PaneId)
+                    .map(SlotId)
                     .filter(|id| self.unclaimed(id.0))
-                    .unwrap_or_else(|| PaneId(self.model.reserve()));
+                    .unwrap_or_else(|| SlotId(self.model.reserve()));
                 self.register_pane(id, pane.clone());
                 id
             }
@@ -118,13 +118,39 @@ impl LayoutBridge {
         let pane_ref = pane.read(cx);
         let surfaces: Vec<PaneSurface> = pane_ref.surfaces().to_vec();
         let active = pane_ref.active_surface_idx();
-        Pane {
-            id,
-            surfaces: surfaces
-                .iter()
-                .map(|surface| self.adopt_surface(surface, cx))
-                .collect(),
-            active,
+        let mut panes: Vec<Pane> = surfaces
+            .iter()
+            .map(|surface| {
+                let surface = self.adopt_surface(surface, cx);
+                let known = self
+                    .model
+                    .state()
+                    .find_surface(surface.id)
+                    .map(|at| at.pane.0)
+                    .or_else(|| {
+                        pane_ref
+                            .restored_pane_ids
+                            .get(&surface.id.0)
+                            .copied()
+                            .filter(|id| self.unclaimed(*id))
+                    });
+                Pane {
+                    id: PaneId(known.unwrap_or_else(|| self.model.reserve())),
+                    slot,
+                    surface: Box::new(surface),
+                }
+            })
+            .collect();
+        match panes.pop() {
+            Some(pane) if panes.is_empty() => Node::Pane(pane),
+            last => {
+                panes.extend(last);
+                Node::Group(Group {
+                    id: slot,
+                    panes,
+                    active,
+                })
+            }
         }
     }
 
@@ -151,7 +177,7 @@ impl LayoutBridge {
 
     fn adopt_node(&mut self, tree: &LayoutTree, cx: &App) -> Node {
         match tree {
-            LayoutTree::Leaf(pane) => Node::Pane(self.adopt_pane(pane, cx)),
+            LayoutTree::Leaf(pane) => self.adopt_pane(pane, cx),
             LayoutTree::Container {
                 direction,
                 children,
@@ -253,7 +279,7 @@ impl LayoutBridge {
         };
         adopted.focused = previous
             .filter(|pane| adopted.shows(*pane))
-            .or_else(|| adopted.first_shown_pane());
+            .or_else(|| adopted.first_shown_slot());
         let mut order = std::mem::take(&mut adopted.focus_order);
         order.retain(|pane| adopted.contains(*pane));
         adopted.focus_order = order;
@@ -309,7 +335,7 @@ impl PaneFlowApp {
             return;
         };
         let mut state = self.layout.model.state().clone();
-        let Some((ws, tab)) = state.find_pane(id) else {
+        let Some((ws, tab)) = state.find_slot(id) else {
             return;
         };
         let tab = &mut state.workspaces[ws].tabs[tab];

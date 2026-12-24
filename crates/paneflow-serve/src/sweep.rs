@@ -61,8 +61,7 @@ pub fn layout_sessions(state: &State) -> HashSet<SessionId> {
         .workspaces
         .iter()
         .flat_map(paneflow_layout::Workspace::panes)
-        .flat_map(|pane| pane.surfaces.iter())
-        .filter_map(|surface| surface.session().cloned())
+        .filter_map(|pane| pane.surface.session().cloned())
         .collect()
 }
 

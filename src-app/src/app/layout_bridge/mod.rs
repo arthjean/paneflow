@@ -17,7 +17,7 @@ use std::time::Instant;
 use gpui::{Context, Entity, EntityId};
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_layout::{
-    Applied, Model, Op, OpError, PaneId, SplitId, SurfaceId, TabId, WorkspaceId,
+    Applied, Model, Op, OpError, SlotId, SplitId, SurfaceId, TabId, WorkspaceId,
 };
 
 use crate::PaneFlowApp;
@@ -38,8 +38,8 @@ pub(crate) struct ClosingWorktrees {
 
 pub(crate) struct LayoutBridge {
     model: Model,
-    panes: HashMap<PaneId, Entity<Pane>>,
-    pane_ids: HashMap<EntityId, PaneId>,
+    panes: HashMap<SlotId, Entity<Pane>>,
+    pane_ids: HashMap<EntityId, SlotId>,
     surfaces: HashMap<SurfaceId, PaneSurface>,
     surface_ids: HashMap<EntityId, SurfaceId>,
     workspaces: HashMap<WorkspaceId, u64>,
@@ -55,7 +55,7 @@ pub(crate) struct LayoutBridge {
     staged_workspaces: HashMap<WorkspaceId, Workspace>,
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
-    focus_sent: Option<PaneId>,
+    focus_sent: Option<SlotId>,
     pub(crate) closing_worktrees: Vec<ClosingWorktrees>,
 }
 
@@ -183,9 +183,9 @@ impl LayoutBridge {
             let Some(id) = ids.get(placeholder).copied() else {
                 continue;
             };
-            if let Some(pane) = self.panes.remove(&PaneId(*placeholder)) {
-                self.pane_ids.insert(pane.entity_id(), PaneId(id));
-                self.panes.insert(PaneId(id), pane);
+            if let Some(pane) = self.panes.remove(&SlotId(*placeholder)) {
+                self.pane_ids.insert(pane.entity_id(), SlotId(id));
+                self.panes.insert(SlotId(id), pane);
             }
             if let Some(surface) = self.surfaces.remove(&SurfaceId(*placeholder)) {
                 self.surface_ids
@@ -213,7 +213,7 @@ impl LayoutBridge {
 
     pub(crate) fn drop_placeholders(&mut self, placeholders: &[u64]) {
         for placeholder in placeholders {
-            if let Some(pane) = self.panes.remove(&PaneId(*placeholder)) {
+            if let Some(pane) = self.panes.remove(&SlotId(*placeholder)) {
                 self.pane_ids.remove(&pane.entity_id());
             }
             if let Some(surface) = self.surfaces.remove(&SurfaceId(*placeholder)) {
@@ -273,7 +273,7 @@ impl LayoutBridge {
     ) -> paneflow_layout::NewPane {
         let surface = self.reserve_surface(definition, spawner);
         paneflow_layout::NewPane {
-            id: PaneId(self.model.reserve()),
+            id: SlotId(self.model.reserve()),
             surfaces: vec![surface],
             active: 0,
         }
@@ -285,17 +285,17 @@ impl LayoutBridge {
         self.staged_workspaces.insert(id, workspace);
     }
 
-    pub(crate) fn pane_id(&self, pane: &Entity<Pane>) -> Option<PaneId> {
+    pub(crate) fn pane_id(&self, pane: &Entity<Pane>) -> Option<SlotId> {
         self.pane_ids.get(&pane.entity_id()).copied()
     }
 
-    pub(crate) fn pane(&self, id: PaneId) -> Option<Entity<Pane>> {
+    pub(crate) fn pane(&self, id: SlotId) -> Option<Entity<Pane>> {
         self.panes.get(&id).cloned()
     }
 
     pub(crate) fn focused_pane_of_tab_holding(&self, member: &Entity<Pane>) -> Option<EntityId> {
         let state = self.model.state();
-        let (ws, tab) = state.find_pane(self.pane_id(member)?)?;
+        let (ws, tab) = state.find_slot(self.pane_id(member)?)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
         self.panes.get(&focused).map(Entity::entity_id)
     }
@@ -331,7 +331,7 @@ impl LayoutBridge {
         self.tabs.get(&id).copied()
     }
 
-    fn register_pane(&mut self, id: PaneId, pane: Entity<Pane>) {
+    fn register_pane(&mut self, id: SlotId, pane: Entity<Pane>) {
         self.pane_ids.insert(pane.entity_id(), id);
         self.panes.insert(id, pane);
     }
@@ -353,14 +353,14 @@ impl LayoutBridge {
             for tab in &ws.tabs {
                 tabs.insert(tab.id);
                 splits.extend(tab.roots().flat_map(paneflow_layout::Node::split_ids));
-                for pane in tab.panes() {
-                    panes.insert(pane.id);
-                    surfaces.extend(pane.surfaces.iter().map(|surface| surface.id));
+                for slot in tab.slots() {
+                    panes.insert(slot.id);
+                    surfaces.extend(slot.surfaces().map(|surface| surface.id));
                 }
             }
         }
         let waiting = self.sync.placeholders_in_flight();
-        panes.extend(waiting.iter().map(|id| PaneId(*id)));
+        panes.extend(waiting.iter().map(|id| SlotId(*id)));
         surfaces.extend(waiting.iter().map(|id| SurfaceId(*id)));
         tabs.extend(waiting.iter().map(|id| TabId(*id)));
         workspaces.extend(waiting.iter().map(|id| WorkspaceId(*id)));
@@ -437,7 +437,7 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
             })
             .or_else(|| {
                 state
-                    .find_pane(PaneId(id))
+                    .find_slot(SlotId(id))
                     .map(|(ws, _)| state.workspaces[ws].id)
             })
             .or_else(|| {
@@ -637,7 +637,7 @@ impl PaneFlowApp {
         });
     }
 
-    pub(crate) fn layout_pane_id(&self, pane: &Entity<Pane>) -> Option<PaneId> {
+    pub(crate) fn layout_pane_id(&self, pane: &Entity<Pane>) -> Option<SlotId> {
         self.layout.pane_id(pane)
     }
 
@@ -662,7 +662,7 @@ impl PaneFlowApp {
             .tiled()
             .map(crate::layout::LayoutTree::collect_leaves)
             .unwrap_or_default();
-        let panes = leaves
+        let slots = leaves
             .iter()
             .map(|pane| self.layout.pane_id(pane).map(|id| id.0))
             .collect::<Option<Vec<u64>>>()?;
@@ -680,8 +680,19 @@ impl PaneFlowApp {
                     .collect::<Option<Vec<u64>>>()
             })
             .collect::<Option<Vec<Vec<u64>>>>()?;
+        let state = self.layout.model.state();
+        let panes = surfaces
+            .iter()
+            .map(|surfaces| {
+                surfaces
+                    .iter()
+                    .map(|id| Some(state.find_surface(SurfaceId(*id))?.pane.0))
+                    .collect::<Option<Vec<u64>>>()
+            })
+            .collect::<Option<Vec<Vec<u64>>>>()?;
         Some(paneflow_config::schema::TabLayoutIds {
             tab: id.0,
+            slots,
             panes,
             surfaces,
         })
@@ -719,7 +730,7 @@ impl PaneFlowApp {
         self.terminal_for_surface(surface_id)?;
         let state = self.layout.model.state();
         let location = state.find_surface(SurfaceId(surface_id))?;
-        let pane = self.layout.panes.get(&location.pane)?.clone();
+        let pane = self.layout.panes.get(&location.slot)?.clone();
         Some(crate::app::ipc_handler::SurfaceLocation {
             workspace_idx: location.workspace_index,
             pane,

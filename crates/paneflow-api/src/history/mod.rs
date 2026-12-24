@@ -1,11 +1,12 @@
 mod event_schemas;
+mod groups;
 mod layouts;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = event_schemas::REVISION;
+pub const API_REVISION: u32 = groups::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const FLOATING_OPS: &[&str] = &[
@@ -43,6 +44,7 @@ pub struct Revision {
     pub number: u32,
     pub added_methods: &'static [&'static str],
     pub added_events: &'static [&'static str],
+    pub renamed_events: &'static [&'static str],
     pub requires: Requires,
     pub up: Rewrite,
     pub down_result: Rewrite,
@@ -57,6 +59,7 @@ impl Revision {
             number,
             added_methods: &[],
             added_events: &[],
+            renamed_events: &[],
             requires: |_, _| false,
             up: unchanged,
             down_result: unchanged,
@@ -157,6 +160,7 @@ impl History {
                     ..Revision::new(FLOATING_PANES_REVISION)
                 },
                 event_schemas::revision(),
+                groups::revision(),
             ],
         }
     }
@@ -208,7 +212,9 @@ impl History {
     pub fn event_since(&self, event: &str) -> u32 {
         self.revisions
             .iter()
-            .find(|revision| revision.added_events.contains(&event))
+            .find(|revision| {
+                revision.added_events.contains(&event) || revision.renamed_events.contains(&event)
+            })
             .map_or(self.min, |revision| revision.number)
     }
 
@@ -382,8 +388,11 @@ mod tests {
         assert_eq!((history.min(), history.newest()), (1, API_REVISION));
         assert_eq!(history.negotiate(1, 1), Ok(1));
         assert_eq!(history.negotiate(1, API_REVISION + 5), Ok(API_REVISION));
+        assert_eq!(history.negotiate(1, 2), Ok(2));
         assert_eq!(history.method_since("session.list"), 1);
         assert_eq!(history.method_since("client.keys"), 2);
+        assert_eq!(history.event_since("slot.created"), API_REVISION);
+        assert_eq!(history.event_since("pane.created"), 1);
         assert_eq!(
             history.request_since("layout.apply", &json!({"ops": [{"op": "float_pane"}]})),
             2

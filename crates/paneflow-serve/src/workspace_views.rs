@@ -11,7 +11,7 @@ use paneflow_api::methods::workspace::{
     WorkspaceView,
 };
 use paneflow_config::schema::AgentSessionRef;
-use paneflow_layout::{Node, Pane, State, SurfaceKind, Workspace, WorkspaceId};
+use paneflow_layout::{Node, Pane, SlotId, State, SurfaceKind, Tab, Workspace, WorkspaceId};
 use serde_json::{Value, json};
 
 pub use paneflow_api::methods::events::{WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED};
@@ -236,7 +236,7 @@ impl ViewBook {
 }
 
 fn workspace_surfaces(workspace: &Workspace) -> impl Iterator<Item = &paneflow_layout::Surface> {
-    workspace.panes().flat_map(|pane| pane.surfaces.iter())
+    workspace.panes().map(|pane| pane.surface.as_ref())
 }
 
 pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
@@ -257,7 +257,16 @@ pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
 fn view_node(node: &Node) -> ViewNode {
     match node {
         Node::Pane(pane) => ViewNode::Pane {
+            slot_id: pane.slot.get(),
             pane_id: pane.id.get(),
+        },
+        Node::Group(group) => ViewNode::Group {
+            slot_id: group.id.get(),
+            pane_ids: group.panes.iter().map(|pane| pane.id.get()).collect(),
+            active_pane_id: group
+                .as_slot()
+                .active_pane()
+                .map_or(0, |pane| pane.id.get()),
         },
         Node::Split(split) => ViewNode::Split {
             split_id: split.id.get(),
@@ -289,24 +298,35 @@ fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
 }
 
 fn view_pane(pane: &Pane) -> ViewPane {
+    let surface = &pane.surface;
     ViewPane {
         pane_id: pane.id.get(),
-        active_surface_id: pane.active_surface().map(|surface| surface.id.get()),
-        surfaces: pane
-            .surfaces
-            .iter()
-            .map(|surface| ViewSurface {
-                surface_id: surface.id.get(),
-                kind: match surface.kind() {
-                    SurfaceKind::Terminal => "terminal",
-                    SurfaceKind::Markdown => "markdown",
-                }
-                .to_string(),
-                name: surface.definition.custom_name.clone(),
-                owner: None,
-                session: surface.session().map(ToString::to_string),
-            })
-            .collect(),
+        slot_id: pane.slot.get(),
+        surface: ViewSurface {
+            surface_id: surface.id.get(),
+            kind: match surface.kind() {
+                SurfaceKind::Terminal => "terminal",
+                SurfaceKind::Markdown => "markdown",
+            }
+            .to_string(),
+            name: surface.definition.custom_name.clone(),
+            owner: None,
+            session: surface.session().map(ToString::to_string),
+        },
+    }
+}
+
+fn view_tab(tab: &Tab) -> ViewTab {
+    let shown = |slot: Option<SlotId>| Some(tab.slot(slot?)?.active_pane()?.id.get());
+    ViewTab {
+        tab_id: tab.id.get(),
+        name: tab.name.clone(),
+        focused_pane_id: shown(tab.focused),
+        zoomed_pane_id: shown(tab.zoomed),
+        zoomed_floating_pane_id: shown(tab.floating_zoomed),
+        root: tab.root.as_ref().map(view_node),
+        floating: tab.floating.iter().map(view_layer).collect(),
+        panes: tab.panes().map(view_pane).collect(),
     }
 }
 
@@ -318,26 +338,12 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
 }
 
 fn structure_of(workspace: &Workspace, revision: u64) -> WorkspaceView {
-    let tabs = workspace
-        .tabs
-        .iter()
-        .map(|tab| ViewTab {
-            tab_id: tab.id.get(),
-            name: tab.name.clone(),
-            focused_pane_id: tab.focused.map(|pane| pane.get()),
-            zoomed_pane_id: tab.zoomed.map(|pane| pane.get()),
-            zoomed_floating_pane_id: tab.floating_zoomed.map(|pane| pane.get()),
-            root: tab.root.as_ref().map(view_node),
-            floating: tab.floating.iter().map(view_layer).collect(),
-            panes: tab.panes().map(view_pane).collect(),
-        })
-        .collect();
     WorkspaceView {
         revision,
         workspace_id: workspace.id.get(),
         title: workspace.title.clone(),
         active_tab_id: workspace.active_tab().map(|tab| tab.id.get()),
-        tabs,
+        tabs: workspace.tabs.iter().map(view_tab).collect(),
         layout: ModelWorkspace::default(),
     }
 }
@@ -375,7 +381,7 @@ mod tests {
                             name: None,
                             worktree: None,
                             root: Some(paneflow_layout::NewNode::Pane(NewPane {
-                                id: paneflow_layout::PaneId(ids[2]),
+                                id: SlotId(ids[2]),
                                 surfaces: vec![NewSurface {
                                     id: paneflow_layout::SurfaceId(ids[3]),
                                     definition: terminal(),
@@ -405,8 +411,8 @@ mod tests {
             model.state().workspaces[0].tabs[0]
                 .root
                 .as_ref()
-                .and_then(|root| root.first_pane())
-                .map(|pane| pane.surfaces[0].id.get())
+                .and_then(|root| root.first_slot())
+                .map(|slot| slot.panes[0].surface.id.get())
                 .expect("one surface"),
         );
         let mut definition = terminal();

@@ -58,13 +58,9 @@ impl Layouts {
 
     pub fn surface(&self, surface_id: u64) -> Option<Place<'_>> {
         self.find(|layout| {
-            layout.places().find(|place| {
-                place
-                    .pane
-                    .surfaces
-                    .iter()
-                    .any(|surface| surface.surface_id == surface_id)
-            })
+            layout
+                .places()
+                .find(|place| place.pane.surface.surface_id == surface_id)
         })
     }
 }

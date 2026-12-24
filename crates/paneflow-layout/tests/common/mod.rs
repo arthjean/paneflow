@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use paneflow_config::schema::{SessionId, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
     Applied, Direction, Edge, Effect, Model, NewNode, NewPane, NewTab, NewWorkspace, Node, Op,
-    PaneId, SurfaceId, TabId, Workspace, WorkspaceId,
+    SlotId, SurfaceId, TabId, Workspace, WorkspaceId,
 };
 
 pub struct Fixture {
@@ -148,15 +148,14 @@ impl Fixture {
         self.model.apply(op, self.now)
     }
 
-    pub fn pane_id(&self, name: &str) -> PaneId {
+    pub fn pane_id(&self, name: &str) -> SlotId {
         let state = self.model.state();
-        for pane in state.workspaces.iter().flat_map(Workspace::panes) {
-            if pane
-                .surfaces
-                .iter()
+        for slot in state.workspaces.iter().flat_map(Workspace::slots) {
+            if slot
+                .surfaces()
                 .any(|surface| self.names.get(&surface.id.get()).map(String::as_str) == Some(name))
             {
-                return pane.id;
+                return slot.id;
             }
         }
         panic!("no pane holds {name}")
@@ -171,10 +170,9 @@ impl Fixture {
             .unwrap_or_else(|| panic!("no surface is named {name}"));
         let state = self.model.state();
         for pane in state.workspaces.iter().flat_map(Workspace::panes) {
-            for surface in &pane.surfaces {
-                if surface.id.get() == id || surface.definition.name.as_deref() == Some(name) {
-                    return surface.id;
-                }
+            let surface = &pane.surface;
+            if surface.id.get() == id || surface.definition.name.as_deref() == Some(name) {
+                return surface.id;
             }
         }
         SurfaceId(id)
@@ -200,8 +198,8 @@ impl Fixture {
     pub fn focused(&self, ws: usize, tab: usize) -> Option<String> {
         let state = self.model.state();
         let tab = state.workspaces.get(ws)?.tabs.get(tab)?;
-        let pane = tab.root.as_ref()?.pane(tab.focused?)?;
-        Some(surface_name(pane.active_surface()?))
+        let slot = tab.root.as_ref()?.slot(tab.focused?)?;
+        Some(surface_name(slot.active_surface()?))
     }
 
     pub fn advance(&mut self, ms: u64) {
@@ -236,14 +234,15 @@ pub fn surface_name(surface: &paneflow_layout::Surface) -> String {
 
 pub fn render(node: &Node) -> String {
     match node {
-        Node::Pane(pane) => {
-            let names: Vec<String> = pane
-                .surfaces
+        Node::Pane(pane) => surface_name(&pane.surface),
+        Node::Group(group) => {
+            let names: Vec<String> = group
+                .panes
                 .iter()
                 .enumerate()
-                .map(|(index, surface)| {
-                    let name = surface_name(surface);
-                    if pane.surfaces.len() > 1 && index == pane.active {
+                .map(|(index, pane)| {
+                    let name = surface_name(&pane.surface);
+                    if index == group.active {
                         format!("{name}*")
                     } else {
                         name

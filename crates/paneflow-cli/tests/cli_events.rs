@@ -69,7 +69,10 @@ fn layout_event(kind: &str, pane: u64) -> PublishedEvent {
             pane_id: Some(pane),
             ..EventIds::default()
         },
-        data: Default::default(),
+        data: match kind {
+            "pane.focused" => serde_json::Map::from_iter([("same_slot".into(), false.into())]),
+            _ => serde_json::Map::new(),
+        },
     }
 }
 

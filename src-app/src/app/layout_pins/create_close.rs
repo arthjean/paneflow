@@ -122,8 +122,7 @@ fn pin_a_tab_opened_with_a_listed_shell_keeps_it(cx: &mut TestAppContext) {
     let shells = rig.act(|app, _, _| {
         app.layout.model().state().workspaces[0]
             .panes()
-            .flat_map(|pane| &pane.surfaces)
-            .map(|surface| surface.definition.shell.clone())
+            .map(|pane| pane.surface.definition.shell.clone())
             .collect::<Vec<_>>()
     });
     assert_eq!(shells, [None, Some(id.to_string())]);

@@ -4,7 +4,7 @@ use paneflow_config::schema::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{LayerId, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
+use crate::ids::{LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 
 pub const MAX_PANES: usize = paneflow_config::schema::MAX_LAYOUT_LEAVES;
 pub const MAX_TABS_PER_WORKSPACE: usize = 32;
@@ -73,18 +73,94 @@ impl Surface {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
     pub id: PaneId,
-    pub surfaces: Vec<Surface>,
-    pub active: usize,
+    pub slot: SlotId,
+    pub surface: Box<Surface>,
 }
 
 impl Pane {
-    pub fn active_surface(&self) -> Option<&Surface> {
-        self.surfaces
-            .get(self.active.min(self.surfaces.len().saturating_sub(1)))
+    pub fn owned_ids(&self) -> [u64; 3] {
+        [self.slot.get(), self.id.get(), self.surface.id.get()]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: SlotId,
+    pub panes: Vec<Pane>,
+    pub active: usize,
+}
+
+impl Group {
+    pub(crate) fn alone(pane: Pane) -> Self {
+        Self {
+            id: pane.slot,
+            panes: vec![pane],
+            active: 0,
+        }
+    }
+
+    pub fn as_slot(&self) -> Slot<'_> {
+        Slot {
+            id: self.id,
+            panes: &self.panes,
+            active: self.active,
+        }
+    }
+
+    pub(crate) fn push(&mut self, pane: Pane) {
+        self.panes.push(pane);
+        self.active = self.panes.len() - 1;
+    }
+
+    pub(crate) fn take(&mut self, index: usize) -> Pane {
+        let taken = self.panes.remove(index);
+        if self.active > index || self.active >= self.panes.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        taken
+    }
+
+    pub(crate) fn into_node(mut self) -> Node {
+        for pane in &mut self.panes {
+            pane.slot = self.id;
+        }
+        match self.panes.pop() {
+            Some(pane) if self.panes.is_empty() => Node::Pane(pane),
+            last => {
+                self.panes.extend(last);
+                Node::Group(self)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slot<'a> {
+    pub id: SlotId,
+    pub panes: &'a [Pane],
+    pub active: usize,
+}
+
+impl<'a> Slot<'a> {
+    pub fn active_pane(&self) -> Option<&'a Pane> {
+        self.panes
+            .get(self.active.min(self.panes.len().saturating_sub(1)))
+    }
+
+    pub fn active_surface(&self) -> Option<&'a Surface> {
+        self.active_pane().map(|pane| pane.surface.as_ref())
+    }
+
+    pub fn surfaces(&self) -> impl DoubleEndedIterator<Item = &'a Surface> + use<'a> {
+        self.panes.iter().map(|pane| pane.surface.as_ref())
     }
 
     pub fn surface_index(&self, id: SurfaceId) -> Option<usize> {
-        self.surfaces.iter().position(|surface| surface.id == id)
+        self.panes.iter().position(|pane| pane.surface.id == id)
+    }
+
+    pub fn pane_index(&self, id: PaneId) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
     }
 }
 
@@ -105,6 +181,7 @@ pub struct Split {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Node {
     Pane(Pane),
+    Group(Group),
     Split(Split),
 }
 
@@ -151,14 +228,14 @@ pub struct Tab {
     pub id: TabId,
     pub name: Option<String>,
     pub root: Option<Node>,
-    pub focused: Option<PaneId>,
-    pub zoomed: Option<PaneId>,
+    pub focused: Option<SlotId>,
+    pub zoomed: Option<SlotId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub floating_zoomed: Option<PaneId>,
+    pub floating_zoomed: Option<SlotId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub focus_order: Vec<PaneId>,
+    pub focus_order: Vec<SlotId>,
     pub worktree: Option<String>,
     pub extras: TabExtras,
 }
@@ -184,44 +261,53 @@ impl Tab {
             .chain(self.floating.iter_mut().map(|layer| &mut layer.root))
     }
 
-    pub fn pane_count(&self) -> usize {
+    pub fn slot_count(&self) -> usize {
         self.roots().map(Node::leaf_count).sum()
     }
 
+    pub fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
+        self.roots().flat_map(Node::slots)
+    }
+
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
-        self.roots().flat_map(Node::panes)
+        self.slots().flat_map(|slot| slot.panes)
     }
 
-    pub fn contains(&self, id: PaneId) -> bool {
-        self.pane(id).is_some()
+    pub fn contains(&self, id: SlotId) -> bool {
+        self.slot(id).is_some()
     }
 
-    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.roots().find_map(|root| root.pane(id))
+    pub fn slot(&self, id: SlotId) -> Option<Slot<'_>> {
+        self.roots().find_map(|root| root.slot(id))
     }
 
-    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        self.roots_mut().find_map(|root| root.pane_mut(id))
+    pub(crate) fn edit_slot<T>(
+        &mut self,
+        id: SlotId,
+        edit: impl FnOnce(&mut Group) -> T,
+    ) -> Option<T> {
+        let root = self.root_of_mut(id)?;
+        root.edit_slot(id, edit)
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.floating.iter().find(|layer| layer.id == id)
     }
 
-    pub fn layer_of(&self, pane: PaneId) -> Option<&Layer> {
-        self.floating.iter().find(|layer| layer.root.contains(pane))
+    pub fn layer_of(&self, slot: SlotId) -> Option<&Layer> {
+        self.floating.iter().find(|layer| layer.root.contains(slot))
     }
 
-    pub fn shows(&self, pane: PaneId) -> bool {
-        self.root.as_ref().is_some_and(|root| root.contains(pane))
-            || self.layer_of(pane).is_some_and(|layer| !layer.minimized)
+    pub fn shows(&self, slot: SlotId) -> bool {
+        self.root.as_ref().is_some_and(|root| root.contains(slot))
+            || self.layer_of(slot).is_some_and(|layer| !layer.minimized)
     }
 
-    pub fn is_zoomed_pane(&self, pane: PaneId) -> bool {
-        self.zoomed == Some(pane) || self.floating_zoomed == Some(pane)
+    pub fn is_zoomed_slot(&self, slot: SlotId) -> bool {
+        self.zoomed == Some(slot) || self.floating_zoomed == Some(slot)
     }
 
-    pub fn first_shown_pane(&self) -> Option<PaneId> {
+    pub fn first_shown_slot(&self) -> Option<SlotId> {
         self.root
             .iter()
             .chain(
@@ -231,44 +317,44 @@ impl Tab {
                     .filter(|layer| !layer.minimized)
                     .map(|layer| &layer.root),
             )
-            .find_map(Node::first_pane)
-            .map(|pane| pane.id)
+            .find_map(Node::first_slot)
+            .map(|slot| slot.id)
     }
 
-    pub(crate) fn root_of_mut(&mut self, pane: PaneId) -> Option<&mut Node> {
-        self.roots_mut().find(|root| root.contains(pane))
+    pub(crate) fn root_of_mut(&mut self, slot: SlotId) -> Option<&mut Node> {
+        self.roots_mut().find(|root| root.contains(slot))
     }
 
-    pub fn pane_in_front(&self) -> Option<PaneId> {
+    pub fn slot_in_front(&self) -> Option<SlotId> {
         self.floating_zoomed
-            .or_else(|| self.focused.filter(|pane| self.layer_of(*pane).is_some()))
+            .or_else(|| self.focused.filter(|slot| self.layer_of(*slot).is_some()))
             .or(self.zoomed)
             .or(self.focused)
     }
 
-    pub fn zoom_covering(&self, pane: PaneId) -> Option<PaneId> {
-        if self.layer_of(pane).is_some() {
+    pub fn zoom_covering(&self, slot: SlotId) -> Option<SlotId> {
+        if self.layer_of(slot).is_some() {
             self.floating_zoomed
         } else {
             self.zoomed
         }
     }
 
-    pub(crate) fn show_layer_of(&mut self, pane: PaneId) {
+    pub(crate) fn show_layer_of(&mut self, slot: SlotId) {
         if let Some(layer) = self
             .floating
             .iter_mut()
-            .find(|layer| layer.root.contains(pane))
+            .find(|layer| layer.root.contains(slot))
         {
             layer.minimized = false;
         }
     }
 
-    pub(crate) fn remember_focus(&mut self, pane: PaneId) {
-        self.focused = Some(pane);
-        self.focus_order.retain(|known| *known != pane);
-        self.focus_order.push(pane);
-        if self.floating_zoomed.is_some_and(|zoomed| zoomed != pane) {
+    pub(crate) fn remember_focus(&mut self, slot: SlotId) {
+        self.focused = Some(slot);
+        self.focus_order.retain(|known| *known != slot);
+        self.focus_order.push(slot);
+        if self.floating_zoomed.is_some_and(|zoomed| zoomed != slot) {
             self.floating_zoomed = None;
         }
     }
@@ -281,19 +367,19 @@ impl Tab {
             .focus_order
             .iter()
             .rev()
-            .find_map(|pane| self.floating.iter().position(|l| l.root.contains(*pane)));
+            .find_map(|slot| self.floating.iter().position(|l| l.root.contains(*slot)));
         let shown = recent.unwrap_or(self.floating.len().saturating_sub(1));
         if let Some(layer) = self.floating.get_mut(shown) {
             layer.minimized = false;
         }
     }
 
-    pub(crate) fn last_focused_among(&self, held: impl Fn(PaneId) -> bool) -> Option<PaneId> {
+    pub(crate) fn last_focused_among(&self, held: impl Fn(SlotId) -> bool) -> Option<SlotId> {
         self.focus_order
             .iter()
             .rev()
             .copied()
-            .find(|pane| self.shows(*pane) && held(*pane))
+            .find(|slot| self.shows(*slot) && held(*slot))
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -331,6 +417,10 @@ impl Workspace {
 
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
         self.tabs.iter().flat_map(Tab::panes)
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
+        self.tabs.iter().flat_map(Tab::slots)
     }
 
     pub fn is_empty_shell(&self) -> bool {
@@ -371,15 +461,15 @@ impl State {
         self.workspaces.get(ws)?.tabs.get(tab)
     }
 
-    pub fn find_pane(&self, id: PaneId) -> Option<(usize, usize)> {
+    pub fn find_slot(&self, id: SlotId) -> Option<(usize, usize)> {
         self.workspaces.iter().enumerate().find_map(|(ws, held)| {
             let tab = held.tabs.iter().position(|tab| tab.contains(id))?;
             Some((ws, tab))
         })
     }
 
-    pub fn tab_of_pane(&self, id: PaneId) -> Option<&Tab> {
-        let (ws, tab) = self.find_pane(id)?;
+    pub fn tab_of_slot(&self, id: SlotId) -> Option<&Tab> {
+        let (ws, tab) = self.find_slot(id)?;
         self.workspaces.get(ws)?.tabs.get(tab)
     }
 
@@ -390,23 +480,34 @@ impl State {
             .find(|tab| tab.layer(id).is_some())
     }
 
-    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.tab_of_pane(id)?.pane(id)
+    pub fn slot(&self, id: SlotId) -> Option<Slot<'_>> {
+        self.tab_of_slot(id)?.slot(id)
     }
 
-    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        let (ws, tab) = self.find_pane(id)?;
-        self.workspaces.get_mut(ws)?.tabs.get_mut(tab)?.pane_mut(id)
+    pub fn slot_of_pane(&self, id: PaneId) -> Option<Slot<'_>> {
+        self.workspaces
+            .iter()
+            .flat_map(Workspace::slots)
+            .find(|slot| slot.pane_index(id).is_some())
+    }
+
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.workspaces
+            .iter()
+            .flat_map(Workspace::panes)
+            .find(|pane| pane.id == id)
     }
 
     pub fn find_surface(&self, id: SurfaceId) -> Option<SurfaceLocation> {
         self.workspaces.iter().enumerate().find_map(|(ws_idx, ws)| {
             ws.tabs.iter().enumerate().find_map(|(tab_idx, tab)| {
-                tab.panes().find_map(|pane| {
-                    pane.surface_index(id).map(|index| SurfaceLocation {
+                tab.slots().find_map(|slot| {
+                    let index = slot.surface_index(id)?;
+                    Some(SurfaceLocation {
                         workspace: ws.id,
                         tab: tab.id,
-                        pane: pane.id,
+                        slot: slot.id,
+                        pane: slot.panes.get(index)?.id,
                         index,
                         workspace_index: ws_idx,
                         tab_index: tab_idx,
@@ -418,7 +519,7 @@ impl State {
 
     pub fn surface(&self, id: SurfaceId) -> Option<&Surface> {
         let location = self.find_surface(id)?;
-        self.pane(location.pane)?.surfaces.get(location.index)
+        self.pane(location.pane).map(|pane| pane.surface.as_ref())
     }
 }
 
@@ -426,6 +527,7 @@ impl State {
 pub struct SurfaceLocation {
     pub workspace: WorkspaceId,
     pub tab: TabId,
+    pub slot: SlotId,
     pub pane: PaneId,
     pub index: usize,
     pub workspace_index: usize,

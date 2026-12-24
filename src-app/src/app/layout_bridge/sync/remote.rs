@@ -469,15 +469,16 @@ mod tests {
         hosts.select("lab", id);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
         wait_for(&mut hosts, &wake, |items| {
-            items[0].sync.views[&id].tabs[0].panes[0].surfaces[0]
+            items[0].sync.views[&id].tabs[0].panes[0]
+                .surface
                 .session
                 .is_some()
         });
         let old = hosts.current.clone().unwrap();
         let sync = &hosts.hosts[0].sync;
         let pane = &sync.views[&id].tabs[0].panes[0];
-        let surface = pane.surfaces[0].surface_id;
-        let target = paneflow_layout::PaneId(pane.pane_id);
+        let surface = pane.surface.surface_id;
+        let target = paneflow_layout::SlotId(pane.slot_id);
         let split = || view::split(target, paneflow_layout::Direction::Vertical);
         let link = sync.link.as_ref().unwrap().control().unwrap();
         offline.store(true, Ordering::Release);
@@ -498,7 +499,7 @@ mod tests {
                 PATIENCE,
             );
             assert_eq!(local["title"], "Local");
-            local["tabs"][0]["panes"][0]["surfaces"][0]["session"].is_string()
+            local["tabs"][0]["panes"][0]["surface"]["session"].is_string()
         });
         create(0, "Added");
         let stale = std::thread::spawn(move || {
@@ -561,7 +562,7 @@ mod tests {
                     view.tabs[0]
                         .panes
                         .iter()
-                        .all(|pane| pane.surfaces[0].session.is_some())
+                        .all(|pane| pane.surface.session.is_some())
                 })
         });
         let link = hosts.hosts[0]
@@ -724,14 +725,14 @@ mod tests {
             assert_eq!(item.sync.views[&id].title, format!("Project {index}"));
             assert_eq!(item.action(), "Disconnect");
         }
-        let pane = hosts.hosts[0].sync.views[&id].tabs[0].panes[0].pane_id;
+        let pane = hosts.hosts[0].sync.views[&id].tabs[0].panes[0].slot_id;
         assert_eq!(
             pane,
-            hosts.hosts[1].sync.views[&id].tabs[0].panes[0].pane_id
+            hosts.hosts[1].sync.views[&id].tabs[0].panes[0].slot_id
         );
         let split = || {
             view::split(
-                paneflow_layout::PaneId(pane),
+                paneflow_layout::SlotId(pane),
                 paneflow_layout::Direction::Vertical,
             )
         };
@@ -750,7 +751,7 @@ mod tests {
         west.apply(
             &mut hosts,
             paneflow_layout::Op::FocusPane {
-                pane: paneflow_layout::PaneId(123456),
+                pane: paneflow_layout::SlotId(123456),
             },
         );
         wait_for(&mut hosts, &wake, |items| items[1].sync.is_settled());

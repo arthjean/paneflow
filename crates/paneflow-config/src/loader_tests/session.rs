@@ -516,7 +516,8 @@ fn repair_deduplicates_a_floating_session_against_a_tiled_terminal() {
                 layout: LayoutNode::Pane {
                     surfaces: vec![terminal.clone(), SurfaceDefinition::default()],
                 },
-                panes: vec![10],
+                slots: vec![10],
+                panes: vec![vec![13, 14]],
                 surfaces: vec![vec![11, 12]],
             }],
             ..TabSession::empty()
@@ -1001,7 +1002,7 @@ fn space_membership_and_the_active_space_round_trip_as_additive_fields() {
     };
 
     let json = serde_json::to_value(&state).unwrap();
-    assert_eq!(json["version"], 3);
+    assert_eq!(json["version"], 4);
     assert_eq!(json["active_space"], WORK_SPACE);
     assert_eq!(json["workspaces"][0]["space"], WORK_SPACE);
     assert_eq!(json["workspaces"][1]["space"], HOME_SPACE);

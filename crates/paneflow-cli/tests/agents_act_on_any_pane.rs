@@ -96,8 +96,8 @@ impl Machine {
             Some(Target {
                 workspace,
                 pane: pane["pane_id"].as_u64()?,
-                surface: pane["surfaces"][0]["surface_id"].as_u64()?,
-                session: pane["surfaces"][0]["session"].as_str()?.to_string(),
+                surface: pane["surface"]["surface_id"].as_u64()?,
+                session: pane["surface"]["session"].as_str()?.to_string(),
             })
         });
         wait_for("the prompt of the target", || {
@@ -188,7 +188,7 @@ fn acts_on(machine: &Machine, target: &Target, act: impl Fn(&str, Value)) {
         json!({"surface_id": target.surface, "name": "renamed"}),
     );
     let pane = machine.first_pane_of(target.workspace);
-    assert_eq!(pane["surfaces"][0]["name"], "renamed", "{pane}");
+    assert_eq!(pane["surface"]["name"], "renamed", "{pane}");
 
     let before = machine.inspect(&target.session);
     act("session.stop", session.clone());

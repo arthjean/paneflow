@@ -561,8 +561,7 @@ fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
     view.tabs
         .iter()
         .flat_map(|tab| tab.panes.iter())
-        .flat_map(|pane| pane.surfaces.iter())
-        .map(|surface| surface.surface_id)
+        .map(|pane| pane.surface.surface_id)
         .collect()
 }
 
@@ -872,7 +871,7 @@ impl PaneFlowApp {
             .iter()
             .flat_map(|ws| ws.tabs.iter())
             .flat_map(paneflow_layout::Tab::panes)
-            .flat_map(|pane| pane.surfaces.iter())
+            .map(|pane| &pane.surface)
             .filter_map(|surface| match self.layout.surface(surface.id)? {
                 crate::pane::PaneSurface::Terminal(view) => {
                     Some((view, surface.definition.custom_name.clone()))
@@ -930,7 +929,7 @@ impl PaneFlowApp {
             .iter()
             .flat_map(|ws| ws.tabs.iter())
             .flat_map(paneflow_layout::Tab::panes)
-            .flat_map(|pane| pane.surfaces.iter())
+            .map(|pane| &pane.surface)
             .filter(|surface| self.layout.surface(surface.id).is_none())
             .map(|surface| {
                 (
@@ -970,14 +969,14 @@ fn shown_sessions(state: &paneflow_layout::State) -> HashMap<SurfaceId, SessionI
         .workspaces
         .iter()
         .flat_map(paneflow_layout::Workspace::panes)
-        .flat_map(|pane| &pane.surfaces)
+        .map(|pane| &pane.surface)
         .filter_map(|surface| Some((surface.id, surface.session()?.clone())))
         .collect()
 }
 
 fn model_focus(
     state: &paneflow_layout::State,
-) -> Option<(paneflow_layout::WorkspaceId, paneflow_layout::PaneId)> {
+) -> Option<(paneflow_layout::WorkspaceId, paneflow_layout::SlotId)> {
     let ws = state.workspaces.get(state.active_workspace)?;
     Some((ws.id, ws.active_tab()?.focused?))
 }
@@ -1122,20 +1121,20 @@ mod tests {
             zoomed_floating_pane_id: None,
             floating: Vec::new(),
             root: None,
-            panes: vec![paneflow_api::methods::workspace::ViewPane {
-                pane_id: workspace * 10 + 1,
-                active_surface_id: None,
-                surfaces: surfaces
-                    .iter()
-                    .map(|id| paneflow_api::methods::workspace::ViewSurface {
+            panes: surfaces
+                .iter()
+                .map(|id| paneflow_api::methods::workspace::ViewPane {
+                    pane_id: workspace * 100 + id,
+                    slot_id: workspace * 10 + 1,
+                    surface: paneflow_api::methods::workspace::ViewSurface {
                         surface_id: *id,
                         kind: "terminal".to_string(),
                         name: None,
                         owner: None,
                         session: None,
-                    })
-                    .collect(),
-            }],
+                    },
+                })
+                .collect(),
         }];
         shown
     }

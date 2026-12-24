@@ -348,7 +348,7 @@ impl PaneFlowApp {
             .iter()
             .flat_map(|ws| ws.tabs.iter())
             .flat_map(paneflow_layout::Tab::panes)
-            .flat_map(|pane| pane.surfaces.iter())
+            .map(|pane| &pane.surface)
             .filter(|surface| surface.session().is_some_and(&holds))
             .map(|surface| surface.id)
             .collect()

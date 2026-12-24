@@ -56,7 +56,7 @@ fn create_workspace(control: &mut HostControl, title: &str) -> Value {
                 name: None,
                 worktree: None,
                 root: Some(paneflow_layout::NewNode::Pane(paneflow_layout::NewPane {
-                    id: paneflow_layout::PaneId(start + 2),
+                    id: paneflow_layout::SlotId(start + 2),
                     surfaces: vec![surface],
                     active: 0,
                 })),

@@ -5,7 +5,7 @@ use paneflow_api::{
     methods::{config::KeyBindingRow, surface::SplitDirection},
 };
 use paneflow_host::worker_lane::{BindingOutcome, ERR_NOT_FOUND, LaneError};
-use paneflow_layout::{NewNode, NewPane, NewSurface, NewTab, Op, PaneId, Preset, SurfaceId, TabId};
+use paneflow_layout::{NewNode, NewPane, NewSurface, NewTab, Op, Preset, SlotId, SurfaceId, TabId};
 use serde_json::json;
 
 use crate::layout_authority::PLACEHOLDER_FLOOR;
@@ -105,7 +105,7 @@ pub(super) fn dispatch(
                         name: None,
                         worktree: None,
                         root: Some(NewNode::Pane(NewPane {
-                            id: PaneId(PLACEHOLDER_FLOOR + 1),
+                            id: SlotId(PLACEHOLDER_FLOOR + 1),
                             active: 0,
                             surfaces: vec![NewSurface {
                                 id: SurfaceId(PLACEHOLDER_FLOOR + 2),
@@ -132,9 +132,9 @@ pub(super) fn dispatch(
                 Action::Zoom => Op::SetZoom {
                     tab,
                     pane: ws.tabs[tab_index]
-                        .zoom_covering(at.pane)
+                        .zoom_covering(at.slot)
                         .is_none()
-                        .then_some(at.pane),
+                        .then_some(at.slot),
                 },
                 Action::Equalize => Op::Equalize { tab },
                 Action::Layout(preset) => Op::ApplyPreset { tab, preset },
@@ -162,7 +162,7 @@ fn shown_surface(worker: &Worker, workspace: paneflow_layout::WorkspaceId) -> Op
     let state = worker.layout.current_state();
     let ws = state.workspaces.iter().find(|ws| ws.id == workspace)?;
     let tab = ws.tabs.get(ws.active_tab)?;
-    Some(tab.pane(tab.pane_in_front()?)?.active_surface()?.id.0)
+    Some(tab.slot(tab.slot_in_front()?)?.active_surface()?.id.0)
 }
 
 #[cfg(test)]

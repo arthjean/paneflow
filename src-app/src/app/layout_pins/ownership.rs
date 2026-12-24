@@ -264,7 +264,7 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
     let half = requested_grid(&terminal, rig.cx);
 
     server_applies(&mut rig, |state| {
-        let (ws, tab) = state.find_pane(ours).expect("the pane is placed");
+        let (ws, tab) = state.find_slot(ours).expect("the pane is placed");
         let Some(Node::Split(split)) = state.workspaces[ws].tabs[tab].root.as_ref() else {
             panic!("the tab holds a split");
         };

@@ -8,7 +8,7 @@ mod tmux;
 use access::Origin;
 pub use access::RemoteAccess;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -906,23 +906,45 @@ fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
         return Vec::new();
     };
     let zoomed = tab["zoomed_pane_id"].as_u64();
+    let mut behind = HashSet::new();
+    panes_behind(&tab["root"], &mut behind);
+    for layer in tab["floating"].as_array().into_iter().flatten() {
+        panes_behind(&layer["root"], &mut behind);
+    }
     tab["panes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|pane| zoomed.is_none() || pane["pane_id"].as_u64() == zoomed)
+        .filter(|pane| {
+            let id = pane["pane_id"].as_u64();
+            (zoomed.is_none() || id == zoomed) && id.is_none_or(|id| !behind.contains(&id))
+        })
         .filter_map(|pane| {
-            let shown = pane["active_surface_id"].as_u64()?;
-            let surface = pane["surfaces"]
-                .as_array()?
-                .iter()
-                .find(|surface| surface["surface_id"].as_u64() == Some(shown))?;
+            let surface = &pane["surface"];
             if surface["kind"].as_str() != Some("terminal") {
                 return None;
             }
-            Some((shown, surface["session"].as_str()?.to_string()))
+            Some((
+                surface["surface_id"].as_u64()?,
+                surface["session"].as_str()?.to_string(),
+            ))
         })
         .collect()
+}
+
+fn panes_behind(node: &Value, behind: &mut HashSet<u64>) {
+    let active = node["active_pane_id"].as_u64();
+    behind.extend(
+        node["pane_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter(|pane| Some(*pane) != active),
+    );
+    for child in node["children"].as_array().into_iter().flatten() {
+        panes_behind(&child["node"], behind);
+    }
 }
 
 fn listed_in_help(descriptor: &paneflow_api::Descriptor) -> bool {
@@ -2137,6 +2159,39 @@ mod tests {
             Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
             _ => "allowed".to_string(),
         }
+    }
+
+    #[test]
+    fn a_shown_workspace_streams_only_the_active_pane_of_each_group() {
+        let pane = |pane: u64, slot: u64, kind: &str| {
+            serde_json::json!({"pane_id": pane, "slot_id": slot, "surface":
+                {"surface_id": pane + 100, "kind": kind, "session": format!("s{pane}")}})
+        };
+        let mut view = serde_json::json!({
+            "active_tab_id": 2,
+            "tabs": [{
+                "tab_id": 2,
+                "zoomed_pane_id": null,
+                "root": {"kind": "split", "children": [
+                    {"node": {"kind": "group", "slot_id": 10, "pane_ids": [21, 22], "active_pane_id": 22}},
+                    {"node": {"kind": "pane", "slot_id": 11, "pane_id": 23}},
+                    {"node": {"kind": "pane", "slot_id": 12, "pane_id": 24}},
+                ]},
+                "floating": [{"root":
+                    {"kind": "group", "slot_id": 13, "pane_ids": [25, 26], "active_pane_id": 25}}],
+                "panes": [
+                    pane(21, 10, "terminal"), pane(22, 10, "terminal"), pane(23, 11, "terminal"),
+                    pane(24, 12, "markdown"), pane(25, 13, "terminal"), pane(26, 13, "terminal"),
+                ],
+            }],
+        });
+        let shown = |surface: u64, session: &str| (surface, session.to_string());
+        assert_eq!(
+            visible_terminals(&view),
+            [shown(122, "s22"), shown(123, "s23"), shown(125, "s25")]
+        );
+        view["tabs"][0]["zoomed_pane_id"] = serde_json::json!(22);
+        assert_eq!(visible_terminals(&view), [shown(122, "s22")]);
     }
 
     #[test]

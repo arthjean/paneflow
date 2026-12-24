@@ -113,7 +113,7 @@ impl PaneFlowApp {
             return;
         };
         if state
-            .pane(location.pane)
+            .slot(location.slot)
             .is_some_and(|model| model.active == location.index)
         {
             return;

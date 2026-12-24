@@ -78,6 +78,7 @@ impl Delivered {
             ids: PaneContext {
                 surface_id: value["surface_id"].as_u64(),
                 pane_id: value["pane_id"].as_u64(),
+                slot_id: value["slot_id"].as_u64(),
                 tab_id: value["tab_id"].as_u64(),
                 workspace_id: value["workspace_id"].as_u64(),
             },
@@ -105,6 +106,7 @@ impl Delivered {
             "type" => Value::String(self.kind.clone()),
             "surface_id" => self.ids.surface_id.map_or(Value::Null, Value::from),
             "pane_id" => self.ids.pane_id.map_or(Value::Null, Value::from),
+            "slot_id" => self.ids.slot_id.map_or(Value::Null, Value::from),
             "tab_id" => self.ids.tab_id.map_or(Value::Null, Value::from),
             "workspace_id" => self.ids.workspace_id.map_or(Value::Null, Value::from),
             "session" => self.session.clone().map_or(Value::Null, Value::String),

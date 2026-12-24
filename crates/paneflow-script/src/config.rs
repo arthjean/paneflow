@@ -1073,6 +1073,7 @@ pub(crate) fn spawn_action(
                 ids: PaneContext {
                     surface_id: context.surface_id,
                     pane_id: context.pane_id,
+                    slot_id: None,
                     tab_id: context.tab_id,
                     workspace_id: context.workspace_id,
                 },

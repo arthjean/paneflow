@@ -196,7 +196,7 @@ impl Bench {
         let [_, opened] = panes.as_array().unwrap().as_slice() else {
             panic!("the split opens one pane: {view}");
         };
-        let opened = &opened["node"]["surfaces"][0]["definition"];
+        let opened = &opened["node"]["surface"]["definition"];
         assert_eq!(opened["env"][SANDBOX_REQUEST_ENV], sandbox, "{opened}");
         assert_eq!(opened["session"], Value::Null, "{opened}");
         assert_eq!(
@@ -324,7 +324,7 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
         .unwrap()
         .iter()
         .map(|child| &child["node"])
-        .find(|node| node["surfaces"][0]["definition"]["session"] == parent.as_str())
+        .find(|node| node["surface"]["definition"]["session"] == parent.as_str())
         .unwrap_or_else(|| panic!("the sandboxed pane is in {view}"));
     bench
         .call(

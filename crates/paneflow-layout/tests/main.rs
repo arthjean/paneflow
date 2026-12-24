@@ -3,6 +3,7 @@
 mod common;
 
 mod floating;
+mod groups;
 mod leases;
 mod model;
 mod tree;

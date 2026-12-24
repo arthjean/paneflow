@@ -22,6 +22,7 @@ pub const EXIT_INTERRUPTED: i32 = 130;
 pub struct PaneContext {
     pub surface_id: Option<u64>,
     pub pane_id: Option<u64>,
+    pub slot_id: Option<u64>,
     pub tab_id: Option<u64>,
     pub workspace_id: Option<u64>,
 }
@@ -281,6 +282,7 @@ pub(crate) fn context_table(lua: &Lua, ids: &PaneContext, origin: &str) -> mlua:
     let table = lua.create_table()?;
     table.set("surface_id", ids.surface_id)?;
     table.set("pane_id", ids.pane_id)?;
+    table.set("slot_id", ids.slot_id)?;
     table.set("tab_id", ids.tab_id)?;
     table.set("workspace_id", ids.workspace_id)?;
     table.set("origin", origin)?;

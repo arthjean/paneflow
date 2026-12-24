@@ -31,7 +31,7 @@ impl JsonSchema for LayoutSnapshot {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "object",
-            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id"
+            "description": "The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split"
         })
     }
 }
@@ -48,7 +48,7 @@ impl JsonSchema for LayoutOp {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "object",
-            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on"
+            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, or the id of any pane in that slot; the pane a client creates names a new slot, and each surface it lists becomes one pane of it"
         })
     }
 }
@@ -262,7 +262,7 @@ method! {
         reply: Reply::Ready,
         params: ViewParams,
         result: View,
-        examples: [({} => {"epoch": "1a2b-19a7c3f0e00-0", "revision": 12, "attached": true, "view": {"revision": 12, "state": {"version": 3, "workspaces": [], "active_workspace": 0, "active_space": null}, "undo": {"records": [], "held": []}}})],
+        examples: [({} => {"epoch": "1a2b-19a7c3f0e00-0", "revision": 12, "attached": true, "view": {"revision": 12, "state": {"version": 4, "workspaces": [], "active_workspace": 0, "active_space": null}, "undo": {"records": [], "held": []}}})],
     }
 }
 
@@ -276,7 +276,7 @@ method! {
         reply: Reply::Ready,
         params: AttachParams,
         result: Attached,
-        examples: [({"client": "window"} => {"epoch": "1a2b-19a7c3f0e00-0", "revision": 12, "view": {"revision": 12, "state": {"version": 3, "workspaces": [], "active_workspace": 0, "active_space": null}}})],
+        examples: [({"client": "window"} => {"epoch": "1a2b-19a7c3f0e00-0", "revision": 12, "view": {"revision": 12, "state": {"version": 4, "workspaces": [], "active_workspace": 0, "active_space": null}}})],
     }
 }
 
@@ -297,7 +297,7 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot, and an op whose pane field names a slot acts on the whole group, while close_pane on one pane of a group stops only that pane and focus_pane brings it to the front. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -308,7 +308,7 @@ method! {
         ],
         params: ApplyParams,
         result: AppliedOp,
-        examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "pane_id": 5, "data": {}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}})],
+        examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "slot_id": 8, "pane_id": 5, "data": {"same_slot": false}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}})],
     }
 }
 
@@ -322,7 +322,7 @@ method! {
         reply: Reply::Ready,
         params: AdoptParams,
         result: Adopted,
-        examples: [({"view": {"revision": 14, "state": {"version": 3, "workspaces": [], "active_workspace": 0, "active_space": null}}, "acknowledged": 12} => {"accepted": true, "revision": 14, "view": null})],
+        examples: [({"view": {"revision": 14, "state": {"version": 4, "workspaces": [], "active_workspace": 0, "active_space": null}}, "acknowledged": 12} => {"accepted": true, "revision": 14, "view": null})],
     }
 }
 

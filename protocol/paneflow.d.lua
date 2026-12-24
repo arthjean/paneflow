@@ -6,6 +6,7 @@ paneflow = {}
 ---@class paneflow.ctx
 ---@field surface_id integer? The surface the script, handler or timer belongs to
 ---@field pane_id integer? The pane that holds it
+---@field slot_id integer? The place the pane takes in its tab, in the handler of a layout event
 ---@field tab_id integer? The tab that holds it
 ---@field workspace_id integer? The layout workspace that holds it
 ---@field origin "cli"|"timer"|"event"|string What started this code
@@ -844,15 +845,26 @@ function buffer.unpack(b, offset, format) end
 ---@class paneflow.event.pane.closed: paneflow.event
 ---@field type "pane.closed"
 
----A pane was added to a tab.
+---A pane was added to a place.
 ---Example: `{ payload = {}, seq = 42, source = "session", type = "pane.created", workspace_id = 1 }`
 ---@class paneflow.event.pane.created: paneflow.event
 ---@field type "pane.created"
 
 ---Another pane of the tab has the focus.
----Example: `{ payload = {}, seq = 42, source = "session", type = "pane.focused", workspace_id = 1 }`
+---Example: `{ payload = { same_slot = false }, same_slot = false, seq = 42, source = "session", type = "pane.focused", workspace_id = 1 }`
 ---@class paneflow.event.pane.focused: paneflow.event
+---@field same_slot boolean Whether the focus stayed in its place and moved to another pane of the group there
 ---@field type "pane.focused"
+
+---A place was removed from a tab.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "slot.closed", workspace_id = 1 }`
+---@class paneflow.event.slot.closed: paneflow.event
+---@field type "slot.closed"
+
+---A place was added to a tab: it holds one pane, or a group of panes.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "slot.created", workspace_id = 1 }`
+---@class paneflow.event.slot.created: paneflow.event
+---@field type "slot.created"
 
 ---A surface was removed.
 ---Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.closed", workspace_id = 1 }`
@@ -1010,6 +1022,8 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "pane.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.closed)): boolean
 ---@overload fun(event: "pane.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.created)): boolean
 ---@overload fun(event: "pane.focused", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.focused)): boolean
+---@overload fun(event: "slot.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.closed)): boolean
+---@overload fun(event: "slot.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.created)): boolean
 ---@overload fun(event: "surface.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.closed)): boolean
 ---@overload fun(event: "surface.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.created)): boolean
 ---@overload fun(event: "surface.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.renamed)): boolean
@@ -1140,12 +1154,14 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.closed", workspace_id = 1 }`
 ---Example: `{ data = { name = "tests" }, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.renamed", workspace_id = 1 }`
 ---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.selected", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "slot.created", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "slot.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
+---Example: `{ data = { same_slot = false }, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
 ---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspaces_changed" }`
@@ -1157,7 +1173,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
 ---Example: `{ data = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
 ---Example: `{ data = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
----Example: `{ data = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
+---Example: `{ data = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
 ---Example: `{ data = { previous = "busy", state = "attention", tool = "claude" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.state_changed", workspace_id = 1 }`
 ---Example: `{ data = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
@@ -1171,10 +1187,11 @@ function paneflow.on(event, fn) end
 ---@field reason? string
 ---@field seq? integer Position in the worker's log: consecutive from 1 for a worker start
 ---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.
@@ -1201,33 +1218,36 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A pane was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
 ---@class paneflow.sent.pane.closed
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "pane.closed"
 ---@field workspace_id? integer
 
----The payload a connected client receives; a script does not hear it. A pane was added to a tab. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
+---The payload a connected client receives; a script does not hear it. A pane was added to a place. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
 ---@class paneflow.sent.pane.created
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "pane.created"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another pane of the tab has the focus. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
+---Example: `{ data = { same_slot = false }, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
 ---@class paneflow.sent.pane.focused
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "pane.focused"
@@ -1247,13 +1267,36 @@ function paneflow.on(event, fn) end
 ---@field token? string This client's token for prompt.reply
 ---@field type "requested"|"ended"|"end"
 
+---The payload a connected client receives; a script does not hear it. A place was removed from a tab. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "slot.closed", workspace_id = 1 }`
+---@class paneflow.sent.slot.closed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "slot.closed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A place was added to a tab: it holds one pane, or a group of panes. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "slot.created", workspace_id = 1 }`
+---@class paneflow.sent.slot.created
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "slot.created"
+---@field workspace_id? integer
+
 ---The payload a connected client receives; a script does not hear it. A surface was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
 ---@class paneflow.sent.surface.closed
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
 ---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
@@ -1261,12 +1304,13 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A surface was added to a pane. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
 ---@class paneflow.sent.surface.created
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
 ---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
@@ -1274,12 +1318,13 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A surface has another name. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
 ---@class paneflow.sent.surface.renamed
 ---@field data table
 ---@field pane_id? integer
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
 ---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
@@ -1807,7 +1852,7 @@ paneflow.events = {}
 ---@field seq integer
 ---@field type "following"
 
----Stream the worker's numbered event log: a following header, then every event with consecutive seq values, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}.
+---Stream the worker's numbered event log: a following header, then every event with rising seq values, consecutive when nothing is filtered or hidden from an older API revision, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}.
 ---@param params paneflow.events.follow.params?
 ---@return paneflow.events.follow.result? result
 ---@return string? message
@@ -1891,7 +1936,7 @@ paneflow.keymap.list = function(params) end
 
 ---@class paneflow.layout.adopt.params
 ---@field acknowledged integer The last revision the worker acknowledged to this client
----@field view table The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, pane, split and surface carrying its stable id
+---@field view table The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split
 
 ---@class paneflow.layout.adopt.result
 ---@field accepted boolean
@@ -1916,7 +1961,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot, and an op whose pane field names a slot acts on the whole group, while close_pane on one pane of a group stops only that pane and focus_pane brings it to the front. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -2841,7 +2886,7 @@ paneflow.workspace.up = function(params) end
 ---@field title string
 ---@field workspace_id integer
 
----Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.
+---Return one workspace's view: its tabs, split trees, groups, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.
 ---@param params paneflow.workspace.view.params
 ---@return paneflow.workspace.view.result? result
 ---@return string? message

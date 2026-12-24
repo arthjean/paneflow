@@ -181,17 +181,17 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> Option<LayoutTree> {
         match node {
-            Node::Pane(model_pane) => {
-                let surfaces: Vec<PaneSurface> = model_pane
-                    .surfaces
-                    .iter()
+            Node::Pane(_) | Node::Group(_) => {
+                let slot = node.as_slot()?;
+                let surfaces: Vec<PaneSurface> = slot
+                    .surfaces()
                     .filter_map(|surface| self.layout.surface(surface.id))
                     .collect();
                 if surfaces.is_empty() {
                     return None;
                 }
                 Some(LayoutTree::Leaf(
-                    self.project_pane(model_pane, surfaces, app_ws, cx),
+                    self.project_pane(slot, surfaces, app_ws, cx),
                 ))
             }
             Node::Split(split) => {
@@ -228,18 +228,18 @@ impl PaneFlowApp {
 
     fn project_pane(
         &mut self,
-        model_pane: &paneflow_layout::Pane,
+        slot: paneflow_layout::Slot<'_>,
         surfaces: Vec<PaneSurface>,
         app_ws: u64,
         cx: &mut Context<Self>,
     ) -> Entity<Pane> {
-        if let Some(pane) = self.layout.pane(model_pane.id) {
-            let active = model_pane.active;
+        if let Some(pane) = self.layout.pane(slot.id) {
+            let active = slot.active;
             pane.update(cx, |pane, cx| pane.project_surfaces(surfaces, active, cx));
             return pane;
         }
-        let pane = self.create_pane_with_surfaces(surfaces, model_pane.active, app_ws, cx);
-        self.layout.register_pane(model_pane.id, pane.clone());
+        let pane = self.create_pane_with_surfaces(surfaces, slot.active, app_ws, cx);
+        self.layout.register_pane(slot.id, pane.clone());
         pane
     }
 }
