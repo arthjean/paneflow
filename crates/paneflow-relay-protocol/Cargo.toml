@@ -1,0 +1,22 @@
+[package]
+name = "paneflow-relay-protocol"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "What a Paneflow server and a Paneflow relay say to each other: signed device declarations, space addresses and pairing access"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.4.3"
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+thiserror.workspace = true
+url = "2.5"
+
+[lints]
+workspace = true

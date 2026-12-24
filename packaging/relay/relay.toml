@@ -1,0 +1,3 @@
+address = "https://relay.example.com/"
+certificate = "/etc/paneflow-relay/certificate.crt"
+private_key = "/etc/paneflow-relay/private.key"

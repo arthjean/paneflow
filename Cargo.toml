@@ -25,6 +25,8 @@ members = [
     "crates/paneflow-peer",
     "crates/paneflow-process",
     "crates/paneflow-program-resume",
+    "crates/paneflow-relay",
+    "crates/paneflow-relay-protocol",
     "crates/paneflow-resume",
     "crates/paneflow-resume-handoff",
     "crates/paneflow-script",
@@ -90,6 +92,7 @@ paneflow-home = { path = "crates/paneflow-home" }
 paneflow-host = { path = "crates/paneflow-host" }
 paneflow-peer = { path = "crates/paneflow-peer" }
 paneflow-program-resume = { path = "crates/paneflow-program-resume" }
+paneflow-relay-protocol = { path = "crates/paneflow-relay-protocol" }
 paneflow-resume-handoff = { path = "crates/paneflow-resume-handoff" }
 paneflow-ipc-client = { path = "crates/paneflow-ipc-client" }
 paneflow-lsp = { path = "crates/paneflow-lsp" }

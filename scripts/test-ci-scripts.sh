@@ -1763,12 +1763,14 @@ crate_licenses_metadata() {
     ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-server"; "GPL-3.0-or-later"; []),
       pkg("paneflow-cli"; "GPL-3.0-or-later"; []),
       pkg("paneflow-shim"; "GPL-3.0-or-later"; []), pkg("paneflow-ai-hook"; "GPL-3.0-or-later"; []),
-      pkg("paneflow-resume"; "GPL-3.0-or-later"; []), pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
+      pkg("paneflow-resume"; "GPL-3.0-or-later"; []), pkg("paneflow-config"; "GPL-3.0-or-later"; []),
+      pkg("paneflow-relay"; "GPL-3.0-or-later"; [])]) as $members
     | {
         workspace_members: [$members[].id],
         packages: ($members + [pkg("alpha"; "MIT"; []), pkg("alpha-twin"; "MIT"; []),
           pkg("beta"; "MIT OR Apache-2.0"; ["Beta Author <beta@example.com>"]),
-          pkg("gamma"; "Apache-2.0"; []), pkg("devonly"; "MIT"; []), pkg("delta"; "GPL-2.0-only"; [])]),
+          pkg("gamma"; "Apache-2.0"; []), pkg("devonly"; "MIT"; []), pkg("delta"; "GPL-2.0-only"; []),
+          pkg("epsilon"; "MIT OR Apache-2.0"; ["Epsilon Author"]), pkg("zeta"; "BSD-3-Clause"; [])]),
         resolve: {nodes: [
           {id: "paneflow-app 1.0.0", deps: ([normal("paneflow-config 1.0.0"), normal("alpha 1.0.0"), dev("devonly 1.0.0")] + (if $extra then [normal("delta 1.0.0")] else [] end))},
           {id: "paneflow-server 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
@@ -1777,6 +1779,8 @@ crate_licenses_metadata() {
           {id: "paneflow-ai-hook 1.0.0", deps: [normal("gamma 1.0.0")]},
           {id: "paneflow-resume 1.0.0", deps: [normal("paneflow-config 1.0.0")]},
           {id: "paneflow-config 1.0.0", deps: []},
+          {id: "paneflow-relay 1.0.0", deps: [normal("epsilon 1.0.0"), normal("zeta 1.0.0")]},
+          {id: "epsilon 1.0.0", deps: []}, {id: "zeta 1.0.0", deps: []},
           {id: "alpha 1.0.0", deps: []}, {id: "alpha-twin 1.0.0", deps: []},
           {id: "beta 1.0.0", deps: []}, {id: "gamma 1.0.0", deps: []},
           {id: "devonly 1.0.0", deps: []}, {id: "delta 1.0.0", deps: []}
@@ -1786,10 +1790,12 @@ crate_licenses_metadata() {
 
 crate_licenses_cases() {
   local dir="$WORK/crate-licenses" out
-  mkdir -p "$dir/alpha" "$dir/alpha-twin" "$dir/beta" "$dir/gamma" "$dir/devonly" "$dir/delta" "$dir/paneflow-config"
+  mkdir -p "$dir/alpha" "$dir/alpha-twin" "$dir/beta" "$dir/gamma" "$dir/devonly" "$dir/delta" "$dir/epsilon" "$dir/zeta" "$dir/paneflow-config"
   printf 'MIT License\n\nCopyright (c) Alpha\n' > "$dir/alpha/LICENSE"
   cp "$dir/alpha/LICENSE" "$dir/alpha-twin/LICENSE-MIT"
   printf 'MIT License\n\nCopyright (c) Dev only\n' > "$dir/devonly/LICENSE"
+  printf 'Copyright (c) Borrowed code\n' > "$dir/epsilon/LICENSE-BSD3"
+  printf 'Copyright (c) Zeta\n' > "$dir/zeta/LICENSE-BSD"
   crate_licenses_metadata "$dir" false > "$dir/metadata.json"
   crate_licenses_metadata "$dir" true > "$dir/metadata-gpl.json"
   out="$dir/CRATE_LICENSES.md"
@@ -1805,6 +1811,14 @@ crate_licenses_cases() {
     grep -Fq 'Used by gamma 1.0.0 (`Apache-2.0 text, no license file published`).' "$out"
   expect "a crate without a license file and without MIT or Apache-2.0 fails the run" 1 "delta 1.0.0 \(GPL-2.0-only\)" \
     "$ROOT/scripts/generate-crate-licenses.sh" x86_64-unknown-linux-gnu "$dir/gpl.md" --metadata "$dir/metadata-gpl.json"
+
+  local relay="$dir/relay.md"
+  expect "the relay has a crate license notice of its own" 0 "2 crates, 3 license texts" \
+    "$ROOT/scripts/generate-crate-licenses.sh" x86_64-unknown-linux-gnu "$relay" --relay --metadata "$dir/metadata.json"
+  expect "a crate that publishes only a borrowed BSD notice also gets the MIT text it offers" 0 "" \
+    grep -Fq 'Used by epsilon 1.0.0 (`MIT text, only a BSD notice published`).' "$relay"
+  expect "a crate under a BSD license keeps its own notice alone" 1 "" \
+    grep -Fq 'zeta 1.0.0 (`MIT' "$relay"
 
   local repo="$WORK/crate-licenses-repo"
   mkdir -p "$repo/scripts" "$repo/target/licenses"

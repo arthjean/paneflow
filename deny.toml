@@ -27,6 +27,11 @@ allow = [
     "GPL-3.0",
     "GPL-3.0-or-later",
 ]
+exceptions = [
+    { crate = "async_io_stream", allow = ["Unlicense"] },
+    { crate = "pharos", allow = ["Unlicense"] },
+    { crate = "ws_stream_wasm", allow = ["Unlicense"] },
+]
 
 [sources]
 unknown-registry = "deny"

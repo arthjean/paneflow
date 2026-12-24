@@ -63,6 +63,29 @@ impl StagedWrite {
         fs::metadata(&self.temporary)
     }
 
+    pub fn keep_owner(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Ok(replaced) = fs::metadata(&self.target) {
+            use std::os::unix::fs::MetadataExt;
+            let staged = self.metadata()?;
+            if (staged.uid(), staged.gid()) != (replaced.uid(), replaced.gid()) {
+                std::os::unix::fs::chown(
+                    &self.temporary,
+                    Some(replaced.uid()),
+                    Some(replaced.gid()),
+                )
+                .map_err(|error| {
+                    let target = self.target.display();
+                    let problem = format!(
+                        "{target} is unchanged: its owner and group cannot be kept: {error}"
+                    );
+                    io::Error::new(error.kind(), problem)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn commit(&mut self) -> io::Result<()> {
         let target = self.target.clone();
         self.promote(&target)
@@ -253,6 +276,32 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_can_keep_its_group() {
+        use std::os::unix::fs::{MetadataExt, chown};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("servers");
+        fs::write(&path, "old").expect("old");
+        let own = fs::metadata(&path).expect("own").gid();
+        let mut groups = [0; 64];
+        let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+        let other = groups
+            .into_iter()
+            .take(usize::try_from(count).unwrap_or(0))
+            .find(|group| *group != own && chown(&path, None, Some(*group)).is_ok());
+
+        let mut staged = stage_write(&path, b"new").expect("stage");
+        staged.keep_owner().expect("owner");
+        staged.commit().expect("commit");
+
+        assert_eq!(
+            fs::metadata(&path).expect("kept").gid(),
+            other.unwrap_or(own)
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), "new");
     }
 
     #[test]
