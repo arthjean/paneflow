@@ -99,7 +99,16 @@ impl Sink for CheckSink {
 }
 
 fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
-    let path = match path {
+    let chosen = match path {
+        Some(_) => None,
+        None => paneflow_home::requested_config()
+            .map_err(CliError::runtime)?
+            .and_then(|chosen| Some((paneflow_home::paneflow_home()?, chosen))),
+    };
+    if let Some((home, chosen)) = &chosen {
+        paneflow_home::protected_config(home, chosen).map_err(CliError::runtime)?;
+    }
+    let path = match path.or_else(|| Some(chosen.as_ref()?.1.clone())) {
         Some(path) => path,
         None => paneflow_home::init_lua_path().ok_or_else(|| {
             CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
@@ -107,7 +116,11 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
     };
     let source = std::fs::read(&path)
         .map_err(|error| CliError::runtime(format!("{}: {error}", path.display())))?;
-    let root = match path.parent() {
+    let root = match chosen
+        .as_ref()
+        .map(|(home, _)| home.as_path())
+        .or(path.parent())
+    {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };

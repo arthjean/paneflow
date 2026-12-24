@@ -2182,7 +2182,7 @@ fn a_queued_create_returns_shutting_down_as_soon_as_shutdown_begins() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert!(!ninth.is_finished(), "the create is queued");
-    let _ = host.shutdown_until(true, Instant::now() + Duration::from_millis(500));
+    let _ = host.shutdown_until(|_| Ok(()), Instant::now() + Duration::from_millis(500));
     let (result, waited) = ninth.join().unwrap();
     assert!(
         matches!(&result, Err(HostError::ShuttingDown)),
@@ -4171,6 +4171,52 @@ fn a_sandboxed_pane_restarts_in_the_folder_it_was_launched_in_whatever_it_report
     let _ = host.request_shutdown(true);
 }
 
+fn save_a_finished_sandboxed_pane(home: &Path, folder: &Path) {
+    let exited = SessionLifecycle::Exited {
+        code: 0,
+        signal: None,
+    };
+    let session = finished_manifest(home, &WorkspaceId::new(), exited, now_ms());
+    let path = crate::manifest::manifest_path(home, &session);
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["launch"]["sandbox"] = json!(true);
+    stored["cwd"] = json!(folder);
+    std::fs::write(&path, stored.to_string()).unwrap();
+}
+
+#[test]
+fn a_server_without_its_saved_sessions_still_restricts_the_folders_of_their_sandboxed_panes() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    save_a_finished_sandboxed_pane(home.path(), project.path());
+    paneflow_home::serve_without_saved_sessions(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    assert!(host.list(None).is_empty());
+    assert_eq!(
+        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
+        [project.path().canonicalize().unwrap()]
+    );
+    let _ = host.request_shutdown(true);
+}
+
+#[test]
+fn discarding_the_saved_sessions_still_restricts_the_folders_of_their_sandboxed_panes() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    save_a_finished_sandboxed_pane(home.path(), project.path());
+    crate::bootstrap::discard_saved_sessions(home.path()).unwrap();
+    assert!(
+        crate::manifest::list_manifest_paths(home.path())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
+        [project.path().canonicalize().unwrap()]
+    );
+}
+
 #[test]
 fn a_server_lists_again_the_folders_of_its_sandboxed_panes_but_none_it_would_refuse() {
     let home = tempfile::tempdir().unwrap();
@@ -4178,16 +4224,7 @@ fn a_server_lists_again_the_folders_of_its_sandboxed_panes_but_none_it_would_ref
     let scripts = paneflow_home::lua_dir_in(home.path());
     std::fs::create_dir_all(&scripts).unwrap();
     for cwd in [project.path(), &scripts] {
-        let exited = SessionLifecycle::Exited {
-            code: 0,
-            signal: None,
-        };
-        let session = finished_manifest(home.path(), &WorkspaceId::new(), exited, now_ms());
-        let path = crate::manifest::manifest_path(home.path(), &session);
-        let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        stored["launch"]["sandbox"] = json!(true);
-        stored["cwd"] = json!(cwd);
-        std::fs::write(&path, stored.to_string()).unwrap();
+        save_a_finished_sandboxed_pane(home.path(), cwd);
     }
 
     let endpoint = paneflow_home::host_endpoint_path(home.path());

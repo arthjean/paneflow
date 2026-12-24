@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
-    INVALID_HANDLE_VALUE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    EqualSid, GetTokenInformation, LookupAccountSidW, RevertToSelf, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -31,7 +33,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::job_changes::JobChanges;
-use crate::{Membership, PaneLeader, PeerIdentity, PeerRead, PeerSource};
+use crate::{Account, Membership, PaneLeader, PeerIdentity, PeerRead, PeerSource};
 
 const MAX_ANCESTORS: usize = 1024;
 
@@ -153,8 +155,56 @@ fn same_user(client: &[u64], server: &[u64]) -> Result<(), String> {
     Ok(())
 }
 
-fn same_user_as_server(pipe: HANDLE) -> Result<(), String> {
-    same_user(&client_token_user(pipe)?, &server_token_user()?)
+fn same_user_as_server(pipe: HANDLE) -> Result<Account, String> {
+    let client = client_token_user(pipe)?;
+    same_user(&client, &server_token_user()?)?;
+    Ok(account_of(&client))
+}
+
+fn account_of(token_user: &[u64]) -> Account {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user_sid(token_user), &mut text) } == 0 {
+        return Account::default();
+    }
+    let sid = unsafe {
+        let length = (0..).take_while(|at| *text.add(*at) != 0).count();
+        let sid = String::from_utf16(std::slice::from_raw_parts(text, length)).ok();
+        LocalFree(text.cast());
+        sid
+    };
+    Account {
+        sid,
+        ..Account::default()
+    }
+}
+
+pub(crate) fn own_account_name() -> Option<String> {
+    let own = server_token_user().ok()?;
+    let mut name = [0u16; 257];
+    let mut domain = [0u16; 257];
+    let (mut name_length, mut domain_length) = (name.len() as u32, domain.len() as u32);
+    let mut usage = 0;
+    let found = unsafe {
+        LookupAccountSidW(
+            std::ptr::null(),
+            user_sid(&own),
+            name.as_mut_ptr(),
+            &mut name_length,
+            domain.as_mut_ptr(),
+            &mut domain_length,
+            &mut usage,
+        )
+    };
+    if found == 0 {
+        return account_of(&own).sid;
+    }
+    let name = String::from_utf16_lossy(&name[..name_length as usize]);
+    let domain = String::from_utf16_lossy(&domain[..domain_length as usize]);
+    Some(if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}\\{name}")
+    })
 }
 
 fn process_token_user(pid: u32) -> Result<Vec<u64>, String> {
@@ -208,14 +258,16 @@ fn identify(pipe: HANDLE, pid: u32) -> PeerRead {
             io::Error::last_os_error()
         ));
     };
-    if let Err(reason) = same_user_as_server(pipe) {
-        return PeerRead::unverified(reason);
-    }
+    let account = match same_user_as_server(pipe) {
+        Ok(account) => account,
+        Err(reason) => return PeerRead::unverified(reason),
+    };
     PeerRead::Identified(PeerIdentity {
         pid,
         started_at: started,
         executable: image_path(process.as_raw_handle()),
         source: PeerSource::PipeClient,
+        account,
         _anchor: Some(process),
     })
 }
@@ -236,16 +288,20 @@ pub(crate) fn identify_socket_owner(pid: u32, socket_created_at: u64) -> PeerRea
             "the process {pid} that opened the TCP socket has exited"
         ));
     }
-    let same_user = opened_process_token_user(process.as_handle())
-        .and_then(|client| same_user(&client, &server_token_user()?));
-    if let Err(reason) = same_user {
-        return PeerRead::unverified(reason);
-    }
+    let same_user = opened_process_token_user(process.as_handle()).and_then(|client| {
+        same_user(&client, &server_token_user()?)?;
+        Ok(account_of(&client))
+    });
+    let account = match same_user {
+        Ok(account) => account,
+        Err(reason) => return PeerRead::unverified(reason),
+    };
     PeerRead::Identified(PeerIdentity {
         pid,
         started_at: started,
         executable: image_path(process.as_raw_handle()),
         source: PeerSource::TcpSocket,
+        account,
         _anchor: Some(process),
     })
 }

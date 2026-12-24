@@ -3,10 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use clap::{Parser, Subcommand};
+use logging::{LogFormat, LogLevel, LogSize};
 use paneflow_host::protocol::ClientHello;
+use paneflow_host::server::{BuildInfo, OriginPattern, ServeOptions};
 use paneflow_host::{HostClient, HostClientError, HostError};
 use serde_json::{Value, json};
 
+mod logging;
 mod server;
 
 const EXIT_OK: i32 = 0;
@@ -39,25 +42,7 @@ enum Command {
     #[command(
         about = "Serve the host and worker endpoints in the foreground until `paneflow server stop`"
     )]
-    Serve {
-        #[arg(long, help = "Override the local endpoint derived from the state home")]
-        endpoint: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "PID",
-            help = "End every session and stop once the process with this id exits"
-        )]
-        exit_with: Option<u32>,
-        #[arg(
-            long,
-            help = "Refresh the installed agent integrations and import usage history once serving, as a server the app starts does"
-        )]
-        maintain_integrations: bool,
-        #[arg(long, hide = true)]
-        ready_stdout: bool,
-        #[arg(long, hide = true)]
-        restore: bool,
-    },
+    Serve(ServeArgs),
     #[command(about = "Print the protocol and terminal engine identity this executable offers")]
     Identity,
     #[command(
@@ -65,6 +50,108 @@ enum Command {
         about = "Manage hosted sessions over the running host's endpoint (JSON output)"
     )]
     Session(SessionCommand),
+}
+
+fn socket_mode(text: &str) -> Result<u32, String> {
+    let mode = u32::from_str_radix(text, 8).map_err(|_| "write an octal mode such as 0600")?;
+    if mode & !0o770 != 0 {
+        return Err("only the owner and group bits may be set, up to 0770".into());
+    }
+    if mode & 0o600 != 0o600 {
+        return Err("the owner must keep read and write access, as in 0600".into());
+    }
+    Ok(mode)
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    #[arg(
+        long,
+        value_name = "ENDPOINT",
+        help = "Override the local endpoint derived from the state home"
+    )]
+    endpoint: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Also listen on a loopback address such as tcp://127.0.0.1:0, where port 0 takes a free port that server.status shows (repeatable, needs --allow-anonymous)"
+    )]
+    extra_listen: Vec<String>,
+    #[arg(
+        long,
+        help = "Let any program of this computer use the loopback addresses, as server.allow_anonymous does"
+    )]
+    allow_anonymous: bool,
+    #[arg(
+        long,
+        value_name = "PATTERN",
+        help = "Let web pages of this origin use the loopback addresses, such as https://*.example.com (repeatable)"
+    )]
+    allow_origin: Vec<OriginPattern>,
+    #[arg(
+        long,
+        help = "Stop once no program runs and no client has been connected for a few seconds"
+    )]
+    exit_empty: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Load this Lua file of the state home, or of its lua folder, instead of init.lua (defaults to PANEFLOW_CONFIG)"
+    )]
+    config: Option<PathBuf>,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t,
+        overrides_with = "log_format",
+        help = "How to write the log"
+    )]
+    log_format: LogFormat,
+    #[arg(
+        long,
+        value_enum,
+        overrides_with = "log_level",
+        help = "The least severe messages to log (defaults to RUST_LOG, or info)"
+    )]
+    log_level: Option<LogLevel>,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "0",
+        overrides_with = "log_max_size",
+        help = "Empty the log file on stderr before it grows past SIZE, such as 50MiB (0 for no limit)"
+    )]
+    log_max_size: LogSize,
+    #[arg(
+            long,
+            value_name = "MODE",
+            value_parser = socket_mode,
+            help = "Permissions of the Unix socket, owner and group bits only (defaults to 0600, not available on Windows). With 0660, every member of the group can read your panes and run programs as you"
+        )]
+    socket_mode: Option<u32>,
+    #[arg(
+        long,
+        value_name = "PID",
+        help = "End every session and stop once the process with this id exits"
+    )]
+    exit_with: Option<u32>,
+    #[arg(
+        long,
+        help = "Refresh the installed agent integrations and import usage history once serving, as a server the app starts does"
+    )]
+    maintain_integrations: bool,
+    #[arg(long, hide = true)]
+    ready_stdout: bool,
+    #[arg(
+            long,
+            value_name = "BOOL",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "true",
+            overrides_with = "restore",
+            help = "--restore starts the saved programs again; --restore=false starts without the saved sessions and saves nothing"
+        )]
+    restore: Option<bool>,
 }
 
 #[derive(Subcommand)]
@@ -156,8 +243,13 @@ fn main() {
     {
         std::process::exit(paneflow_host::sandbox::exec_main(raw.collect()));
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
+    match &cli.command {
+        Command::Serve(asked) => {
+            logging::start(asked.log_level, asked.log_format, asked.log_max_size);
+        }
+        _ => logging::start(None, LogFormat::Text, LogSize::default()),
+    }
     let home = cli
         .home
         .or_else(paneflow_home::paneflow_home)
@@ -169,20 +261,7 @@ fn main() {
     paneflow_home::serve_from(&home);
     let code = match cli.command {
         Command::Identity => identity(&home),
-        Command::Serve {
-            endpoint,
-            exit_with,
-            maintain_integrations,
-            ready_stdout,
-            restore,
-        } => serve(
-            &home,
-            endpoint,
-            exit_with,
-            maintain_integrations,
-            ready_stdout,
-            restore,
-        ),
+        Command::Serve(asked) => serve(&home, asked),
         Command::Session(command) => session(&home, command),
     };
     std::process::exit(code);
@@ -200,14 +279,86 @@ fn identity(home: &Path) -> i32 {
     print_json(&identity)
 }
 
-fn serve(
-    home: &Path,
-    endpoint: Option<PathBuf>,
-    exit_with: Option<u32>,
-    maintain_integrations: bool,
-    ready_stdout: bool,
-    restore: bool,
-) -> i32 {
+const EMPTY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        commit: Some(env!("PANEFLOW_BUILD_COMMIT")).filter(|commit| !commit.is_empty()),
+        dirty: env!("PANEFLOW_BUILD_DIRTY").parse().ok(),
+        built_at: env!("PANEFLOW_BUILD_TIME").parse().ok(),
+    }
+}
+
+fn unusable(asked: &ServeArgs) -> Option<String> {
+    if asked.socket_mode.is_some() && cfg!(windows) {
+        return Some("--socket-mode is not available on Windows".into());
+    }
+    match &asked.config {
+        Some(config) if !config.is_file() => {
+            Some(format!("--config: no file at {}", config.display()))
+        }
+        _ => None,
+    }
+}
+
+struct UnsavedSessions(Option<PathBuf>);
+
+impl Drop for UnsavedSessions {
+    fn drop(&mut self) {
+        if let Some(folder) = &self.0 {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+fn serve(home: &Path, asked: ServeArgs) -> i32 {
+    if let Some(reason) = unusable(&asked) {
+        eprintln!("paneflow-server: {reason}");
+        return EXIT_USAGE;
+    }
+    let config = match asked.config {
+        Some(config) => Ok(Some(config)),
+        None => paneflow_home::requested_config(),
+    };
+    let config = match config {
+        Ok(config) => config,
+        Err(reason) => {
+            eprintln!("paneflow-server: {reason}");
+            return EXIT_USAGE;
+        }
+    };
+    if let Some(config) = config {
+        let config = std::path::absolute(&config).unwrap_or(config);
+        if let Err(reason) = paneflow_home::protected_config(home, &config) {
+            eprintln!("paneflow-server: {reason}");
+            return EXIT_USAGE;
+        }
+        paneflow_home::serve_config(home, &config);
+    }
+    let _unsaved = UnsavedSessions(
+        (asked.restore == Some(false)).then(|| paneflow_home::serve_without_saved_sessions(home)),
+    );
+    if cfg!(windows) && paneflow_host::program_resume::host_is_elevated() {
+        log::warn!(
+            "paneflow-server: this server and its programs have administrator rights, and any program of this account can use them; start Paneflow from an ordinary terminal instead"
+        );
+    }
+    let options = ServeOptions {
+        listen: asked.extra_listen,
+        allow_anonymous: asked.allow_anonymous,
+        allowed_origins: asked.allow_origin,
+        exit_when_empty_for: asked.exit_empty.then_some(EMPTY_GRACE),
+        socket_mode: asked.socket_mode,
+        build: build_info(),
+    };
+    let ServeArgs {
+        endpoint,
+        exit_with,
+        maintain_integrations,
+        ready_stdout,
+        restore,
+        ..
+    } = asked;
     cap_malloc_arenas();
     let startup_deadline = std::time::Instant::now() + paneflow_host::bootstrap::STARTUP_WAIT;
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
@@ -229,6 +380,7 @@ fn serve(
     };
     let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     paneflow_home::delete_unfinished_writes(home);
+    paneflow_home::delete_unsaved_sessions(home);
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Some(owner) = owner
         && let Err(error) =
@@ -246,27 +398,28 @@ fn serve(
             return EXIT_UNREACHABLE;
         }
     };
-    let served = paneflow_host::serve(Arc::clone(&host), &endpoint, shutdown, || {
-        if restore {
-            if std::time::Instant::now() >= startup_deadline {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "server startup timed out before restore",
-                ));
+    let served =
+        paneflow_host::server::serve_with(Arc::clone(&host), &endpoint, shutdown, options, || {
+            if restore == Some(true) {
+                if std::time::Instant::now() >= startup_deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "server startup timed out before restore",
+                    ));
+                }
+                server::restore(&worker, &host)?;
             }
-            server::restore(&worker, &host)?;
-        }
-        if ready_stdout {
-            use std::io::Write;
-            let mut output = std::io::stdout().lock();
-            output.write_all(host.identity().host_instance.as_str().as_bytes())?;
-            output.flush()?;
-        }
-        if maintain_integrations {
-            worker.start_maintenance();
-        }
-        Ok(())
-    });
+            if ready_stdout {
+                use std::io::Write;
+                let mut output = std::io::stdout().lock();
+                output.write_all(host.identity().host_instance.as_str().as_bytes())?;
+                output.flush()?;
+            }
+            if maintain_integrations {
+                worker.start_maintenance();
+            }
+            Ok(())
+        });
     worker.stop();
     host.retire();
     match served {

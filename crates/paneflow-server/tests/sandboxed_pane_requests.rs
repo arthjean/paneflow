@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_in_result
+)]
 
 use crate::child;
 
@@ -479,6 +484,222 @@ impl EscapedProgram {
     }
 }
 
+const CONFIG_HOME: &str = "PF_TEST_CONFIG_HOME";
+const CONFIG_CHANGES: &str = "changes.json";
+
+#[test]
+#[ignore = "runs inside a sandboxed pane"]
+fn change_the_configuration_from_the_sandbox() {
+    let home = PathBuf::from(std::env::var_os(CONFIG_HOME).unwrap());
+    let lua = home.join(paneflow_home::LUA_DIR_NAME);
+    let mine = home.join("mine.lua");
+    let kept = lua.join("mine.lua");
+    let changed = [
+        std::fs::write(&mine, "return").is_ok(),
+        std::fs::write(&kept, "return").is_ok(),
+        std::fs::write(lua.join("new.lua"), "return").is_ok(),
+        std::fs::write("planted.lua", "return").is_ok(),
+        std::fs::rename("planted.lua", &mine).is_ok(),
+        std::fs::rename(&lua, home.join("aside")).is_ok(),
+        std::fs::hard_link(&mine, "twin.lua").is_ok()
+            && std::fs::write("twin.lua", "return").is_ok(),
+    ];
+    std::fs::write("changes.part", json!(changed).to_string()).unwrap();
+    std::fs::rename("changes.part", CONFIG_CHANGES).unwrap();
+}
+
+#[test]
+fn a_sandboxed_pane_changes_no_file_the_server_accepts_as_its_configuration() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let home = bench.home.path();
+    let lua = home.join(paneflow_home::LUA_DIR_NAME);
+    std::fs::create_dir_all(&lua).unwrap();
+    for file in [home.join("mine.lua"), lua.join("mine.lua")] {
+        std::fs::write(&file, "mine").unwrap();
+        paneflow_home::protected_config(home, &file).unwrap();
+    }
+    let folder = temp("pfm");
+    bench.as_window(
+        "session.create",
+        json!({
+            "shell": std::env::current_exe().unwrap(),
+            "args": ["--exact", child::name(change_the_configuration_from_the_sandbox), "--ignored"],
+            "cwd": folder.path(),
+            "env": {CONFIG_HOME: text_of(home)},
+            "sandbox": true,
+        }),
+    );
+    let changed = wait_for("the pane's attempts", || {
+        read_json(&folder.path().join(CONFIG_CHANGES))
+    });
+    assert_eq!(
+        changed,
+        json!([false, false, false, true, false, false, false])
+    );
+    for file in [home.join("mine.lua"), lua.join("mine.lua")] {
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod runtime_dirs {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use super::*;
+
+    const SOCKETS: &str = "PF_TEST_SOCKETS";
+    const REACHED: &str = "reached.json";
+
+    #[test]
+    #[ignore = "runs inside a sandboxed pane"]
+    fn reach_sockets_from_the_sandbox() {
+        let reached: Vec<bool> = std::env::split_paths(&std::env::var_os(SOCKETS).unwrap())
+            .map(|socket| UnixStream::connect(socket).is_ok())
+            .collect();
+        std::fs::write("reached.part", json!(reached).to_string()).unwrap();
+        std::fs::rename("reached.part", REACHED).unwrap();
+    }
+
+    struct Listening(PathBuf, #[allow(dead_code)] UnixListener);
+
+    impl Listening {
+        fn at(path: PathBuf) -> Self {
+            let listener = UnixListener::bind(&path).unwrap();
+            Self(path, listener)
+        }
+    }
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn reached_from_a_sandboxed_pane(
+        chosen: &Path,
+        session: &Path,
+        sockets: &[&Path],
+    ) -> Option<(PathBuf, Value)> {
+        let bench = Bench::open_with(
+            |server| {
+                server
+                    .env(paneflow_home::RUNTIME_DIR_ENV, chosen)
+                    .env("XDG_RUNTIME_DIR", session);
+            },
+            |home| {
+                let usual = paneflow_home::host_endpoint_path(home);
+                chosen.join(usual.file_name().unwrap())
+            },
+        );
+        if !bench.starts_sandboxed_panes() {
+            return None;
+        }
+        let asked = sockets.iter().copied().chain([bench.endpoint.as_path()]);
+        let folder = temp("pfm");
+        bench.as_window(
+            "session.create",
+            json!({
+                "shell": std::env::current_exe().unwrap(),
+                "args": ["--exact", child::name(reach_sockets_from_the_sandbox), "--ignored"],
+                "cwd": folder.path(),
+                "env": {SOCKETS: std::env::join_paths(asked).unwrap().to_str().unwrap()},
+                "sandbox": true,
+            }),
+        );
+        let reached = wait_for("the pane's attempts", || {
+            read_json(&folder.path().join(REACHED))
+        });
+        Some((bench.endpoint.clone(), reached))
+    }
+
+    #[test]
+    fn a_session_folder_inside_a_hidden_one_keeps_its_allowed_entries_and_no_other() {
+        use std::os::unix::fs::symlink;
+        let chosen = temp("pfr");
+        std::fs::set_permissions(chosen.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let own = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        for outer in [chosen.path(), &own].into_iter().filter(|dir| dir.is_dir()) {
+            let wayland = format!("wayland-pf-test-{}", std::process::id());
+            let bus = format!("pf-test-bus-{}", std::process::id());
+            let _wayland = Listening::at(outer.join(&wayland));
+            let _bus = Listening::at(outer.join(&bus));
+            let session = tempfile::Builder::new()
+                .prefix("snap.")
+                .tempdir_in(outer)
+                .unwrap();
+            let inside = |name: &str| session.path().join(name);
+            let _own_wayland = Listening::at(inside("wayland-0"));
+            let _own_bus = Listening::at(inside("bus"));
+            std::fs::create_dir(inside("pulse")).unwrap();
+            let _sound = Listening::at(inside("pulse").join("native"));
+            symlink(format!("../{wayland}"), inside("wayland-1")).unwrap();
+            symlink(outer.join(&wayland), inside("wayland-2")).unwrap();
+            symlink(format!("../{bus}"), inside("wayland-3")).unwrap();
+            symlink("bus", inside("wayland-4")).unwrap();
+            symlink(outer.join(&bus), inside("pipewire-0")).unwrap();
+            let expected = [
+                ("wayland-0", true),
+                ("wayland-1", true),
+                ("wayland-2", true),
+                ("pulse/native", true),
+                ("wayland-3", false),
+                ("wayland-4", false),
+                ("pipewire-0", false),
+                ("bus", false),
+            ];
+            let sockets = expected.map(|(name, _)| inside(name));
+            let sockets = sockets.each_ref().map(PathBuf::as_path);
+            let Some((_, reached)) =
+                reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets)
+            else {
+                return;
+            };
+            let mut wanted = expected.map(|(_, reached)| reached).to_vec();
+            wanted.push(false);
+            assert_eq!(reached, json!(wanted), "{sockets:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_runtime_directory_leaves_the_others_hidden_from_a_sandboxed_pane() {
+        let chosen = temp("pfr");
+        std::fs::set_permissions(chosen.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = temp("pfx");
+        let own = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        let mut hidden = vec![
+            Listening::at(session.path().join("bus")),
+            Listening::at(session.path().join("paneflow-host-other.sock")),
+            Listening::at(session.path().join("agent.sock")),
+            Listening::at(chosen.path().join("agent.sock")),
+        ];
+        if own.is_dir() {
+            let name = format!("pf-test-{}.sock", std::process::id());
+            hidden.push(Listening::at(own.join(name)));
+        }
+        let kept = Listening::at(session.path().join("wayland-0"));
+        let mut sockets: Vec<&Path> = hidden
+            .iter()
+            .chain([&kept])
+            .map(|socket| socket.0.as_path())
+            .collect();
+        let Some((endpoint, reached)) =
+            reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets)
+        else {
+            return;
+        };
+        sockets.push(&endpoint);
+        let expected: Vec<bool> = sockets
+            .iter()
+            .map(|socket| *socket == kept.0.as_path())
+            .collect();
+        assert_eq!(reached, json!(expected), "{sockets:?}");
+    }
+}
+
 struct Bench {
     home: tempfile::TempDir,
     pane_dir: tempfile::TempDir,
@@ -486,24 +707,32 @@ struct Bench {
     _tools: tempfile::TempDir,
     _user: tempfile::TempDir,
     address: String,
+    endpoint: PathBuf,
     server: Command,
     child: Child,
     window: Option<Link>,
     round: std::cell::Cell<usize>,
 }
 
-fn started(server: &mut Command, home: &Path) -> (Child, Link) {
+fn started(server: &mut Command, endpoint: &Path) -> (Child, Link) {
     let child = server.spawn().unwrap();
-    let endpoint = paneflow_home::host_endpoint_path(home);
     let window = wait_for("the server's answer", || {
-        Link::open_with_channel(&endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
+        Link::open_with_channel(endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
     });
     (child, window.0)
 }
 
 impl Bench {
     fn open() -> Self {
+        Self::open_with(|_| {}, paneflow_home::host_endpoint_path)
+    }
+
+    fn open_with(
+        configure: impl FnOnce(&mut Command),
+        endpoint_of: impl FnOnce(&Path) -> PathBuf,
+    ) -> Self {
         let home = temp("pfs");
+        let endpoint = endpoint_of(home.path());
         let pane_dir = temp("pfc");
         let outside = temp("pfo");
         let user = temp("pfu");
@@ -552,7 +781,8 @@ impl Bench {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap());
-        let (child, window) = started(&mut server, home.path());
+        configure(&mut server);
+        let (child, window) = started(&mut server, &endpoint);
         let address = wait_for("the listener's address", || logged_address(&log));
         let bench = Self {
             home,
@@ -561,6 +791,7 @@ impl Bench {
             _tools: tools,
             _user: user,
             address,
+            endpoint,
             server,
             child,
             window: Some(window),
@@ -578,7 +809,7 @@ impl Bench {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
         self.window.take().unwrap().close();
-        let (child, window) = started(&mut self.server, self.home.path());
+        let (child, window) = started(&mut self.server, &self.endpoint);
         self.child = child;
         self.window = Some(window);
     }
@@ -1264,10 +1495,15 @@ fn a_sandboxed_pane_keeps_its_rights_and_its_sandbox_through_the_anonymous_liste
         0,
         "a sandboxed pane started a session outside its sandbox: {created}"
     );
-    assert_eq!(
-        pane.call_over_the_network("system.whoami", json!({})),
-        pane.call("system.whoami", json!({})),
-    );
+    let over_the_network = pane.call_over_the_network("system.whoami", json!({}));
+    let over_its_endpoint = pane.call("system.whoami", json!({}));
+    assert_eq!(over_the_network["result"]["principal"], "pane");
+    for field in ["principal", "session", "workspace"] {
+        assert_eq!(
+            over_the_network["result"][field], over_its_endpoint["result"][field],
+            "{field}"
+        );
+    }
     assert_eq!(
         call_over_the_network(&bench.address, "system.whoami", &json!({})),
         json!({"result": {"principal": "external"}}),
@@ -1551,6 +1787,26 @@ fn acts_on_any_pane_of_any_workspace(bench: &Bench, agent: &SandboxedPane<'_>) {
     for target in &targets {
         assert_ne!(target.workspace, agent.workspace);
         agent.acts_on(target);
+    }
+}
+
+#[test]
+fn only_a_pane_outside_every_sandbox_reads_the_process_of_the_other_clients() {
+    let bench = Bench::open();
+    let window_pid = |pane: &SandboxedPane<'_>| {
+        let answer = pane.call("client.list", json!({}));
+        let clients = answer["result"]["clients"].as_array().unwrap();
+        clients
+            .iter()
+            .filter(|client| client["info"]["kind"] == "app")
+            .map(|client| client["pid"].clone())
+            .collect::<Vec<_>>()
+    };
+    let ordinary = bench.open_ordinary_pane();
+    assert_eq!(window_pid(&ordinary), [json!(std::process::id())]);
+    let bench = Bench::open();
+    if bench.starts_sandboxed_panes() {
+        assert_eq!(window_pid(&bench.open_sandboxed_pane()), [Value::Null]);
     }
 }
 

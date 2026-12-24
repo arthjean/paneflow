@@ -43,7 +43,10 @@ impl InProcess {
                 Err(message) => error_envelope(&id, ERR_INCOMPATIBLE, message, None),
             };
         }
-        if method == "host.shutdown" {
+        if matches!(
+            method,
+            "host.shutdown" | paneflow_api::methods::server::SERVER_STOP
+        ) {
             return error_envelope(
                 &id,
                 ERR_INVALID_REQUEST,

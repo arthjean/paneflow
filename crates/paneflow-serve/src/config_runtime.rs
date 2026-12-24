@@ -150,10 +150,11 @@ pub fn check_settings(report: &mut LoadReport) {
     }
 }
 
-fn configuration_hash(path: &Path, required: &[PathBuf]) -> String {
+fn configuration_hash(home: &Path, required: &[PathBuf]) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
-    let Ok(source) = std::fs::read(path) else {
+    let source = paneflow_home::init_lua_to_load(home).map(std::fs::read);
+    let Ok(Ok(source)) = source else {
         return String::new();
     };
     hasher.update(source);
@@ -164,6 +165,15 @@ fn configuration_hash(path: &Path, required: &[PathBuf]) -> String {
     }
     hasher
         .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn keymap_hash(keymap: &Keymap) -> String {
+    use sha2::{Digest as _, Sha256};
+    let written = serde_json::to_vec(keymap).unwrap_or_default();
+    Sha256::digest(written)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -222,6 +232,7 @@ impl ConfigRuntime {
     pub fn status(&self) -> ConfigStatus {
         let active = self.lock();
         let mut status = active.status.clone();
+        status.generation = active.reads;
         if let Some(generation) = &active.generation {
             status.handlers = generation.stats.handlers();
             status.timers = generation.stats.timers();
@@ -356,6 +367,15 @@ impl ConfigRuntime {
         let (started_tx, started_rx) = channel::<Started>();
         let (report_tx, report_rx) = channel::<LoadReport>();
         let path = self.path.clone();
+        let name = path.strip_prefix(&self.home).map_or_else(
+            |_| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            },
+            |name| name.to_string_lossy().replace('\\', "/"),
+        );
         let home = self.home.clone();
         let memory_limit = self.memory_limit;
         let backend = Arc::new(crate::script_backend::WorkerBackend::new(worker));
@@ -367,6 +387,7 @@ impl ConfigRuntime {
                 options.lua_dir = Some(paneflow_home::lua_dir_in(&home));
                 options.serving = true;
                 options.origin = "event".to_string();
+                options.script_name = Some(name.clone());
                 options.memory_limit = Some(memory_limit);
                 let runtime = match Runtime::new(backend, options) {
                     Ok(runtime) => runtime,
@@ -375,17 +396,17 @@ impl ConfigRuntime {
                         return;
                     }
                 };
-                let source = match std::fs::read(&path) {
+                let source = paneflow_home::init_lua_to_load(&home).and_then(|file| {
+                    std::fs::read(file).map_err(|error| format!("{name}: {error}"))
+                });
+                let source = match source {
                     Ok(source) => source,
-                    Err(error) => {
-                        let _ = started_tx.send(Started::Failed(format!(
-                            "{}: {error}",
-                            paneflow_home::INIT_LUA_FILE_NAME
-                        )));
+                    Err(message) => {
+                        let _ = started_tx.send(Started::Failed(message));
                         return;
                     }
                 };
-                let chunk = match runtime.compile(&source, "@init.lua") {
+                let chunk = match runtime.compile(&source, &format!("@{name}")) {
                     Ok(chunk) => chunk,
                     Err(message) => {
                         let _ = started_tx.send(Started::Failed(message));
@@ -567,6 +588,7 @@ impl ConfigRuntime {
                         }
                     }
                     active.status = ConfigStatus {
+                        hash: keymap_hash(&report.keymap),
                         path: self.path.display().to_string(),
                         found: true,
                         loaded_at_ms: Some(now_ms()),
@@ -575,9 +597,8 @@ impl ConfigRuntime {
                         bindings: report.keymap.bindings.len(),
                         handlers: report.handlers,
                         timers: report.timers,
-                        handler_errors: 0,
-                        timer_errors: 0,
                         problems: report.problems.clone(),
+                        ..ConfigStatus::default()
                     };
                     active.actions = report.actions;
                     active.keymap = report.keymap;
@@ -606,7 +627,7 @@ impl ConfigRuntime {
                 }
             }
             active.reads += 1;
-            active.hash = configuration_hash(&self.path, &active.required);
+            active.hash = configuration_hash(&self.home, &active.required);
             active.rebuild(worker, settings);
             reap(&mut active.retiring);
         }

@@ -12,15 +12,15 @@ use paneflow_host::protocol::ClientHello;
 use paneflow_wire::client::{Control, Opened};
 use serde_json::json;
 
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
-fn server_executable() -> PathBuf {
+pub(crate) fn server_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
-struct Server {
-    home: PathBuf,
-    child: Option<Child>,
+pub(crate) struct Server {
+    pub(crate) home: PathBuf,
+    pub(crate) child: Option<Child>,
 }
 
 impl Server {
@@ -45,7 +45,7 @@ fn start_from(home: &Path, executable: &Path) -> Server {
     serve(home, executable, &[])
 }
 
-fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
+pub(crate) fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
     let child = Command::new(executable)
         .arg("--home")
         .arg(home)
@@ -62,7 +62,7 @@ fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
     }
 }
 
-fn host_identity(home: &Path) -> paneflow_host::protocol::HostIdentity {
+pub(crate) fn host_identity(home: &Path) -> paneflow_host::protocol::HostIdentity {
     let endpoint = paneflow_home::host_endpoint_path(home);
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -92,7 +92,7 @@ fn worker_identity(home: &Path) -> paneflow_serve::protocol::WorkerIdentity {
     }
 }
 
-fn control(home: &Path) -> Box<Control> {
+pub(crate) fn control(home: &Path) -> Box<Control> {
     control_within(home, Duration::from_secs(10))
 }
 
@@ -128,7 +128,7 @@ fn control_within(home: &Path, patience: Duration) -> Box<Control> {
     }
 }
 
-fn stop_server(mut server: Server) {
+pub(crate) fn stop_server(mut server: Server) {
     let child = server.child.take().expect("a running server");
     if !stop_child(&server.home, child) {
         panic!("the server did not exit after host.shutdown");
@@ -490,6 +490,8 @@ const CONTROL_ONLY: &[&str] = &[
     "layout.adopt",
 ];
 
+const ENDS_THE_SERVER: &str = "server.stop";
+
 fn control_outcome(response: &serde_json::Value) -> Result<(), String> {
     match response.get("error") {
         Some(error) => Err(error["message"].as_str().unwrap_or_default().to_string()),
@@ -531,6 +533,7 @@ fn every_host_and_worker_request_agrees_on_api_control_and_api_call() {
             paneflow_api::Owner::Host | paneflow_api::Owner::Worker
         ) || descriptor.spec.reply == paneflow_api::Reply::Stream
             || CONTROL_ONLY.contains(&method)
+            || method == ENDS_THE_SERVER
         {
             continue;
         }

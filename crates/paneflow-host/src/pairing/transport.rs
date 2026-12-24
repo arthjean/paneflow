@@ -1,5 +1,6 @@
 use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
 use crate::server::{ConnectionGuard, MAX_CONNECTIONS};
+use paneflow_api::methods::server::{Admission, ListenerStatus, Transport};
 use paneflow_wire::http::refused_by_listener;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
@@ -95,11 +96,19 @@ impl Listener {
         let (pin, config) = tls::server(&key)?;
         let state = Arc::new(Mutex::new(None));
         let mut addresses = Vec::new();
+        let mut listening = Vec::new();
         let mut sockets = Vec::new();
         for addr in &configured {
             let socket = TcpListener::bind(addr)?;
             socket.set_nonblocking(true)?;
             let bound = socket.local_addr()?;
+            listening.push(ListenerStatus {
+                endpoint: addr.clone(),
+                addresses: vec![bound.to_string()],
+                transport: Transport::Pairing,
+                admission: Admission::PairedDevice,
+                primary: false,
+            });
             addresses.push(if addr.ends_with(":0") {
                 bound.to_string()
             } else {
@@ -159,14 +168,14 @@ impl Listener {
                                                     .unwrap_or_else(PoisonError::into_inner)
                                                     .door(key)
                                             });
+                                        let address = stream.sock.0.peer_addr().ok();
                                         let Ok(channel) =
                                             Channel::new(stream.conn.into(), stream.sock.0)
                                         else {
                                             return;
                                         };
-                                        let duplex = paneflow_wire::Duplex::remote(channel);
                                         match door {
-                                            Ok((door, grant)) => {
+                                            Ok((door, grant, device)) => {
                                                 drop(handshake);
                                                 let Some(_paired) = ConnectionGuard::try_acquire(
                                                     paired,
@@ -174,12 +183,24 @@ impl Listener {
                                                 ) else {
                                                     return;
                                                 };
+                                                let duplex = paneflow_wire::Duplex::remote_from(
+                                                    channel,
+                                                    crate::server::of_paired_device(
+                                                        device.id,
+                                                        Some(device.name)
+                                                            .filter(|name| !name.is_empty()),
+                                                        address,
+                                                    ),
+                                                );
                                                 let _registered = grant.register(&duplex.peer());
                                                 door.serve(duplex)
                                             }
                                             Err(refusal) => {
                                                 paneflow_wire::FrontDoor::new(Default::default())
-                                                    .serve_unless(duplex, |_| Some(refusal))
+                                                    .serve_unless(
+                                                        paneflow_wire::Duplex::remote(channel),
+                                                        |_| Some(refusal),
+                                                    )
                                             }
                                         }
                                     }
@@ -197,6 +218,7 @@ impl Listener {
             })?;
         Ok(Self {
             configured,
+            listening,
             registry,
             stop,
             accept: Some(accept),

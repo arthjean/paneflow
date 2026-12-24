@@ -125,66 +125,82 @@ pub fn ssh_agent_from_process() -> Option<PathBuf> {
         .filter(|socket| socket.is_absolute())
 }
 
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn comes_back(plan: &SandboxPlan, entry: &Path, name: &std::ffi::OsStr) -> bool {
     if is_paneflow_entry(name) {
         return false;
     }
     is_kept_entry(name)
-        || plan.cwd.starts_with(entry)
-        || plan.home.starts_with(entry)
-        || plan
-            .ssh_agent
-            .as_ref()
-            .is_some_and(|socket| socket.starts_with(entry))
+        || [Some(&plan.cwd), Some(&plan.home), plan.ssh_agent.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|kept| kept.starts_with(entry) || real(kept).starts_with(entry))
+}
+
+fn entries_that_come_back(plan: &SandboxPlan, dir: &Path) -> Vec<(PathBuf, Entry)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    entries
+        .into_iter()
+        .filter(|entry| comes_back(plan, &entry.path(), &entry.file_name()))
+        .filter_map(|entry| {
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            if !metadata.file_type().is_symlink() {
+                return Some((path, Entry::Bind));
+            }
+            let target = std::fs::read_link(&path).ok()?;
+            Some((path, Entry::Symlink(target)))
+        })
+        .collect()
 }
 
 pub fn layout(plan: &SandboxPlan) -> Layout {
-    let mut hidden: Vec<PathBuf> = Vec::new();
-    let hide_roots = plan
+    let mut roots: Vec<PathBuf> = plan
         .shared_endpoints
         .iter()
         .filter_map(|endpoint| endpoint.parent())
-        .chain(std::iter::once(plan.runtime_dir.as_path()));
-    for root in hide_roots {
-        let hide = root.to_path_buf();
-        if hide.parent().is_none() || hide.starts_with(&plan.pane_dir) {
+        .chain(plan.runtime_dirs.iter().map(PathBuf::as_path))
+        .map(real)
+        .filter(|dir| dir.parent().is_some() && !dir.starts_with(real(&plan.pane_dir)))
+        .collect();
+    roots.sort_by_key(|dir| dir.components().count());
+    let mut layout = Layout {
+        hidden: Vec::new(),
+        reexposed: Vec::new(),
+    };
+    for dir in roots {
+        let under = |outer: &PathBuf| dir.starts_with(outer);
+        let shown_again = layout
+            .reexposed
+            .iter()
+            .any(|(path, _)| dir.starts_with(path));
+        if layout.hidden.contains(&dir) {
             continue;
         }
-        if !hidden.contains(&hide) {
-            hidden.push(hide);
-        }
-    }
-    let all = hidden.clone();
-    hidden.retain(|dir| {
-        !all.iter()
-            .any(|other| other != dir && dir.starts_with(other))
-    });
-    let mut reexposed = Vec::new();
-    for dir in &hidden {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let kept = entries_that_come_back(plan, &dir);
+        if layout.hidden.iter().any(under) && !shown_again && kept.is_empty() {
             continue;
-        };
-        let mut names: Vec<_> = entries.filter_map(Result::ok).collect();
-        names.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in names {
-            let name = entry.file_name();
-            let path = entry.path();
-            if !comes_back(plan, &path, &name) {
-                continue;
-            }
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink() {
-                if let Ok(target) = std::fs::read_link(&path) {
-                    reexposed.push((path, Entry::Symlink(target)));
-                }
-            } else {
-                reexposed.push((path, Entry::Bind));
-            }
+        }
+        layout.reexposed.extend(kept);
+        layout.hidden.push(dir);
+    }
+    layout
+}
+
+fn hide_again(out: &mut Vec<String>, layout: &Layout, shown: &Path) {
+    let shown = real(shown);
+    for dir in &layout.hidden {
+        if *dir != shown && dir.starts_with(&shown) {
+            out.extend(["--tmpfs".into(), dir.display().to_string()]);
         }
     }
-    Layout { hidden, reexposed }
 }
 
 pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String]) -> Vec<String> {
@@ -209,14 +225,22 @@ pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String
     .collect();
     for dir in &layout.hidden {
         out.extend(["--tmpfs".into(), text(dir)]);
-    }
-    for (path, entry) in &layout.reexposed {
-        match entry {
-            Entry::Bind => out.extend(["--bind".into(), text(path), text(path)]),
-            Entry::Symlink(target) => out.extend(["--symlink".into(), text(target), text(path)]),
+        let inside = |(path, _): &&(PathBuf, Entry)| path.parent() == Some(dir.as_path());
+        for (path, entry) in layout.reexposed.iter().filter(inside) {
+            match entry {
+                Entry::Bind => out.extend(["--bind".into(), text(path), text(path)]),
+                Entry::Symlink(target) => {
+                    out.extend(["--symlink".into(), text(target), text(path)]);
+                }
+            }
         }
     }
     out.extend(["--ro-bind".into(), text(&plan.home), text(&plan.home)]);
+    hide_again(&mut out, &layout, &plan.home);
+    if let Some(worktree) = worktree_holding(&plan.home, &plan.cwd) {
+        out.extend(["--bind".into(), text(&worktree), text(&worktree)]);
+        hide_again(&mut out, &layout, &worktree);
+    }
     let panes = paneflow_home::panes_dir_in(&plan.home);
     out.extend(["--tmpfs".into(), text(&panes)]);
     out.extend(["--bind".into(), text(&plan.pane_dir), text(&plan.pane_dir)]);
@@ -225,9 +249,6 @@ pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String
         text(&plan.session_data_dir),
         text(&plan.session_data_dir),
     ]);
-    if let Some(worktree) = worktree_holding(&plan.home, &plan.cwd) {
-        out.extend(["--bind".into(), text(&worktree), text(&worktree)]);
-    }
     out.extend(["--chdir".into(), text(&plan.cwd), "--".into(), text(helper)]);
     let mut unix_allow = vec![plan.pane_dir.clone()];
     unix_allow.extend(layout.hidden.iter().cloned());
@@ -271,6 +292,14 @@ fn wrap_with(
         format!("the sandbox needs bwrap (bubblewrap), which cannot be found: {error}")
     })?;
     let helper = plan.helper.clone()?;
+    let home = real(&plan.home);
+    if plan.runtime_dirs.iter().any(|dir| real(dir) == home) {
+        return Err(format!(
+            "a sandboxed pane cannot start while {} is {}, the state home: its sockets would stay in reach. Choose another folder",
+            paneflow_home::RUNTIME_DIR_ENV,
+            home.display()
+        ));
+    }
     preflight(&bwrap)?;
     plan.session_data()?;
     Ok(Wrapped {
@@ -437,7 +466,7 @@ mod tests {
         std::fs::create_dir_all(runtime.join("paneflow-dev")).unwrap();
         SandboxPlan {
             helper: Ok(PathBuf::from("/opt/paneflow-server")),
-            runtime_dir: runtime.clone(),
+            runtime_dirs: vec![runtime.clone()],
             ssh_agent: None,
             ..SandboxPlan::new(
                 &home,
@@ -489,10 +518,55 @@ mod tests {
             masked,
             [
                 custom.as_path(),
-                plan.runtime_dir.as_path(),
+                plan.runtime_dirs[0].as_path(),
                 paneflow_home::panes_dir_in(&plan.home).as_path(),
             ]
         );
+    }
+
+    #[test]
+    fn a_hidden_directory_stays_hidden_under_a_folder_that_comes_back() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let base = plan(&root);
+        let run = root.join("run");
+        let in_the_project = run.join("work").join("sockets");
+        let in_the_home = base.home.join("sockets");
+        let in_the_worktree = base.cwd.join("sockets");
+        for dir in [&in_the_project, &in_the_home, &in_the_worktree] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let masks_last = |plan: &SandboxPlan, dir: &Path, shown: &Path| {
+            let args = bwrap_args(plan, Path::new("/opt/paneflow-server"), "/bin/sh", &[]);
+            let last = |option: &str, path: &Path| {
+                args.windows(2)
+                    .rposition(|pair| pair[0] == option && Path::new(&pair[1]) == path)
+            };
+            let hidden = last("--tmpfs", dir);
+            assert!(hidden.is_some(), "{args:?}");
+            assert!(hidden > last("--bind", shown), "{args:?}");
+            assert!(hidden > last("--ro-bind", shown), "{args:?}");
+        };
+        let in_a_project = SandboxPlan {
+            cwd: run.join("work"),
+            runtime_dirs: vec![run.clone(), in_the_project.clone()],
+            ..base.clone()
+        };
+        masks_last(&in_a_project, &in_the_project, &run.join("work"));
+        for (dir, shown) in [(&in_the_home, &base.home), (&in_the_worktree, &base.cwd)] {
+            let plan = SandboxPlan {
+                runtime_dirs: vec![run.clone(), dir.clone()],
+                ..base.clone()
+            };
+            masks_last(&plan, dir, shown);
+        }
+        let in_place_of_the_home = SandboxPlan {
+            runtime_dirs: vec![base.home.clone()],
+            ..base
+        };
+        let refused =
+            wrap_with(&in_place_of_the_home, Ok("bwrap".into()), "/bin/sh", &[]).unwrap_err();
+        assert!(refused.contains("PANEFLOW_RUNTIME_DIR"), "{refused}");
     }
 
     #[test]

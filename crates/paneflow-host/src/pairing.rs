@@ -58,6 +58,7 @@ pub(crate) struct Service(Mutex<Option<Listener>>);
 struct Listener {
     registry: Arc<Mutex<Registry>>,
     configured: Vec<String>,
+    listening: Vec<paneflow_api::methods::server::ListenerStatus>,
     stop: std::sync::mpsc::Sender<()>,
     accept: Option<std::thread::JoinHandle<()>>,
     addresses: String,
@@ -158,6 +159,15 @@ impl Service {
             BASE64.encode(listener.pin),
             BASE64.encode(token)
         ))
+    }
+
+    pub(crate) fn listeners(&self) -> Vec<paneflow_api::methods::server::ListenerStatus> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|listener| listener.listening.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn stop(&self) {

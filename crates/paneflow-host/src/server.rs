@@ -15,7 +15,7 @@ use crate::agent::AgentEvent;
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
     Acquaintance, CellSize, CreateSession, HostError, PEER_LAUNCH_SETTLE_DEADLINE, Placement,
-    ResumeRequest, SessionAppearance, SessionHost, WriteTarget,
+    ResumeRequest, SessionAppearance, SessionHost, ShutdownReport, WriteTarget,
 };
 use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
@@ -40,11 +40,14 @@ use paneflow_peer::{Membership, PeerRead};
 
 pub(crate) mod api_lane;
 pub use api_lane::{DeclaredHosts, RemoteAccess, remote_front_door};
+mod identity;
 pub(crate) mod in_process;
 #[cfg(windows)]
 pub(crate) mod open_pipes;
+mod options;
 #[cfg(windows)]
 pub(crate) mod pipe_accept;
+mod presence;
 mod tcp;
 
 const METHOD_WHOAMI: &str =
@@ -120,6 +123,7 @@ impl ServerHandle {
                     host,
                     flag,
                     counter,
+                    false,
                     #[cfg(windows)]
                     &mut open_pipes,
                 )?;
@@ -229,15 +233,105 @@ pub fn end_with_owner(
         })
 }
 
+pub(crate) use identity::of_paired_device;
+pub use options::{BuildInfo, OriginPattern, ServeOptions};
+
+pub(crate) fn stop_if_idle(
+    host: &SessionHost,
+    own_callers: usize,
+) -> Result<ShutdownReport, HostError> {
+    let shared = host.control_shared();
+    let programs = host.owned_sessions().len();
+    let clients = shared.presence.count().saturating_sub(own_callers);
+    if programs + clients > 0 {
+        return Err(HostError::InUse { programs, clients });
+    }
+    let stopped = host.shut_down_when(true, |programs| {
+        let mut clients = 0;
+        let free = shared.presence.close_unless(|present| {
+            clients = present.saturating_sub(own_callers);
+            programs + clients > 0
+        });
+        if free {
+            Ok(())
+        } else {
+            Err(HostError::InUse { programs, clients })
+        }
+    });
+    if stopped.is_err() {
+        shared.presence.open();
+    }
+    stopped
+}
+
+const EMPTY_POLL: Duration = Duration::from_millis(100);
+
+fn stop_once_empty(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    grace: Duration,
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("paneflow-host-empty-watch".into())
+        .spawn(move || {
+            let shared = host.control_shared();
+            let mut empty: Option<(u64, std::time::Instant)> = None;
+            while !shutdown.load(Ordering::Acquire) && !host.is_shutting_down() {
+                let admissions = shared
+                    .presence
+                    .admissions_while_empty()
+                    .filter(|_| host.owned_sessions().is_empty());
+                empty = match (admissions, empty) {
+                    (None, _) => None,
+                    (Some(now), Some((seen, since))) if now == seen => Some((seen, since)),
+                    (Some(now), _) => Some((now, std::time::Instant::now())),
+                };
+                if empty.is_some_and(|(_, since)| since.elapsed() >= grace) {
+                    match stop_if_idle(&host, 0) {
+                        Ok(_) => {
+                            log::info!(
+                                "paneflow-host: no program and no client since {grace:?}; stopping"
+                            );
+                            stop_serving(&host, &shutdown);
+                            return;
+                        }
+                        Err(error) => {
+                            log::info!("paneflow-host: {error}");
+                            empty = None;
+                        }
+                    }
+                }
+                std::thread::sleep(EMPTY_POLL);
+            }
+        })
+}
+
 pub fn serve(
     host: Arc<SessionHost>,
     endpoint: &Path,
     shutdown: Arc<AtomicBool>,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    serve_with(host, endpoint, shutdown, ServeOptions::default(), ready)
+}
+
+pub fn serve_with(
+    host: Arc<SessionHost>,
+    endpoint: &Path,
+    shutdown: Arc<AtomicBool>,
+    options: ServeOptions,
+    ready: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let bound = tcp::bind_requested(host.home(), &options)?;
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
-    ready()?;
+    #[cfg(unix)]
+    if let Some(mode) = options.socket_mode {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(mode))?;
+    }
     let shared = host.control_shared();
+    shared.describe_server(&options);
+    ready()?;
     if let Err(error) = shared
         .pairing
         .configure(host.home(), Some((Arc::downgrade(&host), shutdown.clone())))
@@ -245,13 +339,17 @@ pub fn serve(
     {
         log::warn!("Could not start server.pairing.listen");
     }
-    let tcp = tcp::start(&host, &shutdown);
+    let tcp = tcp::start(&host, &shutdown, &options, bound);
+    if let Some(grace) = options.exit_when_empty_for {
+        stop_once_empty(Arc::clone(&host), Arc::clone(&shutdown), grace)?;
+    }
     let result = accept_loop(
         listener,
         endpoint,
         host,
         shutdown.clone(),
         Arc::new(AtomicUsize::new(0)),
+        options.lets_the_group_in(),
         #[cfg(windows)]
         &mut open_pipes::OpenPipes::default(),
     );
@@ -371,6 +469,7 @@ fn accept_loop(
     host: Arc<SessionHost>,
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
+    group_allowed: bool,
     #[cfg(windows)] open_pipes: &mut open_pipes::OpenPipes,
 ) -> io::Result<()> {
     #[cfg(windows)]
@@ -382,6 +481,7 @@ fn accept_loop(
         host,
         shutdown,
         active,
+        group_allowed,
         #[cfg(windows)]
         open_pipes,
     );
@@ -444,12 +544,17 @@ fn serve_connections(
     host: Arc<SessionHost>,
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
+    group_allowed: bool,
     #[cfg(windows)] open_pipes: &mut open_pipes::OpenPipes,
 ) {
     if shutdown.load(Ordering::Acquire) {
         return;
     }
     let front_door = api_lane::front_door(Arc::clone(&host), Arc::clone(&shutdown));
+    #[cfg(windows)]
+    let _ = group_allowed;
+    #[cfg(unix)]
+    let mut other_accounts = std::collections::HashMap::new();
     #[cfg(windows)]
     let control = host.control_shared();
     loop {
@@ -467,6 +572,14 @@ fn serve_connections(
                 continue;
             }
         };
+        #[cfg(unix)]
+        let account = match admitted_account(&stream, group_allowed) {
+            Ok(account) => account,
+            Err(refusal) => {
+                log::warn!("paneflow-host: refused a connection: {refusal}");
+                continue;
+            }
+        };
         let Some(guard) = ConnectionGuard::try_acquire(Arc::clone(&active), MAX_CONNECTIONS) else {
             reject_busy(stream);
             continue;
@@ -480,6 +593,17 @@ fn serve_connections(
         };
         #[cfg(windows)]
         open_pipes.track(&duplex);
+        #[cfg(unix)]
+        let front_door = match account {
+            None => front_door.clone(),
+            Some(uid) => other_accounts
+                .entry(uid)
+                .or_insert_with(|| {
+                    api_lane::front_door_of_account(Arc::clone(&host), Arc::clone(&shutdown), uid)
+                })
+                .clone(),
+        };
+        #[cfg(windows)]
         let front_door = front_door.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-host-conn".into())
@@ -492,6 +616,26 @@ fn serve_connections(
         }
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn admitted_account(stream: &Stream, group_allowed: bool) -> io::Result<Option<u32>> {
+    use std::os::fd::AsFd as _;
+    let Stream::UdSocket(socket) = stream;
+    let uid = paneflow_peer::peer_uid(socket.as_fd())?;
+    if uid == unsafe { libc::geteuid() } {
+        return Ok(None);
+    }
+    if uid == ROOT || group_allowed {
+        return Ok(Some(uid));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("uid {uid} is another account, and --socket-mode does not let the group in"),
+    ))
+}
+
+#[cfg(unix)]
+const ROOT: u32 = 0;
 
 pub struct ConnectionGuard(Arc<AtomicUsize>);
 
@@ -561,7 +705,13 @@ fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
                 "unresolved": report.unresolved,
             }),
         ),
-        Err(HostError::SessionsUnresolved { sessions }) => error_envelope(
+        Err(error) => shutdown_error(host, id, error),
+    }
+}
+
+fn shutdown_error(host: &SessionHost, id: &Value, error: HostError) -> Value {
+    match error {
+        HostError::SessionsUnresolved { sessions } => error_envelope(
             id,
             ERR_OWNERSHIP_UNRESOLVED,
             HostError::SessionsUnresolved {
@@ -570,13 +720,19 @@ fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
             .to_string(),
             Some(json!({"unresolved": sessions, "owned_sessions": host.owned_sessions()})),
         ),
-        Err(HostError::Storage(reason)) => error_envelope(
+        HostError::Storage(reason) => error_envelope(
             id,
             protocol::ERR_DURABILITY,
             reason,
             Some(json!({"owned_sessions": host.owned_sessions()})),
         ),
-        Err(error) => {
+        HostError::InUse { programs, clients } => error_envelope(
+            id,
+            protocol::ERR_IN_USE,
+            error.to_string(),
+            Some(json!({"reason": "in_use", "programs": programs, "clients": clients})),
+        ),
+        error => {
             let live = host.live_sessions();
             error_envelope(
                 id,
@@ -973,6 +1129,7 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                 HostError::GenerationMismatch { .. } => ERR_GENERATION_MISMATCH,
                 HostError::SessionNotLive(_) => ERR_SESSION_NOT_LIVE,
                 HostError::SessionLive(_) | HostError::SessionsLive { .. } => ERR_SESSION_LIVE,
+                HostError::InUse { .. } => protocol::ERR_IN_USE,
                 HostError::SessionsUnresolved { .. } | HostError::OwnershipUnresolved { .. } => {
                     ERR_OWNERSHIP_UNRESOLVED
                 }

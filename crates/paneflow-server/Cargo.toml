@@ -47,6 +47,12 @@ paneflow-wire.workspace = true
 tempfile.workspace = true
 which.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
 [target.'cfg(windows)'.dev-dependencies]
 widestring.workspace = true
 windows-sys = { version = "0.59", features = [

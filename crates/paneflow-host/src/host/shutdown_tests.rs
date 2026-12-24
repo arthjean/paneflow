@@ -282,6 +282,68 @@ fn a_stop_waits_for_a_pane_that_is_still_starting() {
 }
 
 #[test]
+fn an_idle_stop_counts_a_pane_that_is_still_starting() {
+    let served = Served::start();
+    for session in served.host.owned_sessions() {
+        served.host.stop(&session.manifest.session, None).unwrap();
+    }
+    let (gate, opened) = served.hold_at(Barrier::LaunchCommit);
+    let creating = Arc::clone(&served.host);
+    let launch = std::thread::spawn(move || creating.create(shell_request(80, 24)));
+    gate.await_held();
+    let refused = crate::server::stop_if_idle(&served.host, 0);
+    assert!(
+        matches!(refused, Err(HostError::InUse { programs: 1, .. })),
+        "{refused:?}"
+    );
+    assert!(!served.host.is_shutting_down());
+    drop(opened);
+    launch.join().unwrap().unwrap();
+    assert_eq!(served.host.owned_sessions().len(), 1);
+}
+
+#[test]
+fn an_idle_stop_that_closed_the_door_starts_no_program_and_admits_no_client() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = crate::endpoint::host_endpoint_path(home.path());
+    let host = SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+    let server = crate::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+    let (tried, outcome) = std::sync::mpsc::channel();
+    let weak = Arc::downgrade(&host);
+    let reached = endpoint.clone();
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ShutdownSnapshot
+            && let Some(host) = weak.upgrade()
+        {
+            let created = host.create(shell_request(80, 24)).map(|_| ());
+            let answer = paneflow_wire::client::call_once(
+                reached.as_path(),
+                &serde_json::json!({
+                    "api_revision": 1,
+                    "method": "server.status",
+                    "payload": {},
+                }),
+                PATIENCE,
+            )
+            .unwrap();
+            let _ = tried.send((created, answer.json().unwrap()));
+        }
+    }));
+    crate::server::stop_if_idle(&host, 0).unwrap();
+    let (created, answer) = outcome.recv().unwrap();
+    assert!(
+        matches!(created, Err(HostError::ShuttingDown)),
+        "{created:?}"
+    );
+    assert_eq!(answer["error"]["code"], "conflict", "{answer}");
+    assert_eq!(
+        answer["error"]["data"]["reason"], "shutting_down",
+        "{answer}"
+    );
+    server.stop().unwrap();
+}
+
+#[test]
 fn a_second_stop_joins_the_one_under_way() {
     let served = Served::start();
     let (gate, opened) = served.hold_at(Barrier::StopCommit);

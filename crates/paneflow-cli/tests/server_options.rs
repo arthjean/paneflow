@@ -1,0 +1,331 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_host::HostClient;
+use paneflow_host::protocol::ClientHello;
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+struct Stopped<'a>(&'a Path);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        let _ = command(self.0, &["server", "stop", "--yes"]).output();
+    }
+}
+
+fn command(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(crate::paneflow_executable());
+    command
+        .args(args)
+        .env(paneflow_home::HOME_ENV, home)
+        .env_remove(paneflow_home::SERVER_ENV)
+        .env_remove("PANEFLOW_SOCKET_PATH")
+        .env_remove("PANEFLOW_SURFACE_ID")
+        .env_remove("PANEFLOW_AUTOSTART")
+        .stdin(Stdio::null());
+    command
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    command(home, args).output().unwrap()
+}
+
+fn succeeded(home: &Path, args: &[&str]) -> Output {
+    let output = run(home, args);
+    assert!(output.status.success(), "{args:?}: {}", said(&output));
+    output
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn printed(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn client(home: &Path) -> HostClient {
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home),
+        &ClientHello::local("server-options-test"),
+    )
+    .unwrap()
+}
+
+fn runs(home: &Path) -> bool {
+    paneflow_host::bootstrap::OwnerLock::acquire(home, Duration::ZERO).is_err()
+}
+
+fn shell_running(home: &Path, script: &str) -> Value {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd.exe", "/c")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    json!({"cwd": home, "shell": shell, "args": [flag, script]})
+}
+
+#[test]
+fn a_start_passes_variables_and_options_to_a_new_server_only() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let mut start = command(
+        home,
+        &[
+            "host",
+            "start",
+            "--json",
+            "--env",
+            "PF_GIVEN=from the flag",
+            "--env",
+            "PF_KEPT",
+            "--",
+            "--exit-empty",
+        ],
+    );
+    let started = start.env("PF_KEPT", "from the terminal").output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(started["started"], true, "{started}");
+    let mut client = client(home);
+    let status = client.call("server.status", json!({})).unwrap();
+    assert_eq!(status["exit_empty"], true, "{status}");
+    let written = home.join("written.txt");
+    let script = if cfg!(windows) {
+        "(echo %PF_GIVEN%/%PF_KEPT%)>written.txt"
+    } else {
+        "echo \"$PF_GIVEN/$PF_KEPT\" > written.txt"
+    };
+    client
+        .call("session.create", shell_running(home, script))
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::read_to_string(&written).unwrap_or_default().trim()
+        != "from the flag/from the terminal"
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            std::fs::read_to_string(&written)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = succeeded(
+        home,
+        &[
+            "host",
+            "start",
+            "--env",
+            "PF_SECRET=hidden",
+            "--",
+            "--log-level=debug",
+        ],
+    );
+    assert!(
+        said(&again).contains("not applied: --env PF_SECRET, --log-level"),
+        "{}",
+        said(&again)
+    );
+    assert!(!said(&again).contains("hidden"));
+    let unset = run(home, &["host", "start", "--env", "PF_NEVER_SET"]);
+    assert!(said(&unset).contains("PF_NEVER_SET is not set"));
+}
+
+#[test]
+fn a_start_option_the_server_refuses_is_reported_with_its_reason() {
+    let home = tempfile::tempdir().unwrap();
+    let refused = run(
+        home.path(),
+        &[
+            "host",
+            "start",
+            "--",
+            "--allow-anonymous",
+            "--extra-listen",
+            "tcp://0.0.0.0:0",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        said(&refused).contains("only loopback addresses are allowed"),
+        "{}",
+        said(&refused)
+    );
+    assert!(!runs(home.path()));
+}
+
+#[test]
+fn a_stop_if_idle_leaves_a_used_server_alone_and_a_discard_deletes_what_was_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let state_dir = home.to_str().unwrap();
+    let stop = |more: &[&str]| {
+        let mut args = vec!["server", "stop", "--state-dir", state_dir];
+        args.extend(more);
+        run(elsewhere.path(), &args)
+    };
+    let none = stop(&["--if-idle"]);
+    assert!(none.status.success());
+    assert!(said(&none).contains("no server was running"));
+    succeeded(home, &["host", "start"]);
+    let mut client = client(home);
+    let created = client
+        .call(
+            "session.create",
+            shell_running(home, if cfg!(windows) { "pause" } else { "read line" }),
+        )
+        .unwrap();
+    let refused = stop(&["--if-idle"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        said(&refused).contains(
+            "the server has 1 running program and 1 other client connection, so it was not stopped"
+        ),
+        "{}",
+        said(&refused)
+    );
+    assert!(runs(home));
+    let unconfirmed = stop(&["--if-idle", "--discard"]);
+    assert_eq!(unconfirmed.status.code(), Some(1));
+    assert!(said(&unconfirmed).contains("--yes"));
+    let deadline = Instant::now() + PATIENCE;
+    while let Err(error) = client.call("session.stop", json!({"session": created["session"]})) {
+        assert!(
+            error.to_string().contains("still starting") && Instant::now() < deadline,
+            "{error}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(client);
+    while !stop(&["--if-idle"]).status.success() {
+        assert!(Instant::now() < deadline, "the idle server never stopped");
+    }
+    assert!(!runs(home), "the command returns once the server has ended");
+    let sessions = paneflow_home::host_sessions_dir_in(home);
+    assert!(std::fs::read_dir(&sessions).unwrap().next().is_some());
+    std::fs::write(home.join("paneflow.json"), "{}").unwrap();
+    let discarded = stop(&["--discard", "--yes"]);
+    assert!(discarded.status.success(), "{}", said(&discarded));
+    assert!(!sessions.exists());
+    assert!(!home.join("session.json").exists());
+    assert!(home.join("paneflow.json").exists(), "settings are kept");
+}
+
+#[test]
+fn the_logs_of_the_background_server_are_read_and_followed() {
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let state_dir = home.to_str().unwrap();
+    let logs = |more: &[&str]| {
+        let mut args = vec!["server", "logs", "--state-dir", state_dir];
+        args.extend(more);
+        command(elsewhere.path(), &args)
+    };
+    let missing = logs(&[]).output().unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(said(&missing).contains("host.log"), "{}", said(&missing));
+    {
+        let _stopped = Stopped(home);
+        succeeded(home, &["host", "start"]);
+        let whole = printed(&succeeded(home, &["server", "logs", "--all"]));
+        assert!(whole.contains("listening on"), "{whole}");
+    }
+    let log = home.join("host").join("host.log");
+    std::fs::write(&log, "first\nsecond\nthird\n").unwrap();
+    assert_eq!(
+        printed(&logs(&["--lines", "2"]).output().unwrap()),
+        "second\nthird\n"
+    );
+    assert_eq!(
+        printed(&logs(&["--all"]).output().unwrap()),
+        "first\nsecond\nthird\n"
+    );
+    let both = logs(&["--all", "--lines", "2"]).output().unwrap();
+    assert!(!both.status.success());
+    let mut follower = logs(&["--follow", "--lines", "1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(follower.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "third");
+    let mut writer = std::fs::File::options().append(true).open(&log).unwrap();
+    writer.write_all(b"fourth\n").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "fourth");
+    drop(writer);
+    std::fs::write(&log, "after\n").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "after");
+    follower.kill().unwrap();
+    follower.wait().unwrap();
+}
+
+#[test]
+fn a_check_of_the_chosen_configuration_refuses_the_file_the_server_would_refuse() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mut answers = [project.path(), home.path()].into_iter().map(|folder| {
+        let file = folder.join("mine.lua");
+        std::fs::write(&file, "").unwrap();
+        command(home.path(), &["config", "check"])
+            .env("PANEFLOW_CONFIG", &file)
+            .output()
+            .unwrap()
+    });
+    let refused = answers.next().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        said(&refused).contains("sandboxed pane"),
+        "{}",
+        said(&refused)
+    );
+    let accepted = answers.next().unwrap();
+    assert!(accepted.status.success(), "{}", said(&accepted));
+}
+
+#[test]
+fn the_status_is_json_unless_a_person_asks() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    succeeded(home, &["host", "start"]);
+    for args in [&["server", "status"][..], &["server", "status", "--json"]] {
+        let status: Value = serde_json::from_slice(&succeeded(home, args).stdout).unwrap();
+        assert_eq!(status["listeners"][0]["primary"], true, "{status}");
+    }
+    let summary = printed(&succeeded(home, &["server", "status", "--human"]));
+    assert!(summary.contains("running programs: 0"), "{summary}");
+    assert!(summary.contains("peer_credentials"), "{summary}");
+}
+
+#[test]
+fn a_command_starts_no_server_when_autostart_is_off() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for (value, warned) in [("false", false), ("off", true)] {
+        let refused = command(home, &["ls"])
+            .env("PANEFLOW_AUTOSTART", value)
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        let said = said(&refused);
+        assert!(said.contains("no server is running at"), "{said}");
+        assert_eq!(said.contains("is not true or false"), warned, "{said}");
+        assert!(!runs(home));
+    }
+    let _stopped = Stopped(home);
+    let started = command(home, &["ls"])
+        .env("PANEFLOW_AUTOSTART", "true")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    assert!(runs(home));
+}

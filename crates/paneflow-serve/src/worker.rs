@@ -425,7 +425,7 @@ fn session_project_dirs(session: &[u8]) -> Vec<PathBuf> {
 }
 
 fn remove_legacy_project_hooks(home: &Path) -> Vec<(log::Level, String)> {
-    let Ok(session) = std::fs::read(home.join("session.json")) else {
+    let Ok(session) = std::fs::read(paneflow_home::session_path_in(home)) else {
         return Vec::new();
     };
     paneflow_agent_integrations::remove_legacy_project_hooks(&session_project_dirs(&session))

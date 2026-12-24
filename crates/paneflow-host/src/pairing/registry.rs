@@ -63,6 +63,11 @@ struct Identity {
     devices: BTreeMap<String, String>,
 }
 
+pub(super) struct KnownDevice {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
 pub(super) struct Registry {
     home: PathBuf,
     identity: Identity,
@@ -154,11 +159,15 @@ impl Registry {
     pub(super) fn door(
         &mut self,
         key: Hash,
-    ) -> Result<(paneflow_wire::FrontDoor, RemoteAccess), ApiError> {
+    ) -> Result<(paneflow_wire::FrontDoor, RemoteAccess, KnownDevice), ApiError> {
         let id = device_id(key);
-        if !self.identity.devices.contains_key(&id) {
+        let Some(name) = self.identity.devices.get(&id).cloned() else {
             return Err(refused_unpaired_device());
-        }
+        };
+        let device = KnownDevice {
+            id: id.clone(),
+            name,
+        };
         let Some((host, shutdown)) = self
             .target
             .as_ref()
@@ -173,6 +182,7 @@ impl Registry {
         Ok((
             crate::server::remote_front_door(host, shutdown.clone(), grant.clone()),
             grant.clone(),
+            device,
         ))
     }
 }

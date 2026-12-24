@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::server::CallerIdentity;
 use super::{HOST_FALLBACK, NO_FALLBACK, NoParams, WINDOW};
 use crate::descriptor::{Audience, Reply};
 
@@ -227,12 +228,20 @@ pub struct WhoAmIResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Why the calling process could not be identified")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Who the server knows the caller to be; a field the server could not learn is left out"
+    )]
+    pub identity: Option<CallerIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The system account the server runs as")]
+    pub account: Option<String>,
 }
 
 method! {
     WhoAmI {
         name: "system.whoami",
-        summary: "Say how the answering process identifies the caller: window, worker, pane, external or unverified.",
+        summary: "Say how the answering process identifies the caller: window, worker, pane, external or unverified, with the account, process or device behind it.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
         audience: Audience::Anyone,
@@ -241,7 +250,7 @@ method! {
         result: WhoAmIResult,
         examples: [
             ({} => {"principal": "pane", "session": "123e4567-e89b-42d3-a456-426614174000", "workspace": "223e4567-e89b-42d3-a456-426614174000"}),
-            ({} => {"principal": "external"})
+            ({} => {"principal": "external", "identity": {"kind": "process", "transport": "unix", "display": "me", "uid": 1000, "gid": 1000, "pid": 4242, "path": ["unix", "process"]}, "account": "me"})
         ],
     }
 }

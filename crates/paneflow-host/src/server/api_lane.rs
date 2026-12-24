@@ -15,10 +15,14 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use paneflow_api::history::History;
+use paneflow_api::history::{History, server_surfaces};
 use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
+};
+use paneflow_api::methods::server::{
+    Admission, CallerIdentity, ListenerStatus, SERVER_STOP, SERVER_VERSION, ServerStopParams,
+    ServerStopped, ServerVersionResult, Transport,
 };
 use paneflow_api::methods::surface_type;
 use paneflow_api::{Method, Owner, Principal};
@@ -30,6 +34,8 @@ use paneflow_wire::{
 };
 use serde_json::Value;
 
+use super::options::BuildInfo;
+use super::presence::{Presence, Present};
 use super::{
     CATALOG, ConnectionAliases, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE,
     ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
@@ -120,6 +126,8 @@ pub(super) struct Caller {
     principal: Principal,
     client: String,
     peer: Option<Arc<paneflow_peer::PeerIdentity>>,
+    identity: Option<CallerIdentity>,
+    present: Option<Arc<Present>>,
     _control: Option<Arc<Peer>>,
     doubt: Option<Doubt>,
 }
@@ -170,6 +178,8 @@ impl Caller {
                 principal,
                 client: self.client.clone(),
                 peer: Some(Arc::clone(peer)),
+                identity: self.identity.clone(),
+                present: self.present.clone(),
                 _control: self._control.clone(),
                 doubt: None,
             })
@@ -202,9 +212,18 @@ impl PerformWaits {
     }
 }
 
+#[derive(Default)]
+struct ServerFacts {
+    exit_empty: bool,
+    build: BuildInfo,
+}
+
 pub(crate) struct ControlShared {
     owners: Mutex<ownership::Owners>,
     started: Instant,
+    pub(super) presence: Arc<Presence>,
+    listeners: Mutex<Vec<ListenerStatus>>,
+    facts: std::sync::OnceLock<ServerFacts>,
     pub(super) pairing: crate::pairing::Service,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
@@ -228,6 +247,40 @@ impl ControlShared {
         self.hub.close_clients();
     }
 
+    pub(super) fn describe_server(&self, options: &super::ServeOptions) {
+        let _ = self.facts.set(ServerFacts {
+            exit_empty: options.exit_when_empty_for.is_some(),
+            build: options.build.clone(),
+        });
+    }
+
+    pub(super) fn listens(&self, listener: ListenerStatus) {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(listener);
+    }
+
+    fn listeners(&self, host: &SessionHost) -> Vec<ListenerStatus> {
+        let endpoint = host.identity().endpoint.clone();
+        let primary = ListenerStatus {
+            addresses: vec![endpoint.clone()],
+            endpoint,
+            transport: Transport::LOCAL,
+            admission: Admission::PeerCredentials,
+            primary: true,
+        };
+        let network = self
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::iter::once(primary)
+            .chain(network)
+            .chain(self.pairing.listeners())
+            .collect()
+    }
+
     pub(crate) fn new() -> Self {
         Self::speaking(History::shipped())
     }
@@ -237,6 +290,9 @@ impl ControlShared {
             owners: Mutex::default(),
             hub: Hub::new(history, events::check_event),
             started: Instant::now(),
+            presence: Arc::default(),
+            listeners: Mutex::default(),
+            facts: std::sync::OnceLock::new(),
             pairing: Default::default(),
             hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
@@ -378,7 +434,7 @@ impl ControlShared {
         &self,
         mut payload: Value,
         performable: &[&str],
-        reveal_pids: bool,
+        reader: &ListReader<'_>,
     ) -> Result<Value, ApiError> {
         use paneflow_api::methods::host::{
             ClientDescription, ClientList, ClientListParams, ListedClient,
@@ -392,22 +448,23 @@ impl ControlShared {
                 format!("invalid client.list params: {error}"),
             )
         })?;
+        let runs_an_action = |client: &paneflow_wire::ConnectedClient| {
+            client
+                .card
+                .info
+                .as_ref()
+                .and_then(|info| info.actions.as_ref())
+                .is_some_and(|actions| {
+                    actions
+                        .iter()
+                        .any(|action| performable.contains(&action.as_str()))
+                })
+        };
         let clients = self
             .hub
             .clients()
             .into_iter()
-            .filter(|client| {
-                client
-                    .card
-                    .info
-                    .as_ref()
-                    .and_then(|info| info.actions.as_ref())
-                    .is_some_and(|actions| {
-                        actions
-                            .iter()
-                            .any(|action| performable.contains(&action.as_str()))
-                    })
-            })
+            .filter(|client| reader.lists_every_client || runs_an_action(client))
             .filter(|client| {
                 asked.kinds.as_ref().is_none_or(|kinds| {
                     client
@@ -428,17 +485,33 @@ impl ControlShared {
                         .is_some_and(|actions| actions.contains(action))
                 })
             })
-            .map(|client| ListedClient {
-                client_id: client.client_id,
-                info: client.card.info.map(|info| ClientDescription {
-                    kind: info.kind,
-                    platform: info.platform,
-                    name: info.name,
-                    version: info.version,
-                    label: info.label,
-                    actions: info.actions,
-                }),
-                pid: client.card.pid.filter(|_| reveal_pids),
+            .map(|client| {
+                let own = client.client_id == reader.client_id;
+                let named = own || !reader.sandboxed || runs_an_action(&client);
+                let detailed = own || reader.reads_details;
+                ListedClient {
+                    client_id: client.client_id,
+                    info: client.card.info.map(|info| ClientDescription {
+                        kind: info.kind,
+                        platform: info.platform,
+                        name: info.name.filter(|_| named),
+                        version: info.version,
+                        label: info.label.filter(|_| named),
+                        actions: info.actions,
+                    }),
+                    pid: client.card.pid.filter(|_| detailed),
+                    identity: client
+                        .card
+                        .identity
+                        .and_then(|known| serde_json::from_value::<CallerIdentity>(known).ok())
+                        .map(|known| {
+                            if detailed {
+                                known
+                            } else {
+                                known.without_details()
+                            }
+                        }),
+                }
             })
             .collect();
         Ok(serde_json::json!(ClientList { clients }))
@@ -571,6 +644,13 @@ impl ControlShared {
     }
 }
 
+struct ListReader<'a> {
+    client_id: &'a str,
+    lists_every_client: bool,
+    reads_details: bool,
+    sandboxed: bool,
+}
+
 pub(super) struct HostApi {
     host: Arc<SessionHost>,
     shared: Arc<ControlShared>,
@@ -580,10 +660,27 @@ pub(super) struct HostApi {
 }
 
 pub(super) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> FrontDoor {
+    local_front_door(host, shutdown, Origin::Local)
+}
+
+#[cfg(unix)]
+pub(super) fn front_door_of_account(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    uid: u32,
+) -> FrontDoor {
+    local_front_door(host, shutdown, Origin::OtherAccount(uid))
+}
+
+fn local_front_door(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    origin: Origin,
+) -> FrontDoor {
     door(HostApi {
         shared: host.control_shared(),
         host,
-        origin: Origin::Local,
+        origin,
         shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
@@ -825,6 +922,7 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_OUTPUT_EVICTED => Some("output_evicted"),
         ERR_SURFACE_TAKEN => Some("surface_taken"),
         ERR_SURFACE_GONE => Some("surface_gone"),
+        crate::protocol::ERR_IN_USE => Some("in_use"),
         paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => {
             Some(paneflow_api::methods::layout::UNSAVED)
         }
@@ -846,6 +944,7 @@ fn api_error(envelope: &Value) -> ApiError {
         | ERR_BUSY
         | ERR_OUTPUT_EVICTED
         | ERR_SURFACE_TAKEN
+        | crate::protocol::ERR_IN_USE
         | paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => ErrorCode::Conflict,
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
         crate::worker_lane::ERR_STREAM_ON_CONTROL => ErrorCode::NotSupported,
@@ -1807,6 +1906,7 @@ impl Service for HostApi {
 
     fn admit(&self, peer: &Peer, client: Option<&ClientInfo>) -> Caller {
         let started = Instant::now();
+        let present = Some(Arc::new(self.shared.presence.enter(peer.watch())));
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
@@ -1816,6 +1916,8 @@ impl Service for HostApi {
                 principal: access.principal(app),
                 client: name,
                 peer: None,
+                identity: peer.origin::<CallerIdentity>().cloned(),
+                present,
                 _control: Some(access.register(peer)),
                 doubt: None,
             };
@@ -1845,11 +1947,20 @@ impl Service for HostApi {
             principal,
             _control: cfg!(test).then(|| Arc::new(peer.clone())),
             client: name,
+            identity: Some(super::identity::local(
+                read.identity(),
+                matches!(self.origin, Origin::Pane(_)),
+            )),
+            present,
             peer: match read {
                 PeerRead::Identified(identity) => Some(Arc::new(identity)),
                 PeerRead::Unverified { .. } => None,
             },
         }
+    }
+
+    fn client_identity(&self, caller: &Caller) -> Option<Value> {
+        serde_json::to_value(caller.identity.as_ref()?).ok()
     }
 
     fn client_pid(&self, caller: &Caller) -> Option<u32> {
@@ -1863,6 +1974,9 @@ impl Service for HostApi {
                 access.control_key(),
                 caller.principal.whoami_value()
             );
+        }
+        if let Origin::OtherAccount(uid) = &self.origin {
+            return format!("uid {uid}:{}", caller.principal.whoami_value());
         }
         caller.principal.whoami_value().to_string()
     }
@@ -1906,10 +2020,79 @@ impl Service for HostApi {
     }
 }
 
+fn local_control_required(method: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::Refused,
+        format!(
+            "Local control required. {method} answers only the local endpoint of the computer the server runs on."
+        ),
+    )
+}
+
+const LEAVE_TIME: Duration = Duration::from_secs(1);
+const LEAVE_POLL: Duration = Duration::from_millis(10);
+
 impl HostApi {
+    fn is_sandboxed(&self, principal: &Principal) -> bool {
+        match principal {
+            Principal::Pane { session, .. } => {
+                matches!(self.origin, Origin::Pane(_))
+                    || !self
+                        .host
+                        .is_a_pane_without_a_sandbox(std::ffi::OsStr::new(session))
+            }
+            _ => false,
+        }
+    }
+
+    fn stop(&self, caller: &Caller, params: Value) -> Result<Value, ApiError> {
+        if !self.origin.is_local() || self.is_sandboxed(&caller.principal) {
+            return Err(local_control_required(SERVER_STOP));
+        }
+        let asked: ServerStopParams = serde_json::from_value(params)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+        let stopped = if asked.if_idle == Some(true) {
+            super::stop_if_idle(&self.host, usize::from(caller.present.is_some()))
+        } else {
+            self.host.shut_down(true, true)
+        };
+        stopped
+            .map_err(|error| api_error(&super::shutdown_error(&self.host, &Value::Null, error)))?;
+        let link = caller.present.as_ref().map(|present| present.link());
+        let host = Arc::clone(&self.host);
+        let shutdown = Arc::clone(&self.shutdown);
+        let leaving = std::thread::Builder::new()
+            .name("paneflow-host-leave".into())
+            .spawn(move || {
+                let deadline = Instant::now() + LEAVE_TIME;
+                while link.as_ref().is_some_and(|link| !link.has_left())
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(LEAVE_POLL);
+                }
+                stop_serving(&host, &shutdown);
+            });
+        if let Err(error) = leaving {
+            log::warn!("paneflow-host: the server stops without waiting for its caller: {error}");
+            stop_serving(&self.host, &self.shutdown);
+        }
+        Ok(serde_json::json!(ServerStopped {}))
+    }
+
     fn answer(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
         if !self.origin.active() {
             return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
+        }
+        if call
+            .principal
+            .present
+            .as_ref()
+            .is_some_and(|present| present.is_turned_away())
+        {
+            return Err(api_error(&error_to_envelope(
+                &Value::Null,
+                crate::HostError::ShuttingDown.into(),
+            )));
         }
         let host = &*self.host;
         call.principal = call.principal.without_doubt(host);
@@ -1917,7 +2100,15 @@ impl HostApi {
         let method = call.method;
         let id = Value::Null;
         if method == METHOD_WHOAMI {
-            return Ok(principal.whoami_value());
+            let mut known = principal.whoami();
+            known.identity.clone_from(&call.principal.identity);
+            known.account = super::identity::own_account();
+            return Ok(serde_json::json!(known));
+        }
+        if matches!(method, SERVER_STOP | "host.shutdown" | "config.reload")
+            && matches!(self.origin, Origin::Remote(_))
+        {
+            return Err(local_control_required(method));
         }
         if matches!(method, "layout.lease_ids" | "layout.adopt") {
             return Err(retired_on_control(method));
@@ -2032,7 +2223,7 @@ impl HostApi {
             return Ok(serde_json::json!({"sent": count != 0}));
         }
         if method == METHOD_TRUST_FOLDER {
-            if !matches!(self.origin, Origin::Local) || *principal != Principal::Window {
+            if !self.origin.is_local() || *principal != Principal::Window {
                 return Err(ApiError::new(
                     ErrorCode::Refused,
                     "Only the Paneflow window on this computer can trust a folder.",
@@ -2046,7 +2237,10 @@ impl HostApi {
             log::info!("paneflow-host: the user trusts {} again", asked.folder);
             return Ok(serde_json::json!({"trusted": true}));
         }
-        let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
+        if method == SERVER_STOP {
+            return self.stop(call.principal, params);
+        }
+        let local_owner = self.origin.is_local() && principal.is_outside_every_pane();
         if method.starts_with("server.pairing.") {
             if !local_owner {
                 return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
@@ -2108,8 +2302,36 @@ impl HostApi {
                     endpoint: identity.endpoint.clone(),
                     uptime_ms: u64::try_from(self.shared.started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
+                    instance_id: identity.host_instance.as_str().to_owned(),
+                    started_at: paneflow_api::time::rfc3339(identity.started_at_ms / 1000),
+                    exit_empty: self
+                        .shared
+                        .facts
+                        .get()
+                        .is_some_and(|facts| facts.exit_empty),
+                    session_count: host.owned_sessions().len(),
+                    config: host.worker_lane().map(|lane| lane.loaded_config()),
+                    listeners: self.shared.listeners(host),
                 }
             ));
+        }
+        if method == SERVER_VERSION {
+            let build = self
+                .shared
+                .facts
+                .get()
+                .map(|facts| facts.build.clone())
+                .unwrap_or_default();
+            let history = History::shipped();
+            return Ok(serde_json::json!(ServerVersionResult {
+                version: host.identity().version.clone(),
+                platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                commit: build.commit.map(str::to_owned),
+                built_at: build.built_at.map(paneflow_api::time::rfc3339),
+                dirty: build.dirty,
+                api_revision: history.newest(),
+                api_min_revision: history.min(),
+            }));
         }
         if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
             let asker = hosts::Asker {
@@ -2148,7 +2370,19 @@ impl HostApi {
         }
         if method == METHOD_CLIENT_LIST {
             let performable = performable_actions(host, principal);
-            return self.shared.list_clients(params, &performable, local_owner);
+            let current = call.revision >= server_surfaces::REVISION;
+            let sandboxed = self.is_sandboxed(principal);
+            let reader = ListReader {
+                client_id: call.client_id,
+                lists_every_client: current,
+                reads_details: if current {
+                    self.origin.is_local() && !sandboxed
+                } else {
+                    local_owner
+                },
+                sandboxed,
+            };
+            return self.shared.list_clients(params, &performable, &reader);
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;
@@ -2349,6 +2583,8 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-test".to_string(),
             peer: None,
+            identity: None,
+            present: None,
             _control: None,
             doubt: None,
         };
@@ -2472,6 +2708,8 @@ mod tests {
                     },
                     client: "decision-table".to_string(),
                     peer: None,
+                    identity: None,
+                    present: None,
                     _control: None,
                     doubt: None,
                 };
@@ -2545,6 +2783,8 @@ mod tests {
             principal,
             client: "client-list".to_string(),
             peer: None,
+            identity: None,
+            present: None,
             _control: None,
             doubt: None,
         };
@@ -2738,6 +2978,8 @@ mod tests {
             principal: Principal::Window,
             client: "window-dispatch-fixture".to_string(),
             peer: None,
+            identity: None,
+            present: None,
             _control: None,
             doubt: None,
         };
@@ -2836,6 +3078,118 @@ mod tests {
     }
 
     #[test]
+    fn a_sandboxed_pane_sees_that_a_client_is_there_but_not_who_it_is() {
+        let listing = Listing::start();
+        let pane = || table_principal("pane").expect("a pane principal");
+        let list = |origin, principal| {
+            let caller = Caller {
+                principal,
+                client: "client-list".to_string(),
+                peer: None,
+                identity: None,
+                present: None,
+                _control: None,
+                doubt: None,
+            };
+            listing_api(&listing.host, origin)
+                .call(Call {
+                    client_id: "client-list",
+                    principal: &caller,
+                    method: "client.list",
+                    payload: serde_json::json!({}),
+                    revision: server_surfaces::REVISION,
+                })
+                .unwrap()
+        };
+        let everyone = listing.ids(&[&listing.counting, &listing.replaying, &listing.silent]);
+        let local = list(Origin::Local, Principal::External);
+        assert_eq!(listed_ids(&local), everyone);
+        assert_eq!(local["clients"][2]["identity"]["pid"], std::process::id());
+        let sandboxed = list(Origin::Pane(pane()), pane());
+        assert_eq!(listed_ids(&sandboxed), everyone);
+        for client in sandboxed["clients"].as_array().unwrap() {
+            assert!(client.get("pid").is_none(), "{sandboxed}");
+            assert_eq!(
+                client["identity"].as_object().unwrap().len(),
+                2,
+                "only the kind and the transport: {sandboxed}"
+            );
+        }
+        assert!(
+            sandboxed["clients"][2]["info"].get("name").is_none(),
+            "{sandboxed}"
+        );
+    }
+
+    #[test]
+    fn a_client_that_arrived_during_a_failed_stop_is_served_afterwards() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = crate::endpoint::host_endpoint_path(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let server = crate::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let shared = host.control_shared();
+        assert!(shared.presence.close_unless(|present| present > 0));
+        let hello = paneflow_wire::client::hello(server_surfaces::REVISION, 1, None);
+        let opened = paneflow_wire::client::Control::open(
+            endpoint.as_path(),
+            &hello,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let paneflow_wire::client::Opened::Welcome(mut client) = opened else {
+            panic!("the server did not welcome the client");
+        };
+        let during = client.call("server.status", serde_json::json!({})).unwrap();
+        assert_eq!(
+            during["error"]["data"]["reason"], "shutting_down",
+            "{during}"
+        );
+        shared.presence.open();
+        assert!(matches!(
+            super::super::stop_if_idle(&host, 0),
+            Err(crate::HostError::InUse { clients: 1, .. })
+        ));
+        let after = client.call("server.status", serde_json::json!({})).unwrap();
+        assert!(after.get("error").is_none(), "{after}");
+        drop(client);
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_sandboxed_pane_and_a_remote_caller_never_stop_the_server() {
+        let listing = Listing::start();
+        let pane = || table_principal("pane").expect("a pane principal");
+        let remote = super::super::RemoteAccess::authenticated("device-b".into());
+        for (origin, principal) in [
+            (Origin::Pane(pane()), pane()),
+            (Origin::Local, pane()),
+            (Origin::Remote(remote), Principal::External),
+        ] {
+            let caller = Caller {
+                principal,
+                client: "stopper".to_string(),
+                peer: None,
+                identity: None,
+                present: None,
+                _control: None,
+                doubt: None,
+            };
+            let answer = listing_api(&listing.host, origin).call(Call {
+                client_id: "stopper",
+                principal: &caller,
+                method: SERVER_STOP,
+                payload: serde_json::json!({}),
+                revision: server_surfaces::REVISION,
+            });
+            let error = answer.expect_err("only the local endpoint stops the server");
+            assert_eq!(error.code, ErrorCode::Refused);
+            assert!(error.message.contains("Local control"), "{}", error.message);
+        }
+        assert!(!listing.host.is_shutting_down());
+    }
+
+    #[test]
     fn each_principal_learns_only_the_clients_it_may_perform_on() {
         let listing = Listing::start();
         let pane = || table_principal("pane").expect("a pane principal");
@@ -2915,6 +3269,8 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-read".to_string(),
             peer: None,
+            identity: None,
+            present: None,
             _control: None,
             doubt: None,
         };
@@ -3010,6 +3366,8 @@ mod tests {
             principal: Principal::Window,
             client: "perform-waits".to_string(),
             peer: None,
+            identity: None,
+            present: None,
             _control: None,
             doubt: None,
         };

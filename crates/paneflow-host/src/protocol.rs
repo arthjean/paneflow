@@ -49,6 +49,7 @@ pub const ERR_SHUTTING_DOWN: i64 = -32034;
 pub const ERR_DURABILITY: i64 = -32035;
 pub const ERR_SURFACE_TAKEN: i64 = -32036;
 pub const ERR_SURFACE_GONE: i64 = -32037;
+pub const ERR_IN_USE: i64 = -32038;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineIdentity {

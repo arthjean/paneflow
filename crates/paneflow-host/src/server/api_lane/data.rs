@@ -512,7 +512,7 @@ impl HostData {
 
     fn streaming_slot(&self) -> Result<Option<super::super::ConnectionGuard>, Reject> {
         let streams = match &self.origin {
-            Origin::Local => self.host.streaming_connections(),
+            Origin::Local | Origin::OtherAccount(_) => self.host.streaming_connections(),
             Origin::Remote(_) => self.host.network_streams(),
             Origin::Pane(_) => return Ok(None),
         };
@@ -543,7 +543,7 @@ impl DataProvider for HostData {
             self.book.forget_ticket(&handshake);
             return Err(Reject::Undecided);
         }
-        if matches!(self.origin, Origin::Local) {
+        if self.origin.is_local() {
             let (caller, process) = match &handshake {
                 Handshake::Hello { ticket, .. } => lock(&self.book.tickets)
                     .get(ticket)
@@ -1564,6 +1564,31 @@ mod tests {
             Some(Reject::Unknown),
             "a ticket issued to another user is refused"
         );
+        for (issued_to, brought_by, works) in [
+            (Origin::Local, Origin::OtherAccount(1001), false),
+            (Origin::OtherAccount(1001), Origin::Local, false),
+            (
+                Origin::OtherAccount(1001),
+                Origin::OtherAccount(1002),
+                false,
+            ),
+            (Origin::OtherAccount(1001), Origin::OtherAccount(1001), true),
+        ] {
+            let ticket = book
+                .issue(
+                    session(),
+                    generation,
+                    None,
+                    &issued_to,
+                    (&Principal::External, "test", None),
+                )
+                .unwrap();
+            assert_eq!(
+                book.redeem(&ticket, &brought_by, TERMINAL_SUBPROTOCOL)
+                    .is_ok(),
+                works
+            );
+        }
         let other = book
             .issue(
                 session(),

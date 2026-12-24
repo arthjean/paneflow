@@ -13,13 +13,15 @@ mod sandboxed;
 mod write;
 
 pub use claims::{ClaimError, Claimant, FolderClaim, claim_folders};
-#[cfg(unix)]
-pub use endpoint::runtime_dir;
+#[cfg(target_os = "linux")]
+pub use endpoint::runtime_dirs_of_this_user;
 pub use endpoint::{
     RETIRED_ENDPOINT_ENV, SERVER_ENV, SOCKET_PATH_ENV, honored_endpoint_override,
     retired_socket_notice, retired_socket_notice_from_process, same_endpoint,
     server_endpoint_from_url, server_url,
 };
+#[cfg(unix)]
+pub use endpoint::{RUNTIME_DIR_ENV, runtime_dir};
 
 pub use left_behind::{LeftBehind, Program};
 pub use pane::{
@@ -67,6 +69,125 @@ const LEGACY_SUBDIR: &str = if cfg!(debug_assertions) {
 };
 
 static HOME_OF_THIS_PROCESS: OnceLock<PathBuf> = OnceLock::new();
+
+static UNSAVED_SESSIONS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+static CONFIG_OF_THIS_PROCESS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+pub const CONFIG_ENV: &str = "PANEFLOW_CONFIG";
+
+const UNSAVED_PREFIX: &str = "unsaved-";
+
+fn chosen_for(choice: &OnceLock<(PathBuf, PathBuf)>, home: &Path) -> Option<PathBuf> {
+    choice
+        .get()
+        .filter(|(chosen_home, _)| same_home(chosen_home, home))
+        .map(|(_, path)| path.clone())
+}
+
+pub fn requested_config() -> Result<Option<PathBuf>, String> {
+    let Some(path) = std::env::var_os(CONFIG_ENV).filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        Ok(Some(path))
+    } else {
+        Err(format!(
+            "{CONFIG_ENV} must be an absolute path, not {}",
+            path.display()
+        ))
+    }
+}
+
+pub fn protected_config(home: &Path, chosen: &Path) -> Result<PathBuf, String> {
+    let refused = |why: &str| {
+        format!(
+            "cannot load {}: {why}, so a sandboxed pane could change it. Put the file directly in {} or in its {LUA_DIR_NAME} folder",
+            chosen.display(),
+            home.display()
+        )
+    };
+    let unread = |error: std::io::Error| format!("cannot load {}: {error}", chosen.display());
+    let file = std::fs::canonicalize(chosen).map_err(unread)?;
+    let kept = std::fs::canonicalize(home).map_err(unread)?;
+    let below = file
+        .strip_prefix(&kept)
+        .map_err(|_| refused("it is outside the state home"))?;
+    let directly = below.components().count() == 1;
+    if !directly && !below.starts_with(LUA_DIR_NAME) {
+        return Err(refused("this folder of the state home is not protected"));
+    }
+    let opened = std::fs::File::open(&file).map_err(unread)?;
+    if !opened.metadata().map_err(unread)?.is_file() {
+        return Err(format!(
+            "cannot load {}: it is not a file",
+            chosen.display()
+        ));
+    }
+    if names_of(&opened).map_err(unread)? != 1 {
+        return Err(refused("the file has another name elsewhere (a hard link)"));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn names_of(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(file.metadata()?.nlink())
+}
+
+#[cfg(windows)]
+fn names_of(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut facts: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut facts) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u64::from(facts.nNumberOfLinks))
+}
+
+pub fn serve_config(home: &Path, init_lua: &Path) {
+    let _ = CONFIG_OF_THIS_PROCESS.set((home.to_path_buf(), init_lua.to_path_buf()));
+}
+
+pub fn serve_without_saved_sessions(home: &Path) -> PathBuf {
+    let apart = host_dir_in(home).join(format!("{UNSAVED_PREFIX}{}", std::process::id()));
+    let _ = UNSAVED_SESSIONS.set((home.to_path_buf(), apart.clone()));
+    apart
+}
+
+pub fn delete_unsaved_sessions(home: &Path) {
+    let kept = chosen_for(&UNSAVED_SESSIONS, home);
+    let Ok(entries) = std::fs::read_dir(host_dir_in(home)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let unsaved = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(UNSAVED_PREFIX));
+        if unsaved && kept.as_deref() != Some(entry.path().as_path()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn delete_saved_sessions(home: &Path) -> std::io::Result<()> {
+    let gone = |result: std::io::Result<()>| match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    gone(std::fs::remove_file(home.join(SESSION_FILE_NAME)))?;
+    let host = host_dir_in(home);
+    for folder in [HOST_SESSIONS_DIR_NAME, HOST_SESSION_DATA_DIR_NAME] {
+        gone(std::fs::remove_dir_all(host.join(folder)))?;
+    }
+    Ok(())
+}
 
 pub fn serve_from(home: &Path) {
     let _ = HOME_OF_THIS_PROCESS.set(home.to_path_buf());
@@ -116,8 +237,12 @@ pub fn config_path_in(home: &Path) -> PathBuf {
     home.join("paneflow.json")
 }
 
+const SESSION_FILE_NAME: &str = "session.json";
+
 pub fn session_path_in(home: &Path) -> PathBuf {
-    home.join("session.json")
+    chosen_for(&UNSAVED_SESSIONS, home)
+        .unwrap_or_else(|| home.to_path_buf())
+        .join(SESSION_FILE_NAME)
 }
 
 pub fn window_state_path_in(home: &Path) -> PathBuf {
@@ -196,8 +321,16 @@ pub fn host_dir_in(home: &Path) -> PathBuf {
     home.join(HOST_DIR_NAME)
 }
 
-pub fn host_sessions_dir_in(home: &Path) -> PathBuf {
+pub fn saved_sessions_dir_in(home: &Path) -> PathBuf {
     host_dir_in(home).join(HOST_SESSIONS_DIR_NAME)
+}
+
+fn sessions_root_in(home: &Path) -> PathBuf {
+    chosen_for(&UNSAVED_SESSIONS, home).unwrap_or_else(|| host_dir_in(home))
+}
+
+pub fn host_sessions_dir_in(home: &Path) -> PathBuf {
+    sessions_root_in(home).join(HOST_SESSIONS_DIR_NAME)
 }
 
 pub fn host_session_manifest_path_in(home: &Path, session_id: &str) -> PathBuf {
@@ -205,7 +338,7 @@ pub fn host_session_manifest_path_in(home: &Path, session_id: &str) -> PathBuf {
 }
 
 pub fn host_session_data_root_in(home: &Path) -> PathBuf {
-    host_dir_in(home).join(HOST_SESSION_DATA_DIR_NAME)
+    sessions_root_in(home).join(HOST_SESSION_DATA_DIR_NAME)
 }
 
 pub fn host_session_data_dir_in(home: &Path, session_id: &str) -> PathBuf {
@@ -337,7 +470,14 @@ pub fn lua_dir() -> Option<PathBuf> {
 pub const INIT_LUA_FILE_NAME: &str = "init.lua";
 
 pub fn init_lua_path_in(home: &Path) -> PathBuf {
-    home.join(INIT_LUA_FILE_NAME)
+    chosen_for(&CONFIG_OF_THIS_PROCESS, home).unwrap_or_else(|| home.join(INIT_LUA_FILE_NAME))
+}
+
+pub fn init_lua_to_load(home: &Path) -> Result<PathBuf, String> {
+    match chosen_for(&CONFIG_OF_THIS_PROCESS, home) {
+        Some(chosen) => protected_config(home, &chosen),
+        None => Ok(home.join(INIT_LUA_FILE_NAME)),
+    }
 }
 
 pub fn init_lua_path() -> Option<PathBuf> {

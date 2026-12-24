@@ -580,7 +580,7 @@ impl SessionHost {
         }
     }
 
-    fn is_a_pane_without_a_sandbox(&self, session: &std::ffi::OsStr) -> bool {
+    pub(crate) fn is_a_pane_without_a_sandbox(&self, session: &std::ffi::OsStr) -> bool {
         session
             .to_str()
             .and_then(|name| SessionId::parse(name).ok())
@@ -940,6 +940,12 @@ impl SessionHost {
     }
 
     fn adopt_previous_records(&self) {
+        let saved = paneflow_home::saved_sessions_dir_in(&self.home);
+        if paneflow_home::host_sessions_dir_in(&self.home) != saved
+            && let Err(error) = crate::manifest::keep_folders_of_saved_sandboxed_panes(&self.home)
+        {
+            log::warn!("paneflow-host: cannot read {}: {error}", saved.display());
+        }
         let paths = match crate::manifest::list_manifest_paths(&self.home) {
             Ok(paths) => paths,
             Err(error) => {
@@ -968,21 +974,7 @@ impl SessionHost {
                     continue;
                 }
             };
-            if manifest.launch.sandbox
-                && let Err(error) = crate::sandbox::SandboxPlan::new(
-                    &self.home,
-                    manifest.session.as_str(),
-                    Path::new(&manifest.cwd),
-                    [],
-                )
-                .staying_in(manifest.launch.sandbox_folder.clone())
-                .keep_admitted_folder()
-            {
-                log::warn!(
-                    "paneflow-host: {} is not recorded as a sandboxed folder: {error}",
-                    manifest.cwd
-                );
-            }
+            crate::manifest::keep_folder_of_a_sandboxed_pane(&self.home, &manifest);
             let adopted_at = now_ms();
             let mut rewrite = false;
             if manifest.lifecycle.holds_ownership() {
@@ -3956,6 +3948,20 @@ impl SessionHost {
     }
 
     pub fn shut_down(&self, force: bool, save_first: bool) -> Result<ShutdownReport, HostError> {
+        self.shut_down_when(save_first, |count| {
+            if force || count == 0 {
+                Ok(())
+            } else {
+                Err(HostError::SessionsLive { count })
+            }
+        })
+    }
+
+    pub(crate) fn shut_down_when(
+        &self,
+        save_first: bool,
+        admits: impl FnOnce(usize) -> Result<(), HostError>,
+    ) -> Result<ShutdownReport, HostError> {
         let _turn = self
             .shutdown_turn
             .lock()
@@ -3972,7 +3978,7 @@ impl SessionHost {
         } else {
             Ok(())
         };
-        let outcome = saved.and_then(|()| self.shutdown_until(force, limit()));
+        let outcome = saved.and_then(|()| self.shutdown_until(admits, limit()));
         if outcome.is_err() {
             self.enter_shutdown_step(None);
         }
@@ -4010,7 +4016,11 @@ impl SessionHost {
         !waited.timed_out()
     }
 
-    fn shutdown_until(&self, force: bool, deadline: Instant) -> Result<ShutdownReport, HostError> {
+    fn shutdown_until(
+        &self,
+        admits: impl FnOnce(usize) -> Result<(), HostError>,
+        deadline: Instant,
+    ) -> Result<ShutdownReport, HostError> {
         let owned = {
             let sessions = self.lock_sessions();
             if self.is_shutting_down() {
@@ -4022,9 +4032,7 @@ impl SessionHost {
                 .map(|record| self.summary_of(record))
                 .filter(|summary| summary.owned)
                 .collect();
-            if !force && !owned.is_empty() {
-                return Err(HostError::SessionsLive { count: owned.len() });
-            }
+            admits(owned.len())?;
             self.shutting_down.store(true, Ordering::Release);
             self.shutdown_attempts.fetch_add(1, Ordering::AcqRel);
             owned

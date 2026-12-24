@@ -6,10 +6,12 @@ use std::path::PathBuf;
 
 use crate::launched_link::{launch_path, launched_link};
 use crate::membership::{ProcessFacts, ProcessTable};
-use crate::{PeerIdentity, PeerRead, PeerSource};
+use crate::{Account, PeerIdentity, PeerRead, PeerSource};
 
 const LOCAL_PEERTOKEN: libc::c_int = 0x006;
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4 * 1024;
+const AUDIT_TOKEN_EFFECTIVE_USER: usize = 1;
+const AUDIT_TOKEN_EFFECTIVE_GROUP: usize = 2;
 const AUDIT_TOKEN_PID: usize = 5;
 const KINFO_PROC_BYTES: usize = 648;
 const KINFO_START_SECONDS: usize = 0;
@@ -161,6 +163,10 @@ fn token_executable(token: &AuditToken) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(buffer)))
 }
 
+pub(crate) fn peer_uid(socket: BorrowedFd<'_>) -> io::Result<u32> {
+    audit_token(socket).map(|token| token.val[AUDIT_TOKEN_EFFECTIVE_USER])
+}
+
 pub(crate) fn read(socket: BorrowedFd<'_>) -> PeerRead {
     let token = match audit_token(socket) {
         Ok(token) => token,
@@ -187,6 +193,11 @@ pub(crate) fn read(socket: BorrowedFd<'_>) -> PeerRead {
         started_at: started,
         executable: Some(executable),
         source: PeerSource::AuditToken,
+        account: Account {
+            uid: Some(token.val[AUDIT_TOKEN_EFFECTIVE_USER]),
+            gid: Some(token.val[AUDIT_TOKEN_EFFECTIVE_GROUP]),
+            sid: None,
+        },
         _anchor: None,
     })
 }

@@ -431,6 +431,22 @@ pub struct ShutdownReport {
     pub unresolved: Vec<UnresolvedSession>,
 }
 
+fn what_uses_the_server(programs: usize, clients: usize) -> String {
+    let counted = |count: usize, one: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{count} {one}s")),
+    };
+    let uses: Vec<String> = [
+        counted(programs, "running program"),
+        counted(clients, "other client connection"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!("the server has {}", uses.join(" and "))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HostError {
     #[error("session {0} is not known to this host")]
@@ -449,6 +465,8 @@ pub enum HostError {
     SessionLive(SessionId),
     #[error("{count} live session(s) remain; stop them before stopping the host")]
     SessionsLive { count: usize },
+    #[error("{}, so it was not stopped", what_uses_the_server(*.programs, *.clients))]
+    InUse { programs: usize, clients: usize },
     #[error("{} session(s) could not be confirmed stopped: {}. The server is still running and still owns them. End the named processes, then stop the server again", .sessions.len(), unresolved_reasons(.sessions))]
     SessionsUnresolved { sessions: Vec<UnresolvedSession> },
     #[error("session {0} is still starting; its process is being checked")]

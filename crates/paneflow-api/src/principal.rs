@@ -50,6 +50,8 @@ impl Principal {
                 Self::Unverified { reason } => Some(reason.clone()),
                 _ => None,
             },
+            identity: None,
+            account: None,
         }
     }
 

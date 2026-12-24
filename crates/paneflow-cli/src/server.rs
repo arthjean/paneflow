@@ -5,6 +5,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
+use paneflow_api::methods::server::SERVER_STOP;
+use paneflow_config::schema::HostInstanceToken;
 use paneflow_host::ssh::Questions;
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use paneflow_serve::protocol::END_WORKER_STOPPING;
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{
     CLIENT_NAME, CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TARGET, EXIT_TIMEOUT, ServerCommand,
-    headless, worker_state,
+    StopArgs, headless, server_logs, worker_state,
 };
 
 fn confirm(action: &str, mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
@@ -27,26 +29,143 @@ fn confirm(action: &str, mut input: impl BufRead, mut output: impl Write) -> io:
     output.flush()?;
     let mut answer = String::new();
     input.read_line(&mut answer)?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
+    Ok(accepts(&answer))
 }
 
-pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
-    let (action, confirmation) = match command {
-        ServerCommand::Status => {
-            let client = running_server()
-                .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable"))?;
-            super::print_json(&client.call("server.status", json!({}))?)?;
-            return Ok(EXIT_OK);
-        }
-        ServerCommand::Stop(ref confirmation) => ("Stopping", confirmation),
-        ServerCommand::Restart(ref confirmation) => ("Restarting", confirmation),
+fn ask_first(question: impl FnOnce() -> io::Result<bool>) -> Result<(), CliError> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(CliError::runtime(
+            "confirmation requires a terminal or --yes",
+        ));
+    }
+    if question().map_err(|error| CliError::runtime(format!("cannot confirm: {error}")))? {
+        Ok(())
+    } else {
+        Err(CliError::runtime("canceled"))
+    }
+}
+
+fn confirm_discard(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
+    write!(
+        output,
+        "Discarding deletes the saved workspaces, terminal text and resume records. This cannot be undone. Continue? [y/N] "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(accepts(&answer))
+}
+
+fn accepts(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+pub(super) fn home_named(state_dir: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    match state_dir {
+        Some(folder) => std::path::absolute(&folder)
+            .map_err(|error| CliError::runtime(format!("{}: {error}", folder.display()))),
+        None => paneflow_home::paneflow_home().ok_or_else(|| {
+            CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
+        }),
+    }
+}
+
+fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
+    let server = open(endpoint).map_err(|error| cli_error(&error))?;
+    let status = server.call("server.status", json!({}))?;
+    if let Err(error) = server.raw(SERVER_STOP, json!({"if_idle": true})) {
+        return Err(match error.code.as_str() {
+            "method_not_found" => CliError::runtime(
+                "this server is too old to stop only when idle; it was left running",
+            ),
+            "conflict" => CliError::runtime(error.message),
+            _ => cli_error(&error),
+        });
+    }
+    drop(server);
+    let (Some(pid), Some(instance)) = (
+        status["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok()),
+        status["instance_id"]
+            .as_str()
+            .and_then(|instance| HostInstanceToken::parse(instance).ok()),
+    ) else {
+        return Ok(());
     };
-    let home = paneflow_home::paneflow_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })?;
+    paneflow_host::bootstrap::await_stopped(home, endpoint, pid, &instance)
+        .map_err(CliError::runtime)
+}
+
+fn no_server_runs(home: &Path) -> bool {
+    paneflow_host::bootstrap::OwnerLock::acquire(home, Duration::ZERO).is_ok()
+}
+
+fn stop(asked: StopArgs) -> Result<i32, CliError> {
+    if asked.state_dir.is_none() {
+        only_the_local_server()?;
+    }
+    let home = home_named(asked.state_dir)?;
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    if !asked.confirmation.yes {
+        if asked.discard {
+            ask_first(|| confirm_discard(io::stdin().lock(), io::stderr().lock()))?;
+        }
+        if !asked.if_idle {
+            ask_first(|| confirm("Stopping", io::stdin().lock(), io::stderr().lock()))?;
+        }
+    }
+    if (asked.discard || asked.if_idle) && no_server_runs(&home) {
+        eprintln!("paneflow: no server was running.");
+    } else if asked.if_idle {
+        announcing_a_wait(&home, || stop_idle(&home, &endpoint))?;
+    } else {
+        announcing_a_wait(&home, || {
+            paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint, |step| {
+                eprintln!("paneflow: the server is still {step}.");
+            })
+        })
+        .map_err(CliError::runtime)?;
+    }
+    if asked.discard {
+        paneflow_host::bootstrap::discard_saved_sessions(&home).map_err(CliError::runtime)?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn summary(status: &Value) -> String {
+    let text = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let mut lines = vec![
+        format!(
+            "Paneflow server {} (pid {}), started {}",
+            text(&status["version"]),
+            text(&status["pid"]),
+            text(&status["started_at"])
+        ),
+        format!("running programs: {}", text(&status["session_count"])),
+    ];
+    for listener in status["listeners"].as_array().into_iter().flatten() {
+        let addresses: Vec<String> = listener["addresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect();
+        lines.push(format!(
+            "listening: {} ({}, {})",
+            addresses.join(", "),
+            text(&listener["transport"]),
+            text(&listener["admission"])
+        ));
+    }
+    lines.join("\n")
+}
+
+fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
+    let home = home_named(None)?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
     let inherited_target = std::env::var_os(paneflow_home::SERVER_ENV);
     if local_endpoint()? != endpoint
@@ -61,36 +180,40 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
             "this command only controls the local server for PANEFLOW_HOME",
         ));
     }
-    if !confirmation.yes {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-            return Err(CliError::runtime(
-                "confirmation requires a terminal or --yes",
-            ));
+    Ok((home, endpoint))
+}
+
+pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
+    match command {
+        ServerCommand::Status { human, .. } => {
+            let client = running_server()
+                .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable"))?;
+            let status = client.call("server.status", json!({}))?;
+            if human {
+                println!("{}", summary(&status));
+            } else {
+                super::print_json(&status)?;
+            }
+            Ok(EXIT_OK)
         }
-        if !confirm(action, io::stdin().lock(), io::stderr().lock())
-            .map_err(|error| CliError::runtime(format!("cannot confirm: {error}")))?
-        {
-            return Err(CliError::runtime("canceled"));
+        ServerCommand::Stop(asked) => stop(asked),
+        ServerCommand::Logs(asked) => server_logs::run(asked),
+        ServerCommand::Restart(confirmation) => {
+            let (home, _) = only_the_local_server()?;
+            if !confirmation.yes {
+                ask_first(|| confirm("Restarting", io::stdin().lock(), io::stderr().lock()))?;
+            }
+            let controller = std::env::current_exe()
+                .map_err(|error| CliError::runtime(format!("cannot locate paneflow: {error}")))?;
+            announcing_a_wait(&home, || {
+                paneflow_host::bootstrap::restart_host_with(&home, CLIENT_NAME, || {
+                    paneflow_bootstrap::host::prepare(&controller, &home)
+                })
+            })
+            .map_err(|error| CliError::runtime(error.to_string()))?;
+            Ok(EXIT_OK)
         }
     }
-    if matches!(command, ServerCommand::Restart(_)) {
-        let controller = std::env::current_exe()
-            .map_err(|error| CliError::runtime(format!("cannot locate paneflow: {error}")))?;
-        announcing_a_wait(&home, || {
-            paneflow_host::bootstrap::restart_host_with(&home, CLIENT_NAME, || {
-                paneflow_bootstrap::host::prepare(&controller, &home)
-            })
-        })
-        .map_err(|error| CliError::runtime(error.to_string()))?;
-    } else {
-        announcing_a_wait(&home, || {
-            paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint, |step| {
-                eprintln!("paneflow: the server is still {step}.");
-            })
-        })
-        .map_err(CliError::runtime)?;
-    }
-    Ok(EXIT_OK)
 }
 
 const QUIET_WAIT: Duration = Duration::from_secs(1);
@@ -158,6 +281,19 @@ fn honored_server(url: Option<&str>, reserved: Option<&Path>) -> Option<PathBuf>
     )
 }
 
+const AUTOSTART_ENV: &str = "PANEFLOW_AUTOSTART";
+
+fn autostarts() -> bool {
+    match std::env::var(AUTOSTART_ENV).as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("" | "true") => true,
+        Ok("false") => false,
+        _ => {
+            eprintln!("paneflow: {AUTOSTART_ENV} is not true or false, so no server is started.");
+            false
+        }
+    }
+}
+
 fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     let pane_endpoint = paneflow_home::pane_endpoint_for_current_home();
     let unreachable = |reason: String| {
@@ -176,6 +312,12 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     })?;
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
+    if !autostarts() {
+        return Err(CliError::runtime(format!(
+            "no server is running at {}, and {AUTOSTART_ENV} is false",
+            endpoint.display()
+        )));
+    }
     announcing_a_wait(&home, || {
         paneflow_bootstrap::host::ensure(&home, &controller, CLIENT_NAME)
     })
@@ -189,7 +331,10 @@ pub(super) fn dial_stdio() -> io::Result<()> {
     let endpoint = paneflow_home::host_endpoint_path(&home);
     let connect = move || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
     let reach = move || {
-        connect().or_else(|_| {
+        connect().or_else(|error| {
+            if !autostarts() {
+                return Err(error);
+            }
             paneflow_bootstrap::host::ensure(&home, &std::env::current_exe()?, CLIENT_NAME)
                 .map_err(|error| io::Error::other(error.to_string()))?;
             connect()

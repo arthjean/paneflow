@@ -1896,7 +1896,7 @@ paneflow.client.keys = function(params) end
 ---@class paneflow.client.list.result
 ---@field clients table[]
 
----List the connected clients this caller may run a client.perform action on, with the ids client.perform takes.
+---List the connected clients, with the ids client.perform takes and the actions each one runs.
 ---@param params paneflow.client.list.params?
 ---@return paneflow.client.list.result? result
 ---@return string? message
@@ -1967,8 +1967,10 @@ paneflow.config = {}
 ---@field actions integer
 ---@field bindings integer
 ---@field found boolean
+---@field generation integer
 ---@field handler_errors integer
 ---@field handlers integer
+---@field hash string
 ---@field loaded_at_ms? integer
 ---@field ok boolean
 ---@field path string
@@ -1989,8 +1991,10 @@ paneflow.config.reload = function(params) end
 ---@field actions integer
 ---@field bindings integer
 ---@field found boolean
+---@field generation integer
 ---@field handler_errors integer
 ---@field handlers integer
+---@field hash string
 ---@field loaded_at_ms? integer
 ---@field ok boolean
 ---@field path string
@@ -2454,19 +2458,55 @@ paneflow.server.pairing.remove = function(params) end
 ---@field api_min_revision integer
 ---@field api_revision integer
 ---@field build_id string
+---@field config? table
 ---@field counters any
 ---@field endpoint string
+---@field exit_empty boolean
+---@field instance_id string
+---@field listeners table[]
 ---@field pairing? table
 ---@field pid integer
+---@field session_count integer
+---@field started_at string
 ---@field uptime_ms integer
 ---@field version string
 
----Report the running server's identity, supported API revisions, endpoint, uptime, and work counters.
+---Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters.
 ---@param params paneflow.server.status.params?
 ---@return paneflow.server.status.result? result
 ---@return string? message
 ---@return integer? code
 paneflow.server.status = function(params) end
+
+---@class paneflow.server.stop.params
+---@field if_idle? boolean Refuse with a conflict when a program runs or another client is connected
+
+---@class paneflow.server.stop.result
+
+---Save the layout, end every running program and stop the server.
+---@param params paneflow.server.stop.params?
+---@return paneflow.server.stop.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.stop = function(params) end
+
+---@class paneflow.server.version.params
+
+---@class paneflow.server.version.result
+---@field api_min_revision integer
+---@field api_revision integer
+---@field built_at? string
+---@field commit? string
+---@field dirty? boolean
+---@field platform string
+---@field version string
+
+---Report the running server's version, platform and build.
+---@param params paneflow.server.version.params?
+---@return paneflow.server.version.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.version = function(params) end
 
 ---@class paneflow.surface.actions.params
 ---@field surface_id integer
@@ -2855,12 +2895,14 @@ paneflow.system.ping = function(params) end
 ---@class paneflow.system.whoami.params
 
 ---@class paneflow.system.whoami.result
+---@field account? string
+---@field identity? table
 ---@field principal string
 ---@field reason? string
 ---@field session? string
 ---@field workspace? string
 
----Say how the answering process identifies the caller: window, worker, pane, external or unverified.
+---Say how the answering process identifies the caller: window, worker, pane, external or unverified, with the account, process or device behind it.
 ---@param params paneflow.system.whoami.params?
 ---@return paneflow.system.whoami.result? result
 ---@return string? message

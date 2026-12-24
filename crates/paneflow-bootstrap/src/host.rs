@@ -17,6 +17,17 @@ pub fn ensure(
     ensure_reporting(home, controller, client, &|_| {})
 }
 
+pub fn start(
+    home: &Path,
+    controller: &Path,
+    client: &str,
+    start: &paneflow_host::bootstrap::HostStart,
+) -> Result<HostAdoption, BootstrapError> {
+    paneflow_host::bootstrap::ensure_host_as(home, client, start, &|_| {}, || {
+        prepare(controller, home)
+    })
+}
+
 pub fn ensure_reporting(
     home: &Path,
     controller: &Path,

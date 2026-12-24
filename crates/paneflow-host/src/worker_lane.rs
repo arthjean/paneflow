@@ -137,6 +137,8 @@ pub trait WorkerLane: Send + Sync {
 
     fn server_build_id(&self) -> &str;
 
+    fn loaded_config(&self) -> paneflow_api::methods::server::LoadedConfig;
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

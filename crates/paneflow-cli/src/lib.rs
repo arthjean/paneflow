@@ -39,6 +39,7 @@ mod selector;
 mod send_cmd;
 mod serve_cmd;
 mod server;
+mod server_logs;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_cmd;
@@ -239,10 +240,21 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum ServerCommand {
-    #[command(about = "Print the running server's identity and uptime as JSON")]
-    Status,
+    #[command(about = "Print the running server's identity, addresses, configuration and uptime")]
+    Status {
+        #[arg(
+            long,
+            conflicts_with = "human",
+            help = "Print the server.status result as JSON, the default"
+        )]
+        json: bool,
+        #[arg(long, help = "Print a short summary for a person")]
+        human: bool,
+    },
     #[command(about = "Stop the local server and end all running programs")]
-    Stop(Confirmation),
+    Stop(StopArgs),
+    #[command(about = "Print the log of the server started in the background")]
+    Logs(server_logs::LogsArgs),
     #[command(about = "Restart the local server and resume programs that report Program Resume")]
     Restart(Confirmation),
 }
@@ -251,6 +263,28 @@ enum ServerCommand {
 struct Confirmation {
     #[arg(long, help = "End all running programs without prompting")]
     yes: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct StopArgs {
+    #[command(flatten)]
+    confirmation: Confirmation,
+    #[arg(
+        long,
+        help = "Stop only when no program runs and no other client is connected; asks nothing, and exits 1 when the server is in use"
+    )]
+    if_idle: bool,
+    #[arg(
+        long,
+        help = "Also delete the saved layout, terminal text and resume records, so the next server starts empty"
+    )]
+    discard: bool,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Stop the server of this state home (defaults to PANEFLOW_HOME or ~/.paneflow)"
+    )]
+    state_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -700,7 +734,9 @@ pub fn run() -> i32 {
         if matches!(
             command,
             Commands::Host(_)
-                | Commands::Server(ServerCommand::Stop(_) | ServerCommand::Restart(_))
+                | Commands::Server(
+                    ServerCommand::Stop(_) | ServerCommand::Restart(_) | ServerCommand::Logs(_)
+                )
                 | Commands::Serve(_)
                 | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })
                 | Commands::Config(config_cmd::ConfigCommand::Check { .. })

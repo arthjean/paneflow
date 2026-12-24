@@ -95,6 +95,7 @@ pub mod hosts;
 pub mod layout;
 pub mod program_records;
 pub mod prompt;
+pub mod server;
 pub mod session;
 pub mod surface;
 pub mod surface_type;
@@ -302,6 +303,8 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PairingList>(),
         Descriptor::of::<host::PairingOpen>(),
         Descriptor::of::<host::ServerStatus>(),
+        Descriptor::of::<server::ServerStop>(),
+        Descriptor::of::<server::ServerVersion>(),
     ]
 }
 

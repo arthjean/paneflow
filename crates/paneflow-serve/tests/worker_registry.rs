@@ -165,21 +165,21 @@ fn only_a_verified_app_connection_is_the_window() {
         .request("layout.attach", json!({"client": "dashboard"}))
         .expect("attaches");
     assert_eq!(
-        other.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "external"})
+        other.request("system.whoami", json!({})).unwrap()["principal"],
+        "external"
     );
 
     let mut window = HostControl::connect(&endpoint, "worker-identity-test").expect("connects");
     assert_eq!(
-        window.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "external"})
+        window.request("system.whoami", json!({})).unwrap()["principal"],
+        "external"
     );
     window
         .request("layout.attach", json!({"client":"window"}))
         .unwrap();
     assert_eq!(
-        window.request("system.whoami", json!({})).unwrap(),
-        json!({"principal":"external"})
+        window.request("system.whoami", json!({})).unwrap()["principal"],
+        "external"
     );
     drop(window);
     let mut window = HostControl::window(&endpoint, "worker-identity-test").unwrap();
@@ -187,8 +187,8 @@ fn only_a_verified_app_connection_is_the_window() {
         .request("layout.attach", json!({"client": "window"}))
         .expect("attaches");
     assert_eq!(
-        window.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "window"})
+        window.request("system.whoami", json!({})).unwrap()["principal"],
+        "window"
     );
     worker.stop();
     core_server.stop().unwrap();

@@ -6,11 +6,17 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 #[derive(Clone)]
 pub(super) enum Origin {
     Local,
+    #[cfg_attr(windows, allow(dead_code))]
+    OtherAccount(u32),
     Pane(Principal),
     Remote(RemoteAccess),
 }
 
 impl Origin {
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self, Self::Local | Self::OtherAccount(_))
+    }
+
     pub(super) fn active(&self) -> bool {
         !matches!(self, Self::Remote(access) if access.0.revoked.load(Ordering::Acquire))
     }
@@ -18,6 +24,7 @@ impl Origin {
     pub(super) fn same_grant(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Local, Self::Local) => true,
+            (Self::OtherAccount(a), Self::OtherAccount(b)) => a == b,
             (Self::Pane(a), Self::Pane(b)) => a == b,
             (Self::Remote(a), Self::Remote(b)) => Arc::ptr_eq(&a.0, &b.0),
             _ => false,
@@ -28,6 +35,8 @@ impl Origin {
         match (self, other) {
             (Self::Remote(a), Self::Remote(b)) => a.0.identity == b.0.identity,
             (Self::Remote(_), _) | (_, Self::Remote(_)) => false,
+            (Self::OtherAccount(a), Self::OtherAccount(b)) => a == b && caller == peer,
+            (Self::OtherAccount(_), _) | (_, Self::OtherAccount(_)) => false,
             _ => caller == peer,
         }
     }

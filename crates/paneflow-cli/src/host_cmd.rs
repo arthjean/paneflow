@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::Path;
 
 use clap::Subcommand;
@@ -12,9 +13,10 @@ const CLIENT_NAME: &str = "paneflow-cli";
 #[derive(Subcommand, Debug)]
 pub enum HostCommand {
     #[command(
-        about = "Start the detached local host for this PANEFLOW_HOME, or adopt the one already serving it"
+        about = "Start the detached local host for this PANEFLOW_HOME, or adopt the one already serving it",
+        after_help = "Example:\n  paneflow host start --env RUST_BACKTRACE=1 -- --exit-empty --log-level debug"
     )]
-    Start,
+    Start(StartArgs),
     #[command(about = "Report the host serving this PANEFLOW_HOME and every session it knows")]
     Status,
     #[command(
@@ -27,6 +29,42 @@ pub enum HostCommand {
     },
 }
 
+#[derive(clap::Args, Debug)]
+pub struct StartArgs {
+    #[arg(
+        long = "env",
+        value_name = "NAME[=VALUE]",
+        value_parser = variable,
+        help = "Set a variable for the server and its programs, or pass on this terminal's value of NAME (repeatable)"
+    )]
+    variables: Vec<(String, OsString)>,
+    #[arg(long, help = "Print the result as JSON, the default")]
+    json: bool,
+    #[arg(
+        last = true,
+        value_name = "SERVE OPTIONS",
+        help = "Options for the new server, as `paneflow-server serve --help` lists them"
+    )]
+    serve: Vec<OsString>,
+}
+
+fn variable(text: &str) -> Result<(String, OsString), String> {
+    let (name, value) = match text.split_once('=') {
+        Some((name, value)) => (name, OsString::from(value)),
+        None => (
+            text,
+            std::env::var_os(text).ok_or_else(|| format!("{text} is not set in this terminal"))?,
+        ),
+    };
+    if name.is_empty() || text.contains('\0') {
+        return Err("write NAME or NAME=VALUE".into());
+    }
+    if name == "PANEFLOW_HOME" {
+        return Err("PANEFLOW_HOME picks the server; set it for this command instead".into());
+    }
+    Ok((name.to_string(), value))
+}
+
 const RETIRED_STOP: &str = "`paneflow host stop` is retired and stopped nothing: the host runs inside the Paneflow server; run `paneflow server stop` to stop the server and the programs it runs";
 
 pub fn run(command: HostCommand) -> Result<i32, CliError> {
@@ -37,19 +75,51 @@ pub fn run(command: HostCommand) -> Result<i32, CliError> {
         CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
     })?;
     match command {
-        HostCommand::Start => start(&home),
+        HostCommand::Start(asked) => start(&home, asked),
         HostCommand::Status => status(&home),
         HostCommand::Stop { .. } => Err(CliError::runtime(RETIRED_STOP)),
     }
 }
 
-fn start(home: &Path) -> Result<i32, CliError> {
+fn not_applied(asked: &StartArgs) -> Option<String> {
+    let names = asked
+        .variables
+        .iter()
+        .map(|(name, _)| format!("--env {name}"));
+    let flags = asked
+        .serve
+        .iter()
+        .map(|flag| flag.to_string_lossy().into_owned())
+        .filter(|flag| flag.starts_with("--"))
+        .map(|flag| flag.split('=').next().unwrap_or_default().to_string());
+    let left: Vec<String> = names.chain(flags).collect();
+    (!left.is_empty()).then(|| left.join(", "))
+}
+
+fn start(home: &Path, asked: StartArgs) -> Result<i32, CliError> {
+    let flags = asked.serve.clone();
     let controller = std::env::current_exe()
         .map_err(|e| CliError::runtime(format!("cannot locate the paneflow executable: {e}")))?;
     let adoption = super::server::announcing_a_wait(home, || {
-        paneflow_bootstrap::host::ensure(home, &controller, CLIENT_NAME)
+        let start = paneflow_host::bootstrap::HostStart {
+            flags,
+            variables: asked
+                .variables
+                .iter()
+                .map(|(name, value)| (name.into(), value.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        paneflow_bootstrap::host::start(home, &controller, CLIENT_NAME, &start)
     })
     .map_err(|e| CliError::runtime(e.to_string()))?;
+    if !adoption.started
+        && let Some(left) = not_applied(&asked)
+    {
+        eprintln!(
+            "paneflow: a server was already running, so these options were not applied: {left}"
+        );
+    }
     super::print_json(&json!({
         "home": home.display().to_string(),
         "started": adoption.started,

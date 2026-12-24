@@ -151,6 +151,14 @@ pub struct ConfigStatus {
     #[schemars(description = "Errors raised by timers of the active configuration")]
     pub timer_errors: u64,
     pub problems: Vec<ConfigProblem>,
+    #[serde(default)]
+    #[schemars(description = "How many times the server loaded init.lua, failed loads included")]
+    pub generation: u64,
+    #[serde(default)]
+    #[schemars(
+        description = "The SHA-256 of the active keymap in hexadecimal; empty when there is no init.lua"
+    )]
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -409,7 +417,9 @@ method! {
             "timers": 0,
             "handler_errors": 0,
             "timer_errors": 0,
-            "problems": [{"file": "init.lua", "line": 7, "severity": "error", "message": "unexpected symbol near 'end'"}]
+            "problems": [{"file": "init.lua", "line": 7, "severity": "error", "message": "unexpected symbol near 'end'"}],
+            "generation": 3,
+            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         })],
     }
 }
@@ -422,6 +432,7 @@ method! {
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
+        local: true,
         params: NoParams,
         result: ConfigStatus,
         examples: [({} => {
@@ -434,7 +445,9 @@ method! {
             "timers": 0,
             "handler_errors": 0,
             "timer_errors": 0,
-            "problems": []
+            "problems": [],
+            "generation": 4,
+            "hash": ""
         })],
     }
 }

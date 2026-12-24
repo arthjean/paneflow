@@ -188,6 +188,10 @@ pub trait Service: Send + Sync + 'static {
 
     fn call(&self, call: Call<'_, Self::Principal>) -> Result<Value, ApiError>;
 
+    fn client_identity(&self, _principal: &Self::Principal) -> Option<Value> {
+        None
+    }
+
     fn client_pid(&self, _principal: &Self::Principal) -> Option<u32> {
         None
     }
@@ -452,6 +456,7 @@ impl Outbox {
 pub struct ClientCard {
     pub info: Option<ClientInfo>,
     pub pid: Option<u32>,
+    pub identity: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1425,6 +1430,7 @@ impl<S: Service> Api<S> {
         let principal = Arc::new(self.service.admit(&peer, client.as_ref()));
         let card = ClientCard {
             pid: self.service.client_pid(&principal),
+            identity: self.service.client_identity(&principal),
             info: client,
         };
         let caller_key = self.service.caller_key(&principal);

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -10,12 +10,15 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::Principal;
 use paneflow_api::authorize::{PLACED_AGAIN_ON_THE_NEXT_CALL, REASON_UNVERIFIED_CALLER};
-use paneflow_peer::{Membership, PeerRead};
+use paneflow_api::methods::server::{self, ListenerStatus, Transport};
+use paneflow_peer::{Membership, PeerIdentity, PeerRead};
 use paneflow_wire::control::{CALL_PATH, CONTROL_PATH};
 use paneflow_wire::http::{Head, refused_by_listener};
 use paneflow_wire::{ApiError, Duplex, ErrorCode, FrontDoor, tailnet, transport::TcpLink};
 use serde::Deserialize;
 
+use super::identity::{of_network_program, of_tailnet_device};
+use super::options::{OriginPattern, ServeOptions, refused};
 use super::{
     ConnectionGuard, MAX_CONNECTIONS, Placed, RemoteAccess, SessionHost, classify_read,
     remote_front_door,
@@ -78,7 +81,7 @@ enum Admission {
 struct Listener {
     host: Arc<SessionHost>,
     shutdown: Arc<AtomicBool>,
-    allowed: Vec<String>,
+    allowed: Vec<OriginPattern>,
     admission: Admission,
     grants: Mutex<HashMap<String, (RemoteAccess, FrontDoor)>>,
     warnings: Warnings,
@@ -142,18 +145,26 @@ fn named_program(
     host: &SessionHost,
     client: SocketAddr,
     server: SocketAddr,
-) -> Result<Principal, Unnamed> {
+) -> Result<(Principal, Option<PeerIdentity>), Unnamed> {
     let started = Instant::now();
     let peers = paneflow_peer::read_tcp_peers(client, server)?;
     let hello = ClientHello::control(NETWORK_CLIENT);
     let mut unverified = None;
+    let only_one = peers.holders.len() == 1;
+    let mut program = None;
     for holder in peers.holders {
+        let read = PeerRead::Identified(holder);
         let Placed {
             principal,
             undecided,
-        } = classify_read(host, &PeerRead::Identified(holder), &hello, started);
+        } = classify_read(host, &read, &hello, started);
+        if let PeerRead::Identified(holder) = read
+            && only_one
+        {
+            program = Some(holder);
+        }
         match principal {
-            Principal::Pane { .. } => return Ok(principal),
+            Principal::Pane { .. } => return Ok((principal, program)),
             Principal::Unverified { reason }
                 if !undecided || !matches!(unverified, Some(Unnamed::Unread(_))) =>
             {
@@ -197,14 +208,14 @@ fn named_program(
             }
         }
     }
-    Ok(Principal::External)
+    Ok((Principal::External, program))
 }
 
 fn program_of_this_machine(
     host: &SessionHost,
     warnings: &Warnings,
     ends: io::Result<(SocketAddr, SocketAddr)>,
-) -> Placed {
+) -> (Placed, Option<PeerIdentity>) {
     let named = ends
         .map_err(|error| Unnamed::Unread(error.to_string()))
         .and_then(|(client, server)| {
@@ -214,10 +225,13 @@ fn program_of_this_machine(
             })
         });
     match named {
-        Ok(principal) => Placed {
-            principal,
-            undecided: false,
-        },
+        Ok((principal, program)) => (
+            Placed {
+                principal,
+                undecided: false,
+            },
+            program,
+        ),
         Err(unnamed) => {
             warnings.report(&unnamed);
             let undecided = matches!(unnamed, Unnamed::Undecided(_));
@@ -226,12 +240,15 @@ fn program_of_this_machine(
             } else {
                 UNIDENTIFIED_PROGRAM
             };
-            Placed {
-                principal: Principal::Unverified {
-                    reason: reason.into(),
+            (
+                Placed {
+                    principal: Principal::Unverified {
+                        reason: reason.into(),
+                    },
+                    undecided,
                 },
-                undecided,
-            }
+                None,
+            )
         }
     }
 }
@@ -253,27 +270,34 @@ impl Listener {
         let Ok(link) = TcpLink::new(stream) else {
             return;
         };
-        let duplex = Duplex::remote(link);
         let device = match &self.admission {
             Admission::Loopback => peer.ip().is_loopback().then_some(tailnet::Caller::ThisNode),
             Admission::Tailnet { node, socket } => node.caller(socket, peer),
         };
         let mut undecided = false;
-        let (identity, access) = match device {
+        let (grant, access, identity) = match device {
             None => {
-                FrontDoor::new(Default::default()).serve_if(duplex, |_| false);
+                FrontDoor::new(Default::default()).serve_if(Duplex::remote(link), |_| false);
                 return;
             }
-            Some(tailnet::Caller::Device(id))
+            Some(tailnet::Caller::Device(device))
                 if !paneflow_peer::is_address_of_this_machine(peer.ip()) =>
             {
-                (format!("device:{id}"), RemoteAccess::tailnet(&id))
+                (
+                    format!("device:{}", device.id),
+                    RemoteAccess::tailnet(&device.id),
+                    of_tailnet_device(device, peer),
+                )
             }
             Some(_) => {
-                let program = program_of_this_machine(&self.host, &self.warnings, ends);
-                let principal = match (&self.admission, program.principal) {
+                let (placed, program) = program_of_this_machine(&self.host, &self.warnings, ends);
+                let transport = match self.admission {
+                    Admission::Loopback => Transport::Tcp,
+                    Admission::Tailnet { .. } => Transport::Tailnet,
+                };
+                let principal = match (&self.admission, placed.principal) {
                     (Admission::Loopback, principal) => {
-                        undecided = program.undecided;
+                        undecided = placed.undecided;
                         principal
                     }
                     (_, principal @ Principal::Pane { .. }) => principal,
@@ -288,16 +312,18 @@ impl Listener {
                     } else {
                         RemoteAccess::program_of_this_machine(principal)
                     },
+                    of_network_program(program.as_ref(), transport, peer),
                 )
             }
         };
+        let duplex = Duplex::remote_from(link, identity);
         let door = {
             let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
             if self.shutdown.load(Ordering::Acquire) {
                 return;
             }
             grants
-                .entry(identity)
+                .entry(grant)
                 .or_insert_with(|| {
                     let door =
                         remote_front_door(self.host.clone(), self.shutdown.clone(), access.clone());
@@ -344,13 +370,13 @@ fn address(url: &str, allow_anonymous: bool) -> Result<SocketAddr, String> {
     }
     if !allow_anonymous {
         return Err(format!(
-            "server.allow_anonymous must be true: {WHO_MAY_USE_THE_LISTENER}"
+            "server.allow_anonymous or --allow-anonymous must be set: {WHO_MAY_USE_THE_LISTENER}"
         ));
     }
     Ok(addr)
 }
 
-fn admits(head: &Head, authority: &str, allowed: &[String]) -> bool {
+fn admits(head: &Head, authority: &str, allowed: &[OriginPattern]) -> bool {
     let mut host = false;
     let mut origin = false;
     for (name, value) in &head.headers {
@@ -360,7 +386,11 @@ fn admits(head: &Head, authority: &str, allowed: &[String]) -> bool {
             }
             host = true;
         } else if name.eq_ignore_ascii_case("origin") {
-            if origin || value.is_empty() || value == "null" || !allowed.contains(value) {
+            if origin
+                || value.is_empty()
+                || value == "null"
+                || !allowed.iter().any(|pattern| pattern.admits(value))
+            {
                 return false;
             }
             origin = true;
@@ -369,62 +399,129 @@ fn admits(head: &Head, authority: &str, allowed: &[String]) -> bool {
     host
 }
 
-pub(super) fn start(
-    host: &Arc<SessionHost>,
-    shutdown: &Arc<AtomicBool>,
-) -> Vec<(SocketAddr, thread::JoinHandle<()>)> {
-    let path = host.home().join("paneflow.json");
+fn configured(home: &Path, options: &ServeOptions) -> Server {
+    let path = paneflow_home::config_path_in(home);
     let config = paneflow_config::loader::read_config_string(&path).and_then(|contents| {
         Ok(serde_json::from_str::<Config>(
             contents.as_deref().unwrap_or("{}"),
         )?)
     });
-    let server = match config {
-        Ok(config) => config.server,
-        Err(error) => {
+    let mut server = config.map_or_else(
+        |error| {
             log::warn!("server.listen disabled: {error}");
-            return Vec::new();
+            Server::default()
+        },
+        |config| config.server,
+    );
+    server.allow_anonymous |= options.allow_anonymous;
+    server
+}
+
+pub(super) struct Requested {
+    url: String,
+    socket: TcpListener,
+}
+
+pub(super) fn bind_requested(home: &Path, options: &ServeOptions) -> io::Result<Vec<Requested>> {
+    if options.listen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let allow_anonymous = configured(home, options).allow_anonymous;
+    options
+        .listen
+        .iter()
+        .map(|url| {
+            let addr = address(url, allow_anonymous)
+                .map_err(|reason| refused(format!("--extra-listen {url}: {reason}")))?;
+            let socket = TcpListener::bind(addr).map_err(|error| {
+                io::Error::new(error.kind(), format!("cannot listen on {url}: {error}"))
+            })?;
+            Ok(Requested {
+                url: url.clone(),
+                socket,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn start(
+    host: &Arc<SessionHost>,
+    shutdown: &Arc<AtomicBool>,
+    options: &ServeOptions,
+    requested: Vec<Requested>,
+) -> Vec<(SocketAddr, thread::JoinHandle<()>)> {
+    let server = configured(host.home(), options);
+    let mut allowed = options.allowed_origins.clone();
+    for pattern in &server.allowed_origins {
+        match pattern.parse() {
+            Ok(pattern) => allowed.push(pattern),
+            Err(reason) => log::warn!("server.allowed_origins: {reason}"),
         }
-    };
+    }
+    let shared = host.control_shared();
     let active = Arc::new(AtomicUsize::new(0));
     let make_listener = |admission| {
         Arc::new(Listener {
             host: host.clone(),
             shutdown: shutdown.clone(),
-            allowed: server.allowed_origins.clone(),
+            allowed: allowed.clone(),
             admission,
             grants: Mutex::default(),
             warnings: Warnings::default(),
         })
     };
     let mut handles = Vec::new();
+    let mut loopback = requested;
     for url in server.listen {
-        let addr = match address(&url, server.allow_anonymous) {
-            Ok(addr) => addr,
-            Err(reason) => {
-                log::warn!("server.listen refused {url:?}: {reason}");
-                continue;
-            }
-        };
-        match listen(addr, make_listener(Admission::Loopback), active.clone()) {
+        let bound = address(&url, server.allow_anonymous)
+            .and_then(|addr| TcpListener::bind(addr).map_err(|error| error.to_string()));
+        match bound {
+            Ok(socket) => loopback.push(Requested { url, socket }),
+            Err(reason) => log::warn!("server.listen refused {url:?}: {reason}"),
+        }
+    }
+    for Requested { url, socket } in loopback {
+        match listen(socket, make_listener(Admission::Loopback), active.clone()) {
             Ok(handle) => {
                 log::warn!("server.listen at {}: {WHO_MAY_USE_THE_LISTENER}", handle.0);
+                shared.listens(ListenerStatus {
+                    endpoint: url,
+                    addresses: vec![handle.0.to_string()],
+                    transport: Transport::Tcp,
+                    admission: server::Admission::Anonymous,
+                    primary: false,
+                });
                 handles.push(handle);
             }
-            Err(error) => log::warn!("server.listen failed for {addr}: {error}"),
+            Err(error) => log::warn!("server.listen failed for {url}: {error}"),
         }
     }
     match server.tailnet.listener(tailnet::SOCKET.into()) {
         Ok(Some((port, admission))) => {
             let policy = make_listener(admission);
+            let mut addresses = Vec::new();
             if let Admission::Tailnet { node, .. } = &policy.admission {
                 for ip in node.addresses() {
                     let addr = SocketAddr::new(ip, port);
-                    match listen(addr, policy.clone(), active.clone()) {
-                        Ok(handle) => handles.push(handle),
+                    match TcpListener::bind(addr)
+                        .and_then(|socket| listen(socket, policy.clone(), active.clone()))
+                    {
+                        Ok(handle) => {
+                            addresses.push(handle.0.to_string());
+                            handles.push(handle);
+                        }
                         Err(error) => log::warn!("server.tailnet failed for {addr}: {error}"),
                     }
                 }
+            }
+            if !addresses.is_empty() {
+                shared.listens(ListenerStatus {
+                    endpoint: format!("tailnet:{port}"),
+                    addresses,
+                    transport: Transport::Tailnet,
+                    admission: server::Admission::TailnetOwner,
+                    primary: false,
+                });
             }
         }
         Ok(None) => {}
@@ -434,11 +531,10 @@ pub(super) fn start(
 }
 
 fn listen(
-    addr: SocketAddr,
+    listener: TcpListener,
     policy: Arc<Listener>,
     active: Arc<AtomicUsize>,
 ) -> io::Result<(SocketAddr, thread::JoinHandle<()>)> {
-    let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let handle = thread::Builder::new()
@@ -527,8 +623,8 @@ mod tests {
             "ID":"server","UserID":42,"DNSName":"desk.lab.ts.net.",
             "TailscaleIPs":["100.70.1.1","0.0.0.0","127.0.0.1","fd7a:115c:a1e0::1"]
         }});
-        let owner = json!({"UserProfile":{"ID":42},"Node":{
-            "StableID":"phone","User":42,"Addresses":["100.70.1.2/32"]
+        let owner = json!({"UserProfile":{"ID":42,"LoginName":"me@example.com"},"Node":{
+            "StableID":"phone","Name":"phone.lab.ts.net.","User":42,"Addresses":["100.70.1.2/32"]
         }});
         let mut other = owner.clone();
         other["Node"]["User"] = json!(17);
@@ -640,7 +736,7 @@ mod tests {
             ("cli", "desk:8080", "external"),
             ("app", "desk.lab.ts.net:8080", "window"),
         ] {
-            let mut request = hello(1, 1, None);
+            let mut request = hello(paneflow_api::history::API_REVISION, 1, None);
             request["client"]["kind"] = json!(kind);
             let endpoint = Endpoint::websocket(authority, connect()).unwrap();
             let Opened::Welcome(mut client) = Control::open(endpoint, &request, WAIT).unwrap()
@@ -650,6 +746,24 @@ mod tests {
             refuses_pairing(&mut client);
             let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
             assert_eq!(who["payload"]["principal"], principal);
+            assert_eq!(
+                who["payload"]["identity"],
+                json!({
+                    "kind": "tailnet",
+                    "transport": "tailnet",
+                    "display": "me@example.com on phone.lab.ts.net",
+                    "remote_addr": "100.70.1.2:5179",
+                    "user_id": "42",
+                    "login_name": "me@example.com",
+                    "node": "phone.lab.ts.net",
+                    "device_id": "phone",
+                    "path": ["tcp", "tailscale_whois"],
+                })
+            );
+            for method in ["server.stop", "host.shutdown", "config.reload"] {
+                let refusal = client.call(method, json!({})).unwrap();
+                assert_eq!(refusal["error"]["code"], "refused", "{method}: {refusal}");
+            }
         }
         pairing_http_forbidden(|| Endpoint::websocket("desk:8080", connect()).unwrap());
         service.join().unwrap();
@@ -835,13 +949,14 @@ mod tests {
         let (who, pane) = tailnet.answer_to_a_pane_running("network_program", &[]);
         assert_eq!(who, pane);
         let nobody = SocketAddr::from(([127, 0, 0, 1], 1));
-        let unidentified = program_of_this_machine(
+        let (unidentified, program) = program_of_this_machine(
             &tailnet.host,
             &tailnet.policy.warnings,
             Ok((nobody, tailnet.reached)),
         );
         assert_eq!(unidentified.principal.kind(), "unverified");
         assert!(!unidentified.undecided);
+        assert!(program.is_none());
     }
 
     #[test]
@@ -1116,17 +1231,19 @@ mod tests {
         )
         .unwrap();
         let shutdown = Arc::new(AtomicBool::new(false));
-        assert!(start(&host, &shutdown).is_empty());
+        assert!(start(&host, &shutdown, &ServeOptions::default(), Vec::new()).is_empty());
         let path = home.path().join("paneflow.json");
         let mut config = json!({"server": {
             "listen": ["tcp://127.0.0.1:0"],
             "allowed_origins": ["null", "https://example.test"]
         }});
         std::fs::write(&path, config.to_string()).unwrap();
-        assert!(start(&host, &shutdown).is_empty());
+        assert!(start(&host, &shutdown, &ServeOptions::default(), Vec::new()).is_empty());
         config["server"]["allow_anonymous"] = json!(true);
         std::fs::write(&path, config.to_string()).unwrap();
-        let (addr, handle) = start(&host, &shutdown).pop().unwrap();
+        let (addr, handle) = start(&host, &shutdown, &ServeOptions::default(), Vec::new())
+            .pop()
+            .unwrap();
         let served = Arc::clone(&host);
         let host = format!("Host: {addr}\r\n");
         for headers in [

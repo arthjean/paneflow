@@ -1969,8 +1969,13 @@ impl Session {
                         log::warn!("{notice}");
                     }
                 }
-                ghostty::BackendEvent::UnknownSequence { .. }
-                | ghostty::BackendEvent::CallbackPanicked
+                ghostty::BackendEvent::UnknownSequence { kind, raw, .. } => {
+                    log::debug!(
+                        "paneflow-host: unknown terminal sequence ignored: {kind:?}, {} bytes",
+                        raw.len()
+                    );
+                }
+                ghostty::BackendEvent::CallbackPanicked
                 | ghostty::BackendEvent::InputDropped { .. }
                 | ghostty::BackendEvent::EffectsOverflow { .. } => {
                     log::debug!("paneflow-host: terminal engine event ignored: {event:?}");

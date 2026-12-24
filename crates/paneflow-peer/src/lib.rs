@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod account;
 #[cfg(windows)]
 mod job_changes;
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -25,6 +26,7 @@ mod tcp;
 #[cfg(windows)]
 mod windows;
 
+pub use account::{Account, own_account_name};
 pub use lineage::{Ancestor, LeaderStamp, Lineage, LineageReader, LiveLineage};
 #[cfg(target_os = "macos")]
 pub use macos::{kernel_process_arguments, process_executable};
@@ -70,6 +72,7 @@ pub struct PeerIdentity {
     started_at: u64,
     executable: Option<PathBuf>,
     source: PeerSource,
+    account: Account,
     _anchor: Option<Anchor>,
 }
 
@@ -90,6 +93,10 @@ impl PeerIdentity {
         self.source
     }
 
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
     #[cfg(test)]
     pub(crate) fn recorded(pid: u32, started_at: u64) -> Self {
         Self {
@@ -97,6 +104,7 @@ impl PeerIdentity {
             started_at,
             executable: None,
             source: PeerSource::PeerCred,
+            account: Account::default(),
             _anchor: None,
         }
     }
@@ -145,6 +153,18 @@ pub fn read_unix_peer(socket: std::os::fd::BorrowedFd<'_>) -> PeerRead {
     {
         let _ = socket;
         PeerRead::unverified("peer identity is not implemented on this operating system")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn peer_uid(socket: std::os::fd::BorrowedFd<'_>) -> std::io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::peer_uid(socket)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::peer_uid(socket)
     }
 }
 

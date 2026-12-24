@@ -172,7 +172,7 @@ fn a_caller_outside_every_pane_is_named_by_its_hello() {
     for (hello, expected) in cases {
         let mut client = host.client(&hello);
         let answer = whoami(&mut client);
-        assert_eq!(answer, json!({"principal": expected}), "{}", hello.client);
+        assert_eq!(answer["principal"], expected, "{}", hello.client);
     }
 }
 
@@ -300,8 +300,8 @@ fn a_pane_slow_to_start_refuses_neither_a_program_of_another_pane_nor_an_outside
         host.still_holds(&held),
         "the launch must outlast every call"
     );
-    assert_eq!(outside, json!({"principal": "external"}));
-    assert_eq!(window, json!({"principal": "window"}));
+    assert_eq!(outside["principal"], "external", "{outside}");
+    assert_eq!(window["principal"], "window", "{window}");
     assert_eq!(
         line_value(&screen, "whoami principal="),
         Some("pane"),

@@ -32,6 +32,7 @@ mod linux_kernel_matrix;
 mod machines;
 mod msi_upgrade;
 mod one_server;
+mod other_account;
 mod own_agent_events;
 #[path = "../../paneflow-host/tests/ownership_probes.rs"]
 mod ownership_probes;
@@ -58,4 +59,5 @@ mod sandboxed_pane_macos;
 mod sandboxed_pane_requests;
 #[path = "../../paneflow-host/tests/sandboxed_pane_windows.rs"]
 mod sandboxed_pane_windows;
+mod server_surfaces;
 mod workspace_view;

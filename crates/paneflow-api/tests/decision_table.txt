@@ -216,6 +216,14 @@ server.status host window allowed:instance allowed:instance none
 server.status host pane allowed:instance allowed:instance none
 server.status host external allowed:instance allowed:instance none
 server.status host unverified refused:unverified_caller refused:unverified_caller none
+server.stop host window allowed:instance allowed:instance none
+server.stop host pane allowed:instance allowed:instance none
+server.stop host external allowed:instance allowed:instance none
+server.stop host unverified refused:unverified_caller refused:unverified_caller none
+server.version host window allowed:instance allowed:instance none
+server.version host pane allowed:instance allowed:instance none
+server.version host external allowed:instance allowed:instance none
+server.version host unverified refused:unverified_caller refused:unverified_caller none
 worker.hello worker window allowed:instance allowed:instance none
 worker.hello worker pane allowed:instance allowed:instance none
 worker.hello worker external allowed:instance allowed:instance none

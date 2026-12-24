@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -852,6 +853,41 @@ pub fn ensure_host_reporting(
     report: &dyn Fn(StartupStep),
     prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
+    let start = HostStart {
+        lifetime,
+        ..HostStart::default()
+    };
+    ensure_host_as(home, client_name, &start, report, prepare)
+}
+
+#[derive(Debug, Clone)]
+pub struct HostStart {
+    pub lifetime: HostLifetime,
+    pub restore: bool,
+    pub flags: Vec<OsString>,
+    pub variables: Vec<(OsString, OsString)>,
+}
+
+impl Default for HostStart {
+    fn default() -> Self {
+        Self {
+            lifetime: HostLifetime::OutlivesCaller,
+            restore: false,
+            flags: Vec::new(),
+            variables: Vec::new(),
+        }
+    }
+}
+
+const DETACHED_LOG_LIMIT: &str = "--log-max-size=50MiB";
+
+pub fn ensure_host_as(
+    home: &Path,
+    client_name: &str,
+    start: &HostStart,
+    report: &dyn Fn(StartupStep),
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
     let previous = PreviousServer::of(home, &endpoint);
@@ -864,7 +900,7 @@ pub fn ensure_host_reporting(
         }),
         None => {
             startup.enter(StartupStep::Starting);
-            start_host(home, client_name, lifetime, prepare()?, false)
+            start_host(home, client_name, start, prepare()?)
         }
     }
 }
@@ -960,10 +996,38 @@ pub fn migrate_legacy_host(
     start_host(
         home,
         client_name,
-        HostLifetime::OutlivesCaller,
+        &HostStart {
+            restore: true,
+            ..HostStart::default()
+        },
         executable,
-        true,
     )
+}
+
+pub fn await_stopped(
+    home: &Path,
+    endpoint: &Path,
+    pid: u32,
+    instance: &HostInstanceToken,
+) -> Result<(), String> {
+    PreviousServer::of(home, endpoint)
+        .told_to_stop(pid)
+        .await_end_of(instance)
+        .map_err(|error| error.to_string())
+}
+
+pub fn discard_saved_sessions(home: &Path) -> Result<(), String> {
+    let _owner = match OwnerLock::acquire(home, Duration::ZERO) {
+        Ok(owner) => owner,
+        Err(OwnerLockError::Held(_)) => {
+            return Err("a Paneflow server still runs, so its saved sessions were kept".into());
+        }
+        Err(OwnerLockError::Io(error)) => return Err(error.to_string()),
+    };
+    crate::manifest::keep_folders_of_saved_sandboxed_panes(home)
+        .map_err(|error| format!("the saved sessions were kept: {error}"))?;
+    paneflow_home::delete_saved_sessions(home)
+        .map_err(|error| format!("the saved sessions could not all be deleted: {error}"))
 }
 
 pub fn restart_host_with(
@@ -987,28 +1051,30 @@ pub fn restart_host_with(
     start_host(
         home,
         client_name,
-        HostLifetime::OutlivesCaller,
+        &HostStart {
+            restore: true,
+            ..HostStart::default()
+        },
         executable,
-        true,
     )
 }
 
 fn start_host(
     home: &Path,
     client_name: &str,
-    lifetime: HostLifetime,
+    start: &HostStart,
     executable: PathBuf,
-    restore: bool,
 ) -> Result<HostAdoption, BootstrapError> {
+    let restore = start.restore;
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
-    let log = paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME);
+    let log = log_path_in(home);
     let offset = log.metadata().map_or(0, |info| info.len());
     let (reader, writer) = io::pipe().map_err(|source| BootstrapError::SpawnFailed {
         executable: executable.clone(),
         source,
     })?;
-    let mut child = spawn_detached_host(&executable, home, &log, lifetime, writer, restore)?;
+    let mut child = spawn_detached_host(&executable, home, &log, start, writer)?;
     let ready_wait = if restore {
         restored_ready_wait()
     } else {
@@ -1117,6 +1183,10 @@ pub fn release_child(child: DetachedChild) {
     drop(child);
 }
 
+pub fn log_path_in(home: &Path) -> PathBuf {
+    paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME)
+}
+
 pub fn detached_log_file(log: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(log)
 }
@@ -1144,7 +1214,7 @@ pub fn spawn_detached(
     arguments: &[&std::ffi::OsStr],
     log: &Path,
 ) -> Result<DetachedChild, BootstrapError> {
-    spawn_with_output(executable, arguments, log, None)
+    spawn_with_output(executable, arguments, log, None, &[])
 }
 
 #[cfg(unix)]
@@ -1153,6 +1223,7 @@ fn spawn_with_output(
     arguments: &[&std::ffi::OsStr],
     log: &Path,
     output: Option<io::PipeWriter>,
+    env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -1162,6 +1233,7 @@ fn spawn_with_output(
     let mut command = Command::new(executable);
     command
         .args(arguments)
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(output.map_or_else(Stdio::null, Stdio::from))
         .stderr(stderr);
@@ -1218,9 +1290,8 @@ fn spawn_detached_host(
     executable: &Path,
     home: &Path,
     log: &Path,
-    lifetime: HostLifetime,
+    start: &HostStart,
     output: io::PipeWriter,
-    restore: bool,
 ) -> Result<DetachedChild, BootstrapError> {
     let caller = std::process::id().to_string();
     let mut arguments = vec![
@@ -1229,15 +1300,17 @@ fn spawn_detached_host(
         std::ffi::OsStr::new("serve"),
         std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG),
         std::ffi::OsStr::new("--ready-stdout"),
+        std::ffi::OsStr::new(DETACHED_LOG_LIMIT),
     ];
-    if restore {
+    arguments.extend(start.flags.iter().map(OsString::as_os_str));
+    if start.restore {
         arguments.push(std::ffi::OsStr::new("--restore"));
     }
-    if lifetime == HostLifetime::EndsWithCaller {
+    if start.lifetime == HostLifetime::EndsWithCaller {
         arguments.push(std::ffi::OsStr::new("--exit-with"));
         arguments.push(std::ffi::OsStr::new(&caller));
     }
-    spawn_with_output(executable, &arguments, log, Some(output))
+    spawn_with_output(executable, &arguments, log, Some(output), &start.variables)
 }
 
 #[cfg(windows)]
@@ -1369,6 +1442,27 @@ fn inheritable(file: &File) -> io::Result<windows_sys::Win32::Foundation::HANDLE
 }
 
 #[cfg(windows)]
+fn environment_block(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+    added: &[(OsString, OsString)],
+) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let mut variables = std::collections::BTreeMap::new();
+    for (name, value) in inherited.chain(added.iter().cloned()) {
+        variables.insert(name.to_string_lossy().to_uppercase(), (name, value));
+    }
+    let mut block = Vec::new();
+    for (name, value) in variables.values() {
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+#[cfg(windows)]
 fn quote_windows_argument(argument: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let mut quoted = vec![u16::from(b'"')];
@@ -1397,12 +1491,14 @@ fn spawn_with_output(
     arguments: &[&std::ffi::OsStr],
     log: &Path,
     output: Option<io::PipeWriter>,
+    env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS,
-        EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+        CreateProcessW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
     let spawn_failed = |source: io::Error| BootstrapError::SpawnFailed {
         executable: executable.to_path_buf(),
@@ -1438,6 +1534,7 @@ fn spawn_with_output(
         command_line.extend(quote_windows_argument(argument));
     }
     command_line.push(0);
+    let environment = (!env.is_empty()).then(|| environment_block(std::env::vars_os(), env));
     let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let created = unsafe {
         CreateProcessW(
@@ -1449,8 +1546,11 @@ fn spawn_with_output(
             CREATE_BREAKAWAY_FROM_JOB
                 | CREATE_NEW_PROCESS_GROUP
                 | DETACHED_PROCESS
+                | CREATE_UNICODE_ENVIRONMENT
                 | EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null(),
+            environment
+                .as_ref()
+                .map_or(std::ptr::null(), |block| block.as_ptr().cast()),
             std::ptr::null(),
             &startup.StartupInfo,
             &mut information,

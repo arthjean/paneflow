@@ -21,7 +21,7 @@ pub struct SandboxPlan {
     pub session_data_dir: PathBuf,
     pub shared_endpoints: Vec<PathBuf>,
     #[cfg(target_os = "linux")]
-    pub runtime_dir: PathBuf,
+    pub runtime_dirs: Vec<PathBuf>,
     pub cwd: PathBuf,
     pub stays_in: Vec<PathBuf>,
     pub helper: Result<PathBuf, String>,
@@ -59,7 +59,7 @@ impl SandboxPlan {
             session_data_dir: paneflow_home::host_session_data_dir_in(home, session),
             shared_endpoints: endpoints,
             #[cfg(target_os = "linux")]
-            runtime_dir: paneflow_home::runtime_dir(),
+            runtime_dirs: paneflow_home::runtime_dirs_of_this_user(),
             cwd: cwd.to_path_buf(),
             stays_in: Vec::new(),
             helper: host_executable(),

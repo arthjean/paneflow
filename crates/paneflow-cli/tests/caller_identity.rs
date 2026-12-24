@@ -69,7 +69,7 @@ fn whoami_answers_pane_from_a_pane_and_external_outside_on_the_server() {
         HostClient::connect(&server.endpoint(), &ClientHello::local("caller-identity")).unwrap();
 
     let outside = answer(&paneflow(home.path(), &["api", "call", "system.whoami"]));
-    assert_eq!(outside, serde_json::json!({"principal": "external"}));
+    assert_eq!(outside["principal"], "external", "{outside}");
 
     let session = pane_running(&mut client, &["api", "call", "system.whoami"]);
     let text = pane_text_with(&mut client, &session, "\"principal\"");
@@ -109,7 +109,7 @@ fn a_process_that_is_not_paneflow_attaching_as_the_window_stays_external_on_the_
         String::from_utf8_lossy(&started.stderr)
     );
     let (whoami, sweep) = attach_as_window_then_whoami_and_sweep(home.path());
-    assert_eq!(whoami, serde_json::json!({"principal": "external"}));
+    assert_eq!(whoami["principal"], "external", "{whoami}");
     let refused = sweep.expect_err("layout.sweep belongs to the attached window");
     let paneflow_host::HostClientError::Rpc {
         data: Some(data), ..
@@ -126,7 +126,7 @@ fn a_worker_in_this_process_lets_this_executable_attach_as_the_window() {
     let home = tempfile::tempdir().expect("a temporary home");
     let server = InProcessServer::start(home.path());
     let (whoami, sweep) = attach_as_window_then_whoami_and_sweep(home.path());
-    assert_eq!(whoami, serde_json::json!({"principal": "window"}));
+    assert_eq!(whoami["principal"], "window", "{whoami}");
     sweep.expect("the attached window may sweep");
     server.stop();
 }

@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use super::{HiddenProcess, TcpPeers};
 use crate::macos::{LiveTable, bsd_info, field, kernel_process, process_executable, started_at};
 use crate::membership::ProcessTable as _;
-use crate::{PeerIdentity, PeerSource};
+use crate::{Account, PeerIdentity, PeerSource};
 
 const PROX_FDTYPE_SOCKET: u32 = 2;
 const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
@@ -119,7 +119,8 @@ fn hidden_process(pid: i32) -> Result<Option<HiddenProcess>, String> {
 }
 
 fn identified(pid: i32, ends: (SocketAddr, SocketAddr)) -> io::Result<PeerIdentity> {
-    let started = started_at(&bsd_info(pid)?);
+    let info = bsd_info(pid)?;
+    let started = started_at(&info);
     let executable = process_executable(pid as u32);
     if !holds(pid, ends)? || started_at(&bsd_info(pid)?) != started {
         return Err(io::Error::other(
@@ -131,6 +132,11 @@ fn identified(pid: i32, ends: (SocketAddr, SocketAddr)) -> io::Result<PeerIdenti
         started_at: started,
         executable,
         source: PeerSource::TcpSocket,
+        account: Account {
+            uid: Some(info.pbi_uid),
+            gid: Some(info.pbi_gid),
+            sid: None,
+        },
         _anchor: None,
     })
 }

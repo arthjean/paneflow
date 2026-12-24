@@ -243,6 +243,11 @@ fn accept_pane_connections(
                 continue;
             }
         };
+        #[cfg(unix)]
+        if let Err(refusal) = crate::server::admitted_account(&stream, false) {
+            log::warn!("paneflow: a pane endpoint refused a connection: {refusal}");
+            continue;
+        }
         let Some(guard) =
             ConnectionGuard::try_acquire(Arc::clone(&active), CONNECTIONS_PER_PANE_ENDPOINT)
         else {

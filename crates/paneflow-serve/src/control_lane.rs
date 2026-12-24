@@ -407,6 +407,18 @@ impl WorkerLane for ControlLane {
         self.worker.upgrade().map(|worker| worker.work_counters())
     }
 
+    fn loaded_config(&self) -> paneflow_api::methods::server::LoadedConfig {
+        self.worker
+            .upgrade()
+            .map_or_else(Default::default, |worker| {
+                let status = worker.config.status();
+                paneflow_api::methods::server::LoadedConfig {
+                    generation: status.generation,
+                    hash: status.hash,
+                }
+            })
+    }
+
     fn server_build_id(&self) -> &str {
         &self.build_id
     }

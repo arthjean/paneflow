@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::server::{CallerIdentity, ListenerStatus, LoadedConfig};
 use super::{NO_FALLBACK, WriteScope};
 use crate::descriptor::{Audience, Owner, Reply};
 
@@ -16,6 +17,25 @@ pub struct ServerStatusResult {
     pub counters: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing: Option<PairingRequest>,
+    #[serde(default)]
+    #[schemars(description = "Changes every time the server starts")]
+    pub instance_id: String,
+    #[serde(default)]
+    #[schemars(description = "When the server started, as an RFC 3339 time in UTC")]
+    pub started_at: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Whether the server stops by itself once no program runs and no client is connected"
+    )]
+    pub exit_empty: bool,
+    #[serde(default)]
+    #[schemars(description = "How many sessions run a program")]
+    pub session_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<LoadedConfig>,
+    #[serde(default)]
+    #[schemars(description = "Every address the server listens on")]
+    pub listeners: Vec<ListenerStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -123,14 +143,14 @@ method! {
 method! {
     ServerStatus {
         name: "server.status",
-        summary: "Report the running server's identity, supported API revisions, endpoint, uptime, and work counters.",
+        summary: "Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: super::NoParams,
         result: ServerStatusResult,
-        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}})],
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}, "instance_id": "123e4567-e89b-42d3-a456-426614174000", "started_at": "2026-12-24T09:30:00Z", "exit_empty": false, "session_count": 2, "config": {"generation": 1, "hash": ""}, "listeners": [{"endpoint": "paneflow.sock", "addresses": ["paneflow.sock"], "transport": "unix", "admission": "peer_credentials", "primary": true}]})],
     }
 }
 
@@ -323,15 +343,20 @@ pub struct ListedClient {
     pub info: Option<ClientDescription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The process the server read on the client's local connection, shown only to a local caller outside every pane; left out for any other caller, a remote client or an unread peer"
+        description = "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer"
     )]
     pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+    )]
+    pub identity: Option<CallerIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientList {
     #[schemars(
-        description = "The connected clients whose hello named a client.perform action the caller is allowed to run, in the order their connections opened; a client that named none is never listed"
+        description = "Every connected client, in the order their connections opened. client.perform reaches only those whose hello named an action"
     )]
     pub clients: Vec<ListedClient>,
 }
@@ -339,14 +364,14 @@ pub struct ClientList {
 method! {
     ClientListing {
         name: "client.list",
-        summary: "List the connected clients this caller may run a client.perform action on, with the ids client.perform takes.",
+        summary: "List the connected clients, with the ids client.perform takes and the actions each one runs.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ClientListParams,
         result: ClientList,
-        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "list_actions", "surface_read", "dispatch_action"]}, "pid": 4242}]})],
+        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "list_actions", "surface_read", "dispatch_action"]}, "pid": 4242, "identity": {"kind": "process", "transport": "named_pipe", "pid": 4242}}]})],
     }
 }
 

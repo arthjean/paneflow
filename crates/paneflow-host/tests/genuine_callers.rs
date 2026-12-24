@@ -165,8 +165,8 @@ fn a_process_outside_every_pane_that_is_not_paneflow_is_external_whatever_its_he
     }
     let mut spawner = host.spawner();
     assert_eq!(
-        spawner.call("system.whoami", json!({})).unwrap(),
-        json!({"principal": "window"}),
+        spawner.call("system.whoami", json!({})).unwrap()["principal"],
+        "window",
         "the process that started the host keeps the window it claims"
     );
 }

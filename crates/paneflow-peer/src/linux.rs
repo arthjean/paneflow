@@ -3,7 +3,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 
 use crate::membership::{ProcessFacts, ProcessTable};
-use crate::{PeerIdentity, PeerRead, PeerSource};
+use crate::{Account, PeerIdentity, PeerRead, PeerSource};
 
 const PF_EXITING: u32 = 0x4;
 
@@ -69,6 +69,19 @@ fn socket_option<T: Copy>(socket: BorrowedFd<'_>, option: libc::c_int, empty: T)
     Ok(value)
 }
 
+fn peer_credentials(socket: BorrowedFd<'_>) -> io::Result<libc::ucred> {
+    let empty = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    socket_option(socket, libc::SO_PEERCRED, empty)
+}
+
+pub(crate) fn peer_uid(socket: BorrowedFd<'_>) -> io::Result<u32> {
+    peer_credentials(socket).map(|credentials| credentials.uid)
+}
+
 impl Kernel for LiveKernel {
     fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
         let fd = socket_option::<libc::c_int>(socket, libc::SO_PEERPIDFD, -1)?;
@@ -79,12 +92,7 @@ impl Kernel for LiveKernel {
     }
 
     fn peer_cred_pid(&self, socket: BorrowedFd<'_>) -> io::Result<u32> {
-        let empty = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let credentials = socket_option(socket, libc::SO_PEERCRED, empty)?;
+        let credentials = peer_credentials(socket)?;
         u32::try_from(credentials.pid)
             .ok()
             .filter(|pid| *pid > 0)
@@ -198,6 +206,9 @@ pub(crate) fn through_pidfd(kernel: &impl Kernel, pidfd: OwnedFd, source: PeerSo
         Ok(stat) => stat,
         Err(error) => return PeerRead::unverified(format!("reading /proc/{pid}/stat: {error}")),
     };
+    let account = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .map(|status| Account::from_proc_status(&status))
+        .unwrap_or_default();
     match kernel.pidfd_pid(&pidfd) {
         Ok(Some(again)) if again == pid => {}
         Ok(_) => return peer_exited(),
@@ -211,6 +222,7 @@ pub(crate) fn through_pidfd(kernel: &impl Kernel, pidfd: OwnedFd, source: PeerSo
         started_at: stat.started_at,
         executable: kernel.executable(pid),
         source,
+        account,
         _anchor: Some(pidfd),
     })
 }

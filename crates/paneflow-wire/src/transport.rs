@@ -217,8 +217,11 @@ enum Transport {
     Remote(Box<dyn RemoteStream>),
 }
 
+type Origin = Arc<dyn std::any::Any + Send + Sync>;
+
 struct Shared {
     broken: AtomicBool,
+    origin: Option<Origin>,
     transport: Transport,
 }
 
@@ -259,7 +262,26 @@ impl Shared {
 #[derive(Clone)]
 pub struct Peer(Arc<Shared>);
 
+#[derive(Clone)]
+pub struct PeerWatch(std::sync::Weak<Shared>);
+
+impl PeerWatch {
+    pub fn has_left(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_none_or(|shared| shared.broken.load(Ordering::Acquire))
+    }
+}
+
 impl Peer {
+    pub fn origin<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.origin.as_ref()?.downcast_ref()
+    }
+
+    pub fn watch(&self) -> PeerWatch {
+        PeerWatch(Arc::downgrade(&self.0))
+    }
+
     #[cfg(windows)]
     pub fn with_pipe_handle<R>(
         &self,
@@ -383,16 +405,28 @@ impl Duplex {
                 socket: stream,
             }
         };
-        Ok(Self::new(transport, consumed))
+        Ok(Self::new(transport, consumed, None))
     }
 
     pub fn remote(stream: impl RemoteStream + 'static) -> Self {
-        Self::new(Transport::Remote(Box::new(stream)), Vec::new())
+        Self::new(Transport::Remote(Box::new(stream)), Vec::new(), None)
     }
 
-    fn new(transport: Transport, pending: Vec<u8>) -> Self {
+    pub fn remote_from<T: Send + Sync + 'static>(
+        stream: impl RemoteStream + 'static,
+        origin: T,
+    ) -> Self {
+        Self::new(
+            Transport::Remote(Box::new(stream)),
+            Vec::new(),
+            Some(Arc::new(origin)),
+        )
+    }
+
+    fn new(transport: Transport, pending: Vec<u8>, origin: Option<Origin>) -> Self {
         let shared = Arc::new(Shared {
             broken: AtomicBool::new(false),
+            origin,
             transport,
         });
         Self {
@@ -418,6 +452,7 @@ impl Duplex {
             Ok(Self::new(
                 Transport::Local(Pipe::Connected(pipe)),
                 Vec::new(),
+                None,
             ))
         }
         #[cfg(not(windows))]

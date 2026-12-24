@@ -62,7 +62,16 @@ fn tailnet_ip(ip: &IpAddr) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Caller {
     ThisNode,
-    Device(String),
+    Device(Device),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: Option<String>,
+    pub user_id: String,
+    pub login_name: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl Node {
@@ -113,7 +122,7 @@ impl Node {
             if who.node.id == self.id {
                 Caller::ThisNode
             } else {
-                Caller::Device(who.node.id)
+                Caller::Device(who.device())
             }
         })
     }
@@ -127,10 +136,25 @@ struct WhoIs {
     profile: Profile,
 }
 
+impl WhoIs {
+    fn device(self) -> Device {
+        let named = |name: String| Some(name).filter(|name| !name.is_empty());
+        Device {
+            id: self.node.id,
+            name: named(self.node.name.trim_end_matches('.').to_string()),
+            user_id: self.profile.id.to_string(),
+            login_name: named(self.profile.login),
+            tags: self.node.tags,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct CallingNode {
     #[serde(rename = "StableID")]
     id: String,
+    #[serde(rename = "Name", default)]
+    name: String,
     #[serde(rename = "User")]
     user: NonZeroU64,
     #[serde(rename = "Tags", default)]
@@ -143,6 +167,8 @@ struct CallingNode {
 struct Profile {
     #[serde(rename = "ID")]
     id: NonZeroU64,
+    #[serde(rename = "LoginName", default)]
+    login: String,
 }
 
 impl Status {
@@ -195,6 +221,39 @@ pub fn endpoint(authority: &str) -> io::Result<Endpoint> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_tailnet_device_keeps_the_names_tailscale_gives_and_invents_none() {
+        let device =
+            |who: serde_json::Value| serde_json::from_value::<WhoIs>(who).unwrap().device();
+        assert_eq!(
+            device(json!({
+                "Node": {
+                    "StableID": "phone", "Name": "phone.lab.ts.net.", "User": 42,
+                    "Tags": ["tag:test"], "Addresses": ["100.70.1.2/32"],
+                },
+                "UserProfile": {"ID": 42, "LoginName": "me@example.com"},
+            })),
+            Device {
+                id: "phone".into(),
+                name: Some("phone.lab.ts.net".into()),
+                user_id: "42".into(),
+                login_name: Some("me@example.com".into()),
+                tags: vec!["tag:test".into()],
+            }
+        );
+        assert_eq!(
+            device(json!({
+                "Node": {"StableID": "phone", "User": 42, "Addresses": []},
+                "UserProfile": {"ID": 42},
+            })),
+            Device {
+                id: "phone".into(),
+                user_id: "42".into(),
+                ..Device::default()
+            }
+        );
+    }
 
     #[test]
     fn magicdns_requires_a_unique_owned_peer_on_the_tailnet() {

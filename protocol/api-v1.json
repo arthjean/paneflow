@@ -14186,6 +14186,19 @@
         {
           "params": {},
           "result": {
+            "account": "me",
+            "identity": {
+              "display": "me",
+              "gid": 1000,
+              "kind": "process",
+              "path": [
+                "unix",
+                "process"
+              ],
+              "pid": 4242,
+              "transport": "unix",
+              "uid": 1000
+            },
             "principal": "external"
           }
         }
@@ -14202,9 +14215,168 @@
       },
       "reply": "inline",
       "result": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "account": {
+            "description": "The system account the server runs as",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CallerIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who the server knows the caller to be; a field the server could not learn is left out"
+          },
           "principal": {
             "description": "window, worker, pane, external or unverified",
             "type": "string"
@@ -14240,7 +14412,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Say how the answering process identifies the caller: window, worker, pane, external or unverified."
+      "summary": "Say how the answering process identifies the caller: window, worker, pane, external or unverified, with the account, process or device behind it."
     },
     {
       "audience": "anyone",
@@ -14465,6 +14637,11 @@
             "clients": [
               {
                 "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+                "identity": {
+                  "kind": "process",
+                  "pid": 4242,
+                  "transport": "named_pipe"
+                },
                 "info": {
                   "actions": [
                     "counters",
@@ -14516,6 +14693,135 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
           "ClientDescription": {
             "properties": {
               "actions": {
@@ -14568,6 +14874,17 @@
                 "description": "The id client.perform takes; it stays the same when the client reconnects",
                 "type": "string"
               },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+              },
               "info": {
                 "anyOf": [
                   {
@@ -14580,7 +14897,7 @@
                 "description": "What the client said about itself in its hello; left out when it said nothing"
               },
               "pid": {
-                "description": "The process the server read on the client's local connection, shown only to a local caller outside every pane; left out for any other caller, a remote client or an unread peer",
+                "description": "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer",
                 "format": "uint32",
                 "minimum": 0,
                 "type": [
@@ -14593,12 +14910,22 @@
               "client_id"
             ],
             "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "clients": {
-            "description": "The connected clients whose hello named a client.perform action the caller is allowed to run, in the order their connections opened; a client that named none is never listed",
+            "description": "Every connected client, in the order their connections opened. client.perform reaches only those whose hello named an action",
             "items": {
               "$ref": "#/$defs/ListedClient"
             },
@@ -14614,7 +14941,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "List the connected clients this caller may run a client.perform action on, with the ids client.perform takes."
+      "summary": "List the connected clients, with the ids client.perform takes and the actions each one runs."
     },
     {
       "audience": "anyone",
@@ -16611,12 +16938,31 @@
             "api_min_revision": 1,
             "api_revision": 1,
             "build_id": "abc123",
+            "config": {
+              "generation": 1,
+              "hash": ""
+            },
             "counters": {
               "process_listings": 0,
               "snapshot_broadcasts": 0
             },
             "endpoint": "paneflow.sock",
+            "exit_empty": false,
+            "instance_id": "123e4567-e89b-42d3-a456-426614174000",
+            "listeners": [
+              {
+                "addresses": [
+                  "paneflow.sock"
+                ],
+                "admission": "peer_credentials",
+                "endpoint": "paneflow.sock",
+                "primary": true,
+                "transport": "unix"
+              }
+            ],
             "pid": 4242,
+            "session_count": 2,
+            "started_at": "2026-12-24T09:30:00Z",
             "uptime_ms": 60000,
             "version": "0.19.0"
           }
@@ -16635,6 +16981,82 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Admission": {
+            "oneOf": [
+              {
+                "const": "peer_credentials",
+                "description": "Processes of the user who runs the server, and of the socket's group when --socket-mode lets it in, identified by the system",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Any program of this computer",
+                "type": "string"
+              },
+              {
+                "const": "tailnet_owner",
+                "description": "The Tailscale devices of the server's owner",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "Devices paired with this server",
+                "type": "string"
+              }
+            ]
+          },
+          "ListenerStatus": {
+            "properties": {
+              "addresses": {
+                "description": "The addresses the server really listens on, with the port it got",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "admission": {
+                "$ref": "#/$defs/Admission"
+              },
+              "endpoint": {
+                "description": "The address asked for, such as tcp://127.0.0.1:0",
+                "type": "string"
+              },
+              "primary": {
+                "description": "Whether this is the local endpoint every program uses by default",
+                "type": "boolean"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport"
+              }
+            },
+            "required": [
+              "endpoint",
+              "addresses",
+              "transport",
+              "admission",
+              "primary"
+            ],
+            "type": "object"
+          },
+          "LoadedConfig": {
+            "properties": {
+              "generation": {
+                "description": "How many times the server loaded init.lua, failed loads included",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hash": {
+                "description": "The SHA-256 of the active keymap in hexadecimal; empty when there is no init.lua",
+                "type": "string"
+              }
+            },
+            "required": [
+              "generation",
+              "hash"
+            ],
+            "type": "object"
+          },
           "PairingRequest": {
             "properties": {
               "code": {
@@ -16653,6 +17075,16 @@
               "code"
             ],
             "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16670,9 +17102,37 @@
           "build_id": {
             "type": "string"
           },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LoadedConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "counters": true,
           "endpoint": {
             "type": "string"
+          },
+          "exit_empty": {
+            "default": false,
+            "description": "Whether the server stops by itself once no program runs and no client is connected",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "default": "",
+            "description": "Changes every time the server starts",
+            "type": "string"
+          },
+          "listeners": {
+            "default": [],
+            "description": "Every address the server listens on",
+            "items": {
+              "$ref": "#/$defs/ListenerStatus"
+            },
+            "type": "array"
           },
           "pairing": {
             "anyOf": [
@@ -16688,6 +17148,18 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "session_count": {
+            "default": 0,
+            "description": "How many sessions run a program",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "default": "",
+            "description": "When the server started, as an RFC 3339 time in UTC",
+            "type": "string"
           },
           "uptime_ms": {
             "format": "uint64",
@@ -16706,7 +17178,12 @@
           "api_min_revision",
           "endpoint",
           "uptime_ms",
-          "counters"
+          "counters",
+          "instance_id",
+          "started_at",
+          "exit_empty",
+          "session_count",
+          "listeners"
         ],
         "title": "ServerStatusResult",
         "type": "object"
@@ -16714,7 +17191,132 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Report the running server's identity, supported API revisions, endpoint, uptime, and work counters."
+      "summary": "Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "if_idle": true
+          },
+          "result": {}
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.stop",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "if_idle": {
+            "default": false,
+            "description": "Refuse with a conflict when a program runs or another client is connected",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "title": "ServerStopParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ServerStopped",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Save the layout, end every running program and stop the server."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "api_min_revision": 1,
+            "api_revision": 4,
+            "built_at": "2026-12-24T09:30:00Z",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "dirty": false,
+            "platform": "linux-x86_64",
+            "version": "0.21.0"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.version",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "api_min_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "api_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "built_at": {
+            "description": "When this server was built, as an RFC 3339 time in UTC",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "description": "The commit this server was built from, when the build knew it",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dirty": {
+            "description": "Whether the source had uncommitted changes; left out when the build could not tell",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "platform": {
+            "description": "The operating system and processor, such as linux-x86_64",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "platform",
+          "api_revision",
+          "api_min_revision"
+        ],
+        "title": "ServerVersionResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Report the running server's version, platform and build."
     },
     {
       "audience": "anyone",
@@ -17576,8 +18178,10 @@
             "actions": 2,
             "bindings": 1,
             "found": true,
+            "generation": 3,
             "handler_errors": 0,
             "handlers": 1,
+            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "loaded_at_ms": 1763600000000,
             "ok": false,
             "path": "/home/me/.paneflow/init.lua",
@@ -17682,6 +18286,13 @@
             "description": "Whether the file existed at the last load",
             "type": "boolean"
           },
+          "generation": {
+            "default": 0,
+            "description": "How many times the server loaded init.lua, failed loads included",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "handler_errors": {
             "description": "Errors raised by event handlers of the active configuration",
             "format": "uint64",
@@ -17692,6 +18303,11 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "hash": {
+            "default": "",
+            "description": "The SHA-256 of the active keymap in hexadecimal; empty when there is no init.lua",
+            "type": "string"
           },
           "loaded_at_ms": {
             "description": "Milliseconds since the Unix epoch when the active configuration loaded",
@@ -17738,7 +18354,9 @@
           "timers",
           "handler_errors",
           "timer_errors",
-          "problems"
+          "problems",
+          "generation",
+          "hash"
         ],
         "title": "ConfigStatus",
         "type": "object"
@@ -17757,8 +18375,10 @@
             "actions": 0,
             "bindings": 0,
             "found": false,
+            "generation": 4,
             "handler_errors": 0,
             "handlers": 0,
+            "hash": "",
             "ok": true,
             "path": "/home/me/.paneflow/init.lua",
             "problems": [],
@@ -17855,6 +18475,13 @@
             "description": "Whether the file existed at the last load",
             "type": "boolean"
           },
+          "generation": {
+            "default": 0,
+            "description": "How many times the server loaded init.lua, failed loads included",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "handler_errors": {
             "description": "Errors raised by event handlers of the active configuration",
             "format": "uint64",
@@ -17865,6 +18492,11 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "hash": {
+            "default": "",
+            "description": "The SHA-256 of the active keymap in hexadecimal; empty when there is no init.lua",
+            "type": "string"
           },
           "loaded_at_ms": {
             "description": "Milliseconds since the Unix epoch when the active configuration loaded",
@@ -17911,7 +18543,9 @@
           "timers",
           "handler_errors",
           "timer_errors",
-          "problems"
+          "problems",
+          "generation",
+          "hash"
         ],
         "title": "ConfigStatus",
         "type": "object"

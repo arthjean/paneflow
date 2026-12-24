@@ -10,6 +10,9 @@ pub const RETIRED_ENDPOINT_ENV: [&str; 3] = [
 ];
 
 #[cfg(unix)]
+pub const RUNTIME_DIR_ENV: &str = "PANEFLOW_RUNTIME_DIR";
+
+#[cfg(any(unix, test))]
 const FALLBACK_RUNTIME_DIR: &str = "/tmp";
 
 pub fn same_endpoint(left: &Path, right: &Path) -> bool {
@@ -31,20 +34,43 @@ pub fn honored_endpoint_override(
 #[cfg(unix)]
 pub fn runtime_dir() -> PathBuf {
     runtime_dir_from(
+        std::env::var_os(RUNTIME_DIR_ENV).as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         std::env::var_os("TMPDIR").as_deref(),
         runtime_dir_is_usable,
     )
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+pub fn runtime_dirs_of_this_user() -> Vec<PathBuf> {
+    let session = std::env::var_os("XDG_RUNTIME_DIR");
+    let unchosen = runtime_dir_from(
+        None,
+        session.as_deref(),
+        std::env::var_os("TMPDIR").as_deref(),
+        runtime_dir_is_usable,
+    );
+    let own = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    let mut dirs = vec![runtime_dir(), unchosen];
+    dirs.extend(
+        session
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([own])
+            .filter(|dir| dir.is_absolute() && dir.is_dir()),
+    );
+    dirs
+}
+
+#[cfg(any(unix, test))]
 fn runtime_dir_from(
+    chosen: Option<&OsStr>,
     xdg_runtime_dir: Option<&OsStr>,
     tmpdir: Option<&OsStr>,
     usable: impl Fn(&Path) -> bool,
 ) -> PathBuf {
     let xdg_runtime_dir = xdg_runtime_dir.filter(|_| !cfg!(target_os = "macos"));
-    [xdg_runtime_dir, tmpdir]
+    [chosen, xdg_runtime_dir, tmpdir]
         .into_iter()
         .flatten()
         .map(PathBuf::from)
@@ -127,6 +153,22 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_runtime_dir_comes_first_when_it_is_absolute_and_usable() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let chosen = folder.path().join("sockets");
+        let session = folder.path().join("session");
+        let resolve = |chosen: &OsStr, usable: bool| {
+            runtime_dir_from(Some(chosen), None, Some(session.as_os_str()), |dir| {
+                usable || dir == session
+            })
+        };
+        assert_eq!(resolve(chosen.as_os_str(), true), chosen);
+        assert_eq!(resolve(chosen.as_os_str(), false), session);
+        assert_eq!(resolve(OsStr::new("relative"), true), session);
+        assert_eq!(resolve(OsStr::new(""), true), session);
+    }
+
+    #[test]
     fn a_build_that_is_not_the_release_never_binds_the_release_socket() {
         let release = endpoint("paneflow");
         assert_eq!(
@@ -167,19 +209,19 @@ mod tests {
             PathBuf::from("/run/user/1000")
         };
         assert_eq!(
-            runtime_dir_from(Some(xdg), Some(tmp), all),
+            runtime_dir_from(None, Some(xdg), Some(tmp), all),
             expected_with_xdg
         );
         assert_eq!(
-            runtime_dir_from(None, Some(tmp), all),
+            runtime_dir_from(None, None, Some(tmp), all),
             PathBuf::from("/var/folders/xy/T")
         );
         assert_eq!(
-            runtime_dir_from(Some(OsStr::new("relative")), None, all),
+            runtime_dir_from(None, Some(OsStr::new("relative")), None, all),
             PathBuf::from(FALLBACK_RUNTIME_DIR)
         );
         assert_eq!(
-            runtime_dir_from(Some(OsStr::new("")), Some(OsStr::new("")), all),
+            runtime_dir_from(None, Some(OsStr::new("")), Some(OsStr::new("")), all),
             PathBuf::from(FALLBACK_RUNTIME_DIR)
         );
     }
@@ -189,7 +231,7 @@ mod tests {
     fn macos_ignores_xdg_runtime_dir() {
         let xdg = OsStr::new("/run/user/501");
         assert_eq!(
-            runtime_dir_from(Some(xdg), None, |_| true),
+            runtime_dir_from(None, Some(xdg), None, |_| true),
             PathBuf::from(FALLBACK_RUNTIME_DIR)
         );
     }
@@ -207,13 +249,13 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                runtime_dir_from(Some(unusable), Some(tmp), runtime_dir_is_usable),
+                runtime_dir_from(None, Some(unusable), Some(tmp), runtime_dir_is_usable),
                 usable_tmp.path(),
                 "{} is unusable",
                 Path::new(unusable).display()
             );
             assert_eq!(
-                runtime_dir_from(Some(unusable), None, runtime_dir_is_usable),
+                runtime_dir_from(None, Some(unusable), None, runtime_dir_is_usable),
                 PathBuf::from(FALLBACK_RUNTIME_DIR)
             );
         }
