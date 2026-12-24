@@ -1,10 +1,12 @@
 use super::*;
-use crate::host::{CellSize, HostError, validate_dimensions};
+use crate::host::{CellSize, HostError, SizeCause, validate_dimensions};
 use paneflow_api::Method as _;
 use paneflow_api::methods::events::{SURFACE_OWNER_CHANGED, SurfaceOwnerChanged};
 use paneflow_api::methods::session::{DisownParams, SurfaceDisown, SurfaceOwner, SurfaceOwners};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde_json::json;
+
+type Resolved<T> = Result<T, ApiError>;
 
 #[derive(Default)]
 pub(super) struct Owners {
@@ -12,7 +14,7 @@ pub(super) struct Owners {
     told: HashMap<SessionId, String>,
 }
 
-struct OwnersLock<'a> {
+pub(super) struct OwnersLock<'a> {
     host: &'a SessionHost,
     owners: std::sync::MutexGuard<'a, Owners>,
 }
@@ -66,17 +68,13 @@ impl Drop for OwnersLock<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-struct Size {
-    cols: u16,
-    rows: u16,
-    cell: Option<CellSize>,
+pub(super) struct Size {
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) cell: Option<CellSize>,
 }
 
 const DISOWN: &str = "disown";
-
-fn invalid(error: impl ToString) -> ApiError {
-    ApiError::new(ErrorCode::BadRequest, error.to_string())
-}
 
 fn not_attached() -> ApiError {
     invalid(
@@ -84,7 +82,15 @@ fn not_attached() -> ApiError {
     )
 }
 
-fn host_error(error: HostError) -> ApiError {
+pub(super) fn invalid(error: impl ToString) -> ApiError {
+    ApiError::new(ErrorCode::BadRequest, error.to_string())
+}
+
+pub(super) fn no_such_terminal() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such terminal in this workspace")
+}
+
+pub(super) fn host_error(error: HostError) -> ApiError {
     api_error(&error_to_envelope(&Value::Null, error.into()))
 }
 
@@ -110,25 +116,32 @@ impl Size {
         host: &SessionHost,
         session: &SessionId,
         generation: SessionGeneration,
+        cause: SizeCause,
     ) -> Result<(), ApiError> {
-        host.resize(session, Some(generation), self.cols, self.rows, self.cell)
-            .map_err(host_error)
+        host.resize_for(
+            session,
+            Some(generation),
+            (self.cols, self.rows, self.cell),
+            cause,
+        )
+        .map_err(host_error)
     }
 }
 
 #[derive(Clone)]
-struct Claim {
+pub(super) struct Claim {
     alias: Option<u64>,
-    client: String,
+    pub(super) client: String,
     principal: Principal,
     source_generation: Option<u64>,
     take: bool,
-    connected: bool,
+    pub(super) connected: bool,
 }
 
-struct Remembered {
-    by: Claim,
-    size: Size,
+pub(super) struct Remembered {
+    pub(super) by: Claim,
+    pub(super) size: Size,
+    pub(super) updated_at_ms: u64,
 }
 
 impl Claim {
@@ -158,7 +171,7 @@ impl Claim {
     }
 }
 
-fn terminal_address(host: &SessionHost, session: &SessionId) -> Option<(u64, u64)> {
+pub(super) fn terminal_address(host: &SessionHost, session: &SessionId) -> Option<(u64, u64)> {
     host.worker_lane()?.terminal_address(session.as_str())
 }
 
@@ -181,10 +194,10 @@ fn eligible_owner<'a>(
 pub(super) struct Surface {
     address: Option<(u64, u64)>,
     generation: SessionGeneration,
-    owner: Option<String>,
+    pub(super) owner: Option<String>,
     restore: Option<String>,
     claims: Vec<Claim>,
-    sizes: Vec<Remembered>,
+    pub(super) sizes: Vec<Remembered>,
     applied: Option<Size>,
 }
 
@@ -233,6 +246,7 @@ impl Surface {
                 ..by
             },
             size: size.keeping_cell_of(previous),
+            updated_at_ms: crate::manifest::now_ms(),
         });
     }
 
@@ -407,7 +421,14 @@ impl Surface {
             None => self.unowned_size(eligible_owner(host, session, self.generation, self.address)),
         };
         if let Some(size) = size {
-            match size.apply(host, session, self.generation) {
+            let cause = SizeCause {
+                owner: self.owner.clone(),
+                client: self
+                    .owner
+                    .clone()
+                    .filter(|_| matches!(reason, "take" | "request")),
+            };
+            match size.apply(host, session, self.generation, cause) {
                 Ok(()) => self.applied = Some(size),
                 Err(error) => {
                     self.applied = None;
@@ -482,7 +503,7 @@ impl Surface {
 }
 
 impl ControlShared {
-    fn owners<'a>(&'a self, host: &'a SessionHost) -> OwnersLock<'a> {
+    pub(super) fn owners<'a>(&'a self, host: &'a SessionHost) -> OwnersLock<'a> {
         OwnersLock {
             host,
             owners: self.owners.lock().unwrap_or_else(PoisonError::into_inner),
@@ -832,7 +853,11 @@ impl HostApi {
                         && Some(size) != surface.applied
                     {
                         surface.applied = None;
-                        size.apply(&self.host, &session, generation)?;
+                        let cause = SizeCause {
+                            owner: surface.owner.clone(),
+                            client: Some(client.to_owned()),
+                        };
+                        size.apply(&self.host, &session, generation, cause)?;
                         surface.applied = Some(size);
                     }
                     let reason = if takes { "take" } else { "request" };
@@ -892,12 +917,12 @@ impl HostApi {
         }
     }
 
-    pub(super) fn size_control(
+    pub(super) fn named_terminal(
         &self,
-        call: &Call<'_, Caller>,
-        mut params: Value,
-    ) -> Result<Value, ApiError> {
-        let client = call.client_id;
+        client: &str,
+        method: &str,
+        params: &mut Value,
+    ) -> (Resolved<Option<(u64, u64)>>, Resolved<SessionId>) {
         let address = params
             .get("workspace_id")
             .filter(|v| !v.is_null())
@@ -909,20 +934,18 @@ impl HostApi {
             })
             .transpose();
         let resolved = match &address {
-            _ if call.method == "session.resize" => super::super::param_session(&params)
+            _ if method == "session.resize" => super::super::param_session(params)
                 .map_err(|e| api_error(&error_to_envelope(&Value::Null, e))),
             Ok(Some((workspace, surface))) => self
                 .host
                 .worker_lane()
                 .and_then(|lane| lane.surface_session(*workspace, *surface))
-                .ok_or_else(|| {
-                    ApiError::new(ErrorCode::NotFound, "no such terminal in this workspace")
-                }),
+                .ok_or_else(no_such_terminal),
             _ => {
                 let aliases = self.aliases_of(client);
                 crate::control::resolve_session(
                     &aliases.lock().unwrap_or_else(PoisonError::into_inner),
-                    &params,
+                    params,
                 )
                 .map_err(|e| invalid(format!("{e:?}")))
             }
@@ -931,6 +954,16 @@ impl HostApi {
             fields.insert("session".into(), json!(session));
             fields.remove("surface_id");
         }
+        (address, resolved)
+    }
+
+    pub(super) fn size_control(
+        &self,
+        call: &Call<'_, Caller>,
+        mut params: Value,
+    ) -> Result<Value, ApiError> {
+        let client = call.client_id;
+        let (address, resolved) = self.named_terminal(client, call.method, &mut params);
         let mut owners = self.shared.owners(&self.host);
         authorize_request(
             &self.host,
@@ -947,10 +980,7 @@ impl HostApi {
             && requested_address.is_some()
             && requested_address != address
         {
-            return Err(ApiError::new(
-                ErrorCode::NotFound,
-                "no such terminal in this workspace",
-            ));
+            return Err(no_such_terminal());
         }
         let requested = super::super::param_generation(&params)
             .map_err(|e| api_error(&error_to_envelope(&Value::Null, e)))?;
@@ -961,6 +991,10 @@ impl HostApi {
         self.follow_terminal(&mut owners, &session, generation, address);
         let owner = owners.get(&session).and_then(|s| s.owner.clone());
         let owns = owner.as_deref() == Some(client);
+        let cause = SizeCause {
+            owner: owner.clone(),
+            client: Some(client.to_owned()),
+        };
         if call.method == "session.resize" {
             if owner.is_some() && !owns {
                 return Err(ApiError::new(
@@ -972,12 +1006,15 @@ impl HostApi {
             if let Some(surface) = owners.get_mut(&session) {
                 surface.applied = None;
             }
-            size.apply(&self.host, &session, generation)?;
-            if let Some(remembered) = owners
-                .get_mut(&session)
-                .and_then(|s| s.sizes.iter_mut().find(|r| r.by.client == client))
+            size.apply(&self.host, &session, generation, cause)?;
+            if let Some(surface) = owners.get_mut(&session)
+                && let Some(known) = surface.sizes.iter().find(|r| r.by.client == client)
             {
-                remembered.size = size.keeping_cell_of(Some(remembered.size));
+                let by = Claim {
+                    connected: known.by.connected,
+                    ..known.by.clone()
+                };
+                surface.remember(by, size);
             }
             return Ok(json!({"cols":size.cols, "rows":size.rows}));
         }
@@ -998,7 +1035,7 @@ impl HostApi {
             if let Some(surface) = owners.get_mut(&session) {
                 surface.applied = None;
             }
-            size.apply(&self.host, &session, generation)?;
+            size.apply(&self.host, &session, generation, cause)?;
         }
         let surface = owners
             .entry(session.clone())

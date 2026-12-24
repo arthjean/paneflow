@@ -16,6 +16,7 @@ use super::program_records::{
     ProgramStatusRecord, RecordChangeReason, RecordRemovalReason, ResumeChangeReason, ResumeSource,
 };
 use super::prompt::{EndReason, EndedFrame, FrameKind, PromptKind, PromptSpec, RequestedFrame};
+use super::terminal::CellPixels;
 use super::{NO_FALLBACK, config::Severity};
 use crate::descriptor::{Audience, Owner, Reply};
 use crate::schema::{closed, validate};
@@ -216,10 +217,13 @@ logged_events! {
         NoData {};
     TerminalCwdChanged(TerminalCwd) = "terminal.cwd_changed", Terminal, Session,
         "The program in a terminal works in another directory.",
-        TerminalCwd { cwd: "/home/me/project".into() };
+        TerminalCwd { cwd: "/home/me/project".into(), owner: Some(ProcessRef { pid: 4242, name: "zsh".into() }) };
     TerminalTitleChanged(TerminalTitle) = "terminal.title_changed", Terminal, Session,
         "The program in a terminal set another title.",
-        TerminalTitle { title: "cargo build".into() };
+        TerminalTitle { title: "cargo build".into(), owner: Some(ProcessRef { pid: 4242, name: "cargo".into() }) };
+    TerminalSizeChanged(TerminalSizeChange) = "terminal.size_changed", Terminal, Session,
+        "A terminal has another size.",
+        TerminalSizeChange { cols: 120, rows: 40, cell: CellPixels { width: 9, height: 18 }, owner: Some("client:1".into()), client_id: Some("client:1".into()) };
     TerminalBell(TerminalBellRung) = "terminal.bell", Terminal, Session,
         "The program in a terminal rang the bell.",
         TerminalBellRung { bell_at_ms: EXAMPLE_TS };
@@ -234,7 +238,11 @@ logged_events! {
         TerminalStart { generation: 2, lifecycle: LifecycleStage::Running };
     TerminalForegroundChanged(TerminalForeground) = "terminal.foreground_changed", Terminal, Session,
         "Another process runs in the foreground of a terminal.",
-        TerminalForeground { foreground: Some(ForegroundProcess { pid: 4242, name: "cargo".into(), argv0: Some("cargo".into()), cwd: None }) };
+        TerminalForeground {
+            generation: 3,
+            foreground: Some(ForegroundProcess { pid: 4242, name: "cargo".into(), argv0: Some("cargo".into()), cwd: None }),
+            ancestors: vec![ProcessRef { pid: 4200, name: "zsh".into() }],
+        };
     TerminalPortsChanged(TerminalPorts) = "terminal.ports_changed", Terminal, Session,
         "The ports the programs of a terminal listen on changed: the same object surface.ports returns, at most once a second for a terminal. After a cut, read surface.ports once.",
         super::ports::example();
@@ -514,11 +522,36 @@ pub struct KeymapChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalCwd {
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The process in the foreground when the folder was reported")]
+    pub owner: Option<ProcessRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalSizeChange {
+    pub cols: u16,
+    pub rows: u16,
+    #[schemars(description = "Size of one cell in pixels")]
+    pub cell: CellPixels,
+    #[schemars(description = "The client whose size the terminal follows, or null")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The client whose call changed the size; absent when no call did")]
+    pub client_id: Option<String>,
+}
+
+impl TerminalSizeChange {
+    pub fn same_dimensions(&self, other: &Self) -> bool {
+        (self.cols, self.rows, self.cell) == (other.cols, other.rows, other.cell)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalTitle {
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The process in the foreground when the title was set")]
+    pub owner: Option<ProcessRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -546,7 +579,14 @@ pub struct TerminalStart {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalForeground {
+    #[schemars(description = "Which change this is, from 1, since the server started")]
+    pub generation: u64,
     pub foreground: Option<ForegroundProcess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The parents of foreground, the nearest first, up to the program the terminal was started with"
+    )]
+    pub ancestors: Vec<ProcessRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

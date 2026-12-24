@@ -13,13 +13,14 @@ mod retry_keys;
 mod saved_layout;
 pub mod server_surfaces;
 mod surface_types;
+mod terminal_reads;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = PAIRING_REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
+pub const API_REVISION: u32 = terminal_reads::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -219,6 +220,7 @@ impl History {
                 ports::revision(),
                 saved_layout::revision(),
                 pairing::revision(),
+                terminal_reads::revision(),
             ],
         }
     }

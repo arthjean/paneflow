@@ -2764,7 +2764,11 @@
       "examples": [
         {
           "payload": {
-            "cwd": "/home/me/project"
+            "cwd": "/home/me/project",
+            "owner": {
+              "name": "zsh",
+              "pid": 4242
+            }
           },
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -2775,6 +2779,10 @@
         },
         {
           "payload": {
+            "owner": {
+              "name": "cargo",
+              "pid": 4242
+            },
             "title": "cargo build"
           },
           "seq": 42,
@@ -2782,6 +2790,24 @@
           "surface_id": 7,
           "ts": 1763600000000,
           "type": "terminal.title_changed",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
+            "cell": {
+              "height": 18,
+              "width": 9
+            },
+            "client_id": "client:1",
+            "cols": 120,
+            "owner": "client:1",
+            "rows": 40
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.size_changed",
           "workspace_id": 1
         },
         {
@@ -2833,11 +2859,18 @@
         },
         {
           "payload": {
+            "ancestors": [
+              {
+                "name": "zsh",
+                "pid": 4200
+              }
+            ],
             "foreground": {
               "argv0": "cargo",
               "name": "cargo",
               "pid": 4242
-            }
+            },
+            "generation": 3
           },
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -2912,6 +2945,25 @@
       "name": "surface_event",
       "payload": {
         "$defs": {
+          "CellPixels": {
+            "properties": {
+              "height": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
           "DeclaredStatus": {
             "properties": {
               "app": {
@@ -3096,6 +3148,23 @@
             ],
             "type": "object"
           },
+          "ProcessRef": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          },
           "ResumeRecord": {
             "properties": {
               "cwd": {
@@ -3136,6 +3205,17 @@
             "properties": {
               "cwd": {
                 "type": "string"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The process in the foreground when the folder was reported"
               }
             },
             "required": [
@@ -3171,6 +3251,13 @@
           },
           "TerminalForeground": {
             "properties": {
+              "ancestors": {
+                "description": "The parents of foreground, the nearest first, up to the program the terminal was started with",
+                "items": {
+                  "$ref": "#/$defs/ProcessRef"
+                },
+                "type": "array"
+              },
               "foreground": {
                 "anyOf": [
                   {
@@ -3180,9 +3267,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "generation": {
+                "description": "Which change this is, from 1, since the server started",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
+              "generation",
               "foreground"
             ],
             "type": "object"
@@ -3273,6 +3367,47 @@
             ],
             "type": "object"
           },
+          "TerminalSizeChange": {
+            "properties": {
+              "cell": {
+                "$ref": "#/$defs/CellPixels",
+                "description": "Size of one cell in pixels"
+              },
+              "client_id": {
+                "description": "The client whose call changed the size; absent when no call did",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "owner": {
+                "description": "The client whose size the terminal follows, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cols",
+              "rows",
+              "cell",
+              "owner"
+            ],
+            "type": "object"
+          },
           "TerminalStart": {
             "properties": {
               "generation": {
@@ -3293,6 +3428,17 @@
           },
           "TerminalTitle": {
             "properties": {
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The process in the foreground when the title was set"
+              },
               "title": {
                 "type": "string"
               }
@@ -3392,6 +3538,59 @@
               },
               "type": {
                 "const": "terminal.title_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "payload",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/TerminalSizeChange"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.size_changed"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -4745,7 +4944,11 @@
         },
         {
           "data": {
-            "cwd": "/home/me/project"
+            "cwd": "/home/me/project",
+            "owner": {
+              "name": "zsh",
+              "pid": 4242
+            }
           },
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -4756,6 +4959,10 @@
         },
         {
           "data": {
+            "owner": {
+              "name": "cargo",
+              "pid": 4242
+            },
             "title": "cargo build"
           },
           "seq": 42,
@@ -4763,6 +4970,24 @@
           "surface_id": 7,
           "ts": 1763600000000,
           "type": "terminal.title_changed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "cell": {
+              "height": 18,
+              "width": 9
+            },
+            "client_id": "client:1",
+            "cols": 120,
+            "owner": "client:1",
+            "rows": 40
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.size_changed",
           "workspace_id": 1
         },
         {
@@ -4814,11 +5039,18 @@
         },
         {
           "data": {
+            "ancestors": [
+              {
+                "name": "zsh",
+                "pid": 4200
+              }
+            ],
             "foreground": {
               "argv0": "cargo",
               "name": "cargo",
               "pid": 4242
-            }
+            },
+            "generation": 3
           },
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -5239,6 +5471,25 @@
               "state",
               "source",
               "updated_at_ms"
+            ],
+            "type": "object"
+          },
+          "CellPixels": {
+            "properties": {
+              "height": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height"
             ],
             "type": "object"
           },
@@ -6503,6 +6754,17 @@
             "properties": {
               "cwd": {
                 "type": "string"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The process in the foreground when the folder was reported"
               }
             },
             "required": [
@@ -6538,6 +6800,13 @@
           },
           "TerminalForeground": {
             "properties": {
+              "ancestors": {
+                "description": "The parents of foreground, the nearest first, up to the program the terminal was started with",
+                "items": {
+                  "$ref": "#/$defs/ProcessRef"
+                },
+                "type": "array"
+              },
               "foreground": {
                 "anyOf": [
                   {
@@ -6547,9 +6816,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "generation": {
+                "description": "Which change this is, from 1, since the server started",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
+              "generation",
               "foreground"
             ],
             "type": "object"
@@ -6640,6 +6916,47 @@
             ],
             "type": "object"
           },
+          "TerminalSizeChange": {
+            "properties": {
+              "cell": {
+                "$ref": "#/$defs/CellPixels",
+                "description": "Size of one cell in pixels"
+              },
+              "client_id": {
+                "description": "The client whose call changed the size; absent when no call did",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "owner": {
+                "description": "The client whose size the terminal follows, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cols",
+              "rows",
+              "cell",
+              "owner"
+            ],
+            "type": "object"
+          },
           "TerminalStart": {
             "properties": {
               "generation": {
@@ -6660,6 +6977,17 @@
           },
           "TerminalTitle": {
             "properties": {
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The process in the foreground when the title was set"
+              },
               "title": {
                 "type": "string"
               }
@@ -7918,6 +8246,59 @@
               },
               "type": {
                 "const": "terminal.title_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/TerminalSizeChange"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.size_changed"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -18756,6 +19137,1345 @@
       "scope_note": null,
       "stream": false,
       "summary": "Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000",
+            "trim": true,
+            "unwrap": true
+          },
+          "result": {
+            "content": "$ cargo test\nok",
+            "eof": true,
+            "total": 15
+          }
+        },
+        {
+          "params": {
+            "area": {
+              "from": {
+                "space": "active",
+                "x": 0,
+                "y": 0
+              },
+              "to": "cursor"
+            },
+            "format": "html",
+            "max_bytes": 65536,
+            "surface_id": 7,
+            "workspace_id": 1
+          },
+          "result": {
+            "content": "<div style=\"font-family: monospace; white-space: pre;\">",
+            "eof": false,
+            "id": 3,
+            "total": 90112
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.format",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "Area": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Position"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "One end, included; the oldest line kept when absent"
+              },
+              "rectangle": {
+                "default": false,
+                "description": "Take the columns between both ends on every row, as a block",
+                "type": "boolean"
+              },
+              "to": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Position"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The other end, included; the last cell of the screen when absent"
+              }
+            },
+            "type": "object"
+          },
+          "CellPosition": {
+            "additionalProperties": false,
+            "properties": {
+              "space": {
+                "$ref": "#/$defs/Space",
+                "description": "Where the rows are counted from"
+              },
+              "x": {
+                "description": "Column, from 0",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "description": "Row, from 0",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "space",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "CursorPosition": {
+            "enum": [
+              "cursor"
+            ],
+            "type": "string"
+          },
+          "Position": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CursorPosition"
+              },
+              {
+                "$ref": "#/$defs/CellPosition"
+              }
+            ]
+          },
+          "ScreenFormat": {
+            "oneOf": [
+              {
+                "const": "text",
+                "description": "The text alone",
+                "type": "string"
+              },
+              {
+                "const": "html",
+                "description": "One div with its own colors. Text is escaped, and only http, https and mailto links are kept",
+                "type": "string"
+              },
+              {
+                "const": "vt",
+                "description": "Text with the escape sequences that give it its colors and links",
+                "type": "string"
+              }
+            ]
+          },
+          "Space": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "The rows a program can write to, whatever a window shows",
+                "type": "string"
+              },
+              {
+                "const": "screen",
+                "description": "Every row, from the oldest line kept to the last of the screen",
+                "type": "string"
+              },
+              {
+                "const": "history",
+                "description": "The lines that scrolled above the screen",
+                "type": "string"
+              }
+            ]
+          },
+          "VtExtra": {
+            "additionalProperties": false,
+            "properties": {
+              "charsets": {
+                "default": false,
+                "type": "boolean"
+              },
+              "cursor": {
+                "default": false,
+                "type": "boolean"
+              },
+              "hyperlink": {
+                "default": false,
+                "description": "The link the next character gets",
+                "type": "boolean"
+              },
+              "keyboard": {
+                "default": false,
+                "description": "Whether modified keys are encoded the xterm way",
+                "type": "boolean"
+              },
+              "kitty_keyboard": {
+                "default": false,
+                "type": "boolean"
+              },
+              "modes": {
+                "default": false,
+                "description": "The modes that are not at their usual value",
+                "type": "boolean"
+              },
+              "palette": {
+                "default": false,
+                "description": "The 256 colors, and the default ones when a program changed them",
+                "type": "boolean"
+              },
+              "protection": {
+                "default": false,
+                "type": "boolean"
+              },
+              "pwd": {
+                "default": false,
+                "description": "The folder the program reported",
+                "type": "boolean"
+              },
+              "scrolling_region": {
+                "default": false,
+                "type": "boolean"
+              },
+              "style": {
+                "default": false,
+                "description": "The style the next character gets",
+                "type": "boolean"
+              },
+              "tabstops": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "area": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Area"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Every line kept and the screen when absent"
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VtExtra"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a vt output also restores around the text"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScreenFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "text when absent"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "description": "Most bytes of content in the reply, counted as JSON writes them, 983040 at most. The rest is read with terminal.blob_read. When absent the reply holds everything, or fails with too_large",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replay": {
+            "description": "Give the vt output that shows the same screen in a new terminal of the same size: wrapped lines joined, blanks kept, every extra. It takes no format, trim, unwrap or extra",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trim": {
+            "description": "Drop the blanks at the end of each line",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "unwrap": {
+            "description": "Join the lines the terminal wrapped",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "FormatParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "eof": {
+            "description": "Whether content reaches the end of the output",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Reads the rest with terminal.blob_read; absent when nothing is left",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "description": "Bytes of the whole output",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content",
+          "total",
+          "eof"
+        ],
+        "title": "FormattedScreen",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read a terminal as text, HTML or escape sequences, whole or over an area."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "id": 3,
+            "offset": 65536,
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "data": "the end</div>",
+            "eof": true,
+            "id": 3,
+            "total": 65549
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.blob_read",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The id terminal.format gave; your newest output when absent",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "description": "Most bytes of data in the reply, counted as JSON writes them: 49152 when absent, 983040 at most",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "Byte to read from, 0 when absent. Add the UTF-8 length of what you read",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "BlobReadParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "Never cut inside a character",
+            "type": "string"
+          },
+          "eof": {
+            "description": "Whether data reaches the end of the output",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Bytes of the whole output",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "data",
+          "total",
+          "eof"
+        ],
+        "title": "Blob",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read the rest of an output terminal.format cut."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "modes": [
+              {
+                "name": "bracketed_paste",
+                "number": 2004,
+                "set": true
+              }
+            ],
+            "screen": "primary"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.modes",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Mode": {
+            "properties": {
+              "ansi": {
+                "description": "Whether it is an ANSI mode rather than a DEC private one",
+                "type": "boolean"
+              },
+              "default": {
+                "description": "Whether a new terminal has it set",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "number": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "set": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "number",
+              "set"
+            ],
+            "type": "object"
+          },
+          "ShownScreen": {
+            "oneOf": [
+              {
+                "enum": [
+                  "primary"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "alternate",
+                "description": "The one full-screen programs use, without history",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "modes": {
+            "description": "Every mode the terminal knows, ANSI ones first, then by number",
+            "items": {
+              "$ref": "#/$defs/Mode"
+            },
+            "type": "array"
+          },
+          "screen": {
+            "$ref": "#/$defs/ShownScreen"
+          }
+        },
+        "required": [
+          "screen",
+          "modes"
+        ],
+        "title": "TerminalModes",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Tell which screen a terminal shows and which modes are set."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "canonical": true,
+            "echo": false,
+            "signals": true
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.input_mode",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "canonical": {
+            "description": "Whether the system gives the program whole lines",
+            "type": "boolean"
+          },
+          "echo": {
+            "description": "Whether the system shows what is typed",
+            "type": "boolean"
+          },
+          "signals": {
+            "description": "Whether the system turns Ctrl-C into an interrupt",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "echo",
+          "canonical",
+          "signals"
+        ],
+        "title": "InputMode",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Tell how the system treats what is typed in a terminal, such as while a password is asked."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "cell": {
+              "height": 18,
+              "width": 9
+            },
+            "cols": 120,
+            "desired": [
+              {
+                "client_id": "client:1",
+                "cols": 120,
+                "rows": 40,
+                "updated_at_ms": 1763600000000
+              }
+            ],
+            "owner": "client:1",
+            "rows": 40
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.size",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "CellPixels": {
+            "properties": {
+              "height": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
+          "DesiredSize": {
+            "properties": {
+              "cell": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CellPixels"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "client_id",
+              "cols",
+              "rows",
+              "updated_at_ms"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cell": {
+            "$ref": "#/$defs/CellPixels",
+            "description": "Size of one cell in pixels"
+          },
+          "cols": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desired": {
+            "description": "The size each client wants, the newest first",
+            "items": {
+              "$ref": "#/$defs/DesiredSize"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "description": "The client whose size the terminal follows, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cols",
+          "rows",
+          "cell",
+          "owner",
+          "desired"
+        ],
+        "title": "TerminalSize",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Tell the size of a terminal, who sets it, and the size each client wants."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "owner": {
+              "name": "cargo",
+              "pid": 4242
+            },
+            "title": "cargo build"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.title",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ProcessRef": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProcessRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The process in the foreground when the title was set"
+          },
+          "title": {
+            "description": "Absent when no program set one",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "TitleResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read the title a program gave its terminal, and which program did."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "cwd": "/home/me/project",
+            "owner": {
+              "name": "zsh",
+              "pid": 4242
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.cwd",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ProcessRef": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cwd": {
+            "description": "Absent when no program reported one",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProcessRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The process in the foreground when the folder was reported"
+          }
+        },
+        "title": "CwdResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read the folder a program reported to its terminal, and which program did."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "ancestors": [
+              {
+                "argv0": "-zsh",
+                "cwd": "/home/me",
+                "name": "zsh",
+                "path": "/usr/bin/zsh",
+                "pid": 4200,
+                "user": "me",
+                "user_id": 1000
+              }
+            ],
+            "child": {
+              "argv0": "-zsh",
+              "cwd": "/home/me",
+              "name": "zsh",
+              "path": "/usr/bin/zsh",
+              "pid": 4200,
+              "user": "me",
+              "user_id": 1000
+            },
+            "foreground": {
+              "argv0": "python3",
+              "cwd": "/home/me",
+              "name": "python3",
+              "path": "/usr/bin/python3.14",
+              "pid": 4242,
+              "script": "/home/me/serve.py",
+              "user": "me",
+              "user_id": 1000
+            },
+            "home": "/home/me"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.process",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "TerminalParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "LastExit": {
+            "properties": {
+              "code": {
+                "description": "Absent when the server could not learn it",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why the server could not follow the program to its end",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "signal": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ProcessInfo": {
+            "properties": {
+              "argv0": {
+                "description": "The name it was started with. Its arguments are never given",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "invoked_path": {
+                "description": "The path it was started with, when it leads to the same file",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The file it runs",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "script": {
+                "description": "The script an interpreter runs",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "user": {
+                "description": "Name of its user, with the domain on Windows",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "Numeric id of its user; absent on Windows",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "ancestors": {
+            "description": "The parents of foreground, the nearest first, up to child. Absent when child has the terminal, or when the chain is over 16 or was cut by an exit",
+            "items": {
+              "$ref": "#/$defs/ProcessInfo"
+            },
+            "type": "array"
+          },
+          "child": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProcessInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The program the terminal was started with, usually a shell"
+          },
+          "foreground": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProcessInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The process that has the terminal now"
+          },
+          "home": {
+            "description": "Home folder the program was started with",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_exit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LastExit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the program ended; absent while it runs"
+          }
+        },
+        "title": "ProcessResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Tell which process has a terminal now, and its parents up to the shell, without their arguments."
     },
     {
       "audience": "not_pane",

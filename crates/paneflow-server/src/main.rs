@@ -250,6 +250,10 @@ fn main() {
     {
         std::process::exit(paneflow_host::sandbox::exec_main(raw.collect()));
     }
+    #[cfg(windows)]
+    if let Some(code) = console_probe() {
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
     match &cli.command {
         Command::Serve(asked) => {
@@ -272,6 +276,16 @@ fn main() {
         Command::Session(command) => session(&home, command),
     };
     std::process::exit(code);
+}
+
+#[cfg(windows)]
+fn console_probe() -> Option<i32> {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != paneflow_host::input_mode::PROBE_COMMAND {
+        return None;
+    }
+    let pid = arguments.next()?.to_str()?.parse().ok()?;
+    Some(paneflow_host::input_mode::answer_probe(pid))
 }
 
 fn identity(home: &Path) -> i32 {

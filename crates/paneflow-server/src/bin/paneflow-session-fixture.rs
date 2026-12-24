@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -34,6 +34,9 @@ fn main() -> ExitCode {
         "declare" => declare(),
         "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
+        "show" => show(args.get(1).map(String::as_str).unwrap_or("")),
+        "count" => count(),
+        "ask-password" => ask_password(),
         "echo-enter" => echo_enter(),
         "pointer-reports" => pointer_reports(),
         #[cfg(unix)]
@@ -361,6 +364,74 @@ fn echo_enter() -> Result<(), u8> {
         }
     }
     Ok(())
+}
+
+fn show(path: &str) -> Result<(), u8> {
+    let bytes = std::fs::read(path).map_err(|_| 2_u8)?;
+    raw_input()?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&bytes)
+        .and_then(|()| stdout.flush())
+        .map_err(|_| 3_u8)?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn count() -> Result<(), u8> {
+    let mut stdout = std::io::stdout().lock();
+    for number in 0_u64.. {
+        write!(stdout, "{number:08}\r\n").map_err(|_| 3_u8)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn show_typing(shown: bool) -> Result<(), u8> {
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut termios) != 0 {
+            return Err(3);
+        }
+        if shown {
+            termios.c_lflag |= libc::ECHO;
+        } else {
+            termios.c_lflag &= !libc::ECHO;
+        }
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios) != 0 {
+            return Err(3);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn show_typing(shown: bool) -> Result<(), u8> {
+    const LINE_AND_SIGNALS: u32 = 0x3;
+    const ECHO: u32 = 0x4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleMode(handle: isize, mode: u32) -> i32;
+        fn GetStdHandle(id: i32) -> isize;
+    }
+    let mode = LINE_AND_SIGNALS | if shown { ECHO } else { 0 };
+    if unsafe { SetConsoleMode(GetStdHandle(-10), mode) } == 0 {
+        return Err(3);
+    }
+    Ok(())
+}
+
+fn ask_password() -> Result<(), u8> {
+    show_typing(false)?;
+    announce("Password:")?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|_| 3_u8)?;
+    show_typing(true)?;
+    announce("unlocked")?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
 }
 
 fn echo() -> Result<(), u8> {

@@ -128,6 +128,11 @@ fn commands_of(job: &ForegroundJob) -> Vec<ForegroundCommand> {
 }
 
 #[cfg(unix)]
+pub(crate) fn process_children(pid: u32) -> Vec<u32> {
+    platform::process_children(pid)
+}
+
+#[cfg(unix)]
 pub(crate) fn process_stamp(pid: u32) -> Option<(u64, String)> {
     platform::leader_stamp(pid)
 }

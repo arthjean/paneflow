@@ -103,5 +103,5 @@ fn every_event_has_a_class_with_an_example_and_a_script_hears_the_logged_ones_ty
     for event in CLIENT_EVENTS.iter() {
         documented(&format!("paneflow.sent.{}", event.name));
     }
-    assert!(stubs.contains("---@field cwd string\n---@field type \"terminal.cwd_changed\"\n"));
+    assert!(stubs.contains("---@field cwd string\n---@field owner? table The process in the foreground when the folder was reported\n---@field type \"terminal.cwd_changed\"\n"));
 }

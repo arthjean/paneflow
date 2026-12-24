@@ -332,9 +332,9 @@ impl ProgramStatusRecords {
         );
     }
 
-    pub fn release_in_progress_not_owned_by(&mut self, foreground_pid: u32) {
+    pub fn release_in_progress_not_owned_by(&mut self, in_front: impl Fn(u32) -> bool) {
         self.remove_where(RemovalCause::Foreground, |record| {
-            record.is_in_progress() && record.owner_pid() != Some(foreground_pid)
+            record.is_in_progress() && !record.owner_pid().is_some_and(&in_front)
         });
     }
 
@@ -581,7 +581,7 @@ mod tests {
         records.apply(report("x", ProgramStatusState::Working));
         records.prompt_started();
         records.apply(report("x", ProgramStatusState::Working));
-        records.release_in_progress_not_owned_by(9);
+        records.release_in_progress_not_owned_by(|owner| owner == 9);
         records.apply(report("x", ProgramStatusState::Blocked));
         records.child_exited();
         records.full_reset();
@@ -688,7 +688,7 @@ mod tests {
         records.apply(report("unowned", ProgramStatusState::Working));
         records.stamp_owner(None);
 
-        records.release_in_progress_not_owned_by(41);
+        records.release_in_progress_not_owned_by(|owner| owner == 41);
 
         assert_eq!(ids(&records), ["done", "mine"]);
     }

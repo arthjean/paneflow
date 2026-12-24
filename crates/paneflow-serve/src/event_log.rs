@@ -654,6 +654,7 @@ mod tests {
                 session("s"),
                 &EventData::TerminalTitleChanged(TerminalTitle {
                     title: payload.clone(),
+                    owner: None,
                 }),
             );
             received += drain(&reading).len();

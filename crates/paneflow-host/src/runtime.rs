@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::wrapped_command::Foreground;
 use paneflow_api::methods::program_records::RecordNews;
 use paneflow_config::schema::SessionGeneration;
 use paneflow_terminal_ghostty as ghostty;
@@ -42,7 +43,7 @@ const TREE_TERMINATE_WAIT: Duration = Duration::from_millis(250);
 pub const FINAL_TEXT_MAX_BYTES: usize = 512 * 1024;
 pub const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 pub const STOP_BUDGET: Duration = Duration::from_secs(5);
-const DEFAULT_CELL: CellSize = CellSize {
+pub(crate) const DEFAULT_CELL: CellSize = CellSize {
     width: 8,
     height: 16,
 };
@@ -102,7 +103,7 @@ pub enum RuntimeNotice {
     ChildStarting,
     ChildStarted(paneflow_peer::PaneLeader),
     Title(String, Option<crate::pane_facts::ProcessRef>),
-    WorkingDirectory(String),
+    WorkingDirectory(String, Option<crate::pane_facts::ProcessRef>),
     Exited(ExitOutcome),
     Unverified(String),
     Completed(CompletedRecord),
@@ -135,6 +136,7 @@ pub struct ViewportScan {
     pub title_owner: Option<crate::pane_facts::ProcessRef>,
     pub title_sequence: u64,
     pub foreground: Option<crate::pane_facts::ProcessRef>,
+    pub job: Option<Foreground>,
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
     pub program_records: Vec<crate::pane_facts::ProgramRecord>,
@@ -143,6 +145,18 @@ pub struct ViewportScan {
     pub program_errors: u64,
     pub program_status_capable: bool,
     pub program_status_reported: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRequest {
+    pub options: ghostty::FormatterOptions,
+    pub area: Option<ghostty::FormatArea>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenModes {
+    pub alternate_screen: bool,
+    pub modes: Vec<ghostty::TerminalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +192,10 @@ pub enum RuntimeError {
         tail_start: u64,
         tail_end: u64,
     },
+    #[error("{0}")]
+    Area(ghostty::AreaError),
+    #[error("the output is {bytes} bytes, more than the {limit} the server formats at once")]
+    OutputTooLarge { bytes: usize, limit: usize },
     #[error("terminal engine error: {0}")]
     Engine(String),
     #[error("pty error: {0}")]
@@ -198,6 +216,8 @@ enum Command {
     Text(SyncSender<Result<String, RuntimeError>>),
     Viewport(SyncSender<Result<ViewportScan, RuntimeError>>),
     BracketedPaste(SyncSender<Result<bool, RuntimeError>>),
+    Format(Box<ScreenRequest>, SyncSender<Result<String, RuntimeError>>),
+    Modes(SyncSender<Result<ScreenModes, RuntimeError>>),
     EncodeKey(
         Box<ghostty::KeyInput>,
         Option<bool>,
@@ -848,6 +868,23 @@ impl SessionRuntime {
         self.ask(Command::BracketedPaste)
     }
 
+    pub fn format_screen(&self, request: ScreenRequest) -> Result<String, RuntimeError> {
+        self.ask(|reply| Command::Format(Box::new(request), reply))
+    }
+
+    pub fn screen_modes(&self) -> Result<ScreenModes, RuntimeError> {
+        self.ask(Command::Modes)
+    }
+
+    #[cfg(unix)]
+    pub fn input_mode(&self) -> Result<paneflow_api::methods::terminal::InputMode, RuntimeError> {
+        use std::os::fd::AsFd as _;
+        let terminal = self.shared.foreground_terminal();
+        let terminal = terminal.as_ref().ok_or(RuntimeError::NotLive)?;
+        crate::input_mode::of_terminal(terminal.as_fd())
+            .map_err(|error| RuntimeError::Pty(error.to_string()))
+    }
+
     pub fn request_memory_usage(
         &self,
         deadline: Instant,
@@ -1018,6 +1055,7 @@ struct Session {
     title_owner: Option<crate::pane_facts::ProcessRef>,
     owner_reader: crate::pane_facts::OwnerReader,
     expired_for_foreground: Option<u32>,
+    shown_foreground: crate::wrapped_command::ShownForeground,
     record_feed: crate::record_feed::RecordFeed,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
@@ -1436,6 +1474,7 @@ fn start(
         title_owner: None,
         owner_reader: crate::pane_facts::OwnerReader::default(),
         expired_for_foreground: None,
+        shown_foreground: Default::default(),
         record_feed: crate::record_feed::RecordFeed::new(Instant::now()),
         progress: None,
         resume_origin,
@@ -1922,14 +1961,15 @@ impl Session {
                     {
                         title = title.replace(token.expose(), "[redacted]");
                     }
-                    let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
+                    let owner = self.arrival_owner();
                     self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = Some(title.clone());
                     self.title_owner.clone_from(&owner);
                     (self.observer)(RuntimeNotice::Title(title, owner));
                 }
                 ghostty::BackendEvent::WorkingDirectory(cwd) => {
-                    (self.observer)(RuntimeNotice::WorkingDirectory(cwd));
+                    let owner = self.arrival_owner();
+                    (self.observer)(RuntimeNotice::WorkingDirectory(cwd, owner));
                 }
                 ghostty::BackendEvent::Bell => {
                     note_bell(&self.shared.bell_at_ms, crate::manifest::now_ms());
@@ -2012,10 +2052,12 @@ impl Session {
         }
     }
 
-    fn read_foreground_owner(
-        &mut self,
-        cause: crate::pane_facts::OwnerCause,
-    ) -> Option<crate::pane_facts::ProcessRef> {
+    fn arrival_owner(&mut self) -> Option<crate::pane_facts::ProcessRef> {
+        self.read_foreground(crate::pane_facts::OwnerCause::Arrival)
+            .map(|job| job.command().clone())
+    }
+
+    fn read_foreground(&mut self, cause: crate::pane_facts::OwnerCause) -> Option<Foreground> {
         if self.exit.is_some() {
             return None;
         }
@@ -2058,7 +2100,7 @@ impl Session {
         if !unstamped {
             return None;
         }
-        let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
+        let owner = self.arrival_owner();
         if let Some(terminal) = self.terminal.as_mut() {
             terminal
                 .program_status_mut()
@@ -2067,18 +2109,18 @@ impl Session {
         owner
     }
 
-    fn expire_for_foreground(&mut self, foreground: Option<&crate::pane_facts::ProcessRef>) {
+    fn expire_for_foreground(&mut self, foreground: Option<&Foreground>) {
         let Some(foreground) = foreground else {
             return;
         };
-        if self.expired_for_foreground == Some(foreground.pid) {
+        if self.expired_for_foreground == Some(foreground.leader.pid) {
             return;
         }
-        self.expired_for_foreground = Some(foreground.pid);
+        self.expired_for_foreground = Some(foreground.leader.pid);
         if let Some(terminal) = self.terminal.as_mut() {
             terminal
                 .program_status_mut()
-                .release_in_progress_not_owned_by(foreground.pid);
+                .release_in_progress_not_owned_by(|owner| foreground.holds(owner));
         }
         self.publish_record_changes(None);
     }
@@ -2139,6 +2181,29 @@ impl Session {
                     .modes()
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(modes.map(|modes| modes.bracketed_paste));
+            }
+            Command::Format(request, reply) => {
+                let formatted = terminal
+                    .format_screen(request.options, request.area.as_ref())
+                    .map_err(|error| match error {
+                        ghostty::ScreenFormatError::Area(error) => RuntimeError::Area(error),
+                        ghostty::ScreenFormatError::TooLarge { bytes, limit } => {
+                            RuntimeError::OutputTooLarge { bytes, limit }
+                        }
+                        ghostty::ScreenFormatError::Terminal(error) => {
+                            RuntimeError::Engine(error.to_string())
+                        }
+                    });
+                let _ = reply.send(formatted);
+            }
+            Command::Modes(reply) => {
+                let modes = terminal.terminal_modes().and_then(|modes| {
+                    Ok(ScreenModes {
+                        alternate_screen: terminal.shows_alternate_screen()?,
+                        modes,
+                    })
+                });
+                let _ = reply.send(modes.map_err(|e| RuntimeError::Engine(e.to_string())));
             }
             Command::EncodeKey(input, option, reply) => {
                 let result = match option {
@@ -2247,11 +2312,21 @@ impl Session {
             return Err(RuntimeError::NotLive);
         }
         let foreground_process_group = self.foreground_process_group();
-        let foreground = self.read_foreground_owner(crate::pane_facts::OwnerCause::Scan);
-        self.expire_for_foreground(foreground.as_ref());
+        let job = self.read_foreground(crate::pane_facts::OwnerCause::Scan);
+        self.expire_for_foreground(job.as_ref());
         let Some(terminal) = self.terminal.as_ref() else {
             return Err(RuntimeError::NotLive);
         };
+        let declares_itself = |pid| {
+            terminal
+                .program_status()
+                .records()
+                .any(|record| record.owner_pid() == Some(pid))
+        };
+        let foreground = job.as_ref().map(|job| {
+            self.shown_foreground
+                .of(job, declares_itself, Instant::now())
+        });
         let records = terminal.program_status();
         Ok(ViewportScan {
             foreground_process_group,
@@ -2261,6 +2336,7 @@ impl Session {
             title_owner: self.title_owner.clone(),
             title_sequence: self.shared.title_sequence.load(Ordering::Acquire),
             foreground,
+            job,
             progress: self.progress.filter(|_| !records.has_reported()),
             program_status: records.published(),
             program_records: crate::pane_facts::records_of(records.records()),
@@ -2785,6 +2861,12 @@ fn refuse(command: Command, error: RuntimeError) {
             let _ = reply.send(Err(error));
         }
         Command::BracketedPaste(reply) => {
+            let _ = reply.send(Err(error));
+        }
+        Command::Format(_, reply) => {
+            let _ = reply.send(Err(error));
+        }
+        Command::Modes(reply) => {
             let _ = reply.send(Err(error));
         }
         Command::EncodeKey(_, _, reply) => {
@@ -4798,7 +4880,7 @@ pub(crate) mod tests {
         let directories = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&directories);
         let observer: RuntimeObserver = Arc::new(move |notice| {
-            if let RuntimeNotice::WorkingDirectory(cwd) = notice {
+            if let RuntimeNotice::WorkingDirectory(cwd, _) = notice {
                 sink.lock().unwrap().push(cwd);
             }
         });

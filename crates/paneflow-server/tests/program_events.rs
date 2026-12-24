@@ -17,6 +17,7 @@ const KEPT_VARIABLE: &str = "FIXTURE_CONFIG_DIR";
 const SECRET: &str = "hunter2-of-the-pane";
 const CHANGED: &str = "terminal.program_record_changed";
 const REMOVED: &str = "terminal.program_record_removed";
+const FOREGROUND: &str = "terminal.foreground_changed";
 const RESUME: &str = "terminal.program_resume_changed";
 const STORM: u64 = 20_000;
 
@@ -117,6 +118,18 @@ struct Server {
     endpoint: PathBuf,
 }
 
+fn serve(home: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
+        .arg("--home")
+        .arg(home)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
 impl Server {
     fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
@@ -129,22 +142,19 @@ impl Server {
                 .join(format!("{FIXTURE_NAME}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
-            .arg("--home")
-            .arg(home.path())
-            .arg("serve")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
         Self {
-            child,
+            child: serve(home.path()),
             endpoint: paneflow_home::host_endpoint_path(home.path()),
             home,
             tools,
             work: tempfile::tempdir().unwrap(),
         }
+    }
+
+    fn is_killed_and_started_again(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        self.child = serve(self.home.path());
     }
 
     fn client(&self) -> HostClient {
@@ -185,8 +195,13 @@ impl Server {
         } else {
             "/usr/bin".to_owned()
         };
-        let path =
-            std::env::join_paths([self.tools.path().to_path_buf(), PathBuf::from(system)]).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            [self.tools.path().to_path_buf(), PathBuf::from(system)]
+                .into_iter()
+                .chain(std::env::split_paths(&inherited)),
+        )
+        .unwrap();
         self.client()
             .create(&CreateSession {
                 shell: Some(shell.display().to_string()),
@@ -577,4 +592,94 @@ fn the_resume_list_is_told_with_its_reason_and_never_its_command_or_variables() 
             }
         }
     }
+}
+
+#[test]
+fn a_restart_chooses_the_agent_a_wrapper_ran_in_front_and_never_runs_another_instead() {
+    let mut server = Server::start();
+    let session = server.shell();
+    let later = format!(
+        "{FIXTURE_NAME} await-file go {} {FIXTURE_NAME} resume-report report:{FIXTURE_NAME},idle",
+        if cfg!(windows) { "&" } else { ";" }
+    );
+    let background = if cfg!(windows) {
+        format!("start /b \"\" cmd /d /c \"{later}\" <nul")
+    } else {
+        format!("({later}) </dev/null &")
+    };
+    server.type_line(&session, &background);
+    let agent = format!(
+        "alias.agent=!{FIXTURE_NAME} resume-report report:{FIXTURE_NAME},argv-dump,again await"
+    );
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    server.type_line(&session, &format!("git -c {quote}{agent}{quote} agent"));
+    let resumes = || {
+        server.call("session.resume_records", json!({"session": session}))["records"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let reported = wait_for("the agent's report", || resumes().first().cloned());
+    let owner = reported["owner"]["pid"].clone();
+    wait_for("the agent in front", || {
+        let shown = server.call("session.inspect", json!({"session": session}));
+        (shown["facts"]["foreground"]["pid"] == owner).then_some(())
+    });
+    std::fs::write(server.work.path().join("go"), "").unwrap();
+    let both = wait_for("the later report", || {
+        let records = resumes();
+        (records.len() == 2).then_some(records)
+    });
+    for record in &both {
+        assert_eq!(
+            record["chosen"],
+            record["owner"]["pid"] == owner,
+            "{both:#?}"
+        );
+    }
+
+    server.is_killed_and_started_again();
+    let candidate = wait_for("the program to resume", || {
+        server.client().inspect(&session).ok()?.resume_candidate
+    });
+    assert_eq!(u64::from(candidate.owner_pid), owner.as_u64().unwrap());
+    let resumed = server
+        .client()
+        .restart_resuming(
+            &session,
+            None,
+            &paneflow_host::host::ResumeRequest {
+                record: Some(candidate.record),
+            },
+        )
+        .unwrap();
+    let attempt = resumed.resume_attempt.unwrap();
+    assert_eq!(attempt.record, Some(candidate.record));
+    assert_eq!(attempt.reason.as_deref(), Some("wrapped"));
+    assert_eq!(attempt.pid, None);
+    let shown = server.call("session.inspect", json!({"session": session}));
+    assert_eq!(shown["live"], true, "{shown}");
+}
+
+#[test]
+fn a_wrapper_that_starts_a_command_many_times_a_second_tells_one_foreground() {
+    let server = Server::start();
+    let mut follower = server.follow(json!({"types": ["terminal.*"]}));
+    let builds = format!(
+        "alias.build=!for unit in $(seq 1 40); do printf '\\033]2;unit %s\\007' $unit; {FIXTURE_NAME} delayed-exit 20 0; done; {FIXTURE_NAME} emit '7501;state=done:id=built'"
+    );
+    let session = server.create(Path::new("git"), &["-c", &builds, "build"]);
+    follower.until("the end of the build", |event| {
+        event["type"] == CHANGED && event["data"]["id"] == "built"
+    });
+    let fronts: Vec<&Value> = follower
+        .seen
+        .iter()
+        .filter(|event| event["session"] == session.as_str() && event["type"] == FOREGROUND)
+        .collect();
+    assert!(
+        fronts.len() <= 3,
+        "{} foreground events: {fronts:#?}",
+        fronts.len()
+    );
 }

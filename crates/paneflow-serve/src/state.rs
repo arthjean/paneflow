@@ -8,10 +8,10 @@ use paneflow_api::methods::events::{
     self, EventData, TerminalBellRung, TerminalCwd, TerminalEnd, TerminalForeground,
     TerminalProgramStatus, TerminalStart, TerminalTitle,
 };
-use paneflow_api::methods::facts::{AgentRow, ProjectionFrame, ProjectionTag};
+use paneflow_api::methods::facts::{AgentRow, ProcessRef, ProjectionFrame, ProjectionTag};
 use paneflow_api::methods::ports::{TerminalPorts, UNSUPPORTED};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
-use paneflow_host::agent::{AgentEvent, AgentEventKind};
+use paneflow_host::agent::{AgentEvent, AgentEventKind, TerminalSignals};
 use paneflow_host::manifest::{SessionLifecycle, SessionManifest};
 use paneflow_host::program_status::DeclaredStatus;
 use paneflow_host::runtime_observer::RuntimeObservation;
@@ -106,6 +106,9 @@ pub struct TerminalFacts {
     pub bell_at_ms: Option<u64>,
     pub bell_known: bool,
     pub running: bool,
+    title_owner: Option<ProcessRef>,
+    signals: TerminalSignals,
+    foreground_changes: u64,
 }
 
 impl TerminalFacts {
@@ -121,6 +124,9 @@ impl TerminalFacts {
             bell_at_ms: None,
             bell_known: false,
             running: manifest.lifecycle.is_running(),
+            title_owner: manifest.facts.title_owner.clone(),
+            signals: TerminalSignals::default(),
+            foreground_changes: 0,
         }
     }
 
@@ -145,6 +151,9 @@ impl TerminalFacts {
                 || held.is_some_and(|facts| facts.running),
                 SessionLifecycle::is_running,
             ),
+            title_owner: serde_json::from_value(raw["facts"]["title_owner"].clone()).ok(),
+            signals: serde_json::from_value(raw["terminal"].clone()).unwrap_or_default(),
+            foreground_changes: held.map_or(0, |facts| facts.foreground_changes),
         };
         (facts, lifecycle)
     }
@@ -179,12 +188,23 @@ fn terminal_events(
     if after.cwd != before.cwd
         && let Some(cwd) = after.cwd.clone()
     {
-        events.push(EventData::TerminalCwdChanged(TerminalCwd { cwd }));
+        events.push(EventData::TerminalCwdChanged(TerminalCwd {
+            cwd,
+            owner: after.signals.cwd_owner.clone(),
+        }));
     }
     if after.title != before.title
         && let Some(title) = after.title.clone()
     {
-        events.push(EventData::TerminalTitleChanged(TerminalTitle { title }));
+        events.push(EventData::TerminalTitleChanged(TerminalTitle {
+            title,
+            owner: after.title_owner.clone(),
+        }));
+    }
+    if let (Some(before), Some(after)) = (&before.signals.size, &after.signals.size)
+        && !before.same_dimensions(after)
+    {
+        events.push(EventData::TerminalSizeChanged(after.clone()));
     }
     if before.bell_known
         && after.bell_at_ms != before.bell_at_ms
@@ -1031,10 +1051,13 @@ impl WorkerState {
             }
             if facts_before.is_some() {
                 if entry.pane_facts.foreground != pane_facts_before.foreground {
+                    entry.terminal.foreground_changes += 1;
                     self.events.push(StateEvent::new(
                         &session,
                         EventData::TerminalForegroundChanged(TerminalForeground {
+                            generation: entry.terminal.foreground_changes,
                             foreground: entry.pane_facts.foreground.clone(),
+                            ancestors: entry.terminal.signals.ancestors.clone(),
                         }),
                     ));
                 }
@@ -1422,7 +1445,7 @@ mod tests {
         let title = title.to_string();
         StateEvent::new(
             session,
-            EventData::TerminalTitleChanged(TerminalTitle { title }),
+            EventData::TerminalTitleChanged(TerminalTitle { title, owner: None }),
         )
     }
 

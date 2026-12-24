@@ -1,4 +1,5 @@
 use paneflow_api::methods::ports::{self, TerminalPorts};
+use paneflow_api::methods::terminal::{Blob, FormattedScreen, MAX_CHUNK_BYTES};
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
@@ -57,6 +58,83 @@ pub fn read(
         print!("{text}");
     }
     Ok(EXIT_OK)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum WholeFormat {
+    Text,
+    Html,
+    Vt,
+    Replay,
+}
+
+impl WholeFormat {
+    fn args(self) -> Value {
+        let mut args = match self {
+            Self::Text => json!({"format": "text", "trim": true, "unwrap": true}),
+            Self::Html => json!({"format": "html", "trim": true, "unwrap": true}),
+            Self::Vt => json!({"format": "vt", "trim": true, "unwrap": true}),
+            Self::Replay => json!({"replay": true}),
+        };
+        args["max_bytes"] = json!(MAX_CHUNK_BYTES);
+        args
+    }
+}
+
+pub fn read_whole(
+    client: &impl IpcTransport,
+    target: &str,
+    format: WholeFormat,
+    reach: Reach,
+) -> Result<i32, CliError> {
+    use std::io::Write as _;
+    let pane = resolve_target_in(client, target, reach)?;
+    let whole = whole_output(client, &pane, format)?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(whole.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| CliError::runtime(format!("cannot print the terminal: {error}")))?;
+    Ok(EXIT_OK)
+}
+
+fn whole_output(
+    client: &impl IpcTransport,
+    pane: &Pane,
+    format: WholeFormat,
+) -> Result<String, CliError> {
+    let ask = |method: &str, args: Value| {
+        let answer = match pane {
+            Pane::Layout(_) => client.call(
+                "surface.call",
+                pane.params_with(json!({"method": method, "args": args})),
+            ),
+            Pane::Outside { .. } => {
+                client.call(&format!("terminal.{method}"), pane.params_with(args))
+            }
+        };
+        answer
+            .map_err(CliError::runtime)
+            .and_then(super::reject_legacy_error)
+    };
+    let malformed =
+        |error: serde_json::Error| CliError::runtime(format!("malformed terminal output: {error}"));
+    let first: FormattedScreen =
+        serde_json::from_value(ask("format", format.args())?).map_err(malformed)?;
+    let mut whole = first.content;
+    let mut done = first.eof;
+    while !done {
+        let part: Blob = serde_json::from_value(ask(
+            "blob_read",
+            json!({"id": first.id, "offset": whole.len(), "max_bytes": MAX_CHUNK_BYTES}),
+        )?)
+        .map_err(malformed)?;
+        if part.data.is_empty() && !part.eof {
+            return Err(CliError::runtime("the server sent an empty part"));
+        }
+        whole.push_str(&part.data);
+        done = part.eof;
+    }
+    Ok(whole)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +423,44 @@ mod tests {
         fn call(&self, method: &str, _params: Value) -> Result<Value, String> {
             assert_eq!(method, "surface.list");
             Ok(self.0.clone())
+        }
+    }
+
+    struct PartsTransport(std::cell::RefCell<Vec<Value>>);
+
+    impl IpcTransport for PartsTransport {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            let args = if params["session"] == "outside" {
+                assert!(["terminal.format", "terminal.blob_read"].contains(&method));
+                params
+            } else {
+                assert_eq!((method, &params["surface_id"]), ("surface.call", &json!(7)));
+                params["args"].clone()
+            };
+            self.0.borrow_mut().push(args.clone());
+            Ok(match args["offset"].as_u64() {
+                None => json!({"content": "日本", "id": 4, "total": 9, "eof": false}),
+                Some(6) => json!({"id": 4, "data": "ab", "total": 9, "eof": false}),
+                Some(offset) => {
+                    assert_eq!(offset, 8);
+                    json!({"id": 4, "data": "c", "total": 9, "eof": true})
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn a_long_output_is_printed_whole_from_its_parts() {
+        let outside = Pane::Outside {
+            session: "outside".to_string(),
+        };
+        for pane in [Pane::of_layout(7), outside] {
+            let client = PartsTransport(Vec::new().into());
+            let whole = whole_output(&client, &pane, WholeFormat::Replay).ok();
+            assert_eq!(whole.as_deref(), Some("日本abc"));
+            let asked = client.0.into_inner();
+            assert_eq!(asked[0]["replay"], true);
+            assert!(asked[1..].iter().all(|args| args["id"] == 4));
         }
     }
 

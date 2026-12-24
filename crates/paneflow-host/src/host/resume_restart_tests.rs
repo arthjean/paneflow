@@ -943,9 +943,13 @@ fn a_pane_running_two_programs() -> (Pane, Program, Program) {
 }
 
 fn shows_in_front(pane: &Pane, pid: Option<u32>) {
+    shows_in_front_below(pane, pid, &[]);
+}
+
+fn shows_in_front_below(pane: &Pane, pid: Option<u32>, wrappers: &[u32]) {
     let target = pane.host().live_scan_targets().remove(0);
     pane.host()
-        .commit_scan(&target, |manifest| {
+        .commit_scan(&target, wrappers, |manifest| {
             manifest.facts.foreground = pid.map(|pid| crate::pane_facts::ForegroundProcess {
                 pid,
                 name: "program".into(),

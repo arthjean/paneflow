@@ -23,6 +23,8 @@ pub mod host;
 mod image_file;
 mod image_ledger;
 mod image_relay;
+pub mod input_mode;
+mod kept_output;
 pub mod keystroke;
 pub mod maintenance;
 pub mod manifest;
@@ -35,6 +37,7 @@ pub mod peer;
 pub mod persistence;
 pub mod port_watch;
 pub mod process;
+mod process_info;
 mod process_listing;
 pub mod program_resume;
 pub mod program_status;
@@ -58,6 +61,7 @@ pub mod tmux_compat;
 pub mod viewport_scan;
 pub mod work_counters;
 pub mod worker_lane;
+mod wrapped_command;
 
 pub use paneflow_wire::departure;
 

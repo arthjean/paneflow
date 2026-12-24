@@ -18,6 +18,8 @@ mod replaced_session;
 mod round_trip;
 #[path = "workspace_view/set_aside.rs"]
 mod set_aside;
+#[path = "workspace_view/terminal_reads.rs"]
+mod terminal_reads;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

@@ -415,7 +415,7 @@ fn without_verbatim_prefix(path: &str) -> String {
     }
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
     match (canonical(left), canonical(right)) {
         (Some(left), Some(right)) if cfg!(windows) => left
             .to_string_lossy()

@@ -348,6 +348,13 @@ enum Commands {
             help = "Emit the `{text, lines, total_lines, eof}` envelope as JSON"
         )]
         json: bool,
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            conflicts_with_all = ["lines", "offset", "json"],
+            help = "Print every line kept and the screen in this format. `vt` keeps colors and links as escape sequences, `html` is a fragment safe to put in a page, `replay` is the escape sequences that show the same screen in a new terminal of the same size"
+        )]
+        format: Option<read_cmds::WholeFormat>,
         #[arg(long, hide = true)]
         raw: bool,
         #[arg(
@@ -919,18 +926,25 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             lines,
             offset,
             json,
+            format,
             raw: _,
             scope,
-        } => read_cmds::read(
-            client,
-            &target,
-            &read_cmds::ReadOptions {
-                lines,
-                offset,
-                json,
-                reach: selector::Reach::from_scope(scope.as_deref()),
-            },
-        ),
+        } => {
+            let reach = selector::Reach::from_scope(scope.as_deref());
+            match format {
+                Some(format) => read_cmds::read_whole(client, &target, format, reach),
+                None => read_cmds::read(
+                    client,
+                    &target,
+                    &read_cmds::ReadOptions {
+                        lines,
+                        offset,
+                        json,
+                        reach,
+                    },
+                ),
+            }
+        }
         Commands::Search {
             target,
             pattern,

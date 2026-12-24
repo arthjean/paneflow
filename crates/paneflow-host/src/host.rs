@@ -12,7 +12,7 @@ use paneflow_config::schema::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::{AgentBus, AgentEvent, AgentSnapshotEntry, AgentSubscription};
+use crate::agent::{AgentBus, AgentEvent, AgentSnapshotEntry, AgentSubscription, TerminalSignals};
 use crate::bootstrap::{OwnerLock, OwnerLockError};
 use crate::manifest::{
     HostedSessionRuntime, MANIFEST_SCHEMA_VERSION, ManifestError, SessionLaunch, SessionLifecycle,
@@ -27,18 +27,21 @@ use crate::runtime::{
     RuntimeNotice, RuntimeObserver, STARTUP_DEADLINE, SessionRuntime, SpawnSpec, StopReport,
 };
 use crate::timings::HostTimings;
+use paneflow_api::methods::events::TerminalSizeChange;
 
 mod program_feed;
 mod resume;
 mod resume_notices;
 mod spawn_env;
 mod staging;
+mod terminal_reads;
 mod types;
 
 pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
 pub use spawn_env::*;
 pub use staging::*;
+pub(crate) use terminal_reads::SizeCause;
 pub use types::*;
 
 pub const DEFAULT_COLS: u16 = 80;
@@ -182,6 +185,9 @@ struct SessionRecord {
     critical: Arc<CriticalFlush>,
     appearance: Option<SessionAppearance>,
     cell: Option<CellSize>,
+    resized: Option<TerminalSizeChange>,
+    cwd_owner: Option<crate::pane_facts::ProcessRef>,
+    ancestors: Vec<crate::pane_facts::ProcessRef>,
     resume_attempt: Option<ResumeAttemptReport>,
 }
 
@@ -199,7 +205,35 @@ impl SessionRecord {
             critical: Arc::new(CriticalFlush::default()),
             appearance: None,
             cell: None,
+            resized: None,
+            cwd_owner: None,
+            ancestors: Vec::new(),
             resume_attempt: None,
+        }
+    }
+
+    fn size(&self) -> TerminalSizeChange {
+        self.resized.clone().unwrap_or_else(|| {
+            let launch = &self
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .launch;
+            terminal_reads::size_signal(launch.cols, launch.rows, self.cell, SizeCause::default())
+        })
+    }
+
+    fn terminal_signals(&self) -> TerminalSignals {
+        let reported_a_cwd = self
+            .manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current_cwd
+            .is_some();
+        TerminalSignals {
+            size: Some(self.size()),
+            cwd_owner: self.cwd_owner.clone().filter(|_| reported_a_cwd),
+            ancestors: self.ancestors.clone(),
         }
     }
 
@@ -301,6 +335,7 @@ pub(crate) enum Barrier {
     ManifestPersist,
     HookPublish,
     RowPublish,
+    ExitTold,
     ExitSettled,
     ShutdownSave,
     FinalOutput,
@@ -1301,7 +1336,7 @@ impl SessionHost {
     }
 
     fn snapshot_entries(&self, only: Option<&SessionId>) -> Vec<AgentSnapshotEntry> {
-        let rows_read_in_order: Vec<(u64, SessionSummary, [Option<u64>; 3])> = {
+        let rows_read_in_order: Vec<(u64, SessionSummary, [Option<u64>; 3], TerminalSignals)> = {
             let sessions = self.lock_sessions();
             sessions
                 .iter()
@@ -1319,13 +1354,18 @@ impl SessionHost {
                         })
                         .unwrap_or_default();
                     let read_order = self.agent_row_reads.fetch_add(1, Ordering::Relaxed) + 1;
-                    (read_order, self.summary_of(record), terminal_signals)
+                    (
+                        read_order,
+                        self.summary_of(record),
+                        terminal_signals,
+                        record.terminal_signals(),
+                    )
                 })
                 .collect()
         };
         rows_read_in_order
             .into_iter()
-            .map(|(read_order, summary, terminal_signals)| {
+            .map(|(read_order, summary, terminal_signals, terminal)| {
                 let summary = match only {
                     Some(_) => summary,
                     None => without_launch_environment(summary),
@@ -1339,6 +1379,7 @@ impl SessionHost {
                     .map(Box::new);
                 AgentSnapshotEntry {
                     read_order,
+                    terminal,
                     sandboxed,
                     sandbox_unix_scope: sandboxed && summary.manifest.launch.sandbox_unix_scope,
                     output_changed_at_ms,
@@ -3743,6 +3784,21 @@ impl SessionHost {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostError> {
+        self.resize_for(
+            session,
+            generation,
+            (cols, rows, cell),
+            SizeCause::default(),
+        )
+    }
+
+    pub(crate) fn resize_for(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        (cols, rows, cell): (u16, u16, Option<CellSize>),
+        cause: SizeCause,
+    ) -> Result<(), HostError> {
         let target = {
             let sessions = self.lock_sessions();
             sessions.get(session).map(|record| {
@@ -3761,10 +3817,15 @@ impl SessionHost {
         self.with_live_runtime(session, generation.or(expected), |runtime| {
             runtime.resize(cols, rows, cell)
         })?;
-        if let Some(cell) = cell
-            && let Some(record) = self.lock_sessions().get_mut(session)
-        {
-            record.cell = Some(cell);
+        let mut announced = true;
+        if let Some(record) = self.lock_sessions().get_mut(session) {
+            record.cell = cell.or(record.cell);
+            let before = record.size();
+            let after = terminal_reads::size_signal(cols, rows, record.cell, cause);
+            if !before.same_dimensions(&after) {
+                record.resized = Some(after);
+                announced = false;
+            }
         }
         if let Some((manifest, durability, current)) = target {
             let changed = {
@@ -3784,7 +3845,11 @@ impl SessionHost {
                         m.launch.rows = rows;
                     },
                 );
+                announced = true;
             }
+        }
+        if !announced {
+            self.announce_session_change(session);
         }
         Ok(())
     }
@@ -4464,9 +4529,22 @@ impl SessionHost {
         Some(changed)
     }
 
+    pub(crate) fn note_ancestors(
+        &self,
+        target: &ScanTarget,
+        ancestors: Vec<crate::pane_facts::ProcessRef>,
+    ) {
+        if let Some(record) = self.lock_sessions().get_mut(&target.session)
+            && record.generation() == target.generation
+        {
+            record.ancestors = ancestors;
+        }
+    }
+
     pub(crate) fn commit_scan(
         &self,
         target: &ScanTarget,
+        front_wrappers: &[u32],
         apply: impl FnOnce(&mut SessionManifest),
     ) -> Option<bool> {
         let durability = {
@@ -4484,11 +4562,13 @@ impl SessionHost {
                 apply(record);
                 if record.lifecycle.is_running() {
                     let front = record.facts.foreground.as_ref().map(|process| process.pid);
-                    record.program_resume.note_front(front, |owner| {
-                        crate::process::process_is_running(owner.pid) != Some(false)
-                            && paneflow_peer::process_start_time(owner.pid)
-                                == Some(owner.started_at)
-                    });
+                    record
+                        .program_resume
+                        .note_front(front, front_wrappers, |owner| {
+                            crate::process::process_is_running(owner.pid) != Some(false)
+                                && paneflow_peer::process_start_time(owner.pid)
+                                    == Some(owner.started_at)
+                        });
                 } else {
                     release_in_progress_facts(record);
                 }
@@ -4557,6 +4637,16 @@ impl SessionHost {
                 host.complete_session(&session, &manifest, &durability, record);
                 return;
             }
+            if let RuntimeNotice::WorkingDirectory(_, owner) = &notice
+                && let Some(record) = host.lock_sessions().get_mut(&session)
+                && record.generation() == generation
+            {
+                record.cwd_owner.clone_from(owner);
+            }
+            #[cfg(test)]
+            if lifecycle_settled {
+                host.barrier(Barrier::ExitTold);
+            }
             let class = if lifecycle_settled || matches!(notice, RuntimeNotice::Unverified(_)) {
                 WriteClass::Final
             } else {
@@ -4572,7 +4662,7 @@ impl SessionHost {
                         guard.title = Some(title);
                         guard.facts.title_owner = owner;
                     }
-                    RuntimeNotice::WorkingDirectory(cwd) => guard.current_cwd = Some(cwd),
+                    RuntimeNotice::WorkingDirectory(cwd, _) => guard.current_cwd = Some(cwd),
                     RuntimeNotice::Exited(exit) => {
                         guard.lifecycle = SessionLifecycle::Exited {
                             code: exit.code,

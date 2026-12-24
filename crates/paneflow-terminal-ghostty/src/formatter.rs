@@ -11,6 +11,7 @@ pub enum FormatterFormat {
     #[default]
     Plain,
     Vt,
+    Html,
 }
 
 impl FormatterFormat {
@@ -18,6 +19,7 @@ impl FormatterFormat {
         match self {
             Self::Plain => sys::GhosttyFormatterFormat_GHOSTTY_FORMATTER_FORMAT_PLAIN,
             Self::Vt => sys::GhosttyFormatterFormat_GHOSTTY_FORMATTER_FORMAT_VT,
+            Self::Html => sys::GhosttyFormatterFormat_GHOSTTY_FORMATTER_FORMAT_HTML,
         }
     }
 }
@@ -139,6 +141,22 @@ impl Formatter<'_> {
         )
     }
 
+    pub(crate) fn format_bounded(&self, limit: usize) -> Result<BoundedOutput> {
+        let mut output = BoundedOutput {
+            bytes: Vec::new(),
+            total: 0,
+            limit,
+        };
+        let writer = sys::GhosttyWriter {
+            write: Some(keep_within_limit),
+            userdata: (&raw mut output).cast(),
+        };
+        check("formatter_format", unsafe {
+            sys::ghostty_formatter_format(self.raw, writer)
+        })?;
+        Ok(output)
+    }
+
     pub(crate) fn format_alloc(&self, limit: usize, resource: &'static str) -> Result<Vec<u8>> {
         let mut pointer: *mut u8 = std::ptr::null_mut();
         let mut len = 0usize;
@@ -153,6 +171,35 @@ impl Formatter<'_> {
         unsafe { sys::ghostty_free(std::ptr::null(), pointer, len) };
         copied.ok_or(GhosttyError::LimitExceeded { resource, limit })
     }
+}
+
+pub(crate) struct BoundedOutput {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) total: usize,
+    limit: usize,
+}
+
+unsafe extern "C" fn keep_within_limit(
+    userdata: *mut std::ffi::c_void,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if userdata.is_null() || data.is_null() {
+        return false;
+    }
+    let output = unsafe { &mut *userdata.cast::<BoundedOutput>() };
+    output.total = output.total.saturating_add(len);
+    if output.total <= output.limit {
+        output
+            .bytes
+            .extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+    } else if output.bytes.capacity() > 0 {
+        output.bytes = Vec::new();
+    }
+    true
 }
 
 impl DisplayTerminal {
@@ -195,8 +242,7 @@ impl DisplayTerminal {
     }
 
     pub fn format(&self, options: FormatterOptions) -> Result<String> {
-        let bytes = self.format_bytes(options)?;
-        String::from_utf8(bytes).map_err(|_| GhosttyError::InvalidUtf8("formatted screen"))
+        Ok(crate::screen_format::readable(self.format_bytes(options)?))
     }
 
     pub fn format_bytes(&self, options: FormatterOptions) -> Result<Vec<u8>> {

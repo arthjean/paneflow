@@ -3,6 +3,7 @@ mod attach;
 mod data;
 mod hosts;
 mod ownership;
+mod terminal_reads;
 mod tmux;
 
 use access::Origin;
@@ -243,6 +244,7 @@ pub(crate) struct ControlShared {
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
+    kept_outputs: crate::kept_output::KeptOutputs,
     performs: Mutex<HashMap<String, Pending>>,
     perform_waits: PerformWaits,
     next_request: AtomicU64,
@@ -256,6 +258,7 @@ pub(crate) struct ControlShared {
 impl ControlShared {
     pub(crate) fn sweep_streams(&self) {
         self.data.sweep();
+        self.kept_outputs.sweep();
     }
 
     pub(super) fn close_clients(&self) {
@@ -315,6 +318,7 @@ impl ControlShared {
             tunnels: crate::pairing::Tunnels::on(network.clone()),
             network,
             hosts: Mutex::new(()),
+            kept_outputs: Default::default(),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
             next_request: AtomicU64::new(1),
@@ -2486,6 +2490,9 @@ impl HostApi {
         }
         if matches!(method, "terminal.resize" | "session.resize") {
             return self.size_control(&call, params);
+        }
+        if terminal_reads::METHODS.contains(&method) {
+            return self.read_terminal(&call, params);
         }
         if method == METHOD_RESUME_ATTEMPT
             && let Some(report) = resume_start_from_unplaced_caller(

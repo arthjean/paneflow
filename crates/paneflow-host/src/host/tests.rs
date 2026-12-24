@@ -1084,6 +1084,36 @@ fn the_host_assigns_durable_ids_persists_manifests_and_stops_owned_processes() {
 }
 
 #[test]
+fn a_program_that_just_ended_is_read_with_its_exit_code_while_the_exit_is_being_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("just-ended"), short_scan()).unwrap();
+    let session = host
+        .create(shell_request(80, 24))
+        .unwrap()
+        .manifest
+        .session
+        .clone();
+    let (told, exit) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ExitTold {
+            told.send(()).unwrap();
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+    }));
+    host.input(&session, None, b"exit 7\r".to_vec()).unwrap();
+    exit.recv_timeout(Duration::from_secs(30)).unwrap();
+    let read = std::thread::scope(|scope| {
+        let read = scope.spawn(|| host.terminal_process(&session, None));
+        std::thread::sleep(Duration::from_millis(100));
+        release.send(()).unwrap();
+        read.join().unwrap()
+    });
+    assert_eq!(read.unwrap().last_exit.unwrap().code, Some(7));
+}
+
+#[test]
 fn agent_ingress_rejects_old_generations_and_persists_the_accepted_seed() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(
@@ -2639,7 +2669,8 @@ fn a_scan_waiting_to_persist_cannot_overwrite_a_restarted_generation() {
         }
     }));
     assert!(
-        host.commit_scan(&target, |manifest| manifest.title = Some("old scan".into()))
+        host.commit_scan(&target, &[], |manifest| manifest.title =
+            Some("old scan".into()))
             .is_some()
     );
     host.set_barrier(Arc::new(|_| {}));
@@ -2674,14 +2705,15 @@ fn a_scan_waiting_to_persist_cannot_recreate_a_removed_record() {
         }
     }));
     assert!(
-        host.commit_scan(&target, |manifest| manifest.title = Some("old scan".into()))
+        host.commit_scan(&target, &[], |manifest| manifest.title =
+            Some("old scan".into()))
             .is_some()
     );
     host.set_barrier(Arc::new(|_| {}));
     assert!(!crate::manifest::manifest_path(home.path(), &session).exists());
     assert!(!host.session_data_dir(&session).exists());
     assert!(
-        host.commit_scan(&target, |_| panic!("removed state cannot be updated"))
+        host.commit_scan(&target, &[], |_| panic!("removed state cannot be updated"))
             .is_none()
     );
 }
@@ -3311,7 +3343,7 @@ fn manifest_changes_are_pushed_to_agent_followers_as_session_frames() {
         .find(|target| target.session == session)
         .unwrap();
     assert_eq!(
-        host.commit_scan(&target, |record| record.program_status_capable = true),
+        host.commit_scan(&target, &[], |record| record.program_status_capable = true),
         Some(true)
     );
     let observed = next_frame_where(&subscription, "session", |frame| {
@@ -3738,7 +3770,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
         message: message.to_string(),
         ..crate::program_status::DeclaredStatus::default()
     };
-    host.commit_scan(&target, |record| {
+    host.commit_scan(&target, &[], |record| {
         record.declared_status = Some(declared("blocked", "Apply?"));
     });
     assert_eq!(
@@ -3753,7 +3785,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
             SessionLifecycle::Exited { .. }
         )
     }));
-    let late_scan = host.commit_scan(&target, |record| {
+    let late_scan = host.commit_scan(&target, &[], |record| {
         record.declared_status = Some(declared("blocked", "late"));
     });
 

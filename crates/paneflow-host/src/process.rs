@@ -1048,13 +1048,12 @@ fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
     for _ in 0..argc {
         let suffix = rest.get(cursor..)?;
         let end = suffix.iter().position(|byte| *byte == 0)?;
-        if end == 0 {
-            return None;
+        if end > 0 {
+            argv.push(String::from_utf8_lossy(&suffix[..end]).into_owned());
         }
-        argv.push(String::from_utf8_lossy(&suffix[..end]).into_owned());
         cursor = cursor.checked_add(end + 1)?;
     }
-    Some(argv)
+    (!argv.is_empty()).then_some(argv)
 }
 
 #[cfg(windows)]
@@ -1649,6 +1648,12 @@ mod tests {
                 "node".to_string(),
                 "/repo/node_modules/.bin/vite".to_string()
             ])
+        );
+        let mut titled = 3i32.to_ne_bytes().to_vec();
+        titled.extend_from_slice(b"/usr/local/bin/node\0npm run agent\0\0\0\0\0PATH=/usr/bin\0");
+        assert_eq!(
+            parse_procargs2(&titled),
+            Some(vec!["npm run agent".to_string()])
         );
         assert_eq!(parse_procargs2(&[]), None);
         assert_eq!(parse_procargs2(&[1, 0, 0]), None);

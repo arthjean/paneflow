@@ -78,6 +78,7 @@ mod tests {
             session: "starting".to_string(),
             data: EventData::TerminalTitleChanged(TerminalTitle {
                 title: format!("{order} {text}"),
+                owner: None,
             }),
         }
     }
@@ -100,7 +101,8 @@ mod tests {
         reports
             .iter()
             .map(|placed| {
-                let EventData::TerminalTitleChanged(TerminalTitle { title }) = &placed.report.data
+                let EventData::TerminalTitleChanged(TerminalTitle { title, .. }) =
+                    &placed.report.data
                 else {
                     panic!("only titles were reported");
                 };

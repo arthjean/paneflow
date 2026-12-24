@@ -9,6 +9,7 @@ use paneflow_terminal_ghostty::program_status::{
 };
 
 use crate::program_status::without_format_characters;
+use crate::wrapped_command::Foreground;
 
 pub use paneflow_api::methods::facts::{ForegroundProcess, PaneFacts, ProcessRef, ProgramRecord};
 
@@ -20,8 +21,7 @@ pub fn described(owner: &ProcessRef) -> ForegroundProcess {
         pid: owner.pid,
         name: owner.name.clone(),
         argv0: crate::process::process_argv(owner.pid)
-            .and_then(|argv| argv.into_iter().next())
-            .filter(|argv0| !argv0.is_empty()),
+            .and_then(|argv| crate::process_info::name_without_arguments(argv.first()?)),
         cwd: crate::owner_facts::cwd(owner.pid),
     }
 }
@@ -107,7 +107,24 @@ pub enum ForegroundKey {
 struct OwnerRead {
     read_at: Instant,
     key: ForegroundKey,
-    owner: Option<ProcessRef>,
+    owner: Option<Foreground>,
+    command_started_at: Option<u64>,
+}
+
+impl OwnerRead {
+    fn still_runs(&self) -> bool {
+        let Some(owner) = &self.owner else {
+            return true;
+        };
+        let pid = owner.command().pid;
+        match self.command_started_at {
+            None => cfg!(windows),
+            started_at => {
+                crate::process::process_start_time(pid) == started_at
+                    && crate::process::process_is_running(pid) != Some(false)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -127,8 +144,10 @@ impl OwnerReader {
         session_leader: u32,
         key: ForegroundKey,
         cause: OwnerCause,
-    ) -> Option<ProcessRef> {
-        self.read_with(session_leader, key, cause, platform::foreground_owner)
+    ) -> Option<Foreground> {
+        self.read_with(session_leader, key, cause, |leader, group, fresh| {
+            platform::foreground_owner(leader, group, fresh).map(Foreground::of)
+        })
     }
 
     fn read_with(
@@ -136,24 +155,27 @@ impl OwnerReader {
         session_leader: u32,
         key: ForegroundKey,
         cause: OwnerCause,
-        mut foreground_owner: impl FnMut(u32, Option<i32>, bool) -> Option<ProcessRef>,
-    ) -> Option<ProcessRef> {
-        let names_a_program = |owner: &Option<ProcessRef>| {
-            owner
-                .as_ref()
-                .is_some_and(|owner| owner.pid != session_leader)
+        mut foreground_owner: impl FnMut(u32, Option<i32>, bool) -> Option<Foreground>,
+    ) -> Option<Foreground> {
+        let by_group = matches!(key, ForegroundKey::ProcessGroup(_));
+        let names_a_program = |owner: &Option<Foreground>| {
+            owner.as_ref().is_some_and(|owner| {
+                !owner.may_start_another() && (by_group || owner.leader.pid != session_leader)
+            })
         };
-        let rereads_the_leader =
-            cause == OwnerCause::Arrival && !matches!(key, ForegroundKey::ProcessGroup(_));
+        let rereads_the_leader = cause == OwnerCause::Arrival;
+        let floor = if by_group {
+            Duration::ZERO
+        } else {
+            LEADER_REREAD_FLOOR
+        };
         if let Some(last) = &self.last
             && last.key == key
         {
             let age = last.read_at.elapsed();
             let reusable = age < OWNER_READ_REUSE
-                && (!rereads_the_leader
-                    || names_a_program(&last.owner)
-                    || age < LEADER_REREAD_FLOOR);
-            if reusable {
+                && (!rereads_the_leader || names_a_program(&last.owner) || age < floor);
+            if reusable && last.still_runs() {
                 return last.owner.clone();
             }
         }
@@ -164,21 +186,38 @@ impl OwnerReader {
         let key_moved = self.last.as_ref().is_some_and(|last| last.key != key);
         let fresh = key_moved && matches!(key, ForegroundKey::PaneProcesses { .. });
         let mut owner = foreground_owner(session_leader, group, fresh);
-        if !fresh && rereads_the_leader && !names_a_program(&owner) {
+        if !fresh && !by_group && rereads_the_leader && !names_a_program(&owner) {
             owner = foreground_owner(session_leader, group, true);
         }
         self.last = Some(OwnerRead {
             read_at: Instant::now(),
             key,
+            command_started_at: owner
+                .as_ref()
+                .and_then(|owner| crate::process::process_start_time(owner.command().pid)),
             owner: owner.clone(),
         });
         owner
     }
 }
 
+pub fn children_of(pid: u32) -> Vec<ProcessRef> {
+    platform::children_of(pid)
+}
+
 #[cfg(unix)]
 mod platform {
     use super::ProcessRef;
+
+    pub(super) fn children_of(pid: u32) -> Vec<ProcessRef> {
+        crate::runtime_observer::process_children(pid)
+            .into_iter()
+            .filter_map(|pid| {
+                let (_, name) = crate::runtime_observer::process_stamp(pid)?;
+                Some(ProcessRef { pid, name })
+            })
+            .collect()
+    }
 
     pub(super) fn foreground_owner(
         _session_leader: u32,
@@ -200,6 +239,17 @@ mod platform {
 
     use super::{ListedProcess, OWNER_READ_REUSE, ProcessRef};
     use crate::process::WindowsProcessEntry;
+
+    pub(super) fn children_of(pid: u32) -> Vec<ProcessRef> {
+        let entries = recent_entries(false).unwrap_or_default();
+        let started_at = crate::process::process_start_time;
+        super::children_in(&entries, pid, started_at(pid), started_at)
+            .map(|(child, _)| ProcessRef {
+                pid: child.pid,
+                name: child.name.clone(),
+            })
+            .collect()
+    }
 
     pub(super) fn foreground_owner(
         session_leader: u32,
@@ -238,6 +288,10 @@ mod platform {
 mod platform {
     use super::ProcessRef;
 
+    pub(super) fn children_of(_pid: u32) -> Vec<ProcessRef> {
+        Vec::new()
+    }
+
     pub(super) fn foreground_owner(
         _session_leader: u32,
         _foreground_process_group: Option<i32>,
@@ -272,6 +326,24 @@ fn hands_its_job_on(name: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
+fn children_in(
+    entries: &[ListedProcess],
+    parent: u32,
+    parent_start: Option<u64>,
+    started_at: impl Fn(u32) -> Option<u64>,
+) -> impl Iterator<Item = (&ListedProcess, Option<u64>)> {
+    entries
+        .iter()
+        .filter(move |entry| entry.parent_pid == parent && entry.pid != parent)
+        .filter(|entry| !CONSOLE_HOSTS.contains(&entry.name.to_ascii_lowercase().as_str()))
+        .map(move |entry| (entry, started_at(entry.pid)))
+        .filter(move |(_, start)| match (parent_start, start) {
+            (Some(parent), Some(child)) => *child >= parent,
+            _ => true,
+        })
+}
+
+#[cfg(any(windows, test))]
 fn job_leader(
     root: u32,
     entries: &[ListedProcess],
@@ -283,15 +355,7 @@ fn job_leader(
         if !hands_its_job_on(&current.name) {
             break;
         }
-        let newest = entries
-            .iter()
-            .filter(|entry| entry.parent_pid == current.pid && entry.pid != current.pid)
-            .filter(|entry| !CONSOLE_HOSTS.contains(&entry.name.to_ascii_lowercase().as_str()))
-            .map(|entry| (entry, started_at(entry.pid)))
-            .filter(|(_, start)| match (current_start, start) {
-                (Some(parent), Some(child)) => *child >= parent,
-                _ => true,
-            })
+        let newest = children_in(entries, current.pid, current_start, &started_at)
             .max_by_key(|(_, start)| start.unwrap_or(0));
         let Some((child, child_start)) = newest else {
             break;
@@ -391,13 +455,13 @@ mod tests {
     fn counting_reader(
         reads: &std::cell::RefCell<Vec<bool>>,
         owner: u32,
-    ) -> impl FnMut(u32, Option<i32>, bool) -> Option<ProcessRef> + '_ {
+    ) -> impl FnMut(u32, Option<i32>, bool) -> Option<Foreground> + '_ {
         move |_, _, fresh| {
             reads.borrow_mut().push(fresh);
-            Some(ProcessRef {
+            Some(Foreground::of(ProcessRef {
                 pid: owner,
                 name: "pwsh.exe".to_string(),
-            })
+            }))
         }
     }
 
@@ -412,7 +476,7 @@ mod tests {
 
         let owner = reader.read_with(10, key, OwnerCause::Scan, counting_reader(&reads, 10));
 
-        assert_eq!(owner.map(|owner| owner.pid), Some(10));
+        assert_eq!(owner.map(|owner| owner.leader.pid), Some(10));
         assert_eq!(*reads.borrow(), [false]);
     }
 

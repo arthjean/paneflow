@@ -43,12 +43,14 @@ native_modules!(
     formatter,
     grid,
     handles,
+    html_output,
     input_options,
     kitty,
     navigation,
     native_search,
     options,
     persistence,
+    screen_format,
     png_image,
     selection,
     selection_gesture,
@@ -98,6 +100,11 @@ pub use png_image::{decode_png, install_png_decoder};
 pub use program_facts::{ProgramFacts, ProgramProgress, is_executable_path_title};
 pub use recent_requests::{
     MAX_RECENT_NOTIFICATIONS, RecentCopy, RecentNotification, RecentRequests,
+};
+#[cfg(ghostty_native)]
+pub use screen_format::{
+    AreaError, AreaPosition, FormatArea, GridSpace, MAX_SCREEN_OUTPUT_BYTES, ScreenFormatError,
+    TerminalMode,
 };
 pub use search::{
     InitialSelection, MAX_QUERY_LEN, MAX_SEARCH_CELLS, NativeSearchSnapshot, SEARCH_CHUNK_CELLS,

@@ -101,6 +101,7 @@ pub mod session;
 pub mod surface;
 pub mod surface_type;
 pub mod system;
+pub mod terminal;
 pub mod tmux;
 pub mod worker;
 pub mod workspace;
@@ -301,6 +302,14 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::SurfaceOwn>(),
         Descriptor::of::<session::SurfaceDisown>(),
         Descriptor::of::<session::TerminalResize>(),
+        Descriptor::of::<terminal::Format>(),
+        Descriptor::of::<terminal::BlobRead>(),
+        Descriptor::of::<terminal::Modes>(),
+        Descriptor::of::<terminal::GetInputMode>(),
+        Descriptor::of::<terminal::GetSize>(),
+        Descriptor::of::<terminal::GetTitle>(),
+        Descriptor::of::<terminal::GetCwd>(),
+        Descriptor::of::<terminal::GetProcess>(),
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingClose>(),

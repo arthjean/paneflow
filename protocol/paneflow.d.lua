@@ -1031,9 +1031,10 @@ function buffer.unpack(b, offset, format) end
 ---@field type "terminal.bell"
 
 ---The program in a terminal works in another directory.
----Example: `{ cwd = "/home/me/project", payload = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.cwd_changed", workspace_id = 1 }`
+---Example: `{ cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 }, payload = { cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.cwd_changed", workspace_id = 1 }`
 ---@class paneflow.event.terminal.cwd_changed: paneflow.event
 ---@field cwd string
+---@field owner? table The process in the foreground when the folder was reported
 ---@field type "terminal.cwd_changed"
 
 ---The program in a terminal ended, or the server lost it.
@@ -1045,9 +1046,11 @@ function buffer.unpack(b, offset, format) end
 ---@field type "terminal.exited"
 
 ---Another process runs in the foreground of a terminal.
----Example: `{ foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, payload = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ ancestors = { { name = "zsh", pid = 4200 } }, foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, generation = 3, payload = { ancestors = { { name = "zsh", pid = 4200 } }, foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, generation = 3 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.foreground_changed", workspace_id = 1 }`
 ---@class paneflow.event.terminal.foreground_changed: paneflow.event
+---@field ancestors? table[] The parents of foreground, the nearest first, up to the program the terminal was started with
 ---@field foreground? table
+---@field generation integer Which change this is, from 1, since the server started
 ---@field type "terminal.foreground_changed"
 
 ---The ports the programs of a terminal listen on changed: the same object surface.ports returns, at most once a second for a terminal. After a cut, read surface.ports once.
@@ -1103,6 +1106,16 @@ function buffer.unpack(b, offset, format) end
 ---@field agent_session? table
 ---@field type "terminal.resume_record_changed"
 
+---A terminal has another size.
+---Example: `{ cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", payload = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, rows = 40, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.size_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.size_changed: paneflow.event
+---@field cell table Size of one cell in pixels
+---@field client_id? string The client whose call changed the size; absent when no call did
+---@field cols integer
+---@field owner? string The client whose size the terminal follows, or null
+---@field rows integer
+---@field type "terminal.size_changed"
+
 ---A session runs for the first time. A window can name a session in the layout before it starts it: this event tells when to attach.
 ---Example: `{ generation = 1, lifecycle = "running", payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.started", workspace_id = 1 }`
 ---@class paneflow.event.terminal.started: paneflow.event
@@ -1111,8 +1124,9 @@ function buffer.unpack(b, offset, format) end
 ---@field type "terminal.started"
 
 ---The program in a terminal set another title.
----Example: `{ payload = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, title = "cargo build", type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ owner = { name = "cargo", pid = 4242 }, payload = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, title = "cargo build", type = "terminal.title_changed", workspace_id = 1 }`
 ---@class paneflow.event.terminal.title_changed: paneflow.event
+---@field owner? table The process in the foreground when the title was set
 ---@field title string
 ---@field type "terminal.title_changed"
 
@@ -1197,6 +1211,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "terminal.program_status_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_status_changed)): boolean
 ---@overload fun(event: "terminal.restarted", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.restarted)): boolean
 ---@overload fun(event: "terminal.resume_record_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.resume_record_changed)): boolean
+---@overload fun(event: "terminal.size_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.size_changed)): boolean
 ---@overload fun(event: "terminal.started", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.started)): boolean
 ---@overload fun(event: "terminal.title_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.title_changed)): boolean
 ---@overload fun(event: "usage.changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.usage.changed)): boolean
@@ -1325,13 +1340,14 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
 ---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspaces_changed" }`
----Example: `{ data = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
----Example: `{ data = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ data = { cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
+---Example: `{ data = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ data = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.size_changed", workspace_id = 1 }`
 ---Example: `{ data = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
 ---Example: `{ data = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
 ---Example: `{ data = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ data = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
----Example: `{ data = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ data = { ancestors = { { name = "zsh", pid = 4200 } }, foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, generation = 3 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
 ---Example: `{ data = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.ports_changed", workspace_id = 1 }`
 ---Example: `{ data = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
 ---Example: `{ data = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
@@ -1356,7 +1372,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1511,13 +1527,14 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.
----Example: `{ payload = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
----Example: `{ payload = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ payload = { cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
+---Example: `{ payload = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ payload = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.size_changed", workspace_id = 1 }`
 ---Example: `{ payload = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
 ---Example: `{ payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
 ---Example: `{ payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
----Example: `{ payload = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ payload = { ancestors = { { name = "zsh", pid = 4200 } }, foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, generation = 3 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
 ---Example: `{ payload = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.ports_changed", workspace_id = 1 }`
 ---Example: `{ payload = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
 ---Example: `{ payload = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
@@ -1527,7 +1544,7 @@ function paneflow.on(event, fn) end
 ---@field session? string The terminal session id the host assigned
 ---@field surface_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
----@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
+---@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
@@ -2424,13 +2441,26 @@ paneflow.server = {}
 ---@class paneflow.server.pairing
 paneflow.server.pairing = {}
 
+---@class paneflow.server.pairing.close.params
+
+---@class paneflow.server.pairing.close.result
+---@field pairing table
+
+---Close the pairing link, so that no new device can ask. Paired devices stay paired.
+---@param params paneflow.server.pairing.close.params?
+---@return paneflow.server.pairing.close.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.close = function(params) end
+
 ---@class paneflow.server.pairing.confirm.params
 ---@field device_id string
 
 ---@class paneflow.server.pairing.confirm.result
 ---@field device_id string
+---@field pairing table
 
----Approve the waiting device and close the pairing link.
+---Pair the waiting device and close the pairing link. Call it only after the person has checked that the device shows the same code.
 ---@param params paneflow.server.pairing.confirm.params
 ---@return paneflow.server.pairing.confirm.result? result
 ---@return string? message
@@ -2450,13 +2480,14 @@ paneflow.server.pairing.confirm = function(params) end
 paneflow.server.pairing.list = function(params) end
 
 ---@class paneflow.server.pairing.open.params
----@field name string
+---@field name? string What the link calls the server. The machine's host name when left out
 
 ---@class paneflow.server.pairing.open.result
 ---@field link string
+---@field pairing table
 
----Replace the local server's five-minute pairing link and discard any pending request.
----@param params paneflow.server.pairing.open.params
+---Open a link that lets one device ask to pair for five minutes. It replaces the earlier link and discards its request. Allow 30 seconds for the call: the server first joins the relay set in server.pairing.relay.
+---@param params paneflow.server.pairing.open.params?
 ---@return paneflow.server.pairing.open.result? result
 ---@return string? message
 ---@return integer? code
@@ -2467,8 +2498,9 @@ paneflow.server.pairing.open = function(params) end
 
 ---@class paneflow.server.pairing.reject.result
 ---@field device_id string
+---@field pairing table
 
----Reject the waiting device and close the pairing link.
+---Turn the waiting device away and close the pairing link.
 ---@param params paneflow.server.pairing.reject.params
 ---@return paneflow.server.pairing.reject.result? result
 ---@return string? message
@@ -2480,8 +2512,9 @@ paneflow.server.pairing.reject = function(params) end
 
 ---@class paneflow.server.pairing.remove.result
 ---@field device_id string
+---@field pairing table
 
----Revoke a paired device and disconnect its sessions.
+---Unpair a device and close its open connections at once, over the network and through the relay.
 ---@param params paneflow.server.pairing.remove.params
 ---@return paneflow.server.pairing.remove.result? result
 ---@return string? message
@@ -3030,6 +3063,126 @@ paneflow.system.whoami = function(params) end
 ---@class paneflow.terminal
 paneflow.terminal = {}
 
+---@class paneflow.terminal.blob_read.params
+---@field generation? integer
+---@field id? integer The id terminal.format gave; your newest output when absent
+---@field max_bytes? integer Most bytes of data in the reply, counted as JSON writes them: 49152 when absent, 983040 at most
+---@field offset? integer Byte to read from, 0 when absent. Add the UTF-8 length of what you read
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.blob_read.result
+---@field data string
+---@field eof boolean
+---@field id integer
+---@field total integer
+
+---Read the rest of an output terminal.format cut.
+---@param params paneflow.terminal.blob_read.params?
+---@return paneflow.terminal.blob_read.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.blob_read = function(params) end
+
+---@class paneflow.terminal.cwd.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.cwd.result
+---@field cwd? string
+---@field owner? table
+
+---Read the folder a program reported to its terminal, and which program did.
+---@param params paneflow.terminal.cwd.params?
+---@return paneflow.terminal.cwd.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.cwd = function(params) end
+
+---@class paneflow.terminal.format.params
+---@field area? table Every line kept and the screen when absent
+---@field extra? table What a vt output also restores around the text
+---@field format? "text"|"html"|"vt" text when absent
+---@field generation? integer
+---@field max_bytes? integer Most bytes of content in the reply, counted as JSON writes them, 983040 at most. The rest is read with terminal.blob_read. When absent the reply holds everything, or fails with too_large
+---@field replay? boolean Give the vt output that shows the same screen in a new terminal of the same size: wrapped lines joined, blanks kept, every extra. It takes no format, trim, unwrap or extra
+---@field session? string
+---@field surface_id? integer
+---@field trim? boolean Drop the blanks at the end of each line
+---@field unwrap? boolean Join the lines the terminal wrapped
+---@field workspace_id? integer
+
+---@class paneflow.terminal.format.result
+---@field content string
+---@field eof boolean
+---@field id? integer
+---@field total integer
+
+---Read a terminal as text, HTML or escape sequences, whole or over an area.
+---@param params paneflow.terminal.format.params?
+---@return paneflow.terminal.format.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.format = function(params) end
+
+---@class paneflow.terminal.input_mode.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.input_mode.result
+---@field canonical boolean
+---@field echo boolean
+---@field signals boolean
+
+---Tell how the system treats what is typed in a terminal, such as while a password is asked.
+---@param params paneflow.terminal.input_mode.params?
+---@return paneflow.terminal.input_mode.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.input_mode = function(params) end
+
+---@class paneflow.terminal.modes.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.modes.result
+---@field modes table[]
+---@field screen "primary"|"alternate"
+
+---Tell which screen a terminal shows and which modes are set.
+---@param params paneflow.terminal.modes.params?
+---@return paneflow.terminal.modes.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.modes = function(params) end
+
+---@class paneflow.terminal.process.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.process.result
+---@field ancestors? table[]
+---@field child? table
+---@field foreground? table
+---@field home? string
+---@field last_exit? table
+
+---Tell which process has a terminal now, and its parents up to the shell, without their arguments.
+---@param params paneflow.terminal.process.params?
+---@return paneflow.terminal.process.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.process = function(params) end
+
 ---@class paneflow.terminal.resize.params
 ---@field cell? table
 ---@field cols integer
@@ -3047,6 +3200,43 @@ paneflow.terminal = {}
 ---@return string? message
 ---@return integer? code
 paneflow.terminal.resize = function(params) end
+
+---@class paneflow.terminal.size.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.size.result
+---@field cell table
+---@field cols integer
+---@field desired table[]
+---@field owner? string
+---@field rows integer
+
+---Tell the size of a terminal, who sets it, and the size each client wants.
+---@param params paneflow.terminal.size.params?
+---@return paneflow.terminal.size.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.size = function(params) end
+
+---@class paneflow.terminal.title.params
+---@field generation? integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.title.result
+---@field owner? table
+---@field title? string
+
+---Read the title a program gave its terminal, and which program did.
+---@param params paneflow.terminal.title.params?
+---@return paneflow.terminal.title.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.title = function(params) end
 
 ---@class paneflow.tmux
 paneflow.tmux = {}

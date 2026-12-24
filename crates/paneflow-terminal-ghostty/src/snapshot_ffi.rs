@@ -51,8 +51,11 @@ macro_rules! render_fields {
 
 terminal_fields! {
     TerminalKittyKeyboardFlags: u8 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
+    TerminalCols: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLS,
+    TerminalRows: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ROWS,
     TerminalCursorX: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X,
     TerminalCursorY: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_Y,
+    TerminalCursorPendingWrap: bool = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP,
     TerminalScrollbackRows: usize = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
     TerminalMouseShape: sys::GhosttyMouseShape = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE,
 }

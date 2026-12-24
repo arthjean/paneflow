@@ -69,13 +69,10 @@ impl DisplayTerminal {
                 sys::ghostty_grid_ref_hyperlink_uri(&reference, buffer, len, written)
             },
         )?;
-        bytes
-            .map(|bytes| {
-                String::from_utf8(bytes)
-                    .map(|uri| Hyperlink { point, uri })
-                    .map_err(|_| GhosttyError::InvalidUtf8("hyperlink URI"))
-            })
-            .transpose()
+        Ok(bytes.map(|bytes| Hyperlink {
+            point,
+            uri: crate::screen_format::readable(bytes),
+        }))
     }
 
     pub(crate) fn install_optional_selection(

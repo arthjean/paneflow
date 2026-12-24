@@ -164,6 +164,16 @@ impl AgentEvent {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSignals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<paneflow_api::methods::events::TerminalSizeChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_owner: Option<crate::pane_facts::ProcessRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<crate::pane_facts::ProcessRef>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSnapshotEntry {
     #[serde(default)]
@@ -203,6 +213,8 @@ pub struct AgentSnapshotEntry {
         skip_serializing_if = "crate::pane_facts::PaneFacts::is_empty"
     )]
     pub facts: crate::pane_facts::PaneFacts,
+    #[serde(default)]
+    pub terminal: TerminalSignals,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandboxed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

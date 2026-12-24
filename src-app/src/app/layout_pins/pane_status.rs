@@ -972,3 +972,75 @@ fn pin_a_row_shows_one_icon_the_program_of_its_focused_pane(cx: &mut TestAppCont
         "a record whose owner is gone does not choose the icon"
     );
 }
+
+const DECLARED_APP: &str = "PANEFLOW_TEST_DECLARED_APP";
+
+#[test]
+fn an_agent_that_declares_itself_and_waits() {
+    use std::io::Write as _;
+    let Ok(app) = std::env::var(DECLARED_APP) else {
+        return;
+    };
+    let mut output = std::io::stdout();
+    write!(output, "\x1b]7501;state=idle:app={app}\x1b\\").expect("the status is written");
+    output.flush().expect("the status is sent");
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+#[gpui::test]
+fn pin_an_agent_started_by_a_wrapper_is_recognized_from_the_status_it_declares(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_an_agent_started_by_a_wrapper_is_recognized_from_the_status_it_declares,
+    ) {
+        return;
+    }
+    let home = tempfile::tempdir().expect("a home");
+    let server = crate::test_server::TestServer::start(home.path());
+    let program = std::env::current_exe().expect("this program");
+    let program = program.to_str().expect("a text path").replace('\\', "/");
+    let alias = format!(
+        "alias.agent=!'{program}' an_agent_that_declares_itself_and_waits --nocapture --test-threads=1"
+    );
+    let created = server
+        .host()
+        .create(paneflow_host::CreateSession {
+            shell: Some("git".to_string()),
+            args: vec!["-c".to_string(), alias, "agent".to_string()],
+            env: [(DECLARED_APP.to_string(), "fx".to_string())].into(),
+            ..Default::default()
+        })
+        .expect("the pane starts");
+    let session = created.manifest.session.clone();
+    let mut shown = Shown::mount(cx);
+    let fx = crate::agent_launcher::TerminalAgent::from_status_app("fx");
+    assert!(fx.is_some());
+    let terminal = shown.terminal(0, 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let facts = server
+            .host()
+            .inspect(&session)
+            .expect("the pane is known")
+            .manifest
+            .facts;
+        let wire = serde_json::to_value(&facts).expect("facts");
+        shown.report(&terminal, wire.clone());
+        let recognized = shown
+            .cx
+            .update(|_, cx| crate::pane_text::program_of_terminal(&terminal.read(cx).terminal));
+        if recognized == fx {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the agent is not recognized from {wire}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    server.host().stop(&session, None).expect("the pane stops");
+    server.stop();
+}

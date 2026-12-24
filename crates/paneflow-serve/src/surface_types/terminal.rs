@@ -24,6 +24,14 @@ const ROUTES: &[(&str, &str)] = &[
     ("send_keystroke", "surface.send_keystroke"),
     ("clear", "session.clear_history"),
     ("reset", "session.reset"),
+    ("format", "terminal.format"),
+    ("blob_read", "terminal.blob_read"),
+    ("modes", "terminal.modes"),
+    ("input_mode", "terminal.input_mode"),
+    ("size", "terminal.size"),
+    ("title", "terminal.title"),
+    ("cwd", "terminal.cwd"),
+    ("process", "terminal.process"),
 ];
 
 const TARGETS: &[&str] = &[

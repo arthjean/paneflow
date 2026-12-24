@@ -264,6 +264,8 @@ pub struct RecordStore {
     next_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     front: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    front_wrappers: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     died_in_front: Option<u32>,
     #[serde(skip)]
@@ -280,6 +282,8 @@ struct SavedStore {
     next_revision: u64,
     #[serde(default)]
     front: Option<u32>,
+    #[serde(default)]
+    front_wrappers: Vec<u32>,
     #[serde(default)]
     died_in_front: Option<u32>,
 }
@@ -324,6 +328,7 @@ impl From<SavedStore> for RecordStore {
             next_id,
             next_revision,
             front: saved.front,
+            front_wrappers: saved.front_wrappers,
             died_in_front: saved.died_in_front,
             replay: ReplayGuard::default(),
         }
@@ -424,17 +429,27 @@ impl RecordStore {
             .min()
     }
 
-    pub fn note_front(&mut self, pid: Option<u32>, runs: impl Fn(ProcessStamp) -> bool) {
-        if self.front == pid {
+    pub fn note_front(
+        &mut self,
+        pid: Option<u32>,
+        wrappers: &[u32],
+        runs: impl Fn(ProcessStamp) -> bool,
+    ) {
+        if self.front == pid && self.front_wrappers == wrappers {
             return;
         }
-        if self.records.iter().any(|record| {
-            Some(record.owner.pid) == self.front
-                && (record.exited_at_ms.is_some() || !runs(record.owner))
-        }) {
-            self.died_in_front = self.front;
+        let died = |front: u32| {
+            self.records.iter().any(|record| {
+                record.owner.pid == front && (record.exited_at_ms.is_some() || !runs(record.owner))
+            })
+        };
+        let left = |front: &u32| Some(*front) != pid && !wrappers.contains(front);
+        let in_front = self.front.iter().chain(self.front_wrappers.iter().rev());
+        if let Some(front) = in_front.copied().filter(left).find(|front| died(*front)) {
+            self.died_in_front = Some(front);
         }
         self.front = pid;
+        self.front_wrappers = wrappers.to_vec();
     }
 
     pub fn candidate(&self) -> Option<&Record> {
@@ -453,7 +468,8 @@ impl RecordStore {
             })
             .max_by_key(|record| {
                 (
-                    self.belongs_to(record, self.front),
+                    self.belongs_to(record, self.front)
+                        || self.front_wrappers.contains(&record.owner.pid),
                     self.belongs_to(record, self.died_in_front),
                     record.source == RecordSource::Reported,
                     self.runs(record, self.front),
@@ -1902,7 +1918,7 @@ mod tests {
         ));
         let chosen = |front| {
             let mut store = store.clone();
-            store.note_front(front, |_| true);
+            store.note_front(front, &[], |_| true);
             store.candidate().map(|record| record.owner.pid)
         };
         assert_eq!(chosen(None), Some(200));
@@ -1972,7 +1988,7 @@ mod tests {
         let mut store = RecordStore::new();
         assert!(detect(&mut store, 4242, &["grok"]));
         assert!(accept(&mut store, argv_report(5151, &["nvim"]), vec![]));
-        store.note_front(Some(4242), |_| true);
+        store.note_front(Some(4242), &[], |_| true);
         assert_eq!(store.candidate().unwrap().argv, ["grok"]);
         assert!(accept(
             &mut store,
@@ -1992,19 +2008,47 @@ mod tests {
         assert!(accept(&mut store, argv_report(100, &["first"]), vec![]));
         assert!(accept(&mut store, argv_report(200, &["second"]), vec![]));
         let chosen = |store: &RecordStore| store.candidate().map(|record| record.owner.pid);
-        store.note_front(Some(100), |_| true);
+        store.note_front(Some(100), &[], |_| true);
         assert_eq!(chosen(&store), Some(100));
-        store.note_front(None, |_| false);
+        store.note_front(None, &[], |_| false);
         assert_eq!(chosen(&store), Some(100));
         let json = serde_json::to_value(&store).unwrap();
         let back: RecordStore = serde_json::from_value(json).unwrap();
         assert_eq!(chosen(&back), Some(100), "a new host makes the same choice");
-        store.note_front(Some(200), |_| true);
+        store.note_front(Some(200), &[], |_| true);
         assert_eq!(chosen(&store), Some(200));
-        store.note_front(None, |_| true);
+        store.note_front(None, &[], |_| true);
         assert!(store.owner_exited(stamp(100), NOW_MS));
         assert!(store.remove_exited(NOW_MS + 10_000, Duration::from_secs(2)));
         assert_eq!(chosen(&store), Some(200));
+    }
+
+    #[test]
+    fn the_wrapper_of_the_program_in_front_and_the_program_itself_are_both_in_front() {
+        let chosen = |store: &RecordStore| store.candidate().map(|record| record.owner.pid);
+        let mut by_wrapper = RecordStore::new();
+        assert!(detect(&mut by_wrapper, 100, &["npm", "run", "dev"]));
+        assert!(detect(&mut by_wrapper, 200, &["other"]));
+        by_wrapper.note_front(Some(120), &[100, 110], |_| true);
+        assert_eq!(chosen(&by_wrapper), Some(100));
+        by_wrapper.note_front(None, &[], |_| false);
+        assert_eq!(chosen(&by_wrapper), Some(100), "it died in front");
+
+        let mut by_program = RecordStore::new();
+        let chain = vec![stamp(110), stamp(100)];
+        assert!(accept(&mut by_program, argv_report(120, &["agent"]), chain));
+        assert!(accept(
+            &mut by_program,
+            argv_report(200, &["other"]),
+            vec![]
+        ));
+        by_program.note_front(Some(100), &[], |_| true);
+        assert_eq!(chosen(&by_program), Some(120), "its wrapper is shown first");
+        by_program.note_front(Some(120), &[100, 110], |_| true);
+        assert_eq!(chosen(&by_program), Some(120));
+        by_program.note_front(Some(100), &[], |_| false);
+        by_program.note_front(None, &[], |_| false);
+        assert_eq!(chosen(&by_program), Some(120));
     }
 
     #[test]

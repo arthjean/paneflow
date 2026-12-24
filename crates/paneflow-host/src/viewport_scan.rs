@@ -408,6 +408,7 @@ fn publish_scan(
         foreground: scan.foreground.as_ref().map(described),
         program_records: scan.program_records.clone(),
     };
+    let foreground_moved = tracker.facts.foreground != facts.foreground;
     let facts_moved = tracker.record_facts(&facts);
     tracker.record_facts_read(now);
     tracker.schedule_observation_settle(output_moved, now);
@@ -416,8 +417,24 @@ fn publish_scan(
     if !edges.write_due && !facts_moved {
         return false;
     }
+    if foreground_moved {
+        let ancestors = facts
+            .foreground
+            .as_ref()
+            .map(|foreground| {
+                crate::process_info::ancestors_of(foreground.pid, target.runtime.process())
+            })
+            .unwrap_or_default();
+        host.note_ancestors(target, ancestors);
+    }
     let title_sequence = scan.title_sequence;
-    host.commit_scan(target, |record| {
+    let front_wrappers = scan
+        .job
+        .as_ref()
+        .zip(scan.foreground.as_ref())
+        .map(|(job, shown)| job.wrappers_of(shown.pid))
+        .unwrap_or_default();
+    host.commit_scan(target, &front_wrappers, |record| {
         let title_owner = if target.runtime.title_sequence() == title_sequence {
             facts.title_owner
         } else {
