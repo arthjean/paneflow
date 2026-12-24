@@ -80,10 +80,7 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         "attaching as the window does not lift a pane endpoint's principal"
     );
     for (method, params) in [
-        (
-            "layout.apply",
-            json!({"op": {"op": "focus_pane", "pane": 5}}),
-        ),
+        ("layout.apply", json!({"op": {"op": "split"}})),
         ("action.invoke", json!({"name": "anything"})),
     ] {
         let refused = pane.request(method, params).unwrap_err();

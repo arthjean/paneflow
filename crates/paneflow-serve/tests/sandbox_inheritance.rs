@@ -324,8 +324,14 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
         .unwrap()
         .iter()
         .map(|child| &child["node"])
-        .find(|node| node["surface"]["definition"]["session"] == parent.as_str())
+        .find(|node| {
+            let opened = &node["surface"]["definition"];
+            opened["env"][SANDBOX_REQUEST_ENV] == SANDBOX_REQUEST_PANEFLOW
+        })
         .unwrap_or_else(|| panic!("the sandboxed pane is in {view}"));
+    let has_started = bench.running().contains(&parent);
+    let shown = &held["surface"]["definition"]["session"];
+    assert_eq!(*shown, json!(has_started.then_some(&parent)), "{view}");
     bench
         .call(
             &Principal::Window,

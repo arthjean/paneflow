@@ -835,17 +835,32 @@ impl Bench {
         })
     }
 
+    fn wait_for_the_paste(&self, pasted: &str, session: &str) {
+        let end_echoed_by_a_shell_that_edits_no_line = "^[[201~";
+        wait_for("the pasted text", || {
+            let shown = self.text(session);
+            shown
+                .strip_suffix(end_echoed_by_a_shell_that_edits_no_line)
+                .unwrap_or(&shown)
+                .ends_with(pasted)
+                .then_some(())
+        });
+    }
+
+    fn text_after(&self, prompt: &str, session: &str) -> String {
+        let shown = self.text(session);
+        let after = shown.strip_prefix(prompt).unwrap_or(&shown);
+        after.trim_start().to_string()
+    }
+
     fn typed_since(&self, before: &str, session: &str) -> String {
         self.as_window(
             "session.input",
             json!({"session": session, "data": encode_data(TYPED_BY_THE_USER.as_bytes())}),
         );
         wait_for("the text the user typed", || {
-            let shown = self.text(session);
-            shown.ends_with(TYPED_BY_THE_USER).then(|| {
-                let typed = shown.strip_prefix(before).unwrap_or(&shown);
-                typed.trim_start().to_string()
-            })
+            let typed = self.text_after(before, session);
+            typed.ends_with(TYPED_BY_THE_USER).then_some(typed)
         })
     }
 
@@ -1809,12 +1824,7 @@ fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
     let round = pane.start_asking(json!({"method": "surface.send_text", "params": {
         "session": target.session, "text": "pasted", "paste": true, "submit": true, "scope": "all",
     }}));
-    wait_for("the pasted text", || {
-        bench
-            .text(&target.session)
-            .ends_with("pasted")
-            .then_some(())
-    });
+    bench.wait_for_the_paste("pasted", &target.session);
     bench.put_an_unsandboxed_shell_in_place_of(&target.session);
     let prompt = bench.prompt_of(&target.session);
     let answer = pane.answer("surface.send_text", round);
@@ -1824,8 +1834,8 @@ fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
         "{answer}"
     );
     assert_eq!(
-        bench.text(&target.session),
-        format!("{prompt}{TYPED_BY_THE_USER}"),
+        bench.text_after(&prompt, &target.session),
+        TYPED_BY_THE_USER,
         "an Enter ran the line of another session: {answer}"
     );
     assert!(answer["refused"].is_string(), "{answer}");
@@ -1847,12 +1857,7 @@ fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
     pane.start_asking(json!({"method": "surface.send_text", "params": {
         "session": target.session, "text": "pasted", "paste": true, "submit": true, "scope": "all",
     }}));
-    wait_for("the pasted text", || {
-        bench
-            .text(&target.session)
-            .ends_with("pasted")
-            .then_some(())
-    });
+    bench.wait_for_the_paste("pasted", &target.session);
     bench.put_an_unsandboxed_shell_in_place_of(&target.session);
     bench.put_an_unsandboxed_shell_in_place_of(&pane.session);
     let prompt = bench.prompt_of(&target.session);
@@ -1862,8 +1867,8 @@ fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
     );
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!(
-        bench.text(&target.session),
-        format!("{prompt}{TYPED_BY_THE_USER}"),
+        bench.text_after(&prompt, &target.session),
+        TYPED_BY_THE_USER,
         "an Enter ran the line of another session"
     );
 }
