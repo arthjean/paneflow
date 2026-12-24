@@ -1231,8 +1231,21 @@
       "properties": {
         "surface_type": {
           "type": ["string", "null"],
-          "description": "Surface kind. Currently only 'terminal' is rendered.",
+          "description": "Name of the surface type, as surface_type.list gives it: 'terminal', or 'document' for a Markdown file. 'markdown' is the former name of 'document' and still works.",
           "default": "terminal"
+        },
+        "variant": {
+          "type": ["string", "null"],
+          "description": "Short name of the variant of the surface type. Null uses the type's first variant."
+        },
+        "options": {
+          "type": ["object", "null"],
+          "description": "Options of the variant, in the shape of the options_schema that surface_type.list gives. Terminal and document surfaces use the fields beside this one instead."
+        },
+        "ui": {
+          "type": "array",
+          "description": "Interfaces a client can show the surface with, the preferred one first. Written by Paneflow; leave unset in hand-written commands.",
+          "items": { "type": "string" }
         },
         "name": {
           "type": ["string", "null"],
@@ -1256,7 +1269,7 @@
         },
         "path": {
           "type": ["string", "null"],
-          "description": "File opened by a 'markdown' surface. Ignored by terminal surfaces."
+          "description": "File opened by a 'document' surface. Ignored by terminal surfaces."
         },
         "env": {
           "type": ["object", "null"],

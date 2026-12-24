@@ -248,7 +248,7 @@ pub fn inherit_sandbox(
     Some(env)
 }
 
-fn cwd_or_sandbox_folder(
+pub(crate) fn cwd_or_sandbox_folder(
     sandbox: Option<&InheritedSandbox>,
     cwd: Option<String>,
 ) -> Option<String> {
@@ -256,8 +256,12 @@ fn cwd_or_sandbox_folder(
         .or_else(|| sandbox?.default_cwd())
 }
 
-fn inherit_sandbox_in_layout(sandbox: Option<&InheritedSandbox>, node: LayoutNode) -> LayoutNode {
-    match node {
+fn confine_layout(
+    worker: &Worker,
+    authority: &crate::authority::Authority,
+    node: LayoutNode,
+) -> Result<LayoutNode, ServeError> {
+    Ok(match node {
         LayoutNode::Pane { surfaces } => {
             let surfaces = if surfaces.is_empty() {
                 vec![terminal_definition(None, None, None, None, None)]
@@ -267,21 +271,8 @@ fn inherit_sandbox_in_layout(sandbox: Option<&InheritedSandbox>, node: LayoutNod
             LayoutNode::Pane {
                 surfaces: surfaces
                     .into_iter()
-                    .map(|definition| {
-                        let terminal = definition
-                            .surface_type
-                            .as_deref()
-                            .is_none_or(|kind| kind == "terminal");
-                        if !terminal {
-                            return definition;
-                        }
-                        SurfaceDefinition {
-                            env: inherit_sandbox(sandbox, definition.env.clone()),
-                            cwd: cwd_or_sandbox_folder(sandbox, definition.cwd.clone()),
-                            ..definition
-                        }
-                    })
-                    .collect(),
+                    .map(|definition| worker.confined(authority, definition))
+                    .collect::<Result<_, _>>()?,
             }
         }
         LayoutNode::Split {
@@ -295,19 +286,19 @@ fn inherit_sandbox_in_layout(sandbox: Option<&InheritedSandbox>, node: LayoutNod
             ratios,
             children: children
                 .into_iter()
-                .map(|child| inherit_sandbox_in_layout(sandbox, child))
-                .collect(),
+                .map(|child| confine_layout(worker, authority, child))
+                .collect::<Result<_, _>>()?,
         },
-    }
+    })
 }
 
-struct Built {
-    state: State,
-    created: HashMap<SurfaceId, CreatedSession>,
-    launch_error: Option<ServeError>,
+pub(crate) struct Built {
+    pub(crate) state: State,
+    pub(crate) created: HashMap<SurfaceId, CreatedSession>,
+    pub(crate) launch_error: Option<ServeError>,
 }
 
-fn answer(launch_error: Option<ServeError>, value: Value) -> Result<Value, ServeError> {
+pub(crate) fn answer(launch_error: Option<ServeError>, value: Value) -> Result<Value, ServeError> {
     match launch_error {
         Some(error) => Err(error),
         None => Ok(value),
@@ -318,7 +309,7 @@ fn index_out_of_bounds(index: usize, len: usize) -> ServeError {
     invalid(format!("index {index} is out of bounds ({len} workspaces)"))
 }
 
-fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
+pub(crate) fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     let value = serde_json::to_value(&op)
         .map_err(|error| ServeError::internal(format!("the op does not encode: {error}")))?;
     let outcome =
@@ -330,7 +321,7 @@ fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     })
 }
 
-fn type_into(
+pub(crate) fn type_into(
     worker: &Arc<Worker>,
     created: &HashMap<SurfaceId, CreatedSession>,
     surface: SurfaceId,
@@ -345,7 +336,7 @@ fn type_into(
     }
 }
 
-fn anchor_slot(
+pub(crate) fn anchor_slot(
     state: &State,
     surface: Option<u64>,
 ) -> Result<(usize, TabId, Option<SlotId>), ServeError> {
@@ -365,6 +356,16 @@ fn anchor_slot(
         .ok_or_else(|| invalid("No active workspace"))?;
     let pane = tab.focused.or_else(|| tab.first_shown_slot());
     Ok((index, tab.id, pane))
+}
+
+pub(crate) fn tab_worktrees(
+    workspace: &paneflow_layout::Workspace,
+) -> Vec<(TabId, Option<PathBuf>)> {
+    workspace
+        .tabs
+        .iter()
+        .map(|tab| (tab.id, tab.worktree.as_ref().map(PathBuf::from)))
+        .collect()
 }
 
 fn workspace_pane_count(state: &State, index: usize) -> usize {
@@ -441,17 +442,12 @@ fn split(
         Some((_, cwd)) => Some(cwd.display().to_string()),
         None => cwd_or_sandbox_folder(authority.sandbox.as_ref(), params.cwd.clone()),
     };
-    let tabs: Vec<(TabId, Option<PathBuf>)> = ws
-        .tabs
-        .iter()
-        .map(|tab| (tab.id, tab.worktree.as_ref().map(PathBuf::from)))
-        .collect();
     let fallback = (!ws.cwd.is_empty()).then(|| PathBuf::from(&ws.cwd));
     let decision = decide_split(
         split_cwd.as_deref(),
         worktree.as_ref().map(|worktree| worktree.path.as_path()),
         anchor_tab,
-        &tabs,
+        &tab_worktrees(ws),
         fallback,
     )?;
     let workspace_id = ws.id;
@@ -917,11 +913,7 @@ fn plant_into(
                 .map(|mut definition| {
                     definition.session = None;
                     let id = SurfaceId(next());
-                    let terminal = definition
-                        .surface_type
-                        .as_deref()
-                        .is_none_or(|kind| kind == "terminal");
-                    if terminal {
+                    if definition.is_terminal() {
                         terminals.push((id, definition.command.clone(), definition.prompt.clone()));
                     }
                     NewSurface { id, definition }
@@ -969,8 +961,9 @@ pub(crate) fn workspace_create(
     let params = call.params;
     let name = params.name.unwrap_or_else(|| "Terminal".to_string());
     let layout = layout_param(params.layout)?;
-    let layout =
-        layout.map(|layout| inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout));
+    let layout = layout
+        .map(|layout| confine_layout(worker, call.authority, layout))
+        .transpose()?;
     let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), params.cwd)
         .as_deref()
         .map(canonical_cwd)
@@ -1056,7 +1049,7 @@ pub(crate) fn workspace_restore_layout(
     let Some(layout) = layout_param(call.params.layout)? else {
         return Err(invalid("missing 'layout' parameter"));
     };
-    let mut layout = inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout);
+    let mut layout = confine_layout(worker, call.authority, layout)?;
     layout.adopt_surface_names();
     let needed = layout.leaf_count();
     if needed == 0 || needed > paneflow_layout::MAX_PANES {

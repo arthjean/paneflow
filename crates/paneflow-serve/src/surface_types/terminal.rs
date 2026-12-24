@@ -1,0 +1,207 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use paneflow_api::methods::surface_type::{
+    SurfaceAction, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
+};
+use paneflow_config::schema::{SurfaceDefinition, TERMINAL_SURFACE};
+use paneflow_host::host::InheritedSandbox;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::SurfaceDriver;
+use crate::registry::ServeError;
+use crate::structural::{cwd_or_sandbox_folder, inherit_sandbox, terminal_definition};
+
+pub(super) struct Terminal;
+
+const ROUTES: &[(&str, &str)] = &[
+    ("read", "surface.read"),
+    ("search", "surface.search"),
+    ("status", "surface.status"),
+    ("send_text", "surface.send_text"),
+    ("send_keystroke", "surface.send_keystroke"),
+    ("clear", "session.clear_history"),
+    ("reset", "session.reset"),
+];
+
+const TARGETS: &[&str] = &[
+    "surface_id",
+    "name",
+    "workspace_id",
+    "scope",
+    "scope_session",
+    "session",
+    "generation",
+];
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalOptions {
+    shell: Option<String>,
+    command: Option<String>,
+    prompt: Option<String>,
+    cwd: Option<String>,
+    env: Option<HashMap<String, String>>,
+}
+
+fn options_schema() -> Value {
+    let text = |description: &str| json!({"type": "string", "description": description});
+    json!({
+        "type": "object",
+        "properties": {
+            "shell": text("Shell to start; the configured one when absent"),
+            "command": text("Command typed into the shell once it is ready"),
+            "prompt": text("Text typed after the command"),
+            "cwd": text("Folder to start in; the one of the workspace when absent"),
+            "env": {
+                "type": "object",
+                "description": "Environment variables added to the shell",
+                "additionalProperties": {"type": "string"}
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn without_targets(mut schema: Value) -> Value {
+    if let Some(fields) = schema["properties"].as_object_mut() {
+        fields.retain(|name, _| !TARGETS.contains(&name.as_str()));
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| !TARGETS.contains(&name.as_str().unwrap_or_default()));
+    }
+    schema["additionalProperties"] = json!(false);
+    schema
+}
+
+fn actions(method: &str) -> Vec<SurfaceAction> {
+    let (title, description, keywords) = match method {
+        "clear" => (
+            "Clear Scrollback",
+            "Drop the lines above the screen.",
+            "clear screen scrollback history erase",
+        ),
+        "reset" => (
+            "Reset Terminal",
+            "Return the terminal to its starting state.",
+            "reset clear scrollback emulator can ris",
+        ),
+        _ => return Vec::new(),
+    };
+    vec![SurfaceAction {
+        name: method.into(),
+        title: title.into(),
+        description: Some(description.into()),
+        category: Some("Pane".into()),
+        keywords: Some(keywords.into()),
+        args: None,
+        repeats: false,
+    }]
+}
+
+fn methods() -> BTreeMap<String, SurfaceMethod> {
+    let Ok(catalog) = paneflow_api::host_catalog() else {
+        return BTreeMap::new();
+    };
+    ROUTES
+        .iter()
+        .filter_map(|(name, method)| {
+            let descriptor = catalog.get(method)?;
+            let method = SurfaceMethod {
+                description: descriptor.spec.summary.into(),
+                input_schema: without_targets(descriptor.params_schema()),
+                output_schema: descriptor.result_schema(),
+                actions: actions(name),
+            };
+            Some(((*name).to_string(), method))
+        })
+        .collect()
+}
+
+fn events() -> BTreeMap<String, Value> {
+    paneflow_api::methods::events::logged_descriptions()
+        .into_iter()
+        .filter_map(|event| {
+            let name = event["name"].as_str()?.to_string();
+            name.starts_with("terminal.")
+                .then(|| (name, event["payload"].clone()))
+        })
+        .collect()
+}
+
+impl SurfaceDriver for Terminal {
+    fn describe(&self) -> SurfaceType {
+        SurfaceType {
+            name: TERMINAL_SURFACE.into(),
+            title: "Terminal".into(),
+            description: "Runs a program in a terminal.".into(),
+            process: true,
+            sandbox: true,
+            features: Vec::new(),
+            variants: vec![SurfaceVariant {
+                name: "shell".into(),
+                variant: format!("{TERMINAL_SURFACE}.shell"),
+                title: "Shell".into(),
+                description: "A terminal that runs a shell, and a command in it if you give one."
+                    .into(),
+                options_schema: Some(options_schema()),
+                ui: vec!["terminal".into()],
+                drag: Vec::new(),
+                drop: vec!["file".into(), "directory".into()],
+                open: Vec::new(),
+            }],
+            api: SurfaceApi {
+                methods: methods(),
+                events: events(),
+            },
+        }
+    }
+
+    fn define(
+        &self,
+        _: &SurfaceVariant,
+        options: Map<String, Value>,
+    ) -> Result<SurfaceDefinition, ServeError> {
+        let options: TerminalOptions = serde_json::from_value(Value::Object(options))
+            .map_err(|error| ServeError::invalid_params(format!("options: {error}")))?;
+        let cwd = options.cwd.filter(|cwd| !cwd.trim().is_empty());
+        Ok(SurfaceDefinition {
+            shell: options.shell,
+            ..terminal_definition(
+                cwd.map(PathBuf::from).as_deref(),
+                options.env,
+                options.command,
+                options.prompt,
+                None,
+            )
+        })
+    }
+
+    fn confine(
+        &self,
+        sandbox: &InheritedSandbox,
+        definition: SurfaceDefinition,
+    ) -> Option<SurfaceDefinition> {
+        Some(SurfaceDefinition {
+            env: inherit_sandbox(Some(sandbox), definition.env.clone()),
+            cwd: cwd_or_sandbox_folder(Some(sandbox), definition.cwd.clone()),
+            ..definition
+        })
+    }
+
+    fn api_method(&self, method: &str) -> Option<&'static str> {
+        ROUTES
+            .iter()
+            .find(|(name, _)| *name == method)
+            .map(|(_, routed)| *routed)
+    }
+
+    fn key_action(&self, method: &str) -> Option<&'static str> {
+        match method {
+            "clear" => Some("clear_scroll_history"),
+            "reset" => Some("reset_terminal"),
+            _ => None,
+        }
+    }
+}

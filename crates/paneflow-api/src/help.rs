@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use crate::descriptor::Descriptor;
 use crate::methods::events::ClientEvent;
+use crate::methods::surface_type::SurfaceType;
 
 pub const HELP_PATH: &str = "/api/help";
 pub const LLMS_PATH: &str = "/llms.txt";
@@ -47,12 +48,39 @@ pub fn help_document(
     protocol: Value,
     methods: Vec<Value>,
     events: Vec<Value>,
+    surface_types: Vec<Value>,
 ) -> Value {
     json!({
         "server": server,
         "protocol": protocol,
         "methods": methods,
         "events": events,
+        "surface_types": surface_types,
+    })
+}
+
+pub fn surface_type_entry(known: &SurfaceType) -> Value {
+    let methods: Vec<Value> = known
+        .api
+        .methods
+        .iter()
+        .map(|(name, method)| {
+            json!({
+                "name": name,
+                "description": method.description,
+                "invoke": {"method": "surface.call", "params": {"method": name}},
+                "args_schema": method.input_schema,
+                "output_schema": method.output_schema,
+                "actions": method.actions,
+            })
+        })
+        .collect();
+    json!({
+        "name": known.name,
+        "description": known.description,
+        "variants": known.variants.iter().map(|variant| &variant.variant).collect::<Vec<_>>(),
+        "methods": methods,
+        "events": known.api.events,
     })
 }
 
@@ -242,7 +270,36 @@ pub fn llms_txt(help: &Value) -> String {
         }
         out.push('\n');
     }
+    out.push_str("## Surface types\n\n`surface.create` creates a surface from a variant, and `surface.call` runs a method of its type. `surface_type.list` gives every schema.\n\n");
+    for known in help["surface_types"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "### Type {}\n\n{}\n\nVariants: {}\n",
+            text(&known["name"]),
+            text(&known["description"]),
+            code_names(known["variants"].as_array().into_iter().flatten())
+        ));
+        for method in known["methods"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "\nMethod `{}`: {}\n",
+                text(&method["name"]),
+                text(&method["description"])
+            ));
+            field_lines(&method["args_schema"], &mut out);
+        }
+        if let Some(events) = known["events"].as_object().filter(|held| !held.is_empty()) {
+            let names: Vec<String> = events.keys().map(|name| format!("`{name}`")).collect();
+            out.push_str(&format!("\nEvents: {}\n", names.join(", ")));
+        }
+        out.push('\n');
+    }
     out
+}
+
+fn code_names<'a>(names: impl Iterator<Item = &'a Value>) -> String {
+    names
+        .map(|name| format!("`{}`", text(name)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 const LOCAL_ONLY: &str = "local: only over this computer's own socket or pipe";
@@ -294,6 +351,7 @@ pub fn llms_html(help: &Value) -> String {
     );
     index_list("Methods", "method", &help["methods"], &mut out);
     index_list("Events", "event", &help["events"], &mut out);
+    index_list("Surface types", "type", &help["surface_types"], &mut out);
     out.push_str("</nav>\n<h2>Errors</h2>\n<table>\n<tr><th>Code</th><th>Status</th></tr>\n");
     for (code, status) in help["protocol"]["errors"].as_object().into_iter().flatten() {
         out.push_str(&format!(
@@ -342,6 +400,19 @@ pub fn llms_html(help: &Value) -> String {
         code_block("Examples", &event["examples"], &mut out);
         out.push_str("</section>\n");
     }
+    out.push_str("<h2>Surface types</h2>\n");
+    for known in help["surface_types"].as_array().into_iter().flatten() {
+        let variants: Vec<String> = known["variants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect();
+        heading("type", known, &variants, &mut out);
+        code_block("Methods", &known["methods"], &mut out);
+        code_block("Events", &known["events"], &mut out);
+        out.push_str("</section>\n");
+    }
     out.push_str("</body>\n</html>\n");
     out
 }
@@ -349,6 +420,7 @@ pub fn llms_html(help: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::methods::surface_type::{SurfaceApi, SurfaceMethod, SurfaceVariant};
 
     #[test]
     fn every_descriptor_carries_a_description() {
@@ -389,6 +461,7 @@ mod tests {
             json!({}),
             vec![json!({"name": "demo", "description": "a < b", "examples": ["</pre><script>"]})],
             Vec::new(),
+            Vec::new(),
         );
         let page = llms_html(&help);
         assert!(page.contains("a &lt; b"), "{page}");
@@ -418,6 +491,18 @@ mod tests {
                 .iter()
                 .map(|event| event_entry(event, 1))
                 .collect(),
+            vec![surface_type_entry(&SurfaceType {
+                name: "note".into(),
+                variants: vec![SurfaceVariant {
+                    variant: "note.plain".into(),
+                    ..SurfaceVariant::default()
+                }],
+                api: SurfaceApi {
+                    methods: [("append".to_string(), SurfaceMethod::default())].into(),
+                    events: [("changed".to_string(), json!({}))].into(),
+                },
+                ..SurfaceType::default()
+            })],
         );
         let page = llms_html(&help);
         for (kind, entries) in [("method", &help["methods"]), ("event", &help["events"])] {
@@ -457,6 +542,10 @@ mod tests {
             "### client.perform",
             "### event_dropped",
             "`payload_type`",
+            "### Type note",
+            "Variants: `note.plain`",
+            "Method `append`",
+            "Events: `changed`",
         ] {
             assert!(
                 guide.contains(expected),

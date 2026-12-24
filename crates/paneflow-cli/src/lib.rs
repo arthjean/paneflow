@@ -41,6 +41,7 @@ mod serve_cmd;
 mod server;
 mod sessions_cmd;
 mod sliced_wait;
+mod surface_cmd;
 mod surface_read;
 mod terminal_questions;
 pub mod tmux_shim;
@@ -68,6 +69,7 @@ const VERBS: &[&str] = &[
     "new",
     "select",
     "split",
+    "surface",
     "send",
     "ask",
     "up",
@@ -393,6 +395,11 @@ enum Commands {
         )]
         target: Option<String>,
     },
+    #[command(
+        subcommand,
+        about = "Create a surface of any type, or call what its type offers"
+    )]
+    Surface(surface_cmd::SurfaceCommand),
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
@@ -889,6 +896,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             control_cmds::new_workspace(client, name.as_deref(), cwd.as_deref(), space.as_deref())
         }
         Commands::Select { index } => control_cmds::select(client, index),
+        Commands::Surface(command) => surface_cmd::run(client, command),
         Commands::Split { direction, target } => {
             control_cmds::split(client, direction.as_ipc(), target.as_deref())
         }

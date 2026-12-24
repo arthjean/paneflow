@@ -58,6 +58,7 @@ pub struct ControlLimits {
 }
 
 pub const MAX_PENDING_PER_CONNECTION: usize = 64;
+const FEWEST_POOL_THREADS: usize = 8;
 
 impl Default for ControlLimits {
     fn default() -> Self {
@@ -74,8 +75,8 @@ impl Default for ControlLimits {
             close_linger: Duration::from_secs(2),
             read_slice: Duration::from_secs(1),
             pool_threads: std::thread::available_parallelism()
-                .map_or(4, usize::from)
-                .max(2),
+                .map_or(FEWEST_POOL_THREADS, usize::from)
+                .max(FEWEST_POOL_THREADS),
             max_pending_per_connection: MAX_PENDING_PER_CONNECTION,
             max_pending_total: 256,
         }

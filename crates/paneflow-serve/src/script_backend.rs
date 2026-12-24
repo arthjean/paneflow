@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use paneflow_api::methods::host::PERFORM_ACTIONS;
-use paneflow_api::{Catalog, Owner, Principal};
+use paneflow_api::methods::surface_type::CallSurface;
+use paneflow_api::{Catalog, Method, Owner, Principal};
 use paneflow_ipc_client::IpcTransport;
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, SessionIds,
@@ -192,6 +193,19 @@ impl Backend for WorkerBackend {
             ));
         };
         let mut acting = self.acting(grant)?;
+        if method == CallSurface::SPEC.name
+            && let Some((method, mut routed)) =
+                crate::surface_types::methods::api_call(&self.worker()?, &params)
+            && let Some(descriptor) = self
+                .callable
+                .as_ref()
+                .and_then(|catalog| catalog.get(method))
+        {
+            self.authorize_forward(descriptor, &acting.principal, &mut routed)?;
+            return self.call_host(method, routed).map(|answer| {
+                paneflow_host::control::answer_about_surface(answer, params["surface_id"].clone())
+            });
+        }
         if descriptor.spec.owner == Owner::Worker {
             return self.call_worker(method, &params, &acting.principal);
         }

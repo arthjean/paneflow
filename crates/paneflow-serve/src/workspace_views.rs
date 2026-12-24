@@ -11,8 +11,10 @@ use paneflow_api::methods::workspace::{
     WorkspaceView,
 };
 use paneflow_config::schema::AgentSessionRef;
-use paneflow_layout::{Node, Pane, SlotId, State, SurfaceKind, Tab, Workspace, WorkspaceId};
+use paneflow_layout::{Node, Pane, SlotId, State, Tab, Workspace, WorkspaceId};
 use serde_json::{Value, json};
+
+use crate::surface_types::Surfaces;
 
 pub use paneflow_api::methods::events::{WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED};
 const REVISIONS_PER_MILLISECOND: u64 = 1_000;
@@ -166,16 +168,16 @@ impl ViewBook {
         self.held.get(&workspace).map(|held| held.revision)
     }
 
-    pub fn refresh(&mut self, state: &State) -> Announced {
+    pub fn refresh(&mut self, state: &State, surfaces: &Surfaces) -> Announced {
         let mut announced = Announced::default();
         let mut present = std::collections::HashSet::new();
         for workspace in &state.workspaces {
             present.insert(workspace.id);
             let body = body_of(workspace);
-            let unchanged = self
-                .held
-                .get(&workspace.id)
-                .is_some_and(|held| held.body == body);
+            let unchanged = self.held.get(&workspace.id).is_some_and(|held| {
+                held.body == body
+                    && *held.structure == structure_of(workspace, held.revision, surfaces)
+            });
             if !unchanged {
                 let revision = self.next;
                 self.next = self.next.saturating_add(1);
@@ -186,7 +188,7 @@ impl ViewBook {
                         Held {
                             body,
                             revision,
-                            structure: Arc::new(structure_of(workspace, revision)),
+                            structure: Arc::new(structure_of(workspace, revision, surfaces)),
                         },
                     )
                     .is_none();
@@ -297,18 +299,21 @@ fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
     }
 }
 
-fn view_pane(pane: &Pane) -> ViewPane {
+fn view_pane(pane: &Pane, surfaces: &Surfaces) -> ViewPane {
     let surface = &pane.surface;
+    let facts = surfaces.facts(&surface.definition);
+    let process = surfaces.is_process(surface.type_name());
     ViewPane {
         pane_id: pane.id.get(),
         slot_id: pane.slot.get(),
         surface: ViewSurface {
             surface_id: surface.id.get(),
-            kind: match surface.kind() {
-                SurfaceKind::Terminal => "terminal",
-                SurfaceKind::Markdown => "markdown",
-            }
-            .to_string(),
+            live: (!process).then(|| surfaces.runs(surface.id.get(), &facts.type_name)),
+            type_name: facts.type_name,
+            variant: facts.variant,
+            ui: facts.ui,
+            drag: facts.drag,
+            drop: facts.drop,
             name: surface.definition.custom_name.clone(),
             owner: None,
             session: surface.session().map(ToString::to_string),
@@ -316,7 +321,7 @@ fn view_pane(pane: &Pane) -> ViewPane {
     }
 }
 
-fn view_tab(tab: &Tab) -> ViewTab {
+fn view_tab(tab: &Tab, surfaces: &Surfaces) -> ViewTab {
     let shown = |slot: Option<SlotId>| Some(tab.slot(slot?)?.active_pane()?.id.get());
     ViewTab {
         tab_id: tab.id.get(),
@@ -326,24 +331,28 @@ fn view_tab(tab: &Tab) -> ViewTab {
         zoomed_floating_pane_id: shown(tab.floating_zoomed),
         root: tab.root.as_ref().map(view_node),
         floating: tab.floating.iter().map(view_layer).collect(),
-        panes: tab.panes().map(view_pane).collect(),
+        panes: tab.panes().map(|pane| view_pane(pane, surfaces)).collect(),
     }
 }
 
-pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
+pub fn workspace_view(workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> WorkspaceView {
     WorkspaceView {
         layout: model_workspace(workspace),
-        ..structure_of(workspace, revision)
+        ..structure_of(workspace, revision, surfaces)
     }
 }
 
-fn structure_of(workspace: &Workspace, revision: u64) -> WorkspaceView {
+fn structure_of(workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> WorkspaceView {
     WorkspaceView {
         revision,
         workspace_id: workspace.id.get(),
         title: workspace.title.clone(),
         active_tab_id: workspace.active_tab().map(|tab| tab.id.get()),
-        tabs: workspace.tabs.iter().map(view_tab).collect(),
+        tabs: workspace
+            .tabs
+            .iter()
+            .map(|tab| view_tab(tab, surfaces))
+            .collect(),
         layout: ModelWorkspace::default(),
     }
 }
@@ -354,6 +363,10 @@ mod tests {
     use paneflow_layout::{Model, NewPane, NewSurface, NewTab, NewWorkspace, Op};
 
     use super::*;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::with(Vec::new())
+    }
 
     fn terminal() -> SurfaceDefinition {
         SurfaceDefinition {
@@ -403,7 +416,7 @@ mod tests {
     fn a_runtime_record_change_raises_no_revision_and_a_rename_raises_one() {
         let mut model = model_with_one_workspace();
         let mut book = ViewBook::starting_at(10);
-        assert!(book.refresh(model.state()).is_empty());
+        assert!(book.refresh(model.state(), &surfaces()).is_empty());
         let workspace = model.state().workspaces[0].id;
         let before = book.revision(workspace).expect("held");
 
@@ -430,7 +443,7 @@ mod tests {
                 2,
             )
             .expect("updated");
-        let announced = book.refresh(model.state());
+        let announced = book.refresh(model.state(), &surfaces());
         assert!(
             announced.views.is_empty() && !announced.list,
             "{announced:?}"
@@ -452,7 +465,7 @@ mod tests {
                 3,
             )
             .expect("renamed");
-        let announced = book.refresh(model.state());
+        let announced = book.refresh(model.state(), &surfaces());
         assert_eq!(announced.views, vec![(workspace, before + 1)]);
         assert!(announced.list, "a rename changes the list");
     }
@@ -462,9 +475,9 @@ mod tests {
         let model = model_with_one_workspace();
         let workspace = model.state().workspaces[0].id;
         let mut earlier = ViewBook::starting_at(1_000);
-        earlier.refresh(model.state());
+        earlier.refresh(model.state(), &surfaces());
         let mut later = ViewBook::starting_at(1_001);
-        later.refresh(model.state());
+        later.refresh(model.state(), &surfaces());
         assert!(later.revision(workspace) > earlier.revision(workspace));
     }
 }

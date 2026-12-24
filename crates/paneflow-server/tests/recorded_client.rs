@@ -798,6 +798,13 @@ fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_kn
 const EVENTS_OF_A_LOST_STREAM: &[&str] =
     &["agent.follow/end", "events.follow/end", "prompt.follow/end"];
 
+const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
+    "events.follow/surface.emitted",
+    "events.follow/surface_types_changed",
+    "surface.emitted/surface.emitted",
+    "surface_types_changed/surface_types_changed",
+];
+
 fn event_until(control: &mut Control, heard: &mut Vec<Value>, wanted: &str) -> Value {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -919,8 +926,12 @@ fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
             event_name(&json!({"type": kind, "payload": inner}))
         })
         .collect();
-    let silent: Vec<&str> = declared.difference(&heard).map(String::as_str).collect();
-    assert_eq!(silent, EVENTS_OF_A_LOST_STREAM);
+    let silent: BTreeSet<&str> = declared.difference(&heard).map(String::as_str).collect();
+    let expected = [
+        EVENTS_OF_A_LOST_STREAM,
+        EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP,
+    ];
+    assert_eq!(silent, expected.concat().into_iter().collect());
 }
 
 fn revision_2_methods() -> BTreeSet<String> {

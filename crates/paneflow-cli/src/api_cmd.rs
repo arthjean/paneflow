@@ -450,7 +450,7 @@ pub(super) fn typed_value(
     ))
 }
 
-fn read_args(raw: &str) -> Result<Map<String, Value>, CliError> {
+pub(super) fn read_object(raw: &str, flag: &str) -> Result<Map<String, Value>, CliError> {
     let text = match raw.strip_prefix('@') {
         Some(path) => std::fs::read_to_string(path)
             .map_err(|error| CliError::runtime(format!("cannot read {path}: {error}")))?,
@@ -458,9 +458,9 @@ fn read_args(raw: &str) -> Result<Map<String, Value>, CliError> {
     };
     match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err(CliError::runtime("--args must be a JSON object")),
+        Ok(_) => Err(CliError::runtime(format!("{flag} must be a JSON object"))),
         Err(error) => Err(CliError::runtime(format!(
-            "--args is not valid JSON: {error}"
+            "{flag} is not valid JSON: {error}"
         ))),
     }
 }
@@ -471,7 +471,7 @@ pub(super) fn build_params(
     args: Option<&str>,
 ) -> Result<Value, CliError> {
     let mut params = match args {
-        Some(raw) => read_args(raw)?,
+        Some(raw) => read_object(raw, "--args")?,
         None => Map::new(),
     };
     for pair in pairs {

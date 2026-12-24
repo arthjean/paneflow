@@ -30,6 +30,7 @@ use crate::terminal::{TerminalEvent, TerminalView};
 pub enum PaneSurface {
     Terminal(Entity<TerminalView>),
     Markdown(Entity<MarkdownView>),
+    Unsupported(crate::surface_ui::UnsupportedSurface),
 }
 
 impl PaneSurface {
@@ -37,12 +38,13 @@ impl PaneSurface {
         match self {
             Self::Terminal(view) => view.entity_id().as_u64(),
             Self::Markdown(view) => view.entity_id().as_u64(),
+            Self::Unsupported(view) => view.entity_id().as_u64(),
         }
     }
     pub fn as_terminal(&self) -> Option<&Entity<TerminalView>> {
         match self {
             PaneSurface::Terminal(t) => Some(t),
-            PaneSurface::Markdown(_) => None,
+            PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,
         }
     }
 
@@ -50,6 +52,7 @@ impl PaneSurface {
         match self {
             PaneSurface::Terminal(_) => "icons/terminal.svg",
             PaneSurface::Markdown(_) => "icons/file-text.svg",
+            PaneSurface::Unsupported(_) => "icons/package.svg",
         }
     }
 }
@@ -1282,6 +1285,7 @@ impl Pane {
     fn surface_full_title(surface: &PaneSurface, cx: &App) -> String {
         match surface {
             PaneSurface::Markdown(md) => md.read(cx).title().to_string(),
+            PaneSurface::Unsupported(view) => view.read(cx).title().to_string(),
             PaneSurface::Terminal(t) => Self::terminal_surface_title(t, cx),
         }
     }
@@ -1925,7 +1929,9 @@ impl Pane {
                     let text = Self::terminal_pane_text(terminal, cx);
                     (text.text, text.directory_start)
                 }
-                PaneSurface::Markdown(_) => (Self::surface_full_title(surface, cx), None),
+                PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => {
+                    (Self::surface_full_title(surface, cx), None)
+                }
             };
             let full_title = if sandboxed {
                 format!("{title}\n{SANDBOXED_TAB_TOOLTIP}")
@@ -2450,6 +2456,7 @@ impl Focusable for Pane {
         match self.surface() {
             PaneSurface::Terminal(t) => t.read(cx).focus_handle(cx),
             PaneSurface::Markdown(m) => m.read(cx).focus_handle(cx),
+            PaneSurface::Unsupported(view) => view.read(cx).focus_handle(cx),
         }
     }
 }
@@ -2468,6 +2475,7 @@ impl Render for Pane {
                     .into_any_element()
             }
             PaneSurface::Markdown(m) => m.clone().into_any_element(),
+            PaneSurface::Unsupported(view) => view.clone().into_any_element(),
         };
         let theme = crate::theme::active_palette();
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);

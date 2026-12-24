@@ -271,7 +271,10 @@ fn old_pane(fields: &mut Map<String, Value>, slot: Value, surfaces: Vec<Value>, 
     fields.insert("active".to_string(), active);
 }
 
-fn items_mut<'a>(value: &'a mut Value, field: &str) -> impl Iterator<Item = &'a mut Value> {
+pub(super) fn items_mut<'a>(
+    value: &'a mut Value,
+    field: &str,
+) -> impl Iterator<Item = &'a mut Value> {
     value
         .get_mut(field)
         .and_then(Value::as_array_mut)
@@ -290,6 +293,14 @@ mod tests {
     const OLD: u32 = REVISION - 1;
 
     fn surface(id: u64) -> Value {
+        json!({
+            "surface_id": id, "type": "terminal", "variant": "terminal.shell",
+            "name": null, "owner": null, "session": null,
+            "ui": ["terminal"], "drag": [], "drop": ["file", "directory"],
+        })
+    }
+
+    fn old_surface(id: u64) -> Value {
         json!({"surface_id": id, "kind": "terminal", "name": null, "owner": null, "session": null})
     }
 
@@ -351,9 +362,9 @@ mod tests {
         assert_eq!(
             tab["panes"],
             json!([
-                {"pane_id": 10, "active_surface_id": 122, "surfaces": [surface(121), surface(122), surface(123)]},
-                {"pane_id": 11, "active_surface_id": 130, "surfaces": [surface(130)]},
-                {"pane_id": 12, "active_surface_id": 140, "surfaces": [surface(140)]},
+                {"pane_id": 10, "active_surface_id": 122, "surfaces": [old_surface(121), old_surface(122), old_surface(123)]},
+                {"pane_id": 11, "active_surface_id": 130, "surfaces": [old_surface(130)]},
+                {"pane_id": 12, "active_surface_id": 140, "surfaces": [old_surface(140)]},
             ])
         );
         assert_eq!(

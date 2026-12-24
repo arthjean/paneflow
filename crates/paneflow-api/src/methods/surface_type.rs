@@ -1,0 +1,385 @@
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::surface::SplitDirection;
+use super::{NO_FALLBACK, NoParams};
+use crate::descriptor::{Audience, Owner, Reply};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenRank {
+    #[default]
+    Default,
+    Fallback,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFormat {
+    #[schemars(description = "File extensions without a dot, such as md")]
+    pub types: Vec<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "fallback variants open a file only when no default variant claims it"
+    )]
+    pub rank: OpenRank,
+    #[serde(default)]
+    #[schemars(description = "Whether one surface opens several files at once")]
+    pub many: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceVariant {
+    #[schemars(description = "Short name, unique in its type")]
+    pub name: String,
+    #[schemars(description = "Full name, <type>.<name>: what surface.create takes")]
+    pub variant: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "JSON Schema of the options surface.create takes; absent when there are none"
+    )]
+    pub options_schema: Option<Value>,
+    #[schemars(
+        description = "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none"
+    )]
+    pub ui: Vec<String>,
+    #[schemars(description = "What can be dragged out of the surface")]
+    pub drag: Vec<String>,
+    #[schemars(description = "What can be dropped on the surface, such as file or directory")]
+    pub drop: Vec<String>,
+    #[schemars(description = "The files the variant opens")]
+    pub open: Vec<OpenFormat>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceAction {
+    #[schemars(description = "Name of the action, unique in its method")]
+    pub name: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Words a search also matches, separated by spaces")]
+    pub keywords: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The arguments the action gives its method; absent when none")]
+    pub args: Option<Map<String, Value>>,
+    #[serde(default)]
+    #[schemars(description = "Whether holding the key repeats the action")]
+    pub repeats: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceMethod {
+    pub description: String,
+    #[schemars(description = "JSON Schema of the args of surface.call")]
+    pub input_schema: Value,
+    #[schemars(description = "JSON Schema of what surface.call returns")]
+    pub output_schema: Value,
+    #[schemars(description = "What a person can run from a menu or a key with this method")]
+    pub actions: Vec<SurfaceAction>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceApi {
+    pub methods: BTreeMap<String, SurfaceMethod>,
+    #[schemars(
+        description = "The JSON Schema of the payload of each event a surface sends, by event name"
+    )]
+    pub events: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceType {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    #[schemars(
+        description = "Whether a surface of this type is a process the server runs. Without one, the type says when the surface ends"
+    )]
+    pub process: bool,
+    #[schemars(
+        description = "Whether a sandboxed pane may create one, which then stays in the same sandbox. When false such a pane is refused"
+    )]
+    pub sandbox: bool,
+    #[schemars(description = "Optional abilities of the type, by name")]
+    pub features: Vec<String>,
+    #[schemars(description = "The ways to create the type; the first one is the default")]
+    pub variants: Vec<SurfaceVariant>,
+    pub api: SurfaceApi,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceTypeList {
+    #[schemars(description = "Rises by one each time a type is added or replaced")]
+    pub generation: u64,
+    pub types: Vec<SurfaceType>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateParams {
+    #[schemars(
+        description = "Full name of the variant, such as terminal.shell; a type name alone means its first variant"
+    )]
+    pub variant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Checked against the options_schema of the variant")]
+    pub options: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Name of the surface, cut after 64 characters")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Create it beside this surface; the shown tab's first pane when absent"
+    )]
+    pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface"
+    )]
+    pub direction: Option<SplitDirection>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Created {
+    pub surface_id: u64,
+    pub pane_id: u64,
+    pub tab_id: u64,
+    pub workspace_id: u64,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[schemars(description = "Full name of the variant")]
+    pub variant: String,
+    #[schemars(description = "The terminal session bound to the surface, or null")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceIdParams {
+    pub surface_id: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CallParams {
+    pub surface_id: u64,
+    #[schemars(description = "Name of a method of the surface's type, such as send_text")]
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Checked against the input_schema of the method")]
+    pub args: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceDetails {
+    pub surface_id: u64,
+    pub workspace_id: u64,
+    pub tab_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The floating window that holds the pane; absent when it is tiled")]
+    pub layer_id: Option<u64>,
+    pub slot_id: u64,
+    pub pane_id: u64,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[schemars(description = "Full name of the variant")]
+    pub variant: String,
+    #[schemars(
+        description = "The name of the surface, or the short name of its variant when it has none"
+    )]
+    pub label: String,
+    pub ui: Vec<String>,
+    pub drag: Vec<String>,
+    pub drop: Vec<String>,
+    #[schemars(description = "Whether the surface runs now")]
+    pub live: bool,
+    #[schemars(description = "The client that owns the surface's size, or null")]
+    pub owner: Option<String>,
+    #[schemars(description = "The terminal session bound to the surface, or null")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Described {
+    pub surface: SurfaceDetails,
+    pub api: SurfaceApi,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AvailableAction {
+    #[schemars(description = "The method surface.call runs for this action")]
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Map<String, Value>>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The keys that run it now")]
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "For an option that is on or off, its state")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why the action cannot run now; absent when it can")]
+    pub disabled_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AvailableActions {
+    pub actions: Vec<AvailableAction>,
+}
+
+method! {
+    ListTypes {
+        name: "surface_type.list",
+        summary: "List the types of surface the server can create, with their variants, options, methods, events and interfaces.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: NoParams,
+        result: SurfaceTypeList,
+        examples: [({} => {
+            "generation": 2,
+            "types": [{
+                "name": "document",
+                "title": "Document",
+                "description": "Shows a Markdown file.",
+                "process": false,
+                "sandbox": false,
+                "features": [],
+                "variants": [{
+                    "name": "markdown",
+                    "variant": "document.markdown",
+                    "title": "Markdown",
+                    "description": "Shows a Markdown file and follows its changes.",
+                    "options_schema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}},
+                    "ui": ["document"],
+                    "drag": [],
+                    "drop": [],
+                    "open": [{"types": ["md"], "rank": "default", "many": false}]
+                }],
+                "api": {"methods": {}, "events": {}}
+            }]
+        })],
+    }
+}
+
+method! {
+    Create {
+        name: "surface.create",
+        summary: "Create a surface of any type in a new pane.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Async,
+        ordered: true,
+        notes: &[
+            "The answer comes once the surface runs. A surface that cannot start is not created.",
+            "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox.",
+        ],
+        params: CreateParams,
+        result: Created,
+        examples: [({"variant": "document.markdown", "options": {"path": "/home/me/project/README.md"}, "surface_id": 7, "direction": "vertical"} => {
+            "surface_id": 9,
+            "pane_id": 10,
+            "tab_id": 3,
+            "workspace_id": 1,
+            "type": "document",
+            "variant": "document.markdown",
+            "session": null
+        })],
+    }
+}
+
+method! {
+    CallSurface {
+        name: "surface.call",
+        summary: "Call a method of a surface, as its type declares it.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Async,
+        notes: &[
+            "surface.describe lists the methods of a surface. Calls sent without waiting for an answer may run at the same time.",
+            "A type answers a few requests at once. Past that a call is refused with the reason busy, and a call that is not answered in time ends with the code timeout.",
+        ],
+        params: CallParams,
+        result: Value,
+        examples: [({"surface_id": 7, "method": "send_keystroke", "args": {"keystroke": "ctrl-c"}} => {"sent": true})],
+    }
+}
+
+method! {
+    DescribeSurface {
+        name: "surface.describe",
+        summary: "Describe one surface: where it is, its type, and the methods and events it has.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: SurfaceIdParams,
+        result: Described,
+        examples: [({"surface_id": 9} => {
+            "surface": {
+                "surface_id": 9,
+                "workspace_id": 1,
+                "tab_id": 3,
+                "slot_id": 11,
+                "pane_id": 10,
+                "type": "document",
+                "variant": "document.markdown",
+                "label": "markdown",
+                "ui": ["document"],
+                "drag": [],
+                "drop": [],
+                "live": true,
+                "owner": null,
+                "session": null
+            },
+            "api": {"methods": {}, "events": {}}
+        })],
+    }
+}
+
+method! {
+    ListSurfaceActions {
+        name: "surface.actions",
+        summary: "List what a person can do in a surface now, with the keys that do it.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: SurfaceIdParams,
+        result: AvailableActions,
+        examples: [({"surface_id": 7} => {"actions": [{
+            "method": "reset",
+            "title": "Reset Terminal",
+            "category": "Pane",
+            "keys": ["ctrl-shift-r"]
+        }]})],
+    }
+}

@@ -18,6 +18,7 @@ mod server_restart;
 mod server_wait;
 mod settings_writes;
 mod sidebar;
+mod surfaces;
 mod team_tokens;
 mod worker;
 mod worktree_flows;
@@ -209,7 +210,7 @@ impl<'a> Rig<'a> {
         names: Vec<(SessionId, String)>,
         seen: &[u8],
     ) -> Self {
-        Self::mount_restored_from(cx, state, names, FakeHost::default(), Some(seen))
+        Self::mount_restored_from(cx, state, names, FakeHost::default(), Some(seen), false)
     }
 
     pub(super) fn mount_restored_on(
@@ -218,7 +219,14 @@ impl<'a> Rig<'a> {
         names: Vec<(SessionId, String)>,
         host: FakeHost,
     ) -> Self {
-        Self::mount_restored_from(cx, state, names, host, None)
+        Self::mount_restored_from(cx, state, names, host, None, false)
+    }
+
+    pub(super) fn mount_restored_rendered(
+        cx: &'a mut TestAppContext,
+        state: &SessionState,
+    ) -> Self {
+        Self::mount_restored_from(cx, state, Vec::new(), FakeHost::default(), None, true)
     }
 
     fn mount_restored_from(
@@ -227,6 +235,7 @@ impl<'a> Rig<'a> {
         names: Vec<(SessionId, String)>,
         host: FakeHost,
         seen: Option<&[u8]>,
+        render: bool,
     ) -> Self {
         forget_the_previous_pin();
         if let Some(seen) = seen {
@@ -239,7 +248,7 @@ impl<'a> Rig<'a> {
         }
         std::fs::write(&path, serde_json::to_vec(state).expect("a session file"))
             .expect("the session file is written");
-        let mut rig = Self::mount_with(cx, host, Startup::Conformance);
+        let mut rig = Self::mount_window(cx, host, Startup::Conformance, render);
         std::fs::remove_file(&path).expect("the session file is removed");
         rig.names = names;
         rig.sync();

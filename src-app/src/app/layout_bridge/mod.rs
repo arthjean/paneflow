@@ -480,6 +480,7 @@ pub(crate) fn surface_entity(surface: &PaneSurface) -> EntityId {
     match surface {
         PaneSurface::Terminal(view) => view.entity_id(),
         PaneSurface::Markdown(view) => view.entity_id(),
+        PaneSurface::Unsupported(view) => view.entity_id(),
     }
 }
 
@@ -608,7 +609,7 @@ impl PaneFlowApp {
                     .model
                     .state()
                     .surface(*surface)
-                    .is_some_and(|known| known.kind() != paneflow_layout::SurfaceKind::Terminal)
+                    .is_some_and(|known| !known.is_terminal())
             })
             .collect();
         for surface in staged {
@@ -707,7 +708,7 @@ impl PaneFlowApp {
             .values()
             .filter_map(|surface| match surface {
                 PaneSurface::Markdown(view) => Some(view),
-                PaneSurface::Terminal(_) => None,
+                PaneSurface::Terminal(_) | PaneSurface::Unsupported(_) => None,
             })
     }
 
@@ -719,7 +720,7 @@ impl PaneFlowApp {
         self.layout.model.state().find_surface(surface)?;
         match self.layout.surfaces.get(&surface)? {
             PaneSurface::Terminal(view) => Some(view.clone()),
-            PaneSurface::Markdown(_) => None,
+            PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,
         }
     }
 

@@ -4,6 +4,9 @@ use crate::error::located;
 
 const SURFACE_KEYS: &[&str] = &[
     "surface_type",
+    "variant",
+    "options",
+    "ui",
     "name",
     "custom_name",
     "command",

@@ -413,7 +413,7 @@ fn a_sandboxed_pane_whose_folder_nobody_knows_does_not_start_and_says_why(cx: &m
     let restored = bench.rig.act(|_, _, cx| {
         let folder = std::env::current_dir().expect("the current folder");
         match crate::PaneFlowApp::build_restored_surface(1, &lost, &folder, cx) {
-            Some(PaneSurface::Terminal(view)) => view,
+            PaneSurface::Terminal(view) => view,
             _ => panic!("the saved pane shows no terminal"),
         }
     });

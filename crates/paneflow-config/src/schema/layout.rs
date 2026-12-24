@@ -328,6 +328,23 @@ fn sanitize_layout_node(node: LayoutNode, leaf_budget: &mut usize) -> Option<Lay
     }
 }
 
+pub const TERMINAL_SURFACE: &str = "terminal";
+pub const DOCUMENT_SURFACE: &str = "document";
+const DOCUMENT_BEFORE_TYPES: &str = "markdown";
+
+fn current_surface_type<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let written = Option::<String>::deserialize(deserializer)?;
+    Ok(written.map(|name| {
+        if name == DOCUMENT_BEFORE_TYPES {
+            DOCUMENT_SURFACE.to_string()
+        } else {
+            name
+        }
+    }))
+}
+
 pub(crate) fn default_layout_pane() -> LayoutNode {
     LayoutNode::Pane {
         surfaces: vec![SurfaceDefinition::default()],
@@ -335,7 +352,14 @@ pub(crate) fn default_layout_pane() -> LayoutNode {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SurfaceDefinition {
+    #[serde(default, deserialize_with = "current_surface_type")]
     pub surface_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui: Vec<String>,
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_name: Option<String>,
@@ -389,14 +413,21 @@ impl SurfaceDefinition {
     }
 
     pub fn is_terminal(&self) -> bool {
-        matches!(self.surface_type.as_deref(), None | Some("terminal"))
+        self.type_name() == TERMINAL_SURFACE
+    }
+
+    pub fn type_name(&self) -> &str {
+        self.surface_type.as_deref().unwrap_or(TERMINAL_SURFACE)
     }
 }
 
 impl Default for SurfaceDefinition {
     fn default() -> Self {
         Self {
-            surface_type: Some("terminal".to_string()),
+            surface_type: Some(TERMINAL_SURFACE.to_string()),
+            variant: None,
+            options: None,
+            ui: Vec::new(),
             name: None,
             custom_name: None,
             command: None,

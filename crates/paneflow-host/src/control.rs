@@ -327,6 +327,13 @@ pub fn resolve_session(
     })
 }
 
+pub fn answer_about_surface(mut answer: Value, surface: Value) -> Value {
+    if let Some(alias) = answer.get_mut("surface_id") {
+        *alias = surface;
+    }
+    answer
+}
+
 struct ReadScope {
     session: SessionId,
     workspace: Option<WorkspaceId>,

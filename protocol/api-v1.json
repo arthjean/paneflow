@@ -1354,7 +1354,19 @@
       "description": "A surface was added to a pane. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
       "examples": [
         {
-          "data": {},
+          "data": {
+            "drag": [],
+            "drop": [
+              "file",
+              "directory"
+            ],
+            "label": "tests",
+            "type": "terminal",
+            "ui": [
+              "terminal"
+            ],
+            "variant": "terminal.shell"
+          },
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -1369,14 +1381,63 @@
       "name": "surface.created",
       "payload": {
         "$defs": {
-          "NoData": {
+          "CreatedSurface": {
+            "properties": {
+              "drag": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces that can show it, the preferred one first",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "variant",
+              "label",
+              "ui",
+              "drag",
+              "drop"
+            ],
             "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "data": {
-            "$ref": "#/$defs/NoData"
+            "$ref": "#/$defs/CreatedSurface"
           },
           "pane_id": {
             "format": "uint64",
@@ -1458,7 +1519,12 @@
       "description": "A surface was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
       "examples": [
         {
-          "data": {},
+          "data": {
+            "label": "tests",
+            "reason": "exit",
+            "type": "terminal",
+            "variant": "terminal.shell"
+          },
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -1473,14 +1539,64 @@
       "name": "surface.closed",
       "payload": {
         "$defs": {
-          "NoData": {
+          "CloseReason": {
+            "oneOf": [
+              {
+                "const": "request",
+                "description": "Someone closed it",
+                "type": "string"
+              },
+              {
+                "const": "exit",
+                "description": "It ended on its own: its program exited, or it could not start",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "Its workspace was closed",
+                "type": "string"
+              }
+            ]
+          },
+          "ClosedSurface": {
+            "properties": {
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "$ref": "#/$defs/CloseReason"
+              },
+              "type": {
+                "type": "string"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "variant",
+              "label",
+              "reason"
+            ],
             "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "data": {
-            "$ref": "#/$defs/NoData"
+            "$ref": "#/$defs/ClosedSurface"
           },
           "pane_id": {
             "format": "uint64",
@@ -1556,6 +1672,134 @@
         "type": "object"
       },
       "since_revision": 1,
+      "stream": false
+    },
+    {
+      "description": "A surface sent one of the events its type declares. Sent to the clients attached to its workspace with workspace.attach, or with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "data": {
+            "name": "crossed",
+            "payload": {
+              "value": 12
+            },
+            "type": "meter"
+          },
+          "pane_id": 5,
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
+          "surface_id": 7,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "surface.emitted",
+          "workspace_id": 1
+        }
+      ],
+      "name": "surface.emitted",
+      "payload": {
+        "$defs": {
+          "EmittedEvent": {
+            "properties": {
+              "name": {
+                "description": "Name of the event, as surface.describe lists it",
+                "type": "string"
+              },
+              "payload": {
+                "description": "In the shape of the schema the type gives for the event"
+              },
+              "type": {
+                "description": "The type of the surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name",
+              "payload"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/EmittedEvent"
+          },
+          "pane_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The terminal session id the host assigned",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "surface.emitted"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data",
+          "surface_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 7,
       "stream": false
     },
     {
@@ -2102,6 +2346,79 @@
         "type": "object"
       },
       "since_revision": 1,
+      "stream": false
+    },
+    {
+      "description": "Types of surface were added or replaced: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.",
+      "examples": [
+        {
+          "data": {
+            "generation": 3,
+            "types": [
+              "meter"
+            ]
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "surface_types_changed"
+        }
+      ],
+      "name": "surface_types_changed",
+      "payload": {
+        "$defs": {
+          "ChangedTypes": {
+            "properties": {
+              "generation": {
+                "description": "The generation surface_type.list now returns",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "types": {
+                "description": "Names of the types that changed",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "generation",
+              "types"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/ChangedTypes"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "surface_types_changed"
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "since_revision": 7,
       "stream": false
     },
     {
@@ -4088,7 +4405,19 @@
           "workspace_id": 1
         },
         {
-          "data": {},
+          "data": {
+            "drag": [],
+            "drop": [
+              "file",
+              "directory"
+            ],
+            "label": "tests",
+            "type": "terminal",
+            "ui": [
+              "terminal"
+            ],
+            "variant": "terminal.shell"
+          },
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -4100,7 +4429,12 @@
           "workspace_id": 1
         },
         {
-          "data": {},
+          "data": {
+            "label": "tests",
+            "reason": "exit",
+            "type": "terminal",
+            "variant": "terminal.shell"
+          },
           "pane_id": 5,
           "seq": 42,
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
@@ -4109,6 +4443,24 @@
           "tab_id": 2,
           "ts": 1763600000000,
           "type": "surface.closed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "name": "crossed",
+            "payload": {
+              "value": 12
+            },
+            "type": "meter"
+          },
+          "pane_id": 5,
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
+          "surface_id": 7,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "surface.emitted",
           "workspace_id": 1
         },
         {
@@ -4353,6 +4705,17 @@
         },
         {
           "data": {
+            "generation": 3,
+            "types": [
+              "meter"
+            ]
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "surface_types_changed"
+        },
+        {
+          "data": {
             "actions": 2,
             "bindings": 1,
             "errors": 1,
@@ -4548,6 +4911,81 @@
             ],
             "type": "object"
           },
+          "ChangedTypes": {
+            "properties": {
+              "generation": {
+                "description": "The generation surface_type.list now returns",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "types": {
+                "description": "Names of the types that changed",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "generation",
+              "types"
+            ],
+            "type": "object"
+          },
+          "CloseReason": {
+            "oneOf": [
+              {
+                "const": "request",
+                "description": "Someone closed it",
+                "type": "string"
+              },
+              {
+                "const": "exit",
+                "description": "It ended on its own: its program exited, or it could not start",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "Its workspace was closed",
+                "type": "string"
+              }
+            ]
+          },
+          "ClosedSurface": {
+            "properties": {
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "$ref": "#/$defs/CloseReason"
+              },
+              "type": {
+                "type": "string"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "variant",
+              "label",
+              "reason"
+            ],
+            "type": "object"
+          },
           "ConfigProblem": {
             "properties": {
               "file": {
@@ -4636,6 +5074,58 @@
             ],
             "type": "object"
           },
+          "CreatedSurface": {
+            "properties": {
+              "drag": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces that can show it, the preferred one first",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "variant",
+              "label",
+              "ui",
+              "drag",
+              "drop"
+            ],
+            "type": "object"
+          },
           "CreatedWorkspace": {
             "properties": {
               "space": {
@@ -4708,6 +5198,27 @@
             },
             "required": [
               "state"
+            ],
+            "type": "object"
+          },
+          "EmittedEvent": {
+            "properties": {
+              "name": {
+                "description": "Name of the event, as surface.describe lists it",
+                "type": "string"
+              },
+              "payload": {
+                "description": "In the shape of the schema the type gives for the event"
+              },
+              "type": {
+                "description": "The type of the surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name",
+              "payload"
             ],
             "type": "object"
           },
@@ -6149,7 +6660,7 @@
           {
             "properties": {
               "data": {
-                "$ref": "#/$defs/NoData"
+                "$ref": "#/$defs/CreatedSurface"
               },
               "pane_id": {
                 "format": "uint64",
@@ -6227,7 +6738,7 @@
           {
             "properties": {
               "data": {
-                "$ref": "#/$defs/NoData"
+                "$ref": "#/$defs/ClosedSurface"
               },
               "pane_id": {
                 "format": "uint64",
@@ -6283,6 +6794,84 @@
               },
               "type": {
                 "const": "surface.closed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "surface_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/EmittedEvent"
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "surface.emitted"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -7120,6 +7709,35 @@
               },
               "type": {
                 "const": "usage.changed"
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ChangedTypes"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "surface_types_changed"
               }
             },
             "required": [
@@ -9842,11 +10460,20 @@
                     "pane_id": 3,
                     "slot_id": 5,
                     "surface": {
-                      "kind": "terminal",
+                      "drag": [],
+                      "drop": [
+                        "file",
+                        "directory"
+                      ],
                       "name": null,
                       "owner": null,
                       "session": null,
-                      "surface_id": 4
+                      "surface_id": 4,
+                      "type": "terminal",
+                      "ui": [
+                        "terminal"
+                      ],
+                      "variant": "terminal.shell"
                     }
                   }
                 ],
@@ -10092,9 +10719,26 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
-              "kind": {
-                "description": "terminal or markdown",
-                "type": "string"
+              "drag": {
+                "description": "What can be dragged out of the surface",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "description": "What can be dropped on the surface, such as file or directory",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "live": {
+                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "name": {
                 "description": "The name the user gave the surface, or null",
@@ -10121,14 +10765,33 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "type": {
+                "description": "Name of the surface's type, as surface_type.list gives it",
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant, such as terminal.shell",
+                "type": "string"
               }
             },
             "required": [
               "surface_id",
-              "kind",
+              "type",
+              "variant",
               "name",
               "owner",
-              "session"
+              "session",
+              "ui",
+              "drag",
+              "drop"
             ],
             "type": "object"
           },
@@ -10702,9 +11365,26 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
-              "kind": {
-                "description": "terminal or markdown",
-                "type": "string"
+              "drag": {
+                "description": "What can be dragged out of the surface",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "description": "What can be dropped on the surface, such as file or directory",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "live": {
+                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "name": {
                 "description": "The name the user gave the surface, or null",
@@ -10731,14 +11411,33 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "type": {
+                "description": "Name of the surface's type, as surface_type.list gives it",
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant, such as terminal.shell",
+                "type": "string"
               }
             },
             "required": [
               "surface_id",
-              "kind",
+              "type",
+              "variant",
               "name",
               "owner",
-              "session"
+              "session",
+              "ui",
+              "drag",
+              "drop"
             ],
             "type": "object"
           },
@@ -17984,6 +18683,960 @@
       "scope_note": null,
       "stream": false,
       "summary": "Ask the user, in the window, the question or the permission request a coding agent's hook received, when agent_prompts is paneflow in paneflow.json. Holds one 300 second deadline for the whole call and replies answered with the JSON the hook prints, or declined, after which the agent asks in its own terminal."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "generation": 2,
+            "types": [
+              {
+                "api": {
+                  "events": {},
+                  "methods": {}
+                },
+                "description": "Shows a Markdown file.",
+                "features": [],
+                "name": "document",
+                "process": false,
+                "sandbox": false,
+                "title": "Document",
+                "variants": [
+                  {
+                    "description": "Shows a Markdown file and follows its changes.",
+                    "drag": [],
+                    "drop": [],
+                    "name": "markdown",
+                    "open": [
+                      {
+                        "many": false,
+                        "rank": "default",
+                        "types": [
+                          "md"
+                        ]
+                      }
+                    ],
+                    "options_schema": {
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "title": "Markdown",
+                    "ui": [
+                      "document"
+                    ],
+                    "variant": "document.markdown"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface_type.list",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "OpenFormat": {
+            "additionalProperties": false,
+            "properties": {
+              "many": {
+                "default": false,
+                "description": "Whether one surface opens several files at once",
+                "type": "boolean"
+              },
+              "rank": {
+                "$ref": "#/$defs/OpenRank",
+                "default": "default",
+                "description": "fallback variants open a file only when no default variant claims it"
+              },
+              "types": {
+                "description": "File extensions without a dot, such as md",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "types",
+              "rank",
+              "many"
+            ],
+            "type": "object"
+          },
+          "OpenRank": {
+            "enum": [
+              "default",
+              "fallback"
+            ],
+            "type": "string"
+          },
+          "SurfaceAction": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "additionalProperties": true,
+                "description": "The arguments the action gives its method; absent when none",
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "category": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "keywords": {
+                "description": "Words a search also matches, separated by spaces",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Name of the action, unique in its method",
+                "type": "string"
+              },
+              "repeats": {
+                "default": false,
+                "description": "Whether holding the key repeats the action",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "title",
+              "repeats"
+            ],
+            "type": "object"
+          },
+          "SurfaceApi": {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "additionalProperties": true,
+                "description": "The JSON Schema of the payload of each event a surface sends, by event name",
+                "type": "object"
+              },
+              "methods": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/SurfaceMethod"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "methods",
+              "events"
+            ],
+            "type": "object"
+          },
+          "SurfaceMethod": {
+            "additionalProperties": false,
+            "properties": {
+              "actions": {
+                "description": "What a person can run from a menu or a key with this method",
+                "items": {
+                  "$ref": "#/$defs/SurfaceAction"
+                },
+                "type": "array"
+              },
+              "description": {
+                "type": "string"
+              },
+              "input_schema": {
+                "description": "JSON Schema of the args of surface.call"
+              },
+              "output_schema": {
+                "description": "JSON Schema of what surface.call returns"
+              }
+            },
+            "required": [
+              "description",
+              "input_schema",
+              "output_schema",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "SurfaceType": {
+            "additionalProperties": false,
+            "properties": {
+              "api": {
+                "$ref": "#/$defs/SurfaceApi"
+              },
+              "description": {
+                "type": "string"
+              },
+              "features": {
+                "description": "Optional abilities of the type, by name",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "process": {
+                "description": "Whether a surface of this type is a process the server runs. Without one, the type says when the surface ends",
+                "type": "boolean"
+              },
+              "sandbox": {
+                "description": "Whether a sandboxed pane may create one, which then stays in the same sandbox. When false such a pane is refused",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "variants": {
+                "description": "The ways to create the type; the first one is the default",
+                "items": {
+                  "$ref": "#/$defs/SurfaceVariant"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "title",
+              "description",
+              "process",
+              "sandbox",
+              "features",
+              "variants",
+              "api"
+            ],
+            "type": "object"
+          },
+          "SurfaceVariant": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "drag": {
+                "description": "What can be dragged out of the surface",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "description": "What can be dropped on the surface, such as file or directory",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Short name, unique in its type",
+                "type": "string"
+              },
+              "open": {
+                "description": "The files the variant opens",
+                "items": {
+                  "$ref": "#/$defs/OpenFormat"
+                },
+                "type": "array"
+              },
+              "options_schema": {
+                "description": "JSON Schema of the options surface.create takes; absent when there are none"
+              },
+              "title": {
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name, <type>.<name>: what surface.create takes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "variant",
+              "title",
+              "description",
+              "ui",
+              "drag",
+              "drop",
+              "open"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Rises by one each time a type is added or replaced",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/$defs/SurfaceType"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "types"
+        ],
+        "title": "SurfaceTypeList",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the types of surface the server can create, with their variants, options, methods, events and interfaces."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "direction": "vertical",
+            "options": {
+              "path": "/home/me/project/README.md"
+            },
+            "surface_id": 7,
+            "variant": "document.markdown"
+          },
+          "result": {
+            "pane_id": 10,
+            "session": null,
+            "surface_id": 9,
+            "tab_id": 3,
+            "type": "document",
+            "variant": "document.markdown",
+            "workspace_id": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.create",
+      "ordered": true,
+      "owner": "worker",
+      "params": {
+        "$defs": {
+          "SplitDirection": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SplitDirection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface"
+          },
+          "label": {
+            "description": "Name of the surface, cut after 64 characters",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "additionalProperties": true,
+            "description": "Checked against the options_schema of the variant",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "description": "Create it beside this surface; the shown tab's first pane when absent",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "variant": {
+            "description": "Full name of the variant, such as terminal.shell; a type name alone means its first variant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variant"
+        ],
+        "title": "CreateParams",
+        "type": "object"
+      },
+      "reply": "async",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "pane_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The terminal session bound to the surface, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "variant": {
+            "description": "Full name of the variant",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id",
+          "pane_id",
+          "tab_id",
+          "workspace_id",
+          "type",
+          "variant",
+          "session"
+        ],
+        "title": "Created",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Create a surface of any type in a new pane."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "args": {
+              "keystroke": "ctrl-c"
+            },
+            "method": "send_keystroke",
+            "surface_id": 7
+          },
+          "result": {
+            "sent": true
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.call",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "description": "Checked against the input_schema of the method",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "method": {
+            "description": "Name of a method of the surface's type, such as send_text",
+            "type": "string"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id",
+          "method"
+        ],
+        "title": "CallParams",
+        "type": "object"
+      },
+      "reply": "async",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AnyValue"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Call a method of a surface, as its type declares it."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "surface_id": 9
+          },
+          "result": {
+            "api": {
+              "events": {},
+              "methods": {}
+            },
+            "surface": {
+              "drag": [],
+              "drop": [],
+              "label": "markdown",
+              "live": true,
+              "owner": null,
+              "pane_id": 10,
+              "session": null,
+              "slot_id": 11,
+              "surface_id": 9,
+              "tab_id": 3,
+              "type": "document",
+              "ui": [
+                "document"
+              ],
+              "variant": "document.markdown",
+              "workspace_id": 1
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.describe",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id"
+        ],
+        "title": "SurfaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "SurfaceAction": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "additionalProperties": true,
+                "description": "The arguments the action gives its method; absent when none",
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "category": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "keywords": {
+                "description": "Words a search also matches, separated by spaces",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Name of the action, unique in its method",
+                "type": "string"
+              },
+              "repeats": {
+                "default": false,
+                "description": "Whether holding the key repeats the action",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "title",
+              "repeats"
+            ],
+            "type": "object"
+          },
+          "SurfaceApi": {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "additionalProperties": true,
+                "description": "The JSON Schema of the payload of each event a surface sends, by event name",
+                "type": "object"
+              },
+              "methods": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/SurfaceMethod"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "methods",
+              "events"
+            ],
+            "type": "object"
+          },
+          "SurfaceDetails": {
+            "additionalProperties": false,
+            "properties": {
+              "drag": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "live": {
+                "description": "Whether the surface runs now",
+                "type": "boolean"
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              },
+              "ui": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "workspace_id",
+              "tab_id",
+              "slot_id",
+              "pane_id",
+              "type",
+              "variant",
+              "label",
+              "ui",
+              "drag",
+              "drop",
+              "live",
+              "owner",
+              "session"
+            ],
+            "type": "object"
+          },
+          "SurfaceMethod": {
+            "additionalProperties": false,
+            "properties": {
+              "actions": {
+                "description": "What a person can run from a menu or a key with this method",
+                "items": {
+                  "$ref": "#/$defs/SurfaceAction"
+                },
+                "type": "array"
+              },
+              "description": {
+                "type": "string"
+              },
+              "input_schema": {
+                "description": "JSON Schema of the args of surface.call"
+              },
+              "output_schema": {
+                "description": "JSON Schema of what surface.call returns"
+              }
+            },
+            "required": [
+              "description",
+              "input_schema",
+              "output_schema",
+              "actions"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "api": {
+            "$ref": "#/$defs/SurfaceApi"
+          },
+          "surface": {
+            "$ref": "#/$defs/SurfaceDetails"
+          }
+        },
+        "required": [
+          "surface",
+          "api"
+        ],
+        "title": "Described",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Describe one surface: where it is, its type, and the methods and events it has."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "surface_id": 7
+          },
+          "result": {
+            "actions": [
+              {
+                "category": "Pane",
+                "keys": [
+                  "ctrl-shift-r"
+                ],
+                "method": "reset",
+                "title": "Reset Terminal"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.actions",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id"
+        ],
+        "title": "SurfaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "AvailableAction": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "additionalProperties": true,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "category": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "checked": {
+                "description": "For an option that is on or off, its state",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "disabled_reason": {
+                "description": "Why the action cannot run now; absent when it can",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "keys": {
+                "description": "The keys that run it now",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "method": {
+                "description": "The method surface.call runs for this action",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "method",
+              "title"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/$defs/AvailableAction"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actions"
+        ],
+        "title": "AvailableActions",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List what a person can do in a surface now, with the keys that do it."
     },
     {
       "audience": "anyone",

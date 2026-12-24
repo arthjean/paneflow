@@ -785,6 +785,7 @@ impl PaneFlowApp {
                 .filter(|cwd| !cwd.is_empty())
                 .map(PathBuf::from),
             PaneSurface::Markdown(markdown) => Some(markdown.read(cx).path.clone()),
+            PaneSurface::Unsupported(_) => None,
         }
     }
 }

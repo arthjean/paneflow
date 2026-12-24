@@ -357,7 +357,7 @@ mod tests {
         let split = json!({"kind": "split", "id": 8, "direction": "vertical", "children": [
             {"node": pane(3, vec![
                 layout_surface(1, "terminal", Some("tests"), None, SERVER),
-                layout_surface(9, "markdown", None, Some("notes"), AGENT),
+                layout_surface(9, "document", None, Some("notes"), AGENT),
             ]), "ratio": 0.5},
             {"node": {"kind": "split", "id": 10, "direction": "horizontal", "children": [
                 {"node": pane(4, vec![

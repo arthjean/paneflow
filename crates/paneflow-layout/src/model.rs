@@ -33,13 +33,6 @@ impl Direction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SurfaceKind {
-    Terminal,
-    Markdown,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Surface {
     pub id: SurfaceId,
@@ -47,19 +40,19 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn kind(&self) -> SurfaceKind {
-        if self.definition.is_terminal() {
-            SurfaceKind::Terminal
-        } else {
-            SurfaceKind::Markdown
-        }
+    pub fn type_name(&self) -> &str {
+        self.definition.type_name()
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.definition.is_terminal()
     }
 
     pub fn session(&self) -> Option<&SessionId> {
-        match self.kind() {
-            SurfaceKind::Terminal => self.definition.session.as_ref(),
-            SurfaceKind::Markdown => None,
-        }
+        self.definition
+            .session
+            .as_ref()
+            .filter(|_| self.is_terminal())
     }
 
     pub fn display_name(&self) -> Option<&str> {

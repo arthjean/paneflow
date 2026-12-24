@@ -2181,7 +2181,9 @@ and get the 15 px error icon. The release toast is an ordinary toast: the line
 `paneflow.dev/docs/changelog/<tag>` and dismisses it. It lands 1500 ms after
 boot, once the window is painted, and holds four times the default. Empty states
 (`panel_empty_state`) center an 18 px muted glyph, an optional 14 Semibold title, and a 12 px muted message; the
-glyph spins while scanning.
+glyph spins while scanning. A pane whose type has no interface this window knows holds one
+(`surface_ui.rs`): the `package` glyph, `Cannot show this pane`, and a line that names the type
+and the interfaces it needs.
 
 ### 5.9 Welcome and empty states
 

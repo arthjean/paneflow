@@ -18,6 +18,7 @@ mod prompt_tokens;
 mod revision_translation;
 mod sandbox_inheritance;
 mod sandboxed_pane_endpoint;
+mod surface_types;
 mod worker_agent_actions;
 mod worker_agent_prompts;
 mod worker_agent_status;

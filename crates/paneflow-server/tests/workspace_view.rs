@@ -301,7 +301,7 @@ fn workspace_view_returns_the_structure_with_a_revision_that_rises_with_each_lay
     assert!(tab["zoomed_pane_id"].is_null(), "{first}");
     assert!(tab.get("name").is_some(), "{first}");
     let surface = &tab["panes"][0]["surface"];
-    assert_eq!(surface["kind"], "terminal", "{first}");
+    assert_eq!(surface["type"], "terminal", "{first}");
     assert!(
         surface.get("owner").is_some() && surface.get("name").is_some(),
         "{first}"
@@ -1516,7 +1516,9 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
         .find(|entry| entry["surface_id"] == surface)
         .cloned()
         .unwrap();
-    assert_eq!(entry["kind"], "markdown", "{shown}");
+    assert_eq!(entry["type"], "document", "{shown}");
+    assert_eq!(entry["ui"], json!(["document"]), "{shown}");
+    assert_eq!(entry["live"], true, "{shown}");
     assert_eq!(entry["session"], Value::Null, "{shown}");
     link.close();
 }

@@ -701,7 +701,10 @@ fn case_filters_keep_the_log_seq(log: &Log, endpoint: &Path) -> String {
         log,
         json!([
             {"type": "pane.created", "workspace_id": 8, "pane_id": 1},
-            {"type": "surface.created", "workspace_id": 7, "surface_id": 2},
+            {"type": "surface.created", "workspace_id": 7, "surface_id": 2, "data": {
+                "type": "terminal", "variant": "terminal.shell", "label": "shell",
+                "ui": ["terminal"], "drag": [], "drop": [],
+            }},
             {"type": "pane.closed", "workspace_id": 8, "pane_id": 1},
             {"type": "layout.changed", "workspace_id": 7, "tab_id": 3, "data": {"revision": 1}},
         ]),

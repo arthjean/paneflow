@@ -96,6 +96,7 @@ impl RunningWorker {
     pub fn stop(mut self) {
         self.worker.request_shutdown();
         self.worker.layout.close();
+        self.worker.stop_surfaces();
         self.worker.config.stop(crate::bootstrap::DRAIN_WAIT);
         if let Some(waker) = self.pump_waker.take() {
             waker.wake();
@@ -178,12 +179,16 @@ pub(crate) fn assemble(
     let starter = launching
         .starter
         .unwrap_or_else(|| crate::launcher::HostStarter::shared(core.clone()));
+    let surfaces = Arc::new(crate::surface_types::Surfaces::with(
+        launching.surface_types,
+    ));
     let layout = Arc::new(crate::layout_authority::LayoutAuthority::open_with(
         home,
         core.clone(),
         epoch.clone(),
         launching.support,
         starter,
+        Arc::clone(&surfaces),
     ));
     layout.start();
     let worker = Arc::new(Worker {
@@ -214,6 +219,7 @@ pub(crate) fn assemble(
         action_runs: Default::default(),
         integration_refreshes: Default::default(),
         layout,
+        surfaces,
         principals: Mutex::new(Default::default()),
         connection_clients: Mutex::new(Default::default()),
         agent_callers: Mutex::new(Default::default()),
@@ -222,6 +228,7 @@ pub(crate) fn assemble(
         usage_import: launching.usage_import,
         core_retry: launching.core_retry,
     });
+    worker.settle_surfaces();
     write_instance_record(&worker);
     Ok(RunningWorker {
         worker,
@@ -239,6 +246,7 @@ pub struct Launching {
     pub lua_memory_limit: usize,
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
+    pub surface_types: Vec<Arc<dyn crate::surface_types::SurfaceDriver>>,
 }
 
 impl Default for Launching {
@@ -251,6 +259,7 @@ impl Default for Launching {
             lua_memory_limit: crate::config_runtime::MEMORY_LIMIT,
             usage_import: crate::usage::backfill::ImportLimits::default(),
             core_retry: crate::core_link::CoreRetry::default(),
+            surface_types: Vec::new(),
         }
     }
 }

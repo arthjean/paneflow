@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use paneflow_api::methods::events::{
-    AttachedEvent, Event, WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, attached_event_name,
-    is_structural_event_type,
+    AttachedEvent, Event, SURFACE_TYPES_CHANGED, WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED,
+    attached_event_name, is_structural_event_type,
 };
 use paneflow_api::methods::workspace::{EventScope, WorkspaceAttached};
 use serde::Deserialize as _;
@@ -50,6 +50,7 @@ impl Attachment {
         if matches!(
             kind,
             WORKSPACES_CHANGED
+                | SURFACE_TYPES_CHANGED
                 | paneflow_api::methods::config::KEYMAP_CHANGED
                 | paneflow_api::methods::config::CONFIG_ERROR
         ) {

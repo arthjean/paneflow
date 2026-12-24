@@ -100,7 +100,9 @@ impl PaneFlowApp {
                 PaneSurface::Terminal(view) if view.read(cx).terminal.session_id == *session => {
                     Some(view.clone())
                 }
-                PaneSurface::Terminal(_) | PaneSurface::Markdown(_) => None,
+                PaneSurface::Terminal(_)
+                | PaneSurface::Markdown(_)
+                | PaneSurface::Unsupported(_) => None,
             })
     }
 
@@ -119,7 +121,7 @@ impl PaneFlowApp {
         });
         let session = match &built {
             PaneSurface::Terminal(view) => Some(view.read(cx).terminal.session_id.clone()),
-            PaneSurface::Markdown(_) => None,
+            PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,
         };
         self.layout.register_surface(surface, built);
         if let Some(session) = session
@@ -128,10 +130,7 @@ impl PaneFlowApp {
                 .model
                 .state()
                 .surface(surface)
-                .is_some_and(|known| {
-                    known.kind() == paneflow_layout::SurfaceKind::Terminal
-                        && known.definition.session.is_none()
-                })
+                .is_some_and(|known| known.is_terminal() && known.definition.session.is_none())
         {
             let now_ms = self.layout.ms_at(Instant::now());
             if let Err(error) = self.layout.apply_recorded(
@@ -159,7 +158,7 @@ impl PaneFlowApp {
                 Self::build_restored_surface(app_ws, &definition, &workspace_cwd, cx)
             })
         });
-        let Some(PaneSurface::Terminal(view)) = built else {
+        let PaneSurface::Terminal(view) = built else {
             return;
         };
         let session = view.read(cx).terminal.session_id.clone();
@@ -182,13 +181,8 @@ impl PaneFlowApp {
             .surface(surface)
             .map(|known| known.definition.clone())
             .unwrap_or_default();
-        if definition.surface_type.as_deref() == Some("markdown")
-            && let Some(path) = definition.path.clone()
-        {
-            let view = cx.new(|cx: &mut Context<crate::markdown::MarkdownView>| {
-                crate::markdown::MarkdownView::open(PathBuf::from(path), cx)
-            });
-            return PaneSurface::Markdown(view);
+        if let Some(view) = crate::surface_ui::view_without_terminal(&definition, cx) {
+            return view;
         }
         let worktree = self.surface_worktree(surface);
         let cwd = definition.cwd.clone().map(PathBuf::from);

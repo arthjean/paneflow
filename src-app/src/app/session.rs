@@ -705,15 +705,11 @@ impl PaneFlowApp {
         surface: &paneflow_config::schema::SurfaceDefinition,
         fallback_cwd: &std::path::Path,
         cx: &mut Context<Self>,
-    ) -> Option<crate::pane::PaneSurface> {
+    ) -> crate::pane::PaneSurface {
         use std::path::PathBuf;
 
-        if surface.surface_type.as_deref() == Some("markdown") {
-            let path = surface.path.as_ref().map(PathBuf::from)?;
-            let markdown = cx.new(|cx: &mut Context<crate::markdown::MarkdownView>| {
-                crate::markdown::MarkdownView::open(path, cx)
-            });
-            return Some(crate::pane::PaneSurface::Markdown(markdown));
+        if let Some(view) = crate::surface_ui::view_without_terminal(surface, cx) {
+            return view;
         }
 
         let cwd = resolved_surface_cwd(surface.cwd.as_deref(), fallback_cwd);
@@ -797,7 +793,7 @@ impl PaneFlowApp {
             }
         });
         cx.subscribe(&t, Self::handle_terminal_event).detach();
-        Some(crate::pane::PaneSurface::Terminal(t))
+        crate::pane::PaneSurface::Terminal(t)
     }
 
     pub(crate) fn spawn_pane_from_surfaces(
@@ -813,12 +809,9 @@ impl PaneFlowApp {
             let build = |cx: &mut Context<Self>| {
                 Self::build_restored_surface(workspace_id, definition, fallback_cwd, cx)
             };
-            let built_surface = match surface_ids.get(idx).copied().flatten() {
+            let surface = match surface_ids.get(idx).copied().flatten() {
                 Some(id) => crate::layout_ids::assigning_surface(id, || build(cx)),
                 None => build(cx),
-            };
-            let Some(surface) = built_surface else {
-                continue;
             };
             if definition.focus == Some(true) && active.is_none() {
                 active = Some(built.len());
@@ -827,11 +820,6 @@ impl PaneFlowApp {
         }
 
         if built.is_empty() {
-            if !surfaces.is_empty() {
-                log::error!(
-                    "spawn_pane_from_surfaces: no restorable surface built; using fallback"
-                );
-            }
             let t = cx.new(|cx| {
                 TerminalView::with_cwd(workspace_id, Some(fallback_cwd.to_path_buf()), None, cx)
             });

@@ -39,40 +39,30 @@ impl LayoutTree {
                                 surface_type: Some("terminal".to_string()),
                                 name,
                                 custom_name: tv_ref.terminal.custom_name.clone(),
-                                command: None,
-                                prompt: None,
                                 cwd,
-                                path: None,
                                 env: tv_ref.persisted_env(),
                                 focus: Some(index == active),
-                                scrollback: None,
                                 agent: tv_ref.terminal.detected_agent.map(|a| a.tag().to_string()),
                                 font_size: tv_ref.terminal.font_size_override,
                                 session: Some(tv_ref.terminal.session_id.clone()),
                                 agent_session: tv_ref.agent_session().cloned(),
                                 shell: tv_ref.shell(),
+                                ..SurfaceDefinition::default()
                             }
                         }
                         crate::pane::PaneSurface::Markdown(markdown) => {
                             let path = markdown.read(cx).path.display().to_string();
                             SurfaceDefinition {
-                                surface_type: Some("markdown".to_string()),
-                                name: None,
-                                custom_name: None,
-                                command: None,
-                                prompt: None,
-                                cwd: None,
+                                surface_type: Some("document".to_string()),
                                 path: Some(path),
-                                env: None,
                                 focus: Some(index == active),
-                                scrollback: None,
-                                agent: None,
-                                font_size: None,
-                                session: None,
-                                agent_session: None,
-                                shell: None,
+                                ..SurfaceDefinition::default()
                             }
                         }
+                        crate::pane::PaneSurface::Unsupported(view) => SurfaceDefinition {
+                            focus: Some(index == active),
+                            ..view.read(cx).definition.clone()
+                        },
                     })
                     .collect();
                 LayoutNode::Pane { surfaces }

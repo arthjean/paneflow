@@ -37,6 +37,7 @@ mod session_reports;
 pub mod snapshot_digest;
 pub mod state;
 pub mod structural;
+pub mod surface_types;
 pub mod sweep;
 #[cfg(test)]
 mod test_host;

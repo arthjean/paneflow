@@ -16,8 +16,8 @@ pub use ids::{
 };
 pub use model::{
     Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
-    Node, Pane, Slot, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras,
-    Workspace, WorkspaceExtras,
+    Node, Pane, Slot, Split, State, Surface, SurfaceLocation, Tab, TabExtras, Workspace,
+    WorkspaceExtras,
 };
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,

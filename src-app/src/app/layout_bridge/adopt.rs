@@ -1,5 +1,5 @@
 use gpui::{App, Context, Entity};
-use paneflow_config::schema::SurfaceDefinition;
+use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition};
 use paneflow_layout::{
     Child, Direction, Group, Layer, Node, Pane, PaneId, SlotId, Split, SplitId, State, Surface,
     SurfaceId, Tab, TabExtras, TabId, Workspace, WorkspaceExtras, WorkspaceId,
@@ -28,10 +28,11 @@ pub(super) fn surface_definition(surface: &PaneSurface, cx: &App) -> SurfaceDefi
             }
         }
         PaneSurface::Markdown(view) => SurfaceDefinition {
-            surface_type: Some("markdown".to_string()),
+            surface_type: Some(DOCUMENT_SURFACE.to_string()),
             path: Some(view.read(cx).path.display().to_string()),
             ..SurfaceDefinition::default()
         },
+        PaneSurface::Unsupported(view) => view.read(cx).definition.clone(),
     }
 }
 
@@ -60,7 +61,7 @@ impl LayoutBridge {
             None => {
                 let own = match surface {
                     PaneSurface::Terminal(view) => Some(SurfaceId(view.read(cx).surface_id())),
-                    PaneSurface::Markdown(_) => None,
+                    PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,
                 };
                 let id = own
                     .filter(|id| self.unclaimed(id.0))
@@ -76,6 +77,12 @@ impl LayoutBridge {
             .map(|known| known.definition.clone())
             .unwrap_or_default();
         let live = surface_definition(surface, cx);
+        if matches!(surface, PaneSurface::Unsupported(_)) {
+            return Surface {
+                id,
+                definition: live,
+            };
+        }
         definition.surface_type = live.surface_type;
         definition.custom_name = live.custom_name;
         definition.session = live.session;

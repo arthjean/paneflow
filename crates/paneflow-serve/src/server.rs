@@ -8,7 +8,7 @@ use paneflow_host::work_counters::{Counter, counters_value};
 use serde_json::{Value, json};
 
 use crate::event_log::EventLog;
-use crate::layout_authority::ConnectionId;
+use crate::layout_authority::{ConnectionId, Requester};
 use crate::prompts::Caller;
 use crate::protocol::{DEFAULT_ACTIVITY_LOG_LIMIT, WorkerIdentity};
 use crate::registry::{RegistryBuilder, ServeError, registry};
@@ -52,6 +52,7 @@ pub struct Worker {
     pub action_runs: crate::action_runs::ActionRuns,
     pub integration_refreshes: std::sync::atomic::AtomicU64,
     pub layout: Arc<crate::layout_authority::LayoutAuthority>,
+    pub surfaces: Arc<crate::surface_types::Surfaces>,
     pub principals: Mutex<std::collections::HashMap<ConnectionId, Principal>>,
     pub(crate) connection_clients: Mutex<std::collections::HashMap<ConnectionId, String>>,
     pub agent_callers:
@@ -453,19 +454,18 @@ impl Worker {
         }));
     }
 
-    pub(crate) fn apply_layout_op(
-        &self,
-        connection: ConnectionId,
+    pub(crate) fn apply_layout_op<'a>(
+        self: &Arc<Self>,
+        requester: impl Into<Requester<'a>>,
         op: Value,
         ids_from: Option<u64>,
     ) -> Result<crate::layout_authority::ApplyOutcome, ServeError> {
-        let outcome = self.layout.apply(
-            connection,
-            op,
-            ids_from,
-            crate::state::now_ms(),
-            &|events| self.log_layout_events(events),
-        );
+        let outcome =
+            self.layout
+                .apply(requester, op, ids_from, crate::state::now_ms(), &|events| {
+                    self.log_layout_events(events)
+                });
+        self.settle_surfaces();
         self.report(Vec::new());
         outcome
     }
@@ -486,20 +486,21 @@ impl Worker {
     }
 
     fn apply_layout_batch(
-        &self,
-        connection: ConnectionId,
+        self: &Arc<Self>,
+        requester: Requester<'_>,
         ops: Vec<Value>,
     ) -> Result<crate::layout_authority::BatchOutcome, ServeError> {
         let outcome = self
             .layout
-            .apply_batch(connection, ops, crate::state::now_ms(), &|events| {
+            .apply_batch(requester, ops, crate::state::now_ms(), &|events| {
                 self.log_layout_events(events)
             });
+        self.settle_surfaces();
         self.report(Vec::new());
         outcome
     }
 
-    fn log_layout_events(&self, events: &[PublishedEvent]) {
+    pub(crate) fn log_layout_events(&self, events: &[PublishedEvent]) {
         self.append_layout_events(events.to_vec());
     }
 
@@ -614,8 +615,10 @@ pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
 
 pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
     use paneflow_api::methods::{
-        config, events, layout, prompt, surface, system, worker, workspace,
+        config, events, layout, prompt, surface, surface_type, system, worker, workspace,
     };
+
+    use crate::surface_types::methods as surface_methods;
 
     builder
         .ready::<worker::Hello>(|worker, _| Ok(worker.identity_value()))
@@ -704,12 +707,18 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             to_value(worker.layout.view(call.params.unless_revision))
         })
         .ready::<layout::Attach>(|worker, call| {
-            to_value(worker.layout.attach(call.connection, call.params.client))
+            let attached = worker.layout.attach(call.connection, call.params.client);
+            worker.settle_surfaces();
+            to_value(attached)
         })
         .ready::<layout::LeaseIds>(|worker, call| {
             worker.layout.lease(call.connection).and_then(to_value)
         })
         .ready::<layout::Apply>(|worker, call| {
+            let requester = Requester {
+                connection: call.connection,
+                authority: Some(call.authority),
+            };
             if let Some(ops) = call.params.ops {
                 if call.params.op.is_some() || call.params.ids_from.is_some() {
                     return Err(ServeError::invalid_params(
@@ -723,7 +732,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 for op in &ops {
                     call.authority.refuse_launching_op(op)?;
                 }
-                let outcome = worker.apply_layout_batch(call.connection, ops)?;
+                let outcome = worker.apply_layout_batch(requester, ops)?;
                 for (created, typed) in outcome.to_type {
                     crate::typing::type_when_settled(worker.core.clone(), created, typed);
                 }
@@ -742,7 +751,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             };
             let op = serde_json::Value::Object(op.0);
             call.authority.refuse_launching_op(&op)?;
-            let outcome = worker.apply_layout_op(call.connection, op, call.params.ids_from)?;
+            let outcome = worker.apply_layout_op(requester, op, call.params.ids_from)?;
             match outcome.launch_error {
                 Some(error) => Err(error),
                 None => to_value(outcome.applied),
@@ -751,8 +760,14 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<workspace::View>(|worker, call| {
             let (view, events) = worker.layout.workspace_view(call.params.workspace_id);
             worker.append_layout_events(events);
+            worker.settle_surfaces();
             to_value(view.ok_or_else(|| workspace_not_found(call.params.workspace_id))?)
         })
+        .ready::<surface_type::ListTypes>(surface_methods::list)
+        .asynchronous::<surface_type::Create>(surface_methods::create)
+        .asynchronous::<surface_type::CallSurface>(surface_methods::call)
+        .ready::<surface_type::DescribeSurface>(surface_methods::describe)
+        .ready::<surface_type::ListSurfaceActions>(surface_methods::actions)
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)
@@ -783,6 +798,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     .layout
                     .adopt(call.connection, call.params.view, call.params.acknowledged)?;
             worker.append_layout_events(events);
+            worker.settle_surfaces();
             to_value(adopted)
         })
         .inline::<system::Describe>(|_, call| registry()?.describe(call.params.method.as_deref()))
@@ -791,7 +807,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         })
 }
 
-fn workspace_not_found(workspace_id: u64) -> ServeError {
+pub(crate) fn workspace_not_found(workspace_id: u64) -> ServeError {
     ServeError {
         code: paneflow_host::worker_lane::ERR_NOT_FOUND,
         message: format!("workspace {workspace_id} is not in the server's layout"),
@@ -799,7 +815,7 @@ fn workspace_not_found(workspace_id: u64) -> ServeError {
     }
 }
 
-fn to_value(value: impl serde::Serialize) -> Result<Value, ServeError> {
+pub(crate) fn to_value(value: impl serde::Serialize) -> Result<Value, ServeError> {
     serde_json::to_value(value).map_err(|error| ServeError {
         code: crate::protocol::ERR_INTERNAL,
         message: format!("the reply cannot be encoded: {error}"),

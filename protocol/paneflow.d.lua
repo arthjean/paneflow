@@ -265,6 +265,43 @@ function paneflow.ui.input(spec) end
 ---@return string? detail
 function paneflow.ui.pick(spec) end
 
+---@class paneflow.surface.options
+---@field type string? Fail unless the surface has this type
+---@field workspace_id integer? Fail unless the surface is in this workspace
+
+---A surface on the server, as it was when the script asked for it.
+---@class paneflow.surface.handle
+---@field id integer
+---@field workspace_id integer
+---@field type string
+---@field session string? The terminal session, for a terminal
+local surface = {}
+
+---Call a method its type declares; paneflow.surface.describe lists them.
+---@param method string
+---@param args table?
+---@return any result
+---@return string? message
+---@return integer? code
+function surface:call(method, args) end
+
+---Send a paste, a focus change or a mouse event.
+---@param event { type: "paste"|"focus"|"mouse"|"wheel", payload: table }
+---@return paneflow.surface.event.result? result
+---@return string? message
+---@return integer? code
+function surface:event(event) end
+
+---@return boolean? closed
+---@return string? message
+---@return integer? code
+function surface:close() end
+
+---Hold a surface by its id, or the one the script runs for.
+---@class paneflow.surface
+---@overload fun(id: integer?, opts: paneflow.surface.options?): paneflow.surface.handle?, string?, integer?
+paneflow.surface = {}
+
 ---A JSON null; encode writes it, and decode returns it with keep_null.
 ---@type lightuserdata
 paneflow.json.null = nil
@@ -879,19 +916,43 @@ function buffer.unpack(b, offset, format) end
 ---@field type "slot.created"
 
 ---A surface was removed.
----Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ label = "tests", payload = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, reason = "exit", seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal", variant = "terminal.shell", workspace_id = 1 }`
 ---@class paneflow.event.surface.closed: paneflow.event
----@field type "surface.closed"
+---@field label string The name of the surface, or the short name of its variant when it has none
+---@field layer_id? integer The floating window that holds the pane; absent when it is tiled
+---@field reason "request"|"exit"|"workspace"
+---@field type string
+---@field variant string Full name of the variant
 
 ---A surface was added to a pane.
----Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.created", workspace_id = 1 }`
+---Example: `{ drag = {  }, drop = { "file", "directory" }, label = "tests", payload = { drag = {  }, drop = { "file", "directory" }, label = "tests", type = "terminal", ui = { "terminal" }, variant = "terminal.shell" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal", ui = { "terminal" }, variant = "terminal.shell", workspace_id = 1 }`
 ---@class paneflow.event.surface.created: paneflow.event
----@field type "surface.created"
+---@field drag string[]
+---@field drop string[]
+---@field label string The name of the surface, or the short name of its variant when it has none
+---@field layer_id? integer The floating window that holds the pane; absent when it is tiled
+---@field type string
+---@field ui string[] The interfaces that can show it, the preferred one first
+---@field variant string Full name of the variant
+
+---A surface sent one of the events its type declares.
+---Example: `{ name = "crossed", payload = { value = 12 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "meter", workspace_id = 1 }`
+---@class paneflow.event.surface.emitted: paneflow.event
+---@field name string Name of the event, as surface.describe lists it
+---@field payload any In the shape of the schema the type gives for the event
+---@field type string The type of the surface
 
 ---A surface has another name.
 ---Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.renamed", workspace_id = 1 }`
 ---@class paneflow.event.surface.renamed: paneflow.event
 ---@field type "surface.renamed"
+
+---Types of surface were added or replaced: read surface_type.list. Changes close together come as one event.
+---Example: `{ generation = 3, payload = { generation = 3, types = { "meter" } }, seq = 42, source = "server", type = "surface_types_changed", types = { "meter" } }`
+---@class paneflow.event.surface_types_changed: paneflow.event
+---@field generation integer The generation surface_type.list now returns
+---@field types string[] Names of the types that changed
+---@field type "surface_types_changed"
 
 ---A tab was removed.
 ---Example: `{ payload = {}, seq = 42, source = "session", type = "tab.closed", workspace_id = 1 }`
@@ -1038,7 +1099,9 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "slot.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.created)): boolean
 ---@overload fun(event: "surface.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.closed)): boolean
 ---@overload fun(event: "surface.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.created)): boolean
+---@overload fun(event: "surface.emitted", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.emitted)): boolean
 ---@overload fun(event: "surface.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.renamed)): boolean
+---@overload fun(event: "surface_types_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface_types_changed)): boolean
 ---@overload fun(event: "tab.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.closed)): boolean
 ---@overload fun(event: "tab.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.created)): boolean
 ---@overload fun(event: "tab.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.renamed)): boolean
@@ -1171,8 +1234,9 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
 ---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
 ---Example: `{ data = { same_slot = false }, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = { drag = {  }, drop = { "file", "directory" }, label = "tests", type = "terminal", ui = { "terminal" }, variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---Example: `{ data = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = { name = "crossed", payload = { value = 12 }, type = "meter" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.emitted", workspace_id = 1 }`
 ---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
@@ -1189,6 +1253,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { previous = "busy", state = "attention", tool = "claude" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.state_changed", workspace_id = 1 }`
 ---Example: `{ data = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
+---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
 ---Example: `{ data = { revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
 ---Example: `{ data = { file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", source = "init.lua:12" }, seq = 42, ts = 1763600000000, type = "config_error" }`
@@ -1203,7 +1268,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1302,7 +1367,7 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A surface was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
 ---@class paneflow.sent.surface.closed
 ---@field data table
 ---@field pane_id? integer
@@ -1316,7 +1381,7 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A surface was added to a pane. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
----Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---Example: `{ data = { drag = {  }, drop = { "file", "directory" }, label = "tests", type = "terminal", ui = { "terminal" }, variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
 ---@class paneflow.sent.surface.created
 ---@field data table
 ---@field pane_id? integer
@@ -1327,6 +1392,20 @@ function paneflow.on(event, fn) end
 ---@field tab_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "surface.created"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A surface sent one of the events its type declares. Sent to the clients attached to its workspace with workspace.attach, or with workspace.attach_all and event_scope all.
+---Example: `{ data = { name = "crossed", payload = { value = 12 }, type = "meter" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.emitted", workspace_id = 1 }`
+---@class paneflow.sent.surface.emitted
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface.emitted"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A surface has another name. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
@@ -1371,6 +1450,14 @@ function paneflow.on(event, fn) end
 ---@field session string The terminal session id the host assigned
 ---@field surface_id? integer The surface that shows the session, or the id this client asked for it with
 ---@field workspace_id? integer null while no workspace shows the session
+
+---The payload a connected client receives; a script does not hear it. Types of surface were added or replaced: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.
+---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
+---@class paneflow.sent.surface_types_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface_types_changed"
 
 ---The payload a connected client receives; a script does not hear it. A tab was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
 ---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.closed", workspace_id = 1 }`
@@ -2291,8 +2378,69 @@ paneflow.server.pairing.remove = function(params) end
 ---@return integer? code
 paneflow.server.status = function(params) end
 
----@class paneflow.surface
-paneflow.surface = {}
+---@class paneflow.surface.actions.params
+---@field surface_id integer
+
+---@class paneflow.surface.actions.result
+---@field actions table[]
+
+---List what a person can do in a surface now, with the keys that do it.
+---@param params paneflow.surface.actions.params
+---@return paneflow.surface.actions.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.actions = function(params) end
+
+---@class paneflow.surface.call.params
+---@field args? table Checked against the input_schema of the method
+---@field method string Name of a method of the surface's type, such as send_text
+---@field surface_id integer
+
+---@class paneflow.surface.call.result
+
+---Call a method of a surface, as its type declares it.
+---@param params paneflow.surface.call.params
+---@return paneflow.surface.call.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.call = function(params) end
+
+---@class paneflow.surface.create.params
+---@field direction? "horizontal"|"vertical" Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface
+---@field label? string Name of the surface, cut after 64 characters
+---@field options? table Checked against the options_schema of the variant
+---@field surface_id? integer Create it beside this surface; the shown tab's first pane when absent
+---@field variant string Full name of the variant, such as terminal.shell; a type name alone means its first variant
+
+---@class paneflow.surface.create.result
+---@field pane_id integer
+---@field session? string
+---@field surface_id integer
+---@field tab_id integer
+---@field type string
+---@field variant string
+---@field workspace_id integer
+
+---Create a surface of any type in a new pane.
+---@param params paneflow.surface.create.params
+---@return paneflow.surface.create.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.create = function(params) end
+
+---@class paneflow.surface.describe.params
+---@field surface_id integer
+
+---@class paneflow.surface.describe.result
+---@field api table
+---@field surface table
+
+---Describe one surface: where it is, its type, and the methods and events it has.
+---@param params paneflow.surface.describe.params
+---@return paneflow.surface.describe.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.describe = function(params) end
 
 ---@class paneflow.surface.event.params
 ---@field attachment? table
@@ -2516,6 +2664,22 @@ paneflow.surface.split = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.status = function(params) end
+
+---@class paneflow.surface_type
+paneflow.surface_type = {}
+
+---@class paneflow.surface_type.list.params
+
+---@class paneflow.surface_type.list.result
+---@field generation integer
+---@field types table[]
+
+---List the types of surface the server can create, with their variants, options, methods, events and interfaces.
+---@param params paneflow.surface_type.list.params?
+---@return paneflow.surface_type.list.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface_type.list = function(params) end
 
 ---@class paneflow.system
 paneflow.system = {}

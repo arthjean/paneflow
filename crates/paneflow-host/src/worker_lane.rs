@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use paneflow_api::Principal;
 use paneflow_api::history::Layouts;
+use paneflow_api::methods::surface::SurfaceEvent;
+use paneflow_api::methods::surface_type::SurfaceTypeList;
 use paneflow_peer::PeerIdentity;
 use serde_json::Value;
 
@@ -99,6 +101,17 @@ pub trait WorkerLane: Send + Sync {
         workspace: u64,
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
+
+    fn surface_types(&self) -> SurfaceTypeList;
+
+    fn surface_api_call(&self, params: &Value) -> Option<(&'static str, Value)>;
+
+    fn surface_event(
+        &self,
+        workspace: u64,
+        surface: u64,
+        event: &SurfaceEvent,
+    ) -> Option<Result<bool, LaneError>>;
 
     fn start_in_surface(
         &self,

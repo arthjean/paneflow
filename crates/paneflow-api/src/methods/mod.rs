@@ -96,6 +96,7 @@ pub mod layout;
 pub mod prompt;
 pub mod session;
 pub mod surface;
+pub mod surface_type;
 pub mod system;
 pub mod tmux;
 pub mod worker;
@@ -357,6 +358,11 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<prompt::ReplyTo>(),
         Descriptor::of::<prompt::Follow>(),
         Descriptor::of::<prompt::ResolveAgentPrompt>(),
+        Descriptor::of::<surface_type::ListTypes>(),
+        Descriptor::of::<surface_type::Create>(),
+        Descriptor::of::<surface_type::CallSurface>(),
+        Descriptor::of::<surface_type::DescribeSurface>(),
+        Descriptor::of::<surface_type::ListSurfaceActions>(),
         Descriptor::of::<layout::ViewMethod>(),
         Descriptor::of::<layout::Attach>(),
         Descriptor::of::<layout::LeaseIds>(),

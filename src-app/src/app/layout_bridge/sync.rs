@@ -863,6 +863,28 @@ impl PaneFlowApp {
     }
 
     fn adopt_surface_names(&mut self, cx: &mut Context<Self>) {
+        let unsupported: Vec<_> = self
+            .layout
+            .model
+            .state()
+            .workspaces
+            .iter()
+            .flat_map(paneflow_layout::Workspace::panes)
+            .filter_map(|pane| match self.layout.surface(pane.surface.id)? {
+                crate::pane::PaneSurface::Unsupported(view) => {
+                    Some((view, pane.surface.definition.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (view, definition) in unsupported {
+            if view.read(cx).definition != definition {
+                view.update(cx, |view, cx| {
+                    view.definition = definition;
+                    cx.notify();
+                });
+            }
+        }
         let named: Vec<_> = self
             .layout
             .model
@@ -876,7 +898,8 @@ impl PaneFlowApp {
                 crate::pane::PaneSurface::Terminal(view) => {
                     Some((view, surface.definition.custom_name.clone()))
                 }
-                crate::pane::PaneSurface::Markdown(_) => None,
+                crate::pane::PaneSurface::Markdown(_)
+                | crate::pane::PaneSurface::Unsupported(_) => None,
             })
             .collect();
         for (view, name) in named {
@@ -935,7 +958,7 @@ impl PaneFlowApp {
                 (
                     surface.id,
                     surface.session().cloned(),
-                    surface.kind() == paneflow_layout::SurfaceKind::Terminal,
+                    surface.is_terminal(),
                 )
             })
             .collect();
@@ -1128,10 +1151,15 @@ mod tests {
                     slot_id: workspace * 10 + 1,
                     surface: paneflow_api::methods::workspace::ViewSurface {
                         surface_id: *id,
-                        kind: "terminal".to_string(),
+                        type_name: "terminal".to_string(),
+                        variant: "terminal.shell".to_string(),
                         name: None,
                         owner: None,
                         session: None,
+                        ui: vec!["terminal".to_string()],
+                        drag: Vec::new(),
+                        drop: Vec::new(),
+                        live: None,
                     },
                 })
                 .collect(),

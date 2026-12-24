@@ -72,6 +72,7 @@ fn shown_tab_bars(rig: &mut Rig<'_>) -> Vec<Vec<TabBar>> {
                                 PaneSurface::Markdown(view) => {
                                     view.read(cx).path.to_string_lossy().into_owned()
                                 }
+                                PaneSurface::Unsupported(view) => view.read(cx).title().to_string(),
                             })
                             .collect();
                         (shown, pane.active_surface_idx())

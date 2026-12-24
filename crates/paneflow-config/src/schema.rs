@@ -314,6 +314,9 @@ mod tests {
                     layout: Some(LayoutNode::Pane {
                         surfaces: vec![SurfaceDefinition {
                             surface_type: Some("terminal".to_string()),
+                            variant: Some("shell".to_string()),
+                            options: Some(serde_json::Map::new()),
+                            ui: vec!["terminal".to_string()],
                             name: Some("Claude".to_string()),
                             custom_name: Some("Agent".to_string()),
                             command: Some("claude".to_string()),

@@ -2,12 +2,13 @@ mod event_schemas;
 mod groups;
 mod layouts;
 mod machines;
+mod surface_types;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = MACHINES_REVISION;
+pub const API_REVISION: u32 = surface_types::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
@@ -185,6 +186,7 @@ impl History {
                     ..Revision::new(PRIVATE_PROMPTS_REVISION)
                 },
                 machines::revision(),
+                surface_types::revision(),
             ],
         }
     }
@@ -416,6 +418,7 @@ mod tests {
         assert_eq!(history.method_since("session.list"), 1);
         assert_eq!(history.method_since("client.keys"), 2);
         assert_eq!(history.event_since("slot.created"), groups::REVISION);
+        assert_eq!(history.event_since("surface.emitted"), API_REVISION);
         assert_eq!(history.event_since("pane.created"), 1);
         assert_eq!(
             history.request_since("layout.apply", &json!({"ops": [{"op": "float_pane"}]})),

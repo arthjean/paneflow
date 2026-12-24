@@ -35,6 +35,9 @@ pub const EVENT_DROPPED: &str = "event_dropped";
 pub const SURFACE_EVENT: &str = "surface_event";
 pub const AGENT_CHANGED: &str = "agent_changed";
 
+pub const SURFACE_EMITTED: &str = "surface.emitted";
+pub const SURFACE_TYPES_CHANGED: &str = "surface_types_changed";
+
 pub const EVENTS_FOLLOW: &str = "events.follow";
 const AGENT_FOLLOW: &str = "agent.follow";
 const PROMPT_FOLLOW: &str = "prompt.follow";
@@ -46,6 +49,7 @@ pub enum Family {
     Layout,
     Terminal,
     Agent,
+    Surface,
     Usage,
     Config,
 }
@@ -171,9 +175,29 @@ logged_events! {
     PaneClosed(NoData) = "pane.closed", Layout, Pane, "A pane was removed.", NoData {};
     PaneFocused(PaneFocus) = "pane.focused", Layout, Pane,
         "Another pane of the tab has the focus.", PaneFocus { same_slot: false };
-    SurfaceCreated(NoData) = "surface.created", Layout, Surface,
-        "A surface was added to a pane.", NoData {};
-    SurfaceClosed(NoData) = "surface.closed", Layout, Surface, "A surface was removed.", NoData {};
+    SurfaceCreated(CreatedSurface) = "surface.created", Layout, Surface,
+        "A surface was added to a pane.",
+        CreatedSurface {
+            type_name: "terminal".into(),
+            variant: "terminal.shell".into(),
+            label: "tests".into(),
+            layer_id: None,
+            ui: vec!["terminal".into()],
+            drag: Vec::new(),
+            drop: vec!["file".into(), "directory".into()],
+        };
+    SurfaceClosed(ClosedSurface) = "surface.closed", Layout, Surface,
+        "A surface was removed.",
+        ClosedSurface {
+            type_name: "terminal".into(),
+            variant: "terminal.shell".into(),
+            label: "tests".into(),
+            layer_id: None,
+            reason: CloseReason::Exit,
+        };
+    SurfaceEmitted(EmittedEvent) = "surface.emitted", Surface, Surface,
+        "A surface sent one of the events its type declares.",
+        EmittedEvent { type_name: "meter".into(), name: "crossed".into(), payload: json!({"value": 12}) };
     SurfaceRenamed(NoData) = "surface.renamed", Layout, Surface,
         "A surface has another name.", NoData {};
     LayoutChanged(ChangedRevision) = "layout.changed", Layout, Tab,
@@ -224,6 +248,9 @@ logged_events! {
     UsageChanged(UsageChange) = "usage.changed", Usage, Nothing,
         "The plan limits or the activity ledger changed.",
         UsageChange { usage: example_usage() };
+    SurfaceTypesChanged(ChangedTypes) = "surface_types_changed", Config, Nothing,
+        "Types of surface were added or replaced: read surface_type.list. Changes close together come as one event.",
+        ChangedTypes { generation: 3, types: vec!["meter".into()] };
     ConfigReloaded(ConfigReloaded) = "config.reloaded", Config, Nothing,
         "init.lua was loaded again. When ok is false the previous configuration stayed active.",
         ConfigReloaded {
@@ -302,6 +329,71 @@ fn example_usage() -> UsageFrame {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoData {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CreatedSurface {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[schemars(description = "Full name of the variant")]
+    pub variant: String,
+    #[schemars(
+        description = "The name of the surface, or the short name of its variant when it has none"
+    )]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The floating window that holds the pane; absent when it is tiled")]
+    pub layer_id: Option<u64>,
+    #[schemars(description = "The interfaces that can show it, the preferred one first")]
+    pub ui: Vec<String>,
+    pub drag: Vec<String>,
+    pub drop: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    #[schemars(description = "Someone closed it")]
+    Request,
+    #[schemars(description = "It ended on its own: its program exited, or it could not start")]
+    Exit,
+    #[schemars(description = "Its workspace was closed")]
+    Workspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClosedSurface {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[schemars(description = "Full name of the variant")]
+    pub variant: String,
+    #[schemars(
+        description = "The name of the surface, or the short name of its variant when it has none"
+    )]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The floating window that holds the pane; absent when it is tiled")]
+    pub layer_id: Option<u64>,
+    pub reason: CloseReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EmittedEvent {
+    #[serde(rename = "type")]
+    #[schemars(description = "The type of the surface")]
+    pub type_name: String,
+    #[schemars(description = "Name of the event, as surface.describe lists it")]
+    pub name: String,
+    #[schemars(description = "In the shape of the schema the type gives for the event")]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedTypes {
+    #[schemars(description = "The generation surface_type.list now returns")]
+    pub generation: u64,
+    #[schemars(description = "Names of the types that changed")]
+    pub types: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CreatedWorkspace {
@@ -783,15 +875,18 @@ const FOLLOWED: &str = "Sent after client.follow names the stream of the same na
 const TO_ITS_WORKSPACE: &str =
     "Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.";
 const TO_EVERY_ATTACHED: &str = "Sent to every client attached to a workspace.";
+const TO_THOSE_WHO_FOLLOW_SURFACES: &str = "Sent to the clients attached to its workspace with workspace.attach, or with workspace.attach_all and event_scope all.";
 const TO_THE_WHOLE_SCOPE: &str =
     "Sent to the clients attached with workspace.attach_all and event_scope all.";
 
 fn audience(event: &LoggedEvent) -> &'static str {
     match event.kind {
-        WORKSPACES_CHANGED | super::config::KEYMAP_CHANGED | super::config::CONFIG_ERROR => {
-            TO_EVERY_ATTACHED
-        }
+        WORKSPACES_CHANGED
+        | SURFACE_TYPES_CHANGED
+        | super::config::KEYMAP_CHANGED
+        | super::config::CONFIG_ERROR => TO_EVERY_ATTACHED,
         _ if event.family == Family::Layout => TO_ITS_WORKSPACE,
+        _ if event.family == Family::Surface => TO_THOSE_WHO_FOLLOW_SURFACES,
         _ => TO_THE_WHOLE_SCOPE,
     }
 }

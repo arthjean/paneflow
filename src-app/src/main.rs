@@ -81,6 +81,7 @@ mod settings;
 mod space_avatar;
 mod space_env;
 mod startup_trace;
+mod surface_ui;
 mod system_info;
 mod tab_stops;
 mod telemetry;

@@ -279,6 +279,34 @@ impl WorkerLane for ControlLane {
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
     }
 
+    fn surface_types(&self) -> paneflow_api::methods::surface_type::SurfaceTypeList {
+        self.worker
+            .upgrade()
+            .map(|worker| worker.surfaces.list())
+            .unwrap_or_default()
+    }
+
+    fn surface_api_call(&self, params: &Value) -> Option<(&'static str, Value)> {
+        crate::surface_types::methods::api_call(&self.worker.upgrade()?, params)
+    }
+
+    fn surface_event(
+        &self,
+        workspace: u64,
+        surface: u64,
+        event: &paneflow_api::methods::surface::SurfaceEvent,
+    ) -> Option<Result<bool, LaneError>> {
+        let worker = self.worker.upgrade()?;
+        let ids = worker
+            .layout
+            .surface_ids(paneflow_layout::SurfaceId(surface))?;
+        let running = worker
+            .surfaces
+            .running(surface)
+            .filter(|_| ids.workspace_id == Some(workspace))?;
+        Some(running.event(event.clone()).map_err(lane_error))
+    }
+
     fn start_in_surface(
         &self,
         surface: u64,

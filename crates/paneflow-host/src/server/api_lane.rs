@@ -20,7 +20,8 @@ use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
 };
-use paneflow_api::{Owner, Principal};
+use paneflow_api::methods::surface_type;
+use paneflow_api::{Method, Owner, Principal};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
 use paneflow_wire::{
@@ -634,32 +635,24 @@ fn door(api: HostApi) -> FrontDoor {
         ping_interval: api.host.timings().keepalive_period(),
         ..data
     };
+    let guide = Arc::new(Guide {
+        host: Arc::clone(&api.host),
+        written: Mutex::default(),
+    });
     let service = Arc::new(api);
     Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
         .get(
             paneflow_api::help::HELP_PATH,
-            Arc::new(|_, _| paneflow_wire::http::Page {
-                status: 200,
-                content_type: "application/json",
-                body: serde_json::to_vec(&*HELP).unwrap_or_default(),
-            }),
+            guide.page("application/json", |guide| &guide.json),
         )
         .get(
             paneflow_api::help::LLMS_PATH,
-            Arc::new(|_, _| paneflow_wire::http::Page {
-                status: 200,
-                content_type: "text/plain; charset=utf-8",
-                body: LLMS.as_bytes().to_vec(),
-            }),
+            guide.page("text/plain; charset=utf-8", |guide| &guide.text),
         )
         .get(
             paneflow_api::help::LLMS_HTML_PATH,
-            Arc::new(|_, _| paneflow_wire::http::Page {
-                status: 200,
-                content_type: "text/html; charset=utf-8",
-                body: LLMS_HTML.as_bytes().to_vec(),
-            }),
+            guide.page("text/html; charset=utf-8", |guide| &guide.html),
         )
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
@@ -922,7 +915,7 @@ fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
         })
         .filter_map(|pane| {
             let surface = &pane["surface"];
-            if surface["kind"].as_str() != Some("terminal") {
+            if surface["type"].as_str() != Some("terminal") {
                 return None;
             }
             Some((
@@ -996,7 +989,7 @@ fn protocol_value() -> Value {
     })
 }
 
-pub(crate) fn help_document() -> Value {
+pub(crate) fn help_document(types: &[surface_type::SurfaceType]) -> Value {
     let history = History::shipped();
     let methods = CATALOG
         .as_ref()
@@ -1021,16 +1014,62 @@ pub(crate) fn help_document() -> Value {
         protocol_value(),
         methods,
         paneflow_api::published_events(),
+        types
+            .iter()
+            .map(paneflow_api::help::surface_type_entry)
+            .collect(),
     )
 }
 
-static HELP: std::sync::LazyLock<Value> = std::sync::LazyLock::new(help_document);
+struct WrittenGuide {
+    generation: u64,
+    json: Vec<u8>,
+    text: Vec<u8>,
+    html: Vec<u8>,
+}
 
-static LLMS: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| paneflow_api::help::llms_txt(&HELP));
+struct Guide {
+    host: Arc<SessionHost>,
+    written: Mutex<Option<Arc<WrittenGuide>>>,
+}
 
-static LLMS_HTML: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| paneflow_api::help::llms_html(&HELP));
+impl Guide {
+    fn current(&self) -> Arc<WrittenGuide> {
+        let known = self
+            .host
+            .worker_lane()
+            .map(|lane| lane.surface_types())
+            .unwrap_or_default();
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(guide) = &*written
+            && guide.generation == known.generation
+        {
+            return Arc::clone(guide);
+        }
+        let help = help_document(&known.types);
+        let guide = Arc::new(WrittenGuide {
+            generation: known.generation,
+            json: serde_json::to_vec(&help).unwrap_or_default(),
+            text: paneflow_api::help::llms_txt(&help).into_bytes(),
+            html: paneflow_api::help::llms_html(&help).into_bytes(),
+        });
+        *written = Some(Arc::clone(&guide));
+        guide
+    }
+
+    fn page(
+        self: &Arc<Self>,
+        content_type: &'static str,
+        body: fn(&WrittenGuide) -> &Vec<u8>,
+    ) -> paneflow_wire::http::GetHandler {
+        let guide = Arc::clone(self);
+        Arc::new(move |_, _| paneflow_wire::http::Page {
+            status: 200,
+            content_type,
+            body: body(&guide.current()).clone(),
+        })
+    }
+}
 
 fn served_on_control(descriptor: &paneflow_api::Descriptor) -> bool {
     let name = descriptor.name();
@@ -1848,7 +1887,27 @@ impl HostApi {
         if let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method))
             && descriptor.spec.owner == Owner::Worker
         {
-            return self.call_worker(&call);
+            if method == surface_type::CallSurface::SPEC.name
+                && let Some((method, params)) = host
+                    .worker_lane()
+                    .and_then(|lane| lane.surface_api_call(&call.payload))
+            {
+                let surface = call.payload["surface_id"].take();
+                call.method = method;
+                call.payload = params;
+                return self
+                    .answer(call)
+                    .map(|answer| crate::control::answer_about_surface(answer, surface));
+            }
+            let mut answer = self.call_worker(&call)?;
+            if method == surface_type::DescribeSurface::SPEC.name
+                && let Some(session) = answer["surface"]["session"]
+                    .as_str()
+                    .and_then(|session| SessionId::parse(session).ok())
+            {
+                answer["surface"]["owner"] = self.owner_of(&session).into();
+            }
+            return Ok(answer);
         }
         if method == METHOD_PEER_CLASSIFY {
             let envelope = classify_for(host, principal, &id, &call.payload);
@@ -1882,6 +1941,13 @@ impl HostApi {
         if method == "surface.event" {
             let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+            if let Some(answered) = host.worker_lane().and_then(|lane| {
+                lane.surface_event(asked.workspace_id, asked.surface_id, &asked.event)
+            }) {
+                return answered
+                    .map(|sent| serde_json::json!({"sent": sent}))
+                    .map_err(worker_error);
+            }
             let mut event = crate::surface_event::Event::try_from(asked.event)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
             let missing = || {
@@ -2171,7 +2237,7 @@ mod tests {
     fn a_shown_workspace_streams_only_the_active_pane_of_each_group() {
         let pane = |pane: u64, slot: u64, kind: &str| {
             serde_json::json!({"pane_id": pane, "slot_id": slot, "surface":
-                {"surface_id": pane + 100, "kind": kind, "session": format!("s{pane}")}})
+                {"surface_id": pane + 100, "type": kind, "session": format!("s{pane}")}})
         };
         let mut view = serde_json::json!({
             "active_tab_id": 2,

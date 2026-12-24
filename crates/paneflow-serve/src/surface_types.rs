@@ -1,0 +1,434 @@
+mod bounded;
+mod document;
+mod live;
+pub(crate) mod methods;
+mod terminal;
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use paneflow_api::methods::events::{ChangedTypes, EventData, EventIds};
+use paneflow_api::methods::surface::SurfaceEvent;
+use paneflow_api::methods::surface_type::{
+    AvailableAction, SurfaceType, SurfaceTypeList, SurfaceVariant,
+};
+use paneflow_config::schema::{
+    ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SurfaceDefinition, TERMINAL_SURFACE,
+};
+use paneflow_host::host::InheritedSandbox;
+use serde_json::{Map, Value};
+
+use crate::authority::Authority;
+use crate::registry::ServeError;
+use crate::server::Worker;
+use crate::structural::inherit_sandbox;
+use live::Instance;
+pub use live::SurfaceHandle;
+
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
+const DEADLINE: Duration = Duration::from_secs(30);
+
+pub struct Starting {
+    pub surface: u64,
+    pub definition: SurfaceDefinition,
+    pub handle: SurfaceHandle,
+}
+
+pub trait RunningSurface: Send + Sync {
+    fn call(&self, method: &str, _args: Map<String, Value>) -> Result<Value, ServeError> {
+        Err(ServeError::internal(format!(
+            "the surface declares {method} and does not answer it"
+        )))
+    }
+
+    fn event(&self, _event: &SurfaceEvent) -> Result<bool, ServeError> {
+        Ok(false)
+    }
+
+    fn actions(&self, declared: Vec<AvailableAction>) -> Vec<AvailableAction> {
+        declared
+    }
+
+    fn stop(&self) {}
+}
+
+struct Inert;
+
+impl RunningSurface for Inert {}
+
+pub trait SurfaceDriver: Send + Sync {
+    fn describe(&self) -> SurfaceType;
+
+    fn define(
+        &self,
+        variant: &SurfaceVariant,
+        options: Map<String, Value>,
+    ) -> Result<SurfaceDefinition, ServeError> {
+        let type_name = variant
+            .variant
+            .strip_suffix(&format!(".{}", variant.name))
+            .unwrap_or(&variant.variant);
+        Ok(SurfaceDefinition {
+            surface_type: Some(type_name.to_string()),
+            variant: Some(variant.name.clone()),
+            options: (!options.is_empty()).then_some(options),
+            ui: variant.ui.clone(),
+            ..SurfaceDefinition::default()
+        })
+    }
+
+    fn confine(
+        &self,
+        _sandbox: &InheritedSandbox,
+        _definition: SurfaceDefinition,
+    ) -> Option<SurfaceDefinition> {
+        None
+    }
+
+    fn api_method(&self, _method: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn key_action(&self, _method: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn deadline(&self) -> Duration {
+        DEADLINE
+    }
+
+    fn start(&self, _starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
+        Ok(Arc::new(Inert))
+    }
+}
+
+pub(crate) struct Registered {
+    pub(crate) described: Arc<SurfaceType>,
+    pub(crate) driver: Arc<dyn SurfaceDriver>,
+    running: Arc<AtomicUsize>,
+}
+
+fn sandbox_of(definition: &SurfaceDefinition) -> Result<Option<InheritedSandbox>, ServeError> {
+    let Some(env) = &definition.env else {
+        return Ok(None);
+    };
+    let Some(asked) = env.get(SANDBOX_REQUEST_ENV) else {
+        return Ok(None);
+    };
+    let profile = ProfileSandbox::from_request(asked).ok_or_else(|| {
+        ServeError::invalid_params(format!("the surface asks for an unknown sandbox {asked:?}"))
+    })?;
+    Ok(Some(InheritedSandbox {
+        profile,
+        folder: env
+            .get(SANDBOX_FOLDER_ENV)
+            .filter(|folder| !folder.is_empty())
+            .map(Into::into),
+    }))
+}
+
+impl Registered {
+    fn confine(
+        &self,
+        sandbox: &InheritedSandbox,
+        definition: SurfaceDefinition,
+    ) -> Option<SurfaceDefinition> {
+        if !self.described.sandbox {
+            return None;
+        }
+        let confined = self.driver.confine(sandbox, definition)?;
+        Some(SurfaceDefinition {
+            env: inherit_sandbox(Some(sandbox), confined.env.clone()),
+            ..confined
+        })
+    }
+
+    fn startable(&self, definition: SurfaceDefinition) -> Result<SurfaceDefinition, ServeError> {
+        let Some(sandbox) = sandbox_of(&definition)? else {
+            return Ok(definition);
+        };
+        self.confine(&sandbox, definition).ok_or_else(|| {
+            ServeError::invalid_params(format!(
+                "a surface of type {} cannot stay in the sandbox it was created in",
+                self.described.name
+            ))
+        })
+    }
+}
+
+#[derive(Default)]
+struct Types {
+    generation: u64,
+    registered: Vec<Arc<Registered>>,
+    changed: BTreeSet<String>,
+    announced: Option<Instant>,
+    announcing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Facts {
+    pub(crate) type_name: String,
+    pub(crate) variant: String,
+    pub(crate) label: String,
+    pub(crate) ui: Vec<String>,
+    pub(crate) drag: Vec<String>,
+    pub(crate) drop: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Surfaces {
+    types: Mutex<Types>,
+    live: Mutex<HashMap<u64, Instance>>,
+    settling: Mutex<()>,
+}
+
+fn check(described: &SurfaceType) -> Result<(), String> {
+    let name = &described.name;
+    if name.trim().is_empty() || name.contains('.') {
+        return Err(format!("{name:?} cannot name a surface type"));
+    }
+    if described.process != (name == TERMINAL_SURFACE) {
+        return Err(format!(
+            "the surface type {name} cannot be registered: a surface of type {TERMINAL_SURFACE} is a process, and the server runs no process for another type"
+        ));
+    }
+    if described.variants.is_empty() {
+        return Err(format!("the surface type {name} has no variant"));
+    }
+    for variant in &described.variants {
+        if variant.variant != format!("{name}.{}", variant.name) {
+            return Err(format!(
+                "the variant {} of the surface type {name} must be called {name}.{}",
+                variant.variant, variant.name
+            ));
+        }
+    }
+    let schemas = described
+        .variants
+        .iter()
+        .filter_map(|variant| variant.options_schema.as_ref())
+        .chain(described.api.events.values())
+        .chain(
+            described
+                .api
+                .methods
+                .values()
+                .flat_map(|method| [&method.input_schema, &method.output_schema]),
+        );
+    for schema in schemas {
+        let unknown = paneflow_api::schema::unsupported_keywords(schema);
+        if !unknown.is_empty() {
+            return Err(format!(
+                "a schema of the surface type {name} uses {}, which the server does not check",
+                unknown.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Surfaces {
+    pub fn with(extra: Vec<Arc<dyn SurfaceDriver>>) -> Self {
+        let surfaces = Self::default();
+        let built_in: [Arc<dyn SurfaceDriver>; 2] =
+            [Arc::new(terminal::Terminal), Arc::new(document::Document)];
+        for driver in built_in.into_iter().chain(extra) {
+            if let Err(problem) = surfaces.register(driver) {
+                log::error!("paneflow-serve: {problem}");
+            }
+        }
+        surfaces.types().changed.clear();
+        surfaces
+    }
+
+    fn types(&self) -> MutexGuard<'_, Types> {
+        self.types.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn register(&self, driver: Arc<dyn SurfaceDriver>) -> Result<(), String> {
+        let described = Arc::new(driver.describe());
+        check(&described)?;
+        let mut types = self.types();
+        types.generation += 1;
+        types.changed.insert(described.name.clone());
+        let entry = Arc::new(Registered {
+            described,
+            driver,
+            running: Arc::default(),
+        });
+        match types
+            .registered
+            .iter_mut()
+            .find(|known| known.described.name == entry.described.name)
+        {
+            Some(known) => *known = entry,
+            None => types.registered.push(entry),
+        }
+        Ok(())
+    }
+
+    pub fn list(&self) -> SurfaceTypeList {
+        let types = self.types();
+        SurfaceTypeList {
+            generation: types.generation,
+            types: types
+                .registered
+                .iter()
+                .map(|known| SurfaceType::clone(&known.described))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<Arc<Registered>> {
+        self.types()
+            .registered
+            .iter()
+            .find(|known| known.described.name == name)
+            .cloned()
+    }
+
+    pub(crate) fn is_process(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|known| known.described.process)
+    }
+
+    pub(crate) fn stays_in(
+        &self,
+        sandbox: &InheritedSandbox,
+        definition: &SurfaceDefinition,
+    ) -> bool {
+        self.get(definition.type_name())
+            .and_then(|known| known.confine(sandbox, definition.clone()))
+            .is_some_and(|confined| {
+                matches!(
+                    (sandbox_of(definition), sandbox_of(&confined)),
+                    (Ok(Some(kept)), Ok(Some(wanted))) if kept == wanted
+                )
+            })
+    }
+
+    pub(crate) fn facts(&self, definition: &SurfaceDefinition) -> Facts {
+        let name = definition.type_name();
+        let known = self.get(name);
+        let variant = known.as_ref().and_then(|known| {
+            let variants = &known.described.variants;
+            match definition.variant.as_deref() {
+                Some(asked) => variants.iter().find(|variant| variant.name == asked),
+                None => variants.first(),
+            }
+        });
+        let short = definition
+            .variant
+            .as_deref()
+            .or(variant.map(|variant| variant.name.as_str()));
+        let given = [&definition.custom_name, &definition.name]
+            .into_iter()
+            .flatten()
+            .find(|given| !given.trim().is_empty());
+        Facts {
+            type_name: name.to_string(),
+            variant: short.map_or_else(|| name.to_string(), |short| format!("{name}.{short}")),
+            label: given
+                .map(String::as_str)
+                .or(short)
+                .unwrap_or(name)
+                .to_string(),
+            ui: match variant {
+                Some(variant) if definition.ui.is_empty() => variant.ui.clone(),
+                _ => definition.ui.clone(),
+            },
+            drag: variant.map_or_else(Vec::new, |variant| variant.drag.clone()),
+            drop: variant.map_or_else(Vec::new, |variant| variant.drop.clone()),
+        }
+    }
+
+    fn changes_to_announce(&self) -> Announce {
+        let mut types = self.types();
+        if types.changed.is_empty() || types.announcing {
+            return Announce::Nothing;
+        }
+        let wait = types
+            .announced
+            .map(|last| ANNOUNCE_INTERVAL.saturating_sub(last.elapsed()))
+            .filter(|wait| !wait.is_zero());
+        if let Some(wait) = wait {
+            types.announcing = true;
+            return Announce::After(wait);
+        }
+        types.announced = Some(Instant::now());
+        Announce::Now(ChangedTypes {
+            generation: types.generation,
+            types: std::mem::take(&mut types.changed).into_iter().collect(),
+        })
+    }
+}
+
+enum Announce {
+    Nothing,
+    Now(ChangedTypes),
+    After(Duration),
+}
+
+impl Worker {
+    pub(crate) fn confined(
+        &self,
+        authority: &Authority,
+        definition: SurfaceDefinition,
+    ) -> Result<SurfaceDefinition, ServeError> {
+        let Some(sandbox) = &authority.sandbox else {
+            return Ok(definition);
+        };
+        let type_name = definition.type_name().to_string();
+        let confined = self
+            .surfaces
+            .get(&type_name)
+            .and_then(|known| known.confine(sandbox, definition.clone()));
+        match confined {
+            Some(confined) => Ok(confined),
+            None => authority
+                .refuse_in_sandbox(&format!("a surface of type {type_name}"))
+                .map(|()| definition),
+        }
+    }
+
+    pub fn register_surface_type(
+        self: &Arc<Self>,
+        driver: Arc<dyn SurfaceDriver>,
+    ) -> Result<(), String> {
+        self.surfaces.register(driver)?;
+        self.announce_surface_types();
+        self.settle_surfaces();
+        self.layout
+            .refresh_views(&|events| self.log_layout_events(events));
+        Ok(())
+    }
+
+    fn announce_surface_types(self: &Arc<Self>) {
+        match self.surfaces.changes_to_announce() {
+            Announce::Nothing => {}
+            Announce::Now(changed) => {
+                self.events.append(
+                    EventIds::default(),
+                    &EventData::SurfaceTypesChanged(changed),
+                );
+            }
+            Announce::After(wait) => {
+                let worker = Arc::downgrade(self);
+                let spawned = std::thread::Builder::new()
+                    .name("paneflow-serve-types".into())
+                    .spawn(move || {
+                        std::thread::sleep(wait);
+                        if let Some(worker) = worker.upgrade() {
+                            worker.surfaces.types().announcing = false;
+                            worker.announce_surface_types();
+                        }
+                    });
+                if let Err(error) = spawned {
+                    self.surfaces.types().announcing = false;
+                    log::warn!("paneflow-serve: cannot announce the surface types: {error}");
+                }
+            }
+        }
+    }
+}

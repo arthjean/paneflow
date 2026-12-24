@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_walk_reads_split_trees_and_skips_markdown_sessions() {
+    fn the_layout_walk_reads_split_trees_and_skips_document_sessions() {
         let pane = |id: u64, surface: Value| json!({"kind": "pane", "id": id, "slot": id + 100, "surface": surface});
         let view = json!({"state": {"active_workspace": 1, "workspaces": [
             {"id": 2, "title": "other", "tabs": [{"id": 7, "title": "", "root": null}]},
@@ -302,7 +302,7 @@ mod tests {
                     "root": {"kind": "split", "id": 8, "children": [
                         {"node": {"kind": "group", "id": 3, "active": 0, "panes": [
                             {"id": 12, "slot": 3, "surface": {"id": 1, "definition": {"surface_type": "terminal", "name": "shell", "custom_name": "tests", "session": "s-1"}}},
-                            {"id": 13, "slot": 3, "surface": {"id": 9, "definition": {"surface_type": "markdown", "name": "notes", "session": "s-9"}}}
+                            {"id": 13, "slot": 3, "surface": {"id": 9, "definition": {"surface_type": "document", "name": "notes", "session": "s-9"}}}
                         ]}},
                         {"node": {"kind": "split", "id": 10, "children": [
                             {"node": pane(4, json!({"id": 2, "definition": {"name": "caller", "session": "s-2"}}))}

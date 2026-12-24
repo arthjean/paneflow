@@ -19,6 +19,7 @@ pub mod serve;
 pub mod settings;
 pub mod stdlib;
 pub mod stubs;
+mod surface;
 pub mod text;
 pub mod time;
 pub mod timers;

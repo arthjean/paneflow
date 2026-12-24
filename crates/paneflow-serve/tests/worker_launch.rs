@@ -544,6 +544,7 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
             surface: Arc::clone(&reserved),
             sightings: Arc::clone(&sightings),
         }),
+        Arc::new(paneflow_serve::surface_types::Surfaces::with(Vec::new())),
     ));
     cell.set(Arc::downgrade(&authority)).unwrap();
     let pane = authority.reserve_id();

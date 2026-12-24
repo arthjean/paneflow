@@ -576,10 +576,47 @@ function paneflow.ui.input(spec) end
 ---@return string? reason
 ---@return string? detail
 function paneflow.ui.pick(spec) end
+
+---@class paneflow.surface.options
+---@field type string? Fail unless the surface has this type
+---@field workspace_id integer? Fail unless the surface is in this workspace
+
+---A surface on the server, as it was when the script asked for it.
+---@class paneflow.surface.handle
+---@field id integer
+---@field workspace_id integer
+---@field type string
+---@field session string? The terminal session, for a terminal
+local surface = {}
+
+---Call a method its type declares; paneflow.surface.describe lists them.
+---@param method string
+---@param args table?
+---@return any result
+---@return string? message
+---@return integer? code
+function surface:call(method, args) end
+
+---Send a paste, a focus change or a mouse event.
+---@param event { type: "paste"|"focus"|"mouse"|"wheel", payload: table }
+---@return paneflow.surface.event.result? result
+---@return string? message
+---@return integer? code
+function surface:event(event) end
+
+---@return boolean? closed
+---@return string? message
+---@return integer? code
+function surface:close() end
+
+---Hold a surface by its id, or the one the script runs for.
+---@class paneflow.surface
+---@overload fun(id: integer?, opts: paneflow.surface.options?): paneflow.surface.handle?, string?, integer?
+paneflow.surface = {}
 "#;
 
 const RUNTIME_NAMESPACES: &[&str] = &[
-    "json", "layout", "exec", "args", "ctx", "action", "client", "ui",
+    "json", "layout", "exec", "args", "ctx", "action", "client", "ui", "surface",
 ];
 
 pub fn lua_stubs(descriptions: &[Value], logged: &[Value], sent: &[Value]) -> String {

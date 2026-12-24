@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
 use crate::ids::{LayerId, SlotId, TabId, WorkspaceId};
-use crate::model::{Bounds, Pane, SurfaceKind, WorkspaceExtras};
+use crate::model::{Bounds, Pane, WorkspaceExtras};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
 pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
@@ -81,12 +81,12 @@ impl ClosedRecord {
     }
 
     fn can_come_back(&self, held: &[HeldSession]) -> bool {
-        self.panes().iter().any(|pane| match pane.surface.kind() {
-            SurfaceKind::Terminal => pane
-                .surface
-                .session()
-                .is_some_and(|session| held.iter().any(|kept| &kept.session == session)),
-            SurfaceKind::Markdown => true,
+        self.panes().iter().any(|pane| {
+            !pane.surface.is_terminal()
+                || pane
+                    .surface
+                    .session()
+                    .is_some_and(|session| held.iter().any(|kept| &kept.session == session))
         })
     }
 

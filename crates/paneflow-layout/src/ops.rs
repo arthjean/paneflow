@@ -2,13 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
 use paneflow_config::schema::{
-    ButtonCommand, LayoutNode, ManagedWorktreeDef, SessionId, SpaceId, SurfaceDefinition,
+    ButtonCommand, DOCUMENT_SURFACE, LayoutNode, ManagedWorktreeDef, SessionId, SpaceId,
+    SurfaceDefinition,
 };
 
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
     Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
-    Node, Pane, Split, State, Surface, SurfaceKind, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Node, Pane, Split, State, Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::session::{empty_tab, export_node};
 use crate::tree;
@@ -696,9 +697,9 @@ fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface, OpError> {
         id: new.id,
         definition,
     };
-    let shows_a_document = surface.definition.surface_type.as_deref() == Some("markdown")
-        && surface.definition.path.is_some();
-    if surface.kind() == SurfaceKind::Markdown && !shows_a_document {
+    let names_no_file =
+        surface.type_name() == DOCUMENT_SURFACE && surface.definition.path.is_none();
+    if surface.type_name().trim().is_empty() || names_no_file {
         return Err(OpError::Invalid);
     }
     if surface
@@ -707,7 +708,7 @@ fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface, OpError> {
     {
         return Err(OpError::NotFound);
     }
-    if surface.kind() == SurfaceKind::Terminal {
+    if surface.is_terminal() {
         s.effects.push(Effect::Spawn {
             surface: surface.id,
         });
@@ -1305,7 +1306,7 @@ fn bind_session(s: &mut Scratch, surface: SurfaceId, session: SessionId) -> Resu
         return Err(OpError::NotFound);
     }
     let target = surface_mut(s, surface)?;
-    if target.kind() != SurfaceKind::Terminal || target.definition.session.is_some() {
+    if !target.is_terminal() || target.definition.session.is_some() {
         return Err(OpError::Invalid);
     }
     target.definition.session = Some(session);
@@ -1321,6 +1322,9 @@ fn update_surface(
     definition.focus = None;
     definition.session = target.definition.session.clone();
     definition.surface_type = target.definition.surface_type.clone();
+    definition.variant = target.definition.variant.clone();
+    definition.options = target.definition.options.clone();
+    definition.ui = target.definition.ui.clone();
     target.definition = definition;
     Ok(())
 }
@@ -1999,7 +2003,7 @@ fn give_up(s: &mut Scratch, panes: &[Pane]) {
 }
 
 fn reopen_pane(s: &mut Scratch, shown: &HashSet<SessionId>, pane: Pane) -> Option<Pane> {
-    if pane.surface.kind() == SurfaceKind::Markdown {
+    if !pane.surface.is_terminal() {
         return Some(pane);
     }
     let session =

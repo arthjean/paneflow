@@ -7,7 +7,7 @@ use paneflow_host::host::CreatedSession;
 use paneflow_host::protocol::{ClientHello, ERR_SESSION_NOT_FOUND};
 use paneflow_host::{CellSize, CreateSession, HostClient, HostError, SessionAppearance};
 use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
-use paneflow_layout::{State, SurfaceId, SurfaceKind, Workspace};
+use paneflow_layout::{State, SurfaceId, Workspace};
 
 const HOST_CLIENT: &str = "paneflow-serve-launch";
 const NO_HELPERS: &str = "this process carries no helper binaries";
@@ -174,7 +174,7 @@ pub fn prepare(
 ) -> Option<PreparedLaunch> {
     let location = state.find_surface(surface)?;
     let known = state.surface(surface)?;
-    if known.kind() != SurfaceKind::Terminal {
+    if !known.is_terminal() {
         return None;
     }
     let ws = state.workspaces.get(location.workspace_index)?;

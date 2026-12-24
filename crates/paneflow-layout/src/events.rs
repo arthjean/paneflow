@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::ids::{PaneId, SlotId, SurfaceId, TabId, WorkspaceId};
+use paneflow_config::schema::SurfaceDefinition;
+
+use crate::ids::{LayerId, PaneId, SlotId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{Node, Slot, State, Tab};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +100,7 @@ impl Event {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventScope {
     pub workspace: Option<WorkspaceId>,
     pub tab: Option<TabId>,
@@ -108,6 +110,8 @@ pub struct EventScope {
     pub session: Option<paneflow_config::schema::SessionId>,
     pub name: Option<String>,
     pub space: Option<paneflow_config::schema::SpaceId>,
+    pub layer: Option<LayerId>,
+    pub shown: Option<Box<SurfaceDefinition>>,
 }
 
 fn tab_workspace(state: &State, tab: TabId) -> Option<WorkspaceId> {
@@ -217,12 +221,18 @@ fn surface_scope(
             .into_iter()
             .find_map(|state| slot_scope(state, state.slot_of_pane(pane)?.id))
     });
+    let known = located.and_then(|(state, _)| state.surface(surface));
+    let layer = located.and_then(|(state, location)| {
+        let layer = state.tab(location.tab)?.layer_of(location.slot)?;
+        Some(layer.id)
+    });
     EventScope {
         pane,
         surface: Some(surface),
-        session: located
-            .and_then(|(state, _)| state.surface(surface))
-            .and_then(|known| known.session().cloned()),
+        session: known.and_then(|known| known.session().cloned()),
+        name: known.and_then(|known| known.display_name().map(str::to_string)),
+        layer,
+        shown: known.map(|known| Box::new(known.definition.clone())),
         ..owner.unwrap_or_default()
     }
 }

@@ -294,14 +294,30 @@ impl JsonSchema for ModelWorkspace {
 #[serde(deny_unknown_fields)]
 pub struct ViewSurface {
     pub surface_id: u64,
-    #[schemars(description = "terminal or markdown")]
-    pub kind: String,
+    #[serde(rename = "type")]
+    #[schemars(description = "Name of the surface's type, as surface_type.list gives it")]
+    pub type_name: String,
+    #[schemars(description = "Full name of the variant, such as terminal.shell")]
+    pub variant: String,
     #[schemars(description = "The name the user gave the surface, or null")]
     pub name: Option<String>,
     #[schemars(description = "The client that owns the surface's size, or null")]
     pub owner: Option<String>,
     #[schemars(description = "The terminal session bound to the surface, or null")]
     pub session: Option<String>,
+    #[schemars(
+        description = "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none"
+    )]
+    pub ui: Vec<String>,
+    #[schemars(description = "What can be dragged out of the surface")]
+    pub drag: Vec<String>,
+    #[schemars(description = "What can be dropped on the surface, such as file or directory")]
+    pub drop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give"
+    )]
+    pub live: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -509,7 +525,7 @@ method! {
             "tabs": [{"tab_id": 2, "name": null, "focused_pane_id": 3, "zoomed_pane_id": null, "zoomed_floating_pane_id": null,
                 "root": {"kind": "pane", "slot_id": 5, "pane_id": 3}, "floating": [],
                 "panes": [{"pane_id": 3, "slot_id": 5,
-                    "surface": {"surface_id": 4, "kind": "terminal", "name": null, "owner": null, "session": null}}]}],
+                    "surface": {"surface_id": 4, "type": "terminal", "variant": "terminal.shell", "name": null, "owner": null, "session": null, "ui": ["terminal"], "drag": [], "drop": ["file", "directory"]}}]}],
             "layout": {"id": 1, "title": "paneflow"}
         })],
     }

@@ -4,17 +4,21 @@ use crate::support;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use paneflow_api::Principal;
+use paneflow_api::methods::surface_type::{SurfaceType, SurfaceVariant};
 use paneflow_config::schema::{
     SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW,
-    SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE, SessionId,
+    SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE, SessionId, SurfaceDefinition,
 };
+use paneflow_host::host::InheritedSandbox;
 use paneflow_host::manifest::SessionLaunch;
 use paneflow_host::worker_lane::LaneCaller;
 use paneflow_host::{CreateSession, HostError, HostTimings, SessionHost};
 use paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
+use paneflow_serve::registry::ServeError;
+use paneflow_serve::surface_types::{RunningSurface, Starting, SurfaceDriver};
 use serde_json::{Value, json};
 
 pub fn stand_in_helper(dir: &Path) -> PathBuf {
@@ -402,6 +406,250 @@ fn the_layout_keeps_the_sandbox_of_a_pane_after_its_record_and_its_server_are_go
         .call(&Principal::Window, "layout.view", json!({}))
         .unwrap();
     assert_eq!(surface_showing(&reopened, &shown)["env"], asked);
+}
+
+type Started = Arc<Mutex<Vec<(u64, Option<String>)>>>;
+
+#[derive(Clone, Default)]
+struct Gauge {
+    name: &'static str,
+    sandbox: bool,
+    confines: bool,
+    started: Started,
+}
+
+struct Shown;
+
+impl RunningSurface for Shown {}
+
+impl SurfaceDriver for Gauge {
+    fn describe(&self) -> SurfaceType {
+        SurfaceType {
+            name: self.name.into(),
+            sandbox: self.sandbox,
+            variants: vec![SurfaceVariant {
+                name: "plain".into(),
+                variant: format!("{}.plain", self.name),
+                ..SurfaceVariant::default()
+            }],
+            ..SurfaceType::default()
+        }
+    }
+
+    fn confine(
+        &self,
+        _: &InheritedSandbox,
+        definition: SurfaceDefinition,
+    ) -> Option<SurfaceDefinition> {
+        self.confines.then(|| SurfaceDefinition {
+            prompt: Some("confined".into()),
+            ..definition
+        })
+    }
+
+    fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
+        self.started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((starting.surface, starting.definition.prompt));
+        Ok(Arc::new(Shown))
+    }
+}
+
+#[test]
+fn a_surface_created_by_a_sandboxed_pane_stays_in_the_sandbox_or_is_refused() {
+    let mut bench = Bench::new();
+    let parent = bench.launch(true, true);
+    bench.open_worker_with_a_plain_workspace();
+    let worker = bench.server.as_ref().unwrap().worker();
+    for (name, sandbox, confines) in [
+        ("silent", false, false),
+        ("undeclared", false, true),
+        ("unable", true, false),
+        ("confined", true, true),
+    ] {
+        worker
+            .register_surface_type(Arc::new(Gauge {
+                name,
+                sandbox,
+                confines,
+                ..Gauge::default()
+            }))
+            .unwrap();
+    }
+    let notes = bench.tools.path().join("notes.md");
+    std::fs::write(&notes, "# Notes\n").unwrap();
+    let create = |principal: &Principal, variant: &str| {
+        let options = match variant {
+            "document.markdown" => json!({"path": notes}),
+            "terminal.shell" => json!({"cwd": bench.tools.path()}),
+            _ => json!({}),
+        };
+        bench.call(
+            principal,
+            "surface.create",
+            json!({"variant": variant, "options": options}),
+        )
+    };
+    let state = || {
+        bench
+            .call(&Principal::Window, "layout.view", json!({}))
+            .unwrap()["view"]["state"]
+            .take()
+    };
+    let before = state();
+    for variant in [
+        "document.markdown",
+        "silent.plain",
+        "undeclared.plain",
+        "unable.plain",
+    ] {
+        let refused = create(&pane(&parent), variant).unwrap_err();
+        assert!(
+            refused.contains("not available to a sandboxed pane"),
+            "{variant}: {refused}"
+        );
+    }
+    assert_eq!(state(), before);
+    for variant in ["document.markdown", "silent.plain"] {
+        create(&Principal::Window, variant).unwrap();
+    }
+
+    create(&pane(&parent), "confined.plain").unwrap();
+    assert!(state().to_string().contains(r#""prompt":"confined""#));
+
+    let known = bench.sessions();
+    let answer = create(&pane(&parent), "terminal.shell");
+    let started: Vec<SessionId> = bench.sessions().difference(&known).cloned().collect();
+    let [child] = started.as_slice() else {
+        panic!("one terminal starts, not {started:?}: {answer:?}");
+    };
+    let child = bench.launched_with(child);
+    assert_eq!((child.sandbox, child.sandbox_unix_scope), (true, true));
+}
+
+fn window(bench: &Bench, method: &str, params: Value) -> Value {
+    bench
+        .call(&Principal::Window, method, params)
+        .unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+fn register(bench: &Bench, gauge: &Gauge) {
+    let worker = bench.server.as_ref().unwrap().worker();
+    worker
+        .register_surface_type(Arc::new(gauge.clone()))
+        .unwrap();
+}
+
+fn beside(bench: &Bench, principal: &Principal, variant: &str) -> Result<(u64, Value), String> {
+    let made = bench.call(
+        principal,
+        "surface.create",
+        json!({"variant": variant, "direction": "vertical"}),
+    )?;
+    let surface = made["surface_id"].as_u64().unwrap();
+    let shown = window(bench, "surface.describe", json!({"surface_id": surface}));
+    Ok((surface, shown["surface"]["slot_id"].clone()))
+}
+
+fn layout_state(bench: &Bench) -> Value {
+    window(bench, "layout.view", json!({}))["view"]["state"].take()
+}
+
+#[test]
+fn a_sandboxed_pane_cannot_bring_back_a_surface_it_may_not_create() {
+    let mut bench = Bench::new();
+    let parent = pane(&bench.launch(true, true));
+    bench.open_worker_with_a_plain_workspace();
+    let silent = Gauge {
+        name: "silent",
+        ..Gauge::default()
+    };
+    register(&bench, &silent);
+    let (surface, slot) = beside(&bench, &Principal::Window, "silent.plain").unwrap();
+    let close = json!({"op": "close_pane", "pane": slot, "keep_undo": true});
+    bench
+        .call(&parent, "layout.apply", json!({"op": close}))
+        .unwrap();
+    beside(&bench, &parent, "silent.plain").unwrap_err();
+    let before = layout_state(&bench);
+    let undo = json!({"op": "undo_close", "tab": null});
+    for params in [json!({"op": undo}), json!({"ops": [undo]})] {
+        let refused = bench.call(&parent, "layout.apply", params).unwrap_err();
+        assert!(
+            refused.contains("not available to a sandboxed pane"),
+            "{refused}"
+        );
+    }
+    assert_eq!(layout_state(&bench), before);
+    assert_eq!(*silent.started.lock().unwrap(), [(surface, None)]);
+    window(&bench, "layout.apply", json!({"op": undo}));
+    assert_eq!(silent.started.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
+    let mut bench = Bench::new();
+    let parent = pane(&bench.launch(true, true));
+    bench.open_worker_with_a_plain_workspace();
+    let gauge = Gauge {
+        name: "gauge",
+        sandbox: true,
+        confines: true,
+        ..Gauge::default()
+    };
+    register(&bench, &gauge);
+    let plain = layout_state(&bench)["workspaces"][0]["tabs"][0]["root"]["id"].clone();
+    let (surface, slot) = beside(&bench, &parent, "gauge.plain").unwrap();
+    let confined = (surface, Some("confined".to_string()));
+    for (principal, op) in [
+        (
+            &parent,
+            json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+        ),
+        (&parent, json!({"op": "undo_close", "tab": null})),
+    ] {
+        bench
+            .call(principal, "layout.apply", json!({"op": op}))
+            .unwrap();
+    }
+    assert_eq!(
+        *gauge.started.lock().unwrap(),
+        [confined.clone(), confined.clone()]
+    );
+
+    for confines in [false, true] {
+        bench.close_core();
+        bench.open_core();
+        bench.open_worker();
+        let later = Gauge {
+            name: "gauge",
+            sandbox: confines,
+            confines,
+            ..Gauge::default()
+        };
+        register(&bench, &later);
+        let slot = window(&bench, "surface.describe", json!({"surface_id": surface}))["surface"]
+            ["slot_id"]
+            .clone();
+        for op in [
+            json!({"op": "float_pane", "pane": slot,
+                "bounds": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}),
+            json!({"op": "move_pane", "pane": slot, "target": plain, "direction": "vertical", "edge": "after"}),
+            json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+            json!({"op": "undo_close", "tab": null}),
+        ] {
+            window(&bench, "layout.apply", json!({"op": op}));
+        }
+        let shown = window(&bench, "surface.describe", json!({"surface_id": surface}));
+        assert_eq!(shown["surface"]["live"], confines);
+        let expected = if confines {
+            vec![confined.clone(); 2]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(*later.started.lock().unwrap(), expected);
+    }
 }
 
 fn surface_showing(value: &Value, session: &SessionId) -> Value {

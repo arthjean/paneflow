@@ -436,6 +436,7 @@ impl Runtime {
             crate::events::install(&lua, &paneflow, &guard)?;
             crate::exec::install(&lua, &paneflow, &guard)?;
             crate::api::install_call(&lua, &paneflow, &guard)?;
+            crate::surface::install(&lua, &paneflow, &guard)?;
             crate::config::install(&lua, &paneflow, &guard)?;
             crate::ui::install(&lua, &paneflow, &guard)?;
             if let Some(root) = options.config_root.as_deref() {
