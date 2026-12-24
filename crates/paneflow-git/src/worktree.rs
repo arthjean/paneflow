@@ -2162,7 +2162,8 @@ pub fn close_teardown(
 
 pub(crate) const HOW_TO_CLEAR_IT: &str = "To clear it, save what you need from that folder and delete the folder. If 'git worktree list' still shows it, run 'git worktree unlock <path>' with that path if it is locked, then 'git worktree prune'";
 pub(crate) const OWNER_MARKER_FILE: &str = "paneflow-owner";
-const NOT_A_REGISTERED_WORKTREE: &str = "exists but is not a registered worktree; remove it first";
+pub(crate) const NOT_A_REGISTERED_WORKTREE: &str =
+    "exists but is not a registered worktree; remove it first";
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

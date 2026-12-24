@@ -1230,6 +1230,42 @@ fn a_new_worktree_never_goes_through_a_link_hidden_by_its_access_rights() {
 }
 
 #[test]
+fn a_planned_worktree_whose_place_is_unreadable_is_refused_before_it_is_created() {
+    use crate::worktree_plan::{Request, plan, resolve_conflicts};
+    let bench = Bench::new();
+    let worktrees = bench.at("worktrees");
+    let _root = scoped_root(worktrees.clone());
+    let repo = bench.repo("repo");
+    let planned = |idx: usize, branch: &str| {
+        let request = Request {
+            branch: branch.to_string(),
+            cwd: Some(repo.display().to_string()),
+            ..Request::default()
+        };
+        plan(idx, &request)
+    };
+    let mut sharing_a_place = [planned(0, "feat/x").ok(), planned(1, "feat-x").ok()];
+    let place = sharing_a_place[0].as_ref().unwrap().path.clone();
+    assert_eq!(sharing_a_place[1].as_ref().unwrap().path, place);
+    let second = sharing_a_place[1].as_ref().unwrap();
+    let place_apart = worktree::worktree_dir_hashed(&second.repo_root, "feat-x");
+    let hidden = [place, place_apart]
+        .map(|place| std::fs::create_dir_all(&place).map(|()| place).unwrap())
+        .map(|place| Hidden::link(&place));
+
+    let alone = planned(2, "feat/x").unwrap_err();
+    let moved_apart = resolve_conflicts(&mut sharing_a_place).unwrap_err();
+
+    for (refused, pane) in [(alone, "pane 2: "), (moved_apart, "pane 1: ")] {
+        assert!(refused.starts_with(pane), "{refused}");
+        assert!(refused.contains("cannot check"), "{refused}");
+    }
+    drop(hidden);
+    let refused = planned(2, "feat/x").unwrap_err();
+    assert!(refused.contains("exists but is not"), "{refused}");
+}
+
+#[test]
 fn a_restored_worktree_whose_place_is_unreadable_is_not_said_to_exist() {
     let bench = Bench::new();
     let _root = scoped_root(bench.at("worktrees"));

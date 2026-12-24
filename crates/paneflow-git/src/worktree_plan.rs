@@ -92,11 +92,8 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
         path = hashed_path;
     }
     validate_target(idx, &mut path, &repo_root, branch, &entries, &mut create)?;
-    if create.is_some() && path.exists() {
-        return Err(format!(
-            "pane {idx}: {} exists but is not a registered worktree; remove it first",
-            path.display()
-        ));
+    if create.is_some() {
+        refuse_an_occupied_place(idx, &path)?;
     }
 
     Ok(Plan {
@@ -152,6 +149,11 @@ fn validate_target(
         ));
     }
     Ok(())
+}
+
+fn refuse_an_occupied_place(idx: usize, path: &Path) -> Result<(), String> {
+    crate::pointers::refuse_what_exists(path, worktree::NOT_A_REGISTERED_WORKTREE)
+        .map_err(|error| format!("pane {idx}: {error}"))
 }
 
 pub fn resolve_conflicts(plans: &mut [Option<Plan>]) -> Result<(), String> {
@@ -214,12 +216,8 @@ pub fn resolve_conflicts(plans: &mut [Option<Plan>]) -> Result<(), String> {
                 &mut create,
             )?;
             plan.create = create;
-            if plan.create.is_some() && plan.path.exists() {
-                return Err(format!(
-                    "pane {}: {} exists but is not a registered worktree; remove it first",
-                    plan.pane_idx,
-                    plan.path.display()
-                ));
+            if plan.create.is_some() {
+                refuse_an_occupied_place(plan.pane_idx, &plan.path)?;
             }
         }
     }
