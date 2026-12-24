@@ -1052,6 +1052,33 @@ fn scratch_folders_under(temporary: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn assert_git_finds_no_fault_but_a_worktree_without_head(repo: &Path, case: &str) {
+    const REFERENCES_ARE_AT_FAULT: i32 = 8;
+    let found = fixture::output(repo, &["fsck", "--strict"]);
+    let faults = String::from_utf8_lossy(&found.stderr).into_owned();
+    let expected: Vec<String> = std::fs::read_dir(repo.join(".git").join("worktrees"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| !entry.path().join("HEAD").exists())
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            format!("error: worktrees/{name}/HEAD: detached HEAD points at nothing")
+        })
+        .collect();
+    assert!(
+        faults
+            .lines()
+            .all(|fault| expected.iter().any(|expected| fault == expected)),
+        "{case}: {faults}"
+    );
+    let code = if faults.is_empty() {
+        0
+    } else {
+        REFERENCES_ARE_AT_FAULT
+    };
+    assert_eq!(found.status.code(), Some(code), "{case}: {faults}");
+}
+
 fn a_creation_killed_at_every_other_step_loses_nothing(kind: usize, first: usize) {
     let template = Bench::new();
     let origin = template.repo("repo");
@@ -1142,7 +1169,7 @@ fn a_creation_killed_at_every_other_step_loses_nothing(kind: usize, first: usize
                 "",
                 "{case}"
             );
-            fixture::run(&repo, &["fsck", "--strict"]);
+            assert_git_finds_no_fault_but_a_worktree_without_head(&repo, &case);
         }
     }
     eprintln!("{usable} left usable, {refused} refused by Git");

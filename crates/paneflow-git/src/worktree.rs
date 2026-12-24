@@ -11,6 +11,7 @@ use crate::hardening::{
     FilteredFiles, give_the_sparse_checkout_of, refuse_files_of_withheld_filters,
 };
 use crate::pointers::{self, place_named_in, without_line_end};
+use crate::private_config::printed;
 use crate::saved_files::{Files, Seed, hides_files_from_status, index_records, parse_listing};
 use crate::snapshot::{IndexSnapshot, names_a_place_outside, private_scratch_folder};
 use crate::unsaved::{Removed, refuse_what_no_snapshot_saves};
@@ -843,8 +844,9 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
         &["worktree", "add", "--detach", &path_s, &snapshot.head],
         ADD_DEADLINE,
     )?;
-    keep_sparse_checkout(&hold, held_repo, held_path);
     let finish = || -> Result<(), String> {
+        name_its_git_directory(&hold)?;
+        keep_sparse_checkout(&hold, held_repo, held_path);
         log_commits_left_behind(held_path, snapshot)?;
         if let Some(branch) = snapshot.branch.as_deref()
             && !entries
@@ -1134,6 +1136,42 @@ fn delete_restricted_checkout(
     #[cfg(test)]
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BetweenDeletions);
     crate::deletion::delete_folder(git_dir, None).map_err(failed)
+}
+
+fn own_a_new_checkout(hold: &WorkTreeHold, repo_root: &Path, label: &str) -> Result<(), String> {
+    let (held_repo, held_path) = (hold.repository(), hold.work_tree());
+    name_its_git_directory(hold)?;
+    keep_sparse_checkout(hold, held_repo, held_path);
+    write_owner_marker(held_path, repo_root, label)
+}
+
+fn name_its_git_directory(hold: &WorkTreeHold) -> Result<(), String> {
+    if !hold.is_restricted() {
+        return Ok(());
+    }
+    let worktree_path = hold.work_tree();
+    let pointer = worktree_path.join(".git");
+    let named = worktree_git_dir(worktree_path)
+        .ok_or_else(|| format!("{} names no git directory", pointer.display()))?;
+    if pointers::is_there(&named)? {
+        return Ok(());
+    }
+    let registered = hold.named_worktree(named.file_name().unwrap_or_default())?;
+    if !is_the_git_dir_of(&registered, worktree_path) {
+        return Err(format!(
+            "{} is not the git directory of {}",
+            registered.display(),
+            worktree_path.display()
+        ));
+    }
+    let named = printed(&crate::repo::canonicalize_or(&registered));
+    std::fs::remove_file(&pointer)
+        .and_then(|()| {
+            let contents = [b"gitdir: ", named.as_slice(), b"\n"].concat();
+            let mut file = std::fs::File::create_new(&pointer)?;
+            std::io::Write::write_all(&mut file, &contents)
+        })
+        .map_err(|error| format!("cannot write {}: {error}", pointer.display()))
 }
 
 fn keep_sparse_checkout(hold: &WorkTreeHold, repo_root: &Path, worktree_path: &Path) {
@@ -1595,8 +1633,7 @@ fn add_detached_worktree(
         &["worktree", "add", "--detach", &path_s, sha],
         ADD_DEADLINE,
     )?;
-    keep_sparse_checkout(hold, held_repo, held_path);
-    if let Err(e) = write_owner_marker(held_path, repo_root, label) {
+    if let Err(e) = own_a_new_checkout(hold, repo_root, label) {
         let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
@@ -1710,8 +1747,7 @@ pub(crate) fn add_held_worktree(
         args.push(base);
     }
     run_git(held_repo, &args, ADD_DEADLINE)?;
-    keep_sparse_checkout(hold, held_repo, held_path);
-    if let Err(e) = write_owner_marker(held_path, repo_root, branch) {
+    if let Err(e) = own_a_new_checkout(hold, repo_root, branch) {
         let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
