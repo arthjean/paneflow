@@ -153,7 +153,9 @@ pub fn start(level: Option<LogLevel>, format: LogFormat, limit: LogSize) {
             limit: limit.0,
         })));
     }
-    builder.init();
+    let logger = builder.build();
+    let most = logger.filter();
+    paneflow_host::pairing::log_through(logger, most);
 }
 
 #[cfg(test)]

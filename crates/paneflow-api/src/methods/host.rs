@@ -15,8 +15,6 @@ pub struct ServerStatusResult {
     pub endpoint: String,
     pub uptime_ms: u64,
     pub counters: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pairing: Option<PairingRequest>,
     #[serde(default)]
     #[schemars(description = "Changes every time the server starts")]
     pub instance_id: String,
@@ -36,23 +34,98 @@ pub struct ServerStatusResult {
     #[serde(default)]
     #[schemars(description = "Every address the server listens on")]
     pub listeners: Vec<ListenerStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The paired devices and the open pairing link. Left out for a caller that may not manage pairing"
+    )]
+    pub pairing: Option<PairingStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairingRequest {
     pub device_id: String,
     pub name: String,
+    #[schemars(description = "The six digits the person compares with those on the device")]
     pub code: String,
+    #[serde(default)]
+    #[schemars(description = "When the device asked, as an RFC 3339 time in UTC")]
+    pub requested_at: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    #[default]
+    Off,
+    Starting,
+    On,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairedDevice {
+    pub id: String,
+    #[schemars(description = "The name the device gave when it paired")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it"
+    )]
+    pub paired_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(description = "Whether the device has a connection open")]
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatus {
+    #[schemars(
+        description = "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+    )]
+    pub state: PairingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why devices can't connect, or can't connect through the relay")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open"
+    )]
+    pub open_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The device that waits for an answer")]
+    pub request: Option<PairingRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The paired devices, oldest first")]
+    pub devices: Vec<PairedDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingChange {
+    pub device_id: String,
+    #[schemars(description = "The complete pairing status after the call")]
+    pub pairing: PairingStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingClosed {
+    #[schemars(description = "The complete pairing status after the call")]
+    pub pairing: PairingStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairingOpenParams {
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "What the link calls the server. The machine's host name when left out"
+    )]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairingOpenResult {
+    #[schemars(description = "Holds one-time secrets. Do not log it")]
     pub link: String,
+    #[schemars(description = "The complete pairing status after the call")]
+    pub pairing: PairingStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -63,45 +136,60 @@ pub struct DeviceId {
 method! {
     PairingConfirm {
         name: "server.pairing.confirm",
-        summary: "Approve the waiting device and close the pairing link.",
+        summary: "Pair the waiting device and close the pairing link. Call it only after the person has checked that the device shows the same code.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         local: true,
         params: DeviceId,
-        result: DeviceId,
-        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+        result: PairingChange,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","pairing":{"state":"on","devices":[{"id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","name":"Laptop","paired_at":"2026-12-24T09:30:00Z"}]}})],
     }
 }
 
 method! {
     PairingReject {
         name: "server.pairing.reject",
-        summary: "Reject the waiting device and close the pairing link.",
+        summary: "Turn the waiting device away and close the pairing link.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         local: true,
         params: DeviceId,
-        result: DeviceId,
-        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+        result: PairingChange,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","pairing":{"state":"off"}})],
+    }
+}
+
+method! {
+    PairingClose {
+        name: "server.pairing.close",
+        summary: "Close the pairing link, so that no new device can ask. Paired devices stay paired.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        local: true,
+        params: super::NoParams,
+        result: PairingClosed,
+        examples: [({} => {"pairing":{"state":"off"}})],
     }
 }
 
 method! {
     PairingRemove {
         name: "server.pairing.remove",
-        summary: "Revoke a paired device and disconnect its sessions.",
+        summary: "Unpair a device and close its open connections at once, over the network and through the relay.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         local: true,
         params: DeviceId,
-        result: DeviceId,
-        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+        result: PairingChange,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000","pairing":{"state":"off"}})],
     }
 }
 
@@ -128,7 +216,7 @@ method! {
 method! {
     PairingOpen {
         name: "server.pairing.open",
-        summary: "Replace the local server's five-minute pairing link and discard any pending request.",
+        summary: "Open a link that lets one device ask to pair for five minutes. It replaces the earlier link and discards its request. Allow 30 seconds for the call: the server first joins the relay set in server.pairing.relay.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::NotPane,
@@ -136,7 +224,7 @@ method! {
         local: true,
         params: PairingOpenParams,
         result: PairingOpenResult,
-        examples: [({"name":"Studio"} => {"link":"paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"})],
+        examples: [({"name":"Studio"} => {"link":"paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA","pairing":{"state":"on","open_until":"2026-12-24T09:35:00Z"}})],
     }
 }
 

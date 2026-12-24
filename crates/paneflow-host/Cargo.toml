@@ -18,6 +18,7 @@ path = "tests/main.rs"
 [dependencies]
 base64 = "0.22"
 flate2 = "1.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
@@ -25,6 +26,7 @@ subtle = "2"
 url = "2"
 x509-parser = { version = "0.18", features = ["verify"] }
 getrandom = "0.4.3"
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 interprocess.workspace = true
 log.workspace = true
 paneflow-agent-config.workspace = true
@@ -34,6 +36,7 @@ paneflow-home.workspace = true
 paneflow-ipc-client.workspace = true
 paneflow-peer.workspace = true
 paneflow-process.workspace = true
+paneflow-relay-protocol.workspace = true
 paneflow-wire.workspace = true
 paneflow-program-resume = { path = "../paneflow-program-resume" }
 paneflow-resume-handoff.workspace = true
@@ -42,6 +45,8 @@ portable-pty = "0.9.0"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 uuid.workspace = true
 which.workspace = true
 zeroize = { version = "1", features = ["serde"] }
@@ -68,6 +73,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Shell",
@@ -80,6 +86,8 @@ sha2 = "0.10"
 [dev-dependencies]
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-launch.workspace = true
+paneflow-relay = { path = "../paneflow-relay" }
+rcgen = { version = "0.14.12", default-features = false, features = ["pem", "ring"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use paneflow_api::history::{API_MIN_REVISION, API_REVISION};
-use paneflow_wire::client::{Control, Opened, hello};
+use paneflow_wire::client::{Control, Opened, Tunnelled, hello, tunnel};
 use paneflow_wire::data::{DataStream, TERMINAL_SUBPROTOCOL, Ticket};
 use serde_json::{Value, json};
 
@@ -65,7 +65,13 @@ fn call_the_server_from_here() {
                 json!({"cwd": "/", "shell": "/bin/sh"}),
             );
             let ticket = new_ticket(&mut client, &created["session"]);
+            let unknown = format!("/api/pairing/dial?server={}", "A".repeat(43));
+            let dialed = match tunnel(endpoint.as_path(), &unknown, PATIENCE).unwrap() {
+                Tunnelled::Refused(answer) => answer.status,
+                Tunnelled::Open(_) => 101,
+            };
             json!({
+                "dialed": dialed,
                 "who": who,
                 "listed": listed,
                 "session": created["session"],
@@ -186,6 +192,7 @@ fn a_group_member_let_in_has_the_same_rights_under_its_own_name_and_no_ticket_of
         assert_eq!(identity["uid"], uid, "{member}");
         assert_eq!(identity["display"], format!("uid {uid}"), "{member}");
     }
+    assert_eq!(member["dialed"], 403, "{member}");
     assert_eq!(member["own_ticket"], true, "{member}");
     assert_eq!(member["foreign_ticket"], false, "{member}");
     let listed = asked(&mut owner, "session.list", json!({}));

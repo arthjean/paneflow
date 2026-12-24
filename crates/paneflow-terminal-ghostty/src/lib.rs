@@ -13,7 +13,7 @@ mod input_map;
 mod limits;
 mod model;
 #[cfg(ghostty_native)]
-mod osc7;
+pub mod osc7;
 mod program_facts;
 pub mod program_status;
 mod recent_requests;

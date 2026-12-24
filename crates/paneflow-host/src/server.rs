@@ -339,7 +339,7 @@ pub fn serve_with(
         .configure(host.home(), Some((Arc::downgrade(&host), shutdown.clone())))
         && error.code != paneflow_wire::ErrorCode::NotSupported
     {
-        log::warn!("Could not start server.pairing.listen");
+        log::warn!("Could not start pairing: {}", error.message);
     }
     let tcp = tcp::start(&host, &shutdown, &options, bound);
     if let Some(grace) = options.exit_when_empty_for {
@@ -357,6 +357,7 @@ pub fn serve_with(
     );
     shutdown.store(true, Ordering::Release);
     shared.pairing.stop();
+    shared.tunnels.close();
     for (_, handle) in tcp {
         handle.thread().unpark();
         let _ = handle.join();
@@ -1509,7 +1510,7 @@ fn dispatch(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::SessionLifecycle;
     use crate::client::{HostClient, HostClientError};
@@ -1526,7 +1527,7 @@ mod tests {
 
     static NEXT_ENDPOINT: AtomicU64 = AtomicU64::new(0);
 
-    pub(super) fn test_endpoint(home: &Path) -> PathBuf {
+    pub(crate) fn test_endpoint(home: &Path) -> PathBuf {
         let unique = format!(
             "{}-{}",
             std::process::id(),

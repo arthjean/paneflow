@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -9,7 +10,8 @@ use serde_json::{Value, json};
 use crate::Endpoint;
 use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
 use crate::deflate;
-use crate::transport::{Peer, RecvHalf, SendHalf, is_timeout};
+use crate::http::BYTES_PROTOCOL;
+use crate::transport::{Peer, RecvHalf, RemoteStream, SendHalf, is_timeout};
 use crate::ws::{
     FrameReader, FrameWriter, Message, MessageRead, MessageReader, MessageWriter, WsError,
 };
@@ -97,10 +99,18 @@ fn read_response_head(
 }
 
 fn read_response(recv: &mut RecvHalf, deadline: Instant) -> io::Result<Option<HttpResponse>> {
-    let Some((mut response, rest)) = read_response_head(recv, deadline)? else {
+    let Some((response, rest)) = read_response_head(recv, deadline)? else {
         return Ok(None);
     };
     recv.unread(rest);
+    read_response_body(response, recv, deadline).map(Some)
+}
+
+fn read_response_body(
+    mut response: HttpResponse,
+    recv: &mut RecvHalf,
+    deadline: Instant,
+) -> io::Result<HttpResponse> {
     let length = response
         .header("content-length")
         .and_then(|raw| raw.trim().parse::<usize>().ok());
@@ -122,7 +132,7 @@ fn read_response(recv: &mut RecvHalf, deadline: Instant) -> io::Result<Option<Ht
     if let Some(length) = length {
         response.body.truncate(length);
     }
-    Ok(Some(response))
+    Ok(response)
 }
 
 pub fn exchange(
@@ -176,6 +186,79 @@ pub fn call_once(
 
 pub fn device_is_unpaired(endpoint: impl Into<Endpoint>, timeout: Duration) -> bool {
     get(endpoint, "/api/help", timeout).is_ok_and(|answer| answer.refuses_an_unpaired_device())
+}
+
+pub struct Tunnel {
+    recv: Mutex<RecvHalf>,
+    send: Mutex<SendHalf>,
+    peer: Peer,
+}
+
+pub enum Tunnelled {
+    Open(Tunnel),
+    Refused(HttpResponse),
+}
+
+pub fn tunnel(
+    endpoint: impl Into<Endpoint>,
+    path: &str,
+    timeout: Duration,
+) -> io::Result<Tunnelled> {
+    let endpoint = endpoint.into();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {BYTES_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n",
+        endpoint.authority()
+    );
+    let duplex = endpoint.connect(timeout)?;
+    let peer = duplex.peer();
+    let (mut recv, mut send) = duplex.split();
+    send.send_all(request.as_bytes(), timeout)?;
+    let deadline = Instant::now() + timeout;
+    let Some((head, rest)) = read_response_head(&mut recv, deadline)? else {
+        return Err(hung_up(
+            "the server closed the connection during the upgrade",
+        ));
+    };
+    recv.unread(rest);
+    if head.status != 101 {
+        return Ok(Tunnelled::Refused(read_response_body(
+            head, &mut recv, deadline,
+        )?));
+    }
+    Ok(Tunnelled::Open(Tunnel {
+        recv: recv.into(),
+        send: send.into(),
+        peer,
+    }))
+}
+
+impl RemoteStream for Tunnel {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        self.recv
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv(buffer, Instant::now() + timeout)
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        self.send
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send_while(payload, timeout, waits_longer)
+    }
+
+    fn break_off(&self) {
+        self.peer.break_off();
+    }
 }
 
 pub struct Socket {

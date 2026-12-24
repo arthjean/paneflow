@@ -190,12 +190,12 @@ impl Space {
                 if is_server || seats.devices.contains_key(key) {
                     return Ok(());
                 }
-                if !seats.devices.is_empty() {
+                if seats.lines.keys().any(|seated| *seated != self.server) {
                     return Err(REFUSED_PAIRING_GUEST);
                 }
-                seats
-                    .devices
-                    .insert(*key, Quota::new(self.bytes_per_second));
+                let quota = seats.devices.drain().next().map(|(_, quota)| quota);
+                let quota = quota.unwrap_or_else(|| Quota::new(self.bytes_per_second));
+                seats.devices.insert(*key, quota);
                 Ok(())
             }
         }

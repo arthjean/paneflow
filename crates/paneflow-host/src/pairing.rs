@@ -1,22 +1,47 @@
+mod client;
+mod clock;
+mod confidential;
+mod front;
+mod quic;
 mod registry;
+mod relay;
 mod tls;
-use registry::Registry;
 mod transport;
+mod tunnels;
+
+pub(crate) use client::DIAL_PATH;
+pub use client::{Device, Entry, Pending};
+pub use confidential::{ConfidentialLogger, log_through};
+pub(crate) use tunnels::{Tunnels, stopping};
 
 use crate::server::network::Network;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
-use paneflow_api::methods::host::PairingRequest;
+use clock::Deadline;
+use front::Front;
+use paneflow_api::methods::host::{
+    PairedDevices, PairingOpenResult, PairingRequest, PairingState, PairingStatus,
+};
 use paneflow_api::methods::hosts::{PAIRED_PREFIX, label_from_name};
+use paneflow_relay_protocol::PairingSecret;
 use paneflow_wire::{ApiError, ErrorCode};
+use quic::Paths;
+use registry::Registry;
+use relay::Relay;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 const LIFETIME: Duration = Duration::from_secs(300);
+const STEP: Duration = Duration::from_secs(10);
+const OPENING: Duration = Duration::from_secs(25);
+const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(1);
+const HOST_NAME_BYTES: usize = 64;
+const LONGEST_MESSAGE: usize = 2048;
 type Hash = [u8; 32];
 type Token = [u8; 16];
 
@@ -53,27 +78,67 @@ fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 
+struct Window {
+    token: Token,
+    expires: Deadline,
+    until: String,
+    claimed: bool,
+    pending: Option<PairingRequest>,
+    answer: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Window {
+    fn is_open(&self) -> bool {
+        !self.expires.is_past()
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct Service(Mutex<Option<Listener>>, Arc<Network>);
+pub(crate) struct Service {
+    listener: Mutex<Option<Listener>>,
+    problem: Mutex<Option<String>>,
+    network: Arc<Network>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Configured {
+    listen: Vec<String>,
+    relay: Option<String>,
+}
+
+impl Configured {
+    fn read(home: &Path) -> Self {
+        let config =
+            paneflow_config::loader::read_config_string(&paneflow_home::config_path_in(home))
+                .ok()
+                .flatten()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .unwrap_or_default();
+        let pairing = &config["server"]["pairing"];
+        Self {
+            listen: serde_json::from_value(pairing["listen"].clone()).unwrap_or_default(),
+            relay: pairing["relay"]
+                .as_str()
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned),
+        }
+    }
+}
 
 struct Listener {
-    registry: Arc<Mutex<Registry>>,
-    configured: Vec<String>,
+    front: Arc<Front>,
+    configured: Configured,
     listening: Vec<paneflow_api::methods::server::ListenerStatus>,
     stop: std::sync::mpsc::Sender<()>,
     accept: Option<std::thread::JoinHandle<()>>,
     addresses: String,
-    pin: Hash,
-    state: Arc<Mutex<Option<Window>>>,
+    server: Hash,
+    relay: Option<Relay>,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        self.registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .revoke_all();
+        self.front.close();
         let _ = self.stop.send(());
         if let Some(thread) = self.accept.take() {
             let _ = thread.join();
@@ -81,17 +146,60 @@ impl Drop for Listener {
     }
 }
 
-struct Window {
-    token: Token,
-    expires: Instant,
-    claimed: bool,
-    pending: Option<PairingRequest>,
-    answer: Option<std::sync::mpsc::Sender<()>>,
+impl Listener {
+    fn follow_registry(&self) -> Settling {
+        self.front.follow_registry();
+        self.settling()
+    }
+
+    fn settling(&self) -> Settling {
+        self.relay
+            .as_ref()
+            .map(|relay| (relay.waiter(), relay.round()))
+    }
+}
+
+type Settling = Option<(relay::Waiter, u64)>;
+
+fn settle(settling: Settling, patience: Duration) -> Option<io::Result<relay::Seen>> {
+    settling.map(|(waiter, round)| waiter.wait(round, patience))
+}
+
+fn server_name(asked: Option<&str>) -> Result<String, ApiError> {
+    if let Some(name) = asked {
+        return valid_name(name)
+            .then(|| name.to_owned())
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Invalid server name."));
+    }
+    let name = paneflow_terminal_ghostty::osc7::local_hostname().unwrap_or_default();
+    let cut = name.floor_char_boundary(HOST_NAME_BYTES.min(name.len()));
+    let name = name.get(..cut).unwrap_or_default();
+    Ok(if valid_name(name) { name } else { "Paneflow" }.to_owned())
+}
+
+pub(crate) fn may_use(network: &Network) -> Result<(), ApiError> {
+    network.allowed().map_err(|_| {
+        ApiError::new(
+            ErrorCode::NotSupported,
+            "A server started with --elevated cannot pair, because it listens only on its named pipe. Start it without administrator rights to pair.",
+        )
+    })
 }
 
 impl Service {
     pub(crate) fn on(network: Arc<Network>) -> Self {
-        Self(Mutex::default(), network)
+        Self {
+            network,
+            ..Self::default()
+        }
+    }
+
+    fn listener(&self) -> std::sync::MutexGuard<'_, Option<Listener>> {
+        self.listener.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn problem(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.problem.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn configure(
@@ -99,150 +207,246 @@ impl Service {
         home: &Path,
         target: Option<registry::Target>,
     ) -> Result<(), ApiError> {
-        if self.1.allowed().is_err() {
-            return Err(ApiError::new(
-                ErrorCode::NotSupported,
-                "A server started with --elevated cannot pair, because it listens only on its named pipe. Start it without administrator rights to pair.",
-            ));
-        }
-        let configured =
-            paneflow_config::loader::read_config_string(&paneflow_home::config_path_in(home))
-                .ok()
-                .flatten()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| {
-                    serde_json::from_value::<Vec<String>>(
-                        v.pointer("/server/pairing/listen")?.clone(),
-                    )
-                    .ok()
-                })
-                .unwrap_or_default();
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let paths = Paths {
+            network: Arc::clone(&self.network),
+            ..Paths::default()
+        };
+        self.configure_through(home, target, paths)
+    }
+
+    fn configure_through(
+        &self,
+        home: &Path,
+        target: Option<registry::Target>,
+        paths: Paths,
+    ) -> Result<(), ApiError> {
+        may_use(&self.network)?;
+        let configured = Configured::read(home);
+        let mut slot = self.listener();
         if slot
             .as_ref()
             .is_some_and(|listener| listener.configured != configured)
         {
             *slot = None;
         }
-        if configured.is_empty() {
+        *self.problem() = None;
+        if configured == Configured::default() {
             return Err(ApiError::new(
                 ErrorCode::NotSupported,
-                "Set server.pairing.listen to enable pairing.",
+                "Set server.pairing.listen or server.pairing.relay to enable pairing.",
             ));
         }
-        match slot.as_ref() {
-            Some(listener) => listener,
-            None => slot.insert(Listener::bind(&self.1, configured, home, target).map_err(
-                |_| ApiError::new(ErrorCode::Internal, "Could not bind server.pairing.listen."),
-            )?),
-        };
+        if slot.is_none() {
+            match Listener::start(&self.network, configured, home, target, paths) {
+                Ok(listener) => *slot = Some(listener),
+                Err(error) => {
+                    *self.problem() = Some(error.message.clone());
+                    return Err(error);
+                }
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn open(
         &self,
         home: &Path,
-        name: &str,
+        name: Option<&str>,
         target: Option<registry::Target>,
-    ) -> Result<String, ApiError> {
+    ) -> Result<PairingOpenResult, ApiError> {
         self.configure(home, target)?;
-        if !valid_name(name) {
-            return Err(ApiError::new(ErrorCode::BadRequest, "Invalid server name."));
-        }
-        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let listener = slot.as_ref().ok_or_else(missing)?;
-        let token = random()
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not issue pairing link."))?;
-        *listener
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Window {
-            token,
-            expires: Instant::now() + LIFETIME,
-            claimed: false,
-            pending: None,
-            answer: None,
-        });
+        let link = self.invite(name, OPENING)?;
+        Ok(PairingOpenResult {
+            link,
+            pairing: self.status(home),
+        })
+    }
+
+    fn invite(&self, name: Option<&str>, patience: Duration) -> Result<String, ApiError> {
+        let name = server_name(name)?;
+        let unlucky = |_| ApiError::new(ErrorCode::Internal, "Could not issue pairing link.");
+        let token: Token = random().map_err(unlucky)?;
+        let secret = PairingSecret::generate().map_err(unlucky)?;
+        let (front, addresses, server, relay, settling) = {
+            let slot = self.listener();
+            let listener = slot.as_ref().ok_or_else(missing)?;
+            let expires = listener.front.clock.after(LIFETIME);
+            *listener.front.window() = Some(Window {
+                token,
+                expires: expires.clone(),
+                until: paneflow_api::time::rfc3339(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |now| (now + LIFETIME).as_secs()),
+                ),
+                claimed: false,
+                pending: None,
+                answer: None,
+            });
+            if listener.relay.is_some() {
+                listener.front.wanted.send_modify(|wanted| {
+                    wanted.round += 1;
+                    wanted.invite = Some(relay::Invite {
+                        token,
+                        secret: secret.clone(),
+                        expires,
+                    });
+                });
+            }
+            (
+                Arc::clone(&listener.front),
+                listener.addresses.clone(),
+                listener.server,
+                listener.relay.as_ref().map(|relay| relay.address.clone()),
+                listener.settling(),
+            )
+        };
         let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-        Ok(format!(
-            "paneflow://pair?a={}&k={}&n={name}&t={}",
-            listener.addresses,
-            BASE64.encode(listener.pin),
+        let mut link = format!(
+            "paneflow://pair?a={addresses}&k={}&n={name}&t={}",
+            BASE64.encode(front.pin),
             BASE64.encode(token)
-        ))
+        );
+        let problem = match (relay, settle(settling, patience)) {
+            (Some(address), Some(Ok(seen))) if seen.joined => {
+                let address: String =
+                    url::form_urlencoded::byte_serialize(address.to_string().as_bytes()).collect();
+                link.push_str(&format!(
+                    "&e={}&r={address}&s={}",
+                    BASE64.encode(server),
+                    secret.token()
+                ));
+                if seen.discovery != Some(client::DISCOVERY_PORT) {
+                    link.push_str(&format!("&d={}", seen.discovery.unwrap_or(0)));
+                }
+                return Ok(link);
+            }
+            (Some(_), Some(Ok(seen))) => ApiError::new(
+                ErrorCode::Conflict,
+                seen.problem
+                    .unwrap_or_else(|| "Another pairing link was opened.".into()),
+            ),
+            (Some(_), _) => ApiError::new(ErrorCode::Timeout, "The relay did not answer in time."),
+            (None, _) => return Ok(link),
+        };
+        if !addresses.is_empty() {
+            return Ok(link);
+        }
+        let mut window = front.window();
+        if window.as_ref().is_some_and(|window| window.token == token) {
+            *window = None;
+        }
+        drop(window);
+        front.withdraw(&token);
+        Err(problem)
     }
 
     pub(crate) fn listeners(&self) -> Vec<paneflow_api::methods::server::ListenerStatus> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.listener()
             .as_ref()
             .map(|listener| listener.listening.clone())
             .unwrap_or_default()
     }
 
     pub(crate) fn stop(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.listener().take();
     }
-    pub(crate) fn decide(&self, home: &Path, method: &str, id: &str) -> Result<(), ApiError> {
-        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(listener) = slot.as_ref() else {
-            return if method == "server.pairing.remove" {
-                Registry::remove_offline(home, id)
-            } else {
-                Err(missing())
-            };
-        };
-        let mut state = listener
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut registry = listener
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if method == "server.pairing.remove" {
-            return registry.remove(id);
-        }
-        let window = state
-            .as_ref()
-            .filter(|w| Instant::now() < w.expires)
-            .ok_or_else(missing)?;
-        let request = window
-            .pending
-            .as_ref()
-            .filter(|r| r.device_id == id)
-            .ok_or_else(missing)?;
-        if method == "server.pairing.confirm" {
-            registry.add(request)?;
-            if let Some(answer) = &window.answer {
-                let _ = answer.send(());
+
+    pub(crate) fn remove(&self, home: &Path, id: &str) -> Result<(), ApiError> {
+        match self.listener().as_ref() {
+            None => Registry::remove_offline(home, id),
+            Some(listener) => {
+                listener.front.registry().remove(id)?;
+                listener.follow_registry();
+                Ok(())
             }
         }
-        *state = None;
+    }
+
+    pub(crate) fn decide(&self, id: &str, confirms: bool) -> Result<(), ApiError> {
+        let (answer, settling) = {
+            let slot = self.listener();
+            let listener = slot.as_ref().ok_or_else(missing)?;
+            let mut window = listener.front.window();
+            let request = window
+                .as_ref()
+                .filter(|window| window.is_open())
+                .and_then(|window| window.pending.as_ref())
+                .filter(|request| request.device_id == id)
+                .ok_or_else(missing)?;
+            if confirms {
+                listener.front.registry().add(request)?;
+            }
+            let answer = window.take().and_then(|window| window.answer);
+            drop(window);
+            if !confirms {
+                return Ok(());
+            }
+            (answer, listener.follow_registry())
+        };
+        let _ = settle(settling, STEP);
+        if let Some(answer) = answer {
+            let _ = answer.send(());
+        }
         Ok(())
     }
 
-    pub(crate) fn devices(
-        home: &Path,
-    ) -> Result<paneflow_api::methods::host::PairedDevices, ApiError> {
-        Ok(paneflow_api::methods::host::PairedDevices {
+    pub(crate) fn close(&self) {
+        if let Some(listener) = self.listener().as_ref()
+            && let Some(window) = listener.front.window().take()
+            && !window.claimed
+        {
+            listener.front.withdraw(&window.token);
+        }
+    }
+
+    pub(crate) fn devices(home: &Path) -> Result<PairedDevices, ApiError> {
+        Ok(PairedDevices {
             devices: Registry::devices(home)?,
         })
     }
 
-    pub(crate) fn pending(&self) -> Option<PairingRequest> {
-        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = slot
-            .as_ref()?
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state
+    pub(crate) fn status(&self, home: &Path) -> PairingStatus {
+        let slot = self.listener();
+        let Some(listener) = slot.as_ref() else {
+            let (devices, unread) = match Registry::offline(home) {
+                Ok(devices) => (devices, None),
+                Err(error) => (Vec::new(), Some(error.message)),
+            };
+            let problem = self.problem().clone();
+            return PairingStatus {
+                state: if problem.is_some() && !devices.is_empty() {
+                    PairingState::Starting
+                } else {
+                    PairingState::Off
+                },
+                error: problem.or(unread),
+                devices,
+                ..PairingStatus::default()
+            };
+        };
+        let (open_until, request) = listener
+            .front
+            .window()
             .as_ref()
-            .filter(|w| Instant::now() < w.expires)?
-            .pending
-            .clone()
+            .filter(|window| window.is_open())
+            .map(|window| (window.until.clone(), window.pending.clone()))
+            .unzip();
+        let devices = listener.front.registry().paired();
+        let relay = listener.relay.as_ref().map(Relay::seen).unwrap_or_default();
+        PairingStatus {
+            state: if devices.is_empty() && open_until.is_none() {
+                PairingState::Off
+            } else if relay.joined || !listener.addresses.is_empty() {
+                PairingState::On
+            } else {
+                PairingState::Starting
+            },
+            error: relay.problem,
+            open_until,
+            request: request.flatten(),
+            devices,
+        }
     }
 }
 
@@ -266,10 +470,10 @@ enum Message {
     Refused,
 }
 
-fn receive(stream: &mut impl Read) -> io::Result<Message> {
+fn receive(stream: &mut (impl Read + ?Sized)) -> io::Result<Message> {
     let mut size = [0; 2];
     stream.read_exact(&mut size)?;
-    let mut frame = [0; 2048];
+    let mut frame = [0; LONGEST_MESSAGE];
     let body = frame
         .get_mut(..usize::from(u16::from_be_bytes(size)))
         .ok_or(io::ErrorKind::InvalidData)?;
@@ -277,53 +481,70 @@ fn receive(stream: &mut impl Read) -> io::Result<Message> {
     Ok(serde_json::from_slice(body)?)
 }
 
-fn send(stream: &mut impl Write, message: Message) -> io::Result<()> {
-    let bytes = serde_json::to_vec(&message)?;
+fn framed(message: &Message) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(message)?;
     let len = u16::try_from(bytes.len()).map_err(io::Error::other)?;
-    stream.write_all(&len.to_be_bytes())?;
-    stream.write_all(&bytes)?;
+    Ok([&len.to_be_bytes()[..], &bytes].concat())
+}
+
+fn send(stream: &mut (impl Write + ?Sized), message: Message) -> io::Result<()> {
+    stream.write_all(&framed(&message)?)?;
     stream.flush()
 }
 
+trait PairStream: Read + Write + Send {
+    fn allow(&mut self, wait: Duration);
+}
+
+fn objection(window: Option<&Window>, first: &Message, peer: Option<Hash>) -> Option<Message> {
+    match (first, window) {
+        (
+            Message::Commit {
+                token, key, name, ..
+            },
+            Some(window),
+        ) if window.is_open()
+            && peer == Some(*key)
+            && bool::from(token.ct_eq(&window.token))
+            && valid_name(name) =>
+        {
+            window.claimed.then_some(Message::Conflict)
+        }
+        _ => Some(Message::Refused),
+    }
+}
+
 fn exchange(
-    stream: &mut rustls::StreamOwned<rustls::ServerConnection, transport::Socket>,
+    stream: &mut dyn PairStream,
+    first: Message,
     peer: Option<Hash>,
     state: &Mutex<Option<Window>>,
     pin: Hash,
+    won: &mut Option<Token>,
 ) -> io::Result<()> {
+    let objection = {
+        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let objection = objection(guard.as_ref(), &first, peer);
+        if objection.is_none()
+            && let Some(window) = guard.as_mut()
+        {
+            window.claimed = true;
+            *won = Some(window.token);
+        }
+        objection
+    };
+    if let Some(reply) = objection {
+        return send(stream, reply);
+    }
     let Message::Commit {
         token,
         key,
         name,
         commitment: claimed,
-    } = receive(stream)?
+    } = first
     else {
-        return send(stream, Message::Refused);
+        return Ok(());
     };
-    if peer != Some(key) {
-        return send(stream, Message::Refused);
-    }
-    let admission = {
-        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-        match guard.as_mut() {
-            Some(w)
-                if Instant::now() < w.expires
-                    && bool::from(token.ct_eq(&w.token))
-                    && valid_name(&name) =>
-            {
-                if w.claimed {
-                    Some(Message::Conflict)
-                } else {
-                    w.claimed = true;
-                    None
-                }
-            }
-            _ => Some(Message::Refused),
-        }
-    };
-    if let Some(reply) = admission {
-        return send(stream, reply);
-    }
     let server = random()?;
     send(stream, Message::Challenge(server))?;
     let Message::Reveal { nonce, challenge } = receive(stream)? else {
@@ -333,27 +554,47 @@ fn exchange(
         return send(stream, Message::Refused);
     }
     let (answer, decision) = std::sync::mpsc::channel();
-    let reply = {
+    let admitted = {
         let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         match guard.as_mut() {
-            Some(w) if Instant::now() < w.expires && bool::from(token.ct_eq(&w.token)) => {
+            Some(w) if w.is_open() && bool::from(token.ct_eq(&w.token)) => {
                 w.answer = Some(answer);
                 w.pending = Some(PairingRequest {
                     device_id: device_id(key),
                     name,
                     code: code(pin, key, nonce, server, token),
+                    requested_at: paneflow_api::time::now(),
                 });
-                Message::Pending
+                Ok(w.expires.clone())
             }
-            _ => Message::Refused,
+            _ => Err(Message::Refused),
         }
     };
-    if !matches!(reply, Message::Pending) {
-        return send(stream, reply);
-    }
-    send(stream, reply)?;
-    let confirmed = decision.recv_timeout(LIFETIME).is_ok();
-    stream.sock.extend();
+    let expires = match admitted {
+        Ok(expires) => expires,
+        Err(refusal) => return send(stream, refusal),
+    };
+    send(stream, Message::Pending)?;
+    let answer = loop {
+        match decision.recv_timeout(expires.left().min(LOOK_AT_THE_CLOCK)) {
+            Err(RecvTimeoutError::Timeout) if !expires.is_past() => {}
+            answer => break answer,
+        }
+    };
+    let confirmed = match answer {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+        Err(RecvTimeoutError::Timeout) => {
+            let mut window = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let is_undecided = window.as_ref().is_some_and(|window| window.token == token);
+            if is_undecided {
+                *window = None;
+            }
+            drop(window);
+            !is_undecided && decision.recv().is_ok()
+        }
+    };
+    stream.allow(STEP);
     send(
         stream,
         if confirmed {
@@ -377,180 +618,7 @@ fn device_id(key: Hash) -> String {
     id
 }
 
-pub struct Device(rcgen::KeyPair);
-
-impl Device {
-    pub fn generate() -> io::Result<Self> {
-        rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
-            .map(Self)
-            .map_err(io::Error::other)
-    }
-
-    pub fn request(&self, link: &str, name: &str) -> io::Result<PairingRequest> {
-        Ok(self.begin(link, name)?.request)
-    }
-
-    pub fn begin(&self, link: &str, name: &str) -> io::Result<Pending> {
-        let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
-        let url = url::Url::parse(link).map_err(|_| invalid())?;
-        if url.scheme() != "paneflow" || url.host_str() != Some("pair") || !valid_name(name) {
-            return Err(invalid());
-        }
-        let field = |k: &str| {
-            url.query_pairs()
-                .find(|(key, _)| key == k)
-                .map(|(_, v)| v.into_owned())
-                .ok_or_else(invalid)
-        };
-        let decode = |k: &str| BASE64.decode(field(k)?).map_err(|_| invalid());
-        let pin = decode("k")?.try_into().map_err(|_| invalid())?;
-        let token = decode("t")?.try_into().map_err(|_| invalid())?;
-        let key = self.0.public_key_raw().try_into().map_err(|_| invalid())?;
-        let addresses = field("a")?;
-        let server_name = field("n")?;
-        if !valid_name(&server_name) {
-            return Err(invalid());
-        }
-        let mut stream = transport::connect(&addresses, pin, &self.0, true, LIFETIME)?;
-        let nonce = random()?;
-        send(
-            &mut stream,
-            Message::Commit {
-                token,
-                key,
-                name: name.into(),
-                commitment: commitment(key, nonce),
-            },
-        )?;
-        let server = match receive(&mut stream)? {
-            Message::Challenge(server) => server,
-            Message::Conflict => {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "conflict"));
-            }
-            _ => return Err(io::ErrorKind::PermissionDenied.into()),
-        };
-        send(
-            &mut stream,
-            Message::Reveal {
-                nonce,
-                challenge: server,
-            },
-        )?;
-        if !matches!(receive(&mut stream)?, Message::Pending) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(Pending {
-            stream,
-            entry: Credentials {
-                addresses,
-                pin,
-                name: server_name,
-                key: self.0.serialize_der(),
-            },
-            request: PairingRequest {
-                device_id: device_id(key),
-                name: name.into(),
-                code: code(pin, key, nonce, server, token),
-            },
-        })
-    }
-}
-
-pub struct Pending {
-    pub request: PairingRequest,
-    stream: rustls::StreamOwned<rustls::ClientConnection, transport::Socket>,
-    entry: Credentials,
-}
-
-impl Pending {
-    pub fn wait(mut self, home: &Path) -> io::Result<Entry> {
-        self.stream.sock.wait();
-        if !matches!(receive(&mut self.stream)?, Message::Confirmed) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        registry::save(home, &BASE64.encode(self.entry.pin), &self.entry)?;
-        Ok(Entry(self.entry))
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Credentials {
-    addresses: String,
-    pin: Hash,
-    name: String,
-    key: Vec<u8>,
-}
-
-pub struct Entry(Credentials);
-
-impl Entry {
-    pub fn name(&self) -> &str {
-        &self.0.name
-    }
-    pub fn label(&self) -> String {
-        label_from_name(self.name())
-    }
-    pub fn fingerprint(&self) -> String {
-        BASE64.encode(self.0.pin)
-    }
-    pub fn load(home: &Path, fingerprint: &str) -> io::Result<Self> {
-        let pin: Hash = BASE64
-            .decode(fingerprint)
-            .ok()
-            .and_then(|v| v.try_into().ok())
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        let entry: Credentials = registry::load(home, &BASE64.encode(pin))?;
-        if entry.pin != pin {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(Self(entry))
-    }
-    pub fn register(
-        &self,
-        local: &paneflow_wire::link::Link,
-        label: &str,
-    ) -> Result<serde_json::Value, paneflow_wire::link::LinkError> {
-        if local.endpoint().local_path().is_none() {
-            return Err(paneflow_wire::link::LinkError::of_response(
-                &serde_json::json!({
-                    "code": "refused",
-                    "message": "Register paired servers on the local server."
-                }),
-            ));
-        }
-        local.call(
-            "hosts.put",
-            serde_json::json!({"host":{
-                "id":format!("{PAIRED_PREFIX}{}", self.fingerprint()),
-                "label":label,
-                "endpoints":self.addresses(),
-            }}),
-            Duration::from_secs(30),
-        )
-    }
-
-    pub(crate) fn addresses(&self) -> Vec<String> {
-        self.0
-            .addresses
-            .split(',')
-            .map(|addr| format!("wss://{addr}"))
-            .collect()
-    }
-
-    pub fn endpoint(&self) -> io::Result<paneflow_wire::Endpoint> {
-        self.endpoint_for(&self.0.addresses)
-    }
-
-    pub(crate) fn endpoint_for(&self, address: &str) -> io::Result<paneflow_wire::Endpoint> {
-        let addresses = address.to_owned();
-        let pin = self.0.pin;
-        let key = rcgen::KeyPair::try_from(self.0.key.as_slice()).map_err(io::Error::other)?;
-        let destination = format!("wss://{}@{addresses}", self.fingerprint());
-        paneflow_wire::Endpoint::remote_at(&destination, "pair.invalid", move |timeout| {
-            transport::api(&addresses, pin, &key, timeout)
-        })
-    }
-}
-
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod tests;

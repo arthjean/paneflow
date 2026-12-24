@@ -233,7 +233,7 @@ pub(crate) fn run() {
     .build();
     let max_level = logger.filter();
     if log::set_boxed_logger(Box::new(crate::probe_log::ProbeAwareLogger::new(
-        logger,
+        paneflow_host::pairing::ConfidentialLogger(logger),
         crate::probe_log::presentation_probe_running,
     )))
     .is_ok()

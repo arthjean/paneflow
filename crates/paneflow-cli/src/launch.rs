@@ -142,7 +142,11 @@ pub fn headless() -> i32 {
     };
     if !invocation.is_about() {
         unsafe { paneflow_bootstrap::process::scrub_claudecode_env_before_threads() };
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+        let logger =
+            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+                .build();
+        let most = logger.filter();
+        paneflow_host::pairing::log_through(logger, most);
         paneflow_bootstrap::process::guard_process_tree();
     }
     invocation.run(&args, Edition::Headless)

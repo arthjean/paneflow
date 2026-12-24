@@ -1,22 +1,25 @@
-use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
-use crate::server::{ConnectionGuard, MAX_CONNECTIONS};
+use super::client::Presented;
+use super::front::Front;
+use super::quic::{self, Paths};
+use super::receive;
+use super::relay::Relay;
+use super::{Configured, Hash, Listener, PairStream, Registry, STEP, registry::Target, tls};
+use crate::server::network::Network;
 use paneflow_api::methods::server::{Admission, ListenerStatus, Transport};
-use paneflow_wire::http::refused_by_listener;
+use paneflow_relay_protocol::RelayAddress;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
+use paneflow_wire::{ApiError, ErrorCode};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKES: usize = 128;
-const PAIRING_REQUESTS: usize = 16;
 
 #[derive(Clone, Default)]
 struct Handshakes(Arc<Mutex<OpenHandshakes>>);
@@ -45,26 +48,40 @@ impl Handshakes {
 
 struct Handshake(Handshakes, u64);
 
+impl Handshake {
+    fn leave(&self) -> bool {
+        let mut open = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = open.sockets.len();
+        open.sockets.retain(|(id, _)| *id != self.1);
+        open.sockets.len() < before
+    }
+}
+
 impl Drop for Handshake {
     fn drop(&mut self) {
-        let mut open = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        open.sockets.retain(|(id, _)| *id != self.1);
+        self.leave();
     }
 }
 
 pub(super) struct Socket(TcpStream, Instant);
 
 impl Socket {
-    pub(super) fn extend(&mut self) {
-        self.1 = Instant::now() + TIMEOUT;
-    }
-    pub(super) fn wait(&mut self) {
-        self.1 = Instant::now() + super::LIFETIME + TIMEOUT;
-    }
     fn remaining(&self) -> io::Result<Duration> {
         self.1
             .checked_duration_since(Instant::now())
             .ok_or(io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl PairStream for StreamOwned<ServerConnection, Socket> {
+    fn allow(&mut self, wait: Duration) {
+        self.sock.1 = Instant::now() + wait;
+    }
+}
+
+impl PairStream for StreamOwned<ClientConnection, Socket> {
+    fn allow(&mut self, wait: Duration) {
+        self.sock.1 = Instant::now() + wait;
     }
 }
 
@@ -85,21 +102,45 @@ impl Write for Socket {
 }
 
 impl Listener {
-    pub(super) fn bind(
-        network: &crate::server::network::Network,
-        configured: Vec<String>,
+    pub(super) fn start(
+        network: &Network,
+        configured: Configured,
         home: &std::path::Path,
         target: Option<Target>,
+        paths: Paths,
+    ) -> Result<Self, ApiError> {
+        let relay = configured
+            .relay
+            .as_deref()
+            .map(str::parse::<RelayAddress>)
+            .transpose()
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::Conflict,
+                    format!("server.pairing.relay: {error}."),
+                )
+            })?;
+        Self::bind(network, configured, home, target, relay, paths).map_err(|_| {
+            ApiError::new(ErrorCode::Conflict, "Could not bind server.pairing.listen.")
+        })
+    }
+
+    fn bind(
+        network: &Network,
+        configured: Configured,
+        home: &std::path::Path,
+        target: Option<Target>,
+        relay: Option<RelayAddress>,
+        paths: Paths,
     ) -> io::Result<Self> {
         let (registry, key) = Registry::open(home, target)?;
-        let registry = Arc::new(Mutex::new(registry));
-        let devices = registry.clone();
-        let (pin, config) = tls::server(&key)?;
-        let state = Arc::new(Mutex::new(None));
+        let presented = relay.as_ref().map(ToString::to_string);
+        let (pin, config) = tls::server(&key, presented.as_deref())?;
+        let front = Arc::new(Front::new(registry, pin, paths.clock.clone()));
         let mut addresses = Vec::new();
         let mut listening = Vec::new();
         let mut sockets = Vec::new();
-        for addr in &configured {
+        for addr in &configured.listen {
             let socket = network.listen(addr)?;
             socket.set_nonblocking(true)?;
             let bound = socket.local_addr()?;
@@ -117,116 +158,100 @@ impl Listener {
             });
             sockets.push(socket);
         }
-        let owner = Arc::clone(&state);
+        let relay = relay
+            .map(|address| Relay::start(address, quic::seed(&key)?, Arc::clone(&front), paths))
+            .transpose()?;
         let (stop, shutdown) = std::sync::mpsc::channel();
-        let accept = thread::Builder::new()
-            .name("pairing".into())
-            .spawn(move || {
-                let handshakes = Handshakes::default();
-                let (pairing, paired) = (Arc::<AtomicUsize>::default(), Arc::default());
-                loop {
-                    for listener in &sockets {
-                        let Ok((socket, _)) = listener.accept() else {
-                            continue;
-                        };
-                        if socket.set_nonblocking(false).is_err() {
-                            continue;
-                        }
-                        let Ok(handshake) = handshakes.start(&socket) else {
-                            continue;
-                        };
-                        let (pairing, paired) = (Arc::clone(&pairing), Arc::clone(&paired));
-                        let devices = devices.clone();
-                        let state = Arc::clone(&owner);
-                        let config = Arc::clone(&config);
-                        let _ = thread::Builder::new().name("pairing-request".into()).spawn(
-                            move || {
-                                if let Ok(conn) = ServerConnection::new(config) {
-                                    let mut stream = StreamOwned::new(
-                                        conn,
-                                        Socket(socket, Instant::now() + TIMEOUT),
-                                    );
-                                    if stream.conn.complete_io(&mut stream.sock).is_err() {
-                                        return;
-                                    }
-                                    let key = stream
-                                        .conn
-                                        .peer_certificates()
-                                        .and_then(|chain| chain.first())
-                                        .and_then(|cert| tls::public_key(cert, &[]).ok());
-                                    if stream.conn.alpn_protocol() == Some(tls::PAIR) {
-                                        drop(handshake);
-                                        if let Some(_request) =
-                                            ConnectionGuard::try_acquire(pairing, PAIRING_REQUESTS)
-                                        {
-                                            let _ = exchange(&mut stream, key, &state, pin);
-                                        }
-                                    } else {
-                                        let door =
-                                            key.ok_or_else(refused_by_listener).and_then(|key| {
-                                                devices
-                                                    .lock()
-                                                    .unwrap_or_else(PoisonError::into_inner)
-                                                    .door(key)
-                                            });
-                                        let address = stream.sock.0.peer_addr().ok();
-                                        let Ok(channel) =
-                                            Channel::new(stream.conn.into(), stream.sock.0)
-                                        else {
-                                            return;
-                                        };
-                                        match door {
-                                            Ok((door, grant, device)) => {
-                                                drop(handshake);
-                                                let Some(_paired) = ConnectionGuard::try_acquire(
-                                                    paired,
-                                                    MAX_CONNECTIONS,
-                                                ) else {
-                                                    return;
-                                                };
-                                                let duplex = paneflow_wire::Duplex::remote_from(
-                                                    channel,
-                                                    crate::server::of_paired_device(
-                                                        device.id,
-                                                        Some(device.name)
-                                                            .filter(|name| !name.is_empty()),
-                                                        address,
-                                                    ),
-                                                );
-                                                let _registered = grant.register(&duplex.peer());
-                                                door.serve(duplex)
-                                            }
-                                            Err(refusal) => {
-                                                paneflow_wire::FrontDoor::new(Default::default())
-                                                    .serve_unless(
-                                                        paneflow_wire::Duplex::remote(channel),
-                                                        |_| Some(refusal),
-                                                    )
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                        );
-                    }
-                    if !matches!(
-                        shutdown.recv_timeout(Duration::from_millis(25)),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        break;
-                    }
-                }
-            })?;
+        let owner = Arc::clone(&front);
+        let accept = (!sockets.is_empty())
+            .then(|| {
+                thread::Builder::new()
+                    .name("pairing".into())
+                    .spawn(move || accept(&sockets, &config, &owner, &shutdown))
+            })
+            .transpose()?;
         Ok(Self {
+            front,
             configured,
             listening,
-            registry,
             stop,
-            accept: Some(accept),
+            accept,
             addresses: addresses.join(","),
-            pin,
-            state,
+            server: key
+                .public_key_raw()
+                .try_into()
+                .map_err(|_| io::ErrorKind::InvalidData)?,
+            relay,
         })
+    }
+}
+
+fn accept(
+    sockets: &[TcpListener],
+    config: &Arc<rustls::ServerConfig>,
+    front: &Arc<Front>,
+    shutdown: &std::sync::mpsc::Receiver<()>,
+) {
+    let handshakes = Handshakes::default();
+    loop {
+        for listener in sockets {
+            let Ok((socket, _)) = listener.accept() else {
+                continue;
+            };
+            if socket.set_nonblocking(false).is_err() {
+                continue;
+            }
+            let Ok(handshake) = handshakes.start(&socket) else {
+                continue;
+            };
+            let (config, front) = (Arc::clone(config), Arc::clone(front));
+            let _ = thread::Builder::new()
+                .name("pairing-request".into())
+                .spawn(move || answer(socket, handshake, config, &front));
+        }
+        if !matches!(
+            shutdown.recv_timeout(Duration::from_millis(25)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            break;
+        }
+    }
+}
+
+fn answer(
+    socket: TcpStream,
+    handshake: Handshake,
+    config: Arc<rustls::ServerConfig>,
+    front: &Front,
+) {
+    let Ok(conn) = ServerConnection::new(config) else {
+        return;
+    };
+    let mut stream = StreamOwned::new(conn, Socket(socket, Instant::now() + STEP));
+    if stream.conn.complete_io(&mut stream.sock).is_err() {
+        return;
+    }
+    let key = stream
+        .conn
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .and_then(|cert| tls::public_key(cert, &[]).ok());
+    if stream.conn.alpn_protocol() == Some(tls::PAIR) {
+        let Ok(first) = receive(&mut stream) else {
+            return;
+        };
+        if front.objection(&first, key).is_none() && !handshake.leave() {
+            return;
+        }
+        let exchanged = front.pair(&mut stream, first, key);
+        if let Some(token) = exchanged.claimed {
+            front.withdraw(&token);
+        }
+        return;
+    }
+    let address = stream.sock.0.peer_addr().ok();
+    if let Ok(channel) = Channel::new(stream.conn.into(), stream.sock.0) {
+        front.serve(key, channel, address, || drop(handshake));
     }
 }
 
@@ -237,8 +262,9 @@ pub(super) fn connect(
     pairing: bool,
     timeout: Duration,
 ) -> io::Result<StreamOwned<ClientConnection, Socket>> {
-    let deadline = Instant::now() + TIMEOUT.min(timeout);
-    for addr in addresses.split(',') {
+    let deadline = Instant::now() + STEP.min(timeout);
+    let mut failure = io::Error::from(io::ErrorKind::NotConnected);
+    for addr in addresses.split(',').filter(|addr| !addr.is_empty()) {
         let Ok(resolved) = addr.to_socket_addrs() else {
             continue;
         };
@@ -249,14 +275,16 @@ pub(super) fn connect(
             if let Ok(socket) =
                 TcpStream::connect_timeout(&address, left.min(Duration::from_secs(3)))
             {
-                return Ok(StreamOwned::new(
-                    tls::client(pin, key, pairing)?,
-                    Socket(socket, deadline),
-                ));
+                let mut stream =
+                    StreamOwned::new(tls::client(pin, key, pairing)?, Socket(socket, deadline));
+                match stream.conn.complete_io(&mut stream.sock) {
+                    Ok(_) => return Ok(stream),
+                    Err(error) => failure = error,
+                }
             }
         }
     }
-    Err(io::ErrorKind::NotConnected.into())
+    Err(failure)
 }
 
 pub(super) fn api(
@@ -264,10 +292,18 @@ pub(super) fn api(
     pin: Hash,
     key: &rcgen::KeyPair,
     timeout: Duration,
-) -> io::Result<Channel> {
-    let mut stream = connect(addresses, pin, key, false, timeout)?;
-    stream.conn.complete_io(&mut stream.sock)?;
-    Channel::new(stream.conn.into(), stream.sock.0)
+) -> io::Result<(Channel, Presented)> {
+    let stream = connect(addresses, pin, key, false, timeout)?;
+    let certificate = stream
+        .conn
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let presented = Presented {
+        key: tls::public_key(certificate, &[]).map_err(io::Error::other)?,
+        relay: tls::relay(certificate),
+    };
+    Ok((Channel::new(stream.conn.into(), stream.sock.0)?, presented))
 }
 
 pub(super) struct Channel {

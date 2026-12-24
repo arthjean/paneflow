@@ -41,10 +41,14 @@ paneflow-config.workspace = true
 paneflow-git.workspace = true
 paneflow-launch.workspace = true
 paneflow-peer.workspace = true
+paneflow-relay = { path = "../paneflow-relay" }
+paneflow-relay-protocol.workspace = true
 paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }
 portable-pty = "0.9.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 paneflow-wire.workspace = true
 tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }
 which.workspace = true
 
 [target.'cfg(windows)'.dependencies]

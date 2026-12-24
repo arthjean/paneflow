@@ -4,12 +4,12 @@ use paneflow_api::methods::hosts::{Host, PAIRED_PREFIX, local_address, remote_en
 use paneflow_wire::Endpoint;
 use std::path::Path;
 
-pub fn connect<'a, T>(
-    host: &'a Host,
+pub fn connect<T>(
+    host: &Host,
     home: &Path,
     questions: &Questions,
     mut open: impl FnMut(Endpoint) -> Result<T, String>,
-) -> Result<(T, &'a str, Vec<String>), String> {
+) -> Result<(T, String, Vec<String>), String> {
     let entry = host
         .id
         .strip_prefix(PAIRED_PREFIX)
@@ -26,11 +26,12 @@ pub fn connect<'a, T>(
             host.label
         ));
     }
-    let connected = first_available(host, questions, |address| {
+    let relay = entry.as_ref().and_then(Entry::relay_address);
+    let mut addresses = host.endpoints.clone();
+    addresses.extend(relay.filter(|relay| !host.endpoints.contains(relay)));
+    let connected = first_available(&host.label, &addresses, questions, |address| {
         let endpoint = match &entry {
-            Some(entry) => entry
-                .endpoint_for(address.trim_start_matches("wss://"))
-                .map_err(|e| e.to_string())?,
+            Some(entry) => entry.endpoint_for(address).map_err(|e| e.to_string())?,
             None => address_endpoint(address, questions)?,
         };
         open(endpoint)
@@ -65,22 +66,23 @@ pub fn address_endpoint(address: &str, questions: &Questions) -> Result<Endpoint
     Err("remote transport unavailable in this build".into())
 }
 
-fn first_available<'a, T>(
-    host: &'a Host,
+fn first_available<T>(
+    label: &str,
+    addresses: &[String],
     questions: &Questions,
     mut try_address: impl FnMut(&str) -> Result<T, String>,
-) -> Result<(T, &'a str, Vec<String>), String> {
+) -> Result<(T, String, Vec<String>), String> {
     let mut failures = Vec::new();
-    for address in &host.endpoints {
+    for address in addresses {
         if questions.stopped().is_some() {
             break;
         }
         match try_address(address) {
-            Ok(value) => return Ok((value, address, failures)),
+            Ok(value) => return Ok((value, address.clone(), failures)),
             Err(error) => failures.push(format!("{address}: {error}")),
         }
     }
-    Err(format!("{} down: {}", host.label, failures.join("; ")))
+    Err(format!("{label} down: {}", failures.join("; ")))
 }
 
 #[cfg(test)]
@@ -182,14 +184,19 @@ mod tests {
             ..Host::default()
         };
         let mut attempted = Vec::new();
-        let result = first_available(&host, &Questions::unattended(), |address| {
-            assert!(remote_endpoint(address));
-            attempted.push(address.to_owned());
-            match address {
-                "ssh://dev@lab:22" => Err("offline".into()),
-                _ => Ok(42),
-            }
-        });
+        let result = first_available(
+            &host.label,
+            &host.endpoints,
+            &Questions::unattended(),
+            |address| {
+                assert!(remote_endpoint(address));
+                attempted.push(address.to_owned());
+                match address {
+                    "ssh://dev@lab:22" => Err("offline".into()),
+                    _ => Ok(42),
+                }
+            },
+        );
         let (connection, address, failures) = result.expect("second endpoint connects");
         assert_eq!(connection, 42);
         assert_eq!(address, host.endpoints[1]);

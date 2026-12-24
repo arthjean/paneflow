@@ -135,7 +135,7 @@ pub(crate) fn stop_server(mut server: Server) {
     }
 }
 
-fn stop_child(home: &Path, mut server: Child) -> bool {
+pub(crate) fn stop_child(home: &Path, mut server: Child) -> bool {
     let endpoint = paneflow_home::host_endpoint_path(home);
     if let Ok(mut client) = HostClient::connect(&endpoint, &ClientHello::local("one-server-test")) {
         let _ = client.call("host.shutdown", json!({"force": true}));
@@ -1991,10 +1991,13 @@ fn pairing_requires_local_configuration_and_reports_the_same_device_and_code() {
             .unwrap()["payload"]["pairing"]
             .clone()
     };
-    assert_eq!(status(), json!(request));
+    assert_eq!(status()["request"]["code"], json!(request.code));
+    assert_eq!(status()["request"]["device_id"], json!(request.device_id));
+    assert!(status()["request"]["requested_at"].is_string());
     let second = link();
     assert_ne!(first, second);
-    assert!(status().is_null());
+    assert!(status()["request"].is_null());
+    assert!(status()["open_until"].is_string());
     assert_eq!(
         device.request(&first, "Laptop").unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
@@ -2036,24 +2039,35 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
         local.call("server.pairing.unknown", id.clone()).unwrap()["error"]["code"],
         "method_not_found"
     );
-    assert_eq!(
-        local.call("server.pairing.reject", id.clone()).unwrap()["payload"],
-        id
-    );
+    let rejected = local.call("server.pairing.reject", id.clone()).unwrap();
+    assert_eq!(rejected["payload"]["device_id"], id["device_id"]);
+    assert_eq!(rejected["payload"]["pairing"], json!({"state": "off"}));
     assert!(pending.wait(laptop.path()).is_err());
-    assert!(local.call("server.status", json!({})).unwrap()["payload"]["pairing"].is_null());
+    assert_eq!(
+        local.call("server.status", json!({})).unwrap()["payload"]["pairing"],
+        json!({"state": "off"})
+    );
     let link = open();
     let pending = device.begin(&link, "Laptop").unwrap();
     assert_eq!(
         local
-            .call("server.pairing.confirm", json!({"device_id":"other"}))
+            .call(
+                "server.pairing.confirm",
+                json!({"device_id": format!("ed25519:{}", "0".repeat(64))})
+            )
             .unwrap()["error"]["code"],
         "not_found"
     );
     assert_eq!(
-        local.call("server.pairing.confirm", id.clone()).unwrap()["payload"],
-        id
+        local
+            .call("server.pairing.confirm", json!({"device_id":"other"}))
+            .unwrap()["error"]["code"],
+        "bad_request"
     );
+    let confirmed = local.call("server.pairing.confirm", id.clone()).unwrap();
+    let device = &confirmed["payload"]["pairing"]["devices"][0];
+    assert_eq!(device["id"], id["device_id"]);
+    assert!(device["paired_at"].is_string() && device["connected"].is_null());
     let entry = pending.wait(laptop.path()).unwrap();
     assert_eq!(entry.name(), "Studio");
     assert_eq!(
@@ -2079,20 +2093,29 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
     };
     let token = remote.reconnect_token().to_owned();
     let _other = Device::generate().unwrap().begin(&open(), "Other").unwrap();
-    assert!(local.call("server.status", json!({})).unwrap()["payload"]["pairing"].is_object());
+    assert!(
+        local.call("server.status", json!({})).unwrap()["payload"]["pairing"]["request"]
+            .is_object()
+    );
     let status = remote.call("server.status", json!({})).unwrap();
     assert!(status["payload"]["pid"].is_number() && status["payload"].get("pairing").is_none());
-    for verb in ["open", "confirm", "reject", "remove", "list"] {
-        let body = json!({"api_revision":1,"method":format!("server.pairing.{verb}"),"payload":id});
+    for verb in ["open", "close", "confirm", "reject", "remove", "list"] {
+        let body = json!({"api_revision":paneflow_api::history::API_REVISION,"method":format!("server.pairing.{verb}"),"payload":id});
         assert_eq!(
             call_once(endpoint.clone(), &body, PATIENCE).unwrap().status,
             403
         );
     }
+    let connected = local.call("server.status", json!({})).unwrap();
     assert_eq!(
-        local.call("server.pairing.remove", id.clone()).unwrap()["payload"],
-        id
+        connected["payload"]["pairing"]["devices"][0]["connected"],
+        true
     );
+    let closed = local.call("server.pairing.close", json!({})).unwrap();
+    assert!(closed["payload"]["pairing"]["open_until"].is_null());
+    let removed = local.call("server.pairing.remove", id.clone()).unwrap();
+    assert_eq!(removed["payload"]["device_id"], id["device_id"]);
+    assert_eq!(removed["payload"]["pairing"]["state"], "off");
     assert!(remote.call("server.status", json!({})).is_err());
     for resume in [None, Some(token.as_str())] {
         assert!(matches!(connect(resume),Opened::Refused(r) if r.status==403));
@@ -2125,8 +2148,8 @@ fn pairing_removal_while_listening_is_disabled_survives_reactivation() {
         .unwrap();
     let id = json!({"device_id":pending.request.device_id});
     assert_eq!(
-        local.call("server.pairing.confirm", id.clone()).unwrap()["payload"],
-        id
+        local.call("server.pairing.confirm", id.clone()).unwrap()["payload"]["device_id"],
+        id["device_id"]
     );
     let endpoint = pending.wait(laptop.path()).unwrap().endpoint().unwrap();
     let connect = || Control::open(endpoint.clone(), &hello(1, 1, None), PATIENCE).unwrap();
@@ -2149,6 +2172,6 @@ fn pairing_removal_while_listening_is_disabled_survives_reactivation() {
         matches!(connect(),Opened::Refused(r) if r.status==403),
         "expected HTTP 403 after removal, got {removal}"
     );
-    assert_eq!(removal["payload"], id);
+    assert_eq!(removal["payload"]["device_id"], id["device_id"]);
     stop_server(server);
 }

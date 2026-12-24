@@ -33,7 +33,7 @@ async fn a_declared_device_reaches_its_server_until_it_is_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pairing_access_serves_one_guest_for_pairing_only() {
+async fn a_pairing_access_serves_one_guest_at_a_time_for_pairing_only() {
     let home = Server::new();
     let relay = Relay::start(&[&home]);
     let (guest, other, _) = keys();
@@ -55,6 +55,16 @@ async fn a_pairing_access_serves_one_guest_for_pairing_only() {
     delivers(&mut on_guest, &home.key, &mut server, b"pair me").await;
 
     let refused = relay.link(&space, &other, Some(&token)).await.unwrap_err();
+    assert!(refused.contains(REFUSED_PAIRING_GUEST), "{refused}");
+    drop(on_guest);
+    let mut on_guest = loop {
+        match relay.link(&space, &other, Some(&token)).await {
+            Ok(link) => break link,
+            Err(refused) => assert!(refused.contains(REFUSED_PAIRING_GUEST), "{refused}"),
+        }
+    };
+    delivers(&mut on_guest, &home.key, &mut server, b"pair me instead").await;
+    let refused = relay.link(&space, &guest, Some(&token)).await.unwrap_err();
     assert!(refused.contains(REFUSED_PAIRING_GUEST), "{refused}");
     let own = relay.address.server_space(&home.identity());
     let refused = relay.link(&own, &guest, Some(&token)).await.unwrap_err();

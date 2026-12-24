@@ -18765,7 +18765,17 @@
             "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
           },
           "result": {
-            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
+            "pairing": {
+              "devices": [
+                {
+                  "id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "Laptop",
+                  "paired_at": "2026-12-24T09:30:00Z"
+                }
+              ],
+              "state": "on"
+            }
           }
         }
       ],
@@ -18789,22 +18799,134 @@
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "device_id": {
             "type": "string"
+          },
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
           }
         },
         "required": [
-          "device_id"
+          "device_id",
+          "pairing"
         ],
-        "title": "DeviceId",
+        "title": "PairingChange",
         "type": "object"
       },
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Approve the waiting device and close the pairing link."
+      "summary": "Pair the waiting device and close the pairing link. Call it only after the person has checked that the device shows the same code."
     },
     {
       "audience": "not_pane",
@@ -18814,7 +18936,10 @@
             "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
           },
           "result": {
-            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
+            "pairing": {
+              "state": "off"
+            }
           }
         }
       ],
@@ -18838,22 +18963,283 @@
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "device_id": {
             "type": "string"
+          },
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
           }
         },
         "required": [
-          "device_id"
+          "device_id",
+          "pairing"
         ],
-        "title": "DeviceId",
+        "title": "PairingChange",
         "type": "object"
       },
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Reject the waiting device and close the pairing link."
+      "summary": "Turn the waiting device away and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "pairing": {
+              "state": "off"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.pairing.close",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "title": "PairingClosed",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Close the pairing link, so that no new device can ask. Paired devices stay paired."
     },
     {
       "audience": "not_pane",
@@ -18863,7 +19249,10 @@
             "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
           },
           "result": {
-            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
+            "pairing": {
+              "state": "off"
+            }
           }
         }
       ],
@@ -18887,22 +19276,134 @@
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "device_id": {
             "type": "string"
+          },
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
           }
         },
         "required": [
-          "device_id"
+          "device_id",
+          "pairing"
         ],
-        "title": "DeviceId",
+        "title": "PairingChange",
         "type": "object"
       },
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Revoke a paired device and disconnect its sessions."
+      "summary": "Unpair a device and close its open connections at once, over the network and through the relay."
     },
     {
       "audience": "not_pane",
@@ -18954,7 +19455,11 @@
             "name": "Studio"
           },
           "result": {
-            "link": "paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"
+            "link": "paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA",
+            "pairing": {
+              "open_until": "2026-12-24T09:35:00Z",
+              "state": "on"
+            }
           }
         }
       ],
@@ -18967,25 +19472,139 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "name": {
-            "type": "string"
+            "description": "What the link calls the server. The machine's host name when left out",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "name"
-        ],
         "title": "PairingOpenParams",
         "type": "object"
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "link": {
+            "description": "Holds one-time secrets. Do not log it",
             "type": "string"
+          },
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
           }
         },
         "required": [
-          "link"
+          "link",
+          "pairing"
         ],
         "title": "PairingOpenResult",
         "type": "object"
@@ -18993,7 +19612,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Replace the local server's five-minute pairing link and discard any pending request."
+      "summary": "Open a link that lets one device ask to pair for five minutes. It replaces the earlier link and discards its request. Allow 30 seconds for the call: the server first joins the relay set in server.pairing.relay."
     },
     {
       "audience": "anyone",
@@ -19123,9 +19742,37 @@
             ],
             "type": "object"
           },
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
           "PairingRequest": {
             "properties": {
               "code": {
+                "description": "The six digits the person compares with those on the device",
                 "type": "string"
               },
               "device_id": {
@@ -19133,12 +19780,70 @@
               },
               "name": {
                 "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
               }
             },
             "required": [
               "device_id",
               "name",
-              "code"
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
             ],
             "type": "object"
           },
@@ -19203,12 +19908,13 @@
           "pairing": {
             "anyOf": [
               {
-                "$ref": "#/$defs/PairingRequest"
+                "$ref": "#/$defs/PairingStatus"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The paired devices and the open pairing link. Left out for a caller that may not manage pairing"
           },
           "pid": {
             "format": "uint32",

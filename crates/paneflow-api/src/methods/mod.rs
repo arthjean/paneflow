@@ -303,6 +303,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::TerminalResize>(),
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
+        Descriptor::of::<host::PairingClose>(),
         Descriptor::of::<host::PairingRemove>(),
         Descriptor::of::<host::PairingList>(),
         Descriptor::of::<host::PairingOpen>(),

@@ -6,6 +6,7 @@ mod common;
 #[path = "../../test_support/cutting_link.rs"]
 mod cutting_link;
 
+mod byte_tunnel;
 #[allow(clippy::unwrap_in_result)]
 mod bytes;
 mod call;

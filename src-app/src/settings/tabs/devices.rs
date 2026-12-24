@@ -83,7 +83,7 @@ impl Action {
             Self::Load => {}
             Self::Open => {
                 let expires = Instant::now() + Duration::from_secs(300);
-                let PairingOpenResult { link } = serde_json::from_value(call(
+                let PairingOpenResult { link, .. } = serde_json::from_value(call(
                     home,
                     "server.pairing.open",
                     json!({"name":machine_name()}),
@@ -108,7 +108,7 @@ impl Action {
 fn pending(home: &Path) -> Result<Option<PairingRequest>, String> {
     let status: ServerStatusResult =
         serde_json::from_value(call(home, "server.status", json!({}))?).map_err(|_| UNAVAILABLE)?;
-    Ok(status.pairing)
+    Ok(status.pairing.and_then(|pairing| pairing.request))
 }
 
 fn join(link: &str) -> Result<Pending, &'static str> {
@@ -548,7 +548,8 @@ mod tests {
             assert!(invitation.qr.is_some());
             let client = join(&invitation.link).unwrap();
             let request = pending(home).unwrap().unwrap();
-            assert_eq!(request, client.request);
+            assert_eq!(request.device_id, client.request.device_id);
+            assert_eq!(request.code, client.request.code);
             assert_eq!(request.code.len(), 6);
             let id = request.device_id;
             let method = if confirm {

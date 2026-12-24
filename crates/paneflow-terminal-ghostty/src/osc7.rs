@@ -28,7 +28,7 @@ fn is_local_host(host: &str, local: Option<&str>) -> bool {
         || local.is_some_and(|local| host.eq_ignore_ascii_case(local))
 }
 
-fn local_hostname() -> Option<String> {
+pub fn local_hostname() -> Option<String> {
     static LOCAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     LOCAL.get_or_init(read_local_hostname).clone()
 }

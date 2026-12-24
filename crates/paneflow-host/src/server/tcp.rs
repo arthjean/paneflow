@@ -55,6 +55,7 @@ struct Server {
 #[serde(default)]
 struct Pairing {
     listen: Vec<String>,
+    relay: serde_json::Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -436,6 +437,13 @@ pub(super) fn refuse_a_network(home: &Path, options: &ServeOptions) -> io::Resul
         "server.tailnet in paneflow.json"
     } else if !server.pairing.listen.is_empty() {
         "server.pairing.listen in paneflow.json"
+    } else if server
+        .pairing
+        .relay
+        .as_str()
+        .is_some_and(|relay| !relay.is_empty())
+    {
+        "server.pairing.relay in paneflow.json"
     } else {
         return Ok(());
     };
@@ -667,12 +675,25 @@ mod tests {
                 &[],
                 "server.pairing.listen",
             ),
+            (
+                json!({"server": {"pairing": {"relay": "http://127.0.0.1:9/"}}}),
+                &[],
+                "server.pairing.relay",
+            ),
         ] {
             let said = refusal(config, listen).unwrap_err();
             assert!(
                 said.starts_with(named) && said.contains("cannot be used with --elevated"),
                 "{said}"
             );
+        }
+    }
+
+    struct Stopping<'a>(&'a Arc<SessionHost>, &'a Arc<AtomicBool>);
+
+    impl Drop for Stopping<'_> {
+        fn drop(&mut self) {
+            crate::server::stop_serving(self.0, self.1);
         }
     }
 
@@ -686,6 +707,9 @@ mod tests {
             let free = TcpListener::bind("127.0.0.1:0").unwrap();
             free.local_addr().unwrap()
         });
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        relay.set_nonblocking(true).unwrap();
+        let relayed = format!("http://{}/", relay.local_addr().unwrap());
         let write = |settings: serde_json::Value| {
             std::fs::write(
                 paneflow_home::config_path_in(home.path()),
@@ -697,7 +721,7 @@ mod tests {
             "listen": [format!("tcp://{listened}")],
             "allow_anonymous": true,
             "tailnet": {"enabled": true, "port": 7000},
-            "pairing": {"listen": [paired.to_string()]},
+            "pairing": {"listen": [paired.to_string()], "relay": relayed},
         });
         let shutdown = Arc::new(AtomicBool::new(false));
         thread::scope(|scope| {
@@ -719,6 +743,7 @@ mod tests {
                     },
                 )
             });
+            let stopping = Stopping(&host, &shutdown);
             started.recv_timeout(WAIT).unwrap();
             let request = hello(paneflow_api::history::API_REVISION, 1, None);
             let Opened::Welcome(mut client) =
@@ -729,14 +754,30 @@ mod tests {
             let opened = client
                 .call("server.pairing.open", json!({"name": "Test"}))
                 .unwrap();
+            write(json!({"pairing": {"relay": relayed}}));
+            let relayed = client
+                .call("server.pairing.open", json!({"name": "Test"}))
+                .unwrap();
+            let dial = format!("{}?server={}", crate::pairing::DIAL_PATH, "A".repeat(43));
+            let dialed = paneflow_wire::client::tunnel(&endpoint, &dial, WAIT).unwrap();
             let status = client.call("server.status", json!({})).unwrap();
             let reached =
                 [listened, paired].map(|addr| TcpStream::connect_timeout(&addr, WAIT).is_ok());
             drop(client);
-            crate::server::stop_serving(&host, &shutdown);
+            drop(stopping);
             serving.join().unwrap().unwrap();
             assert_eq!(reached, [false, false], "{status}");
             assert_eq!(opened["error"]["code"], "not_supported", "{opened}");
+            assert_eq!(relayed["error"]["code"], "not_supported", "{relayed}");
+            assert!(matches!(
+                dialed,
+                paneflow_wire::client::Tunnelled::Refused(answer) if answer.status == 400
+            ));
+            assert_eq!(
+                relay.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock,
+                "the relay was called"
+            );
             assert_eq!(
                 status["payload"]["listeners"].as_array().unwrap().len(),
                 1,
@@ -1360,8 +1401,8 @@ mod tests {
     }
 
     fn pairing_http_forbidden(endpoint: impl Fn() -> Endpoint) {
-        for verb in ["open", "confirm", "reject", "remove"] {
-            let reply=paneflow_wire::client::call_once(endpoint(),&json!({"api_revision":1,"method":format!("server.pairing.{verb}"),"payload":{"device_id":"test","name":"Studio"}}),WAIT).unwrap();
+        for verb in ["open", "close", "confirm", "reject", "remove"] {
+            let reply=paneflow_wire::client::call_once(endpoint(),&json!({"api_revision":paneflow_api::history::API_REVISION,"method":format!("server.pairing.{verb}"),"payload":{"device_id":"test","name":"Studio"}}),WAIT).unwrap();
             assert_eq!(reply.status, 403);
         }
     }

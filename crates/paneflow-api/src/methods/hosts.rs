@@ -148,7 +148,11 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
         return false;
     }
     if paired {
-        return scheme == "wss" && matches!(host_port(authority), Some((_, Some(_))));
+        return match scheme {
+            "wss" => matches!(host_port(authority), Some((_, Some(_)))),
+            "relay" => host_port(authority).is_some(),
+            _ => false,
+        };
     }
     matches!(
         (scheme, host_port(authority)),

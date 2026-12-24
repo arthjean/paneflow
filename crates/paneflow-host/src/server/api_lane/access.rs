@@ -120,6 +120,15 @@ impl RemoteAccess {
         self.0.control_key.clone()
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.0
+            .controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|entry| entry.strong_count() > 0)
+    }
+
     pub(crate) fn register(&self, peer: &Peer) -> Arc<Peer> {
         let peer = Arc::new(peer.clone());
         let mut controls = self
@@ -207,6 +216,47 @@ mod tests {
                 "{}: {message}",
                 descriptor.name()
             );
+        }
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn only_the_account_of_a_server_without_administrator_rights_dials_its_paired_servers() {
+        let home = tempfile::tempdir().unwrap();
+        let host = crate::SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let pane = Principal::Pane {
+            session: "s".into(),
+            workspace: None,
+        };
+        for (origin, status) in [
+            (Origin::Local, 404),
+            (Origin::Local, 400),
+            (Origin::OtherAccount(4242), 403),
+            (Origin::Pane(pane), 403),
+            (Origin::Remote(RemoteAccess::paired("device-a".into())), 403),
+            (Origin::Remote(RemoteAccess::anonymous()), 403),
+        ] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let door = super::super::local_front_door(host.clone(), stop, origin);
+            let path = test_endpoint(home.path());
+            let listener = bind_owner_only(&path, "paneflow-host").unwrap();
+            std::thread::spawn(move || {
+                let stream = listener.accept().unwrap();
+                door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
+            });
+            let unknown = format!("{}?server={}", crate::pairing::DIAL_PATH, "A".repeat(43));
+            let answer =
+                paneflow_wire::client::tunnel(&path, &unknown, Duration::from_secs(20)).unwrap();
+            let paneflow_wire::client::Tunnelled::Refused(answer) = answer else {
+                panic!("dialed an unknown server")
+            };
+            assert_eq!(answer.status, status, "{answer:?}");
+            host.control_shared().network.close_for_good();
         }
         let _ = host.request_shutdown(true);
     }

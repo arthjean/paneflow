@@ -21,6 +21,10 @@ fn hashlib_vectors_cover_each_input_and_leading_zeroes() {
     }
 }
 
+fn open(service: &Service, dir: &tempfile::TempDir) -> String {
+    service.open(dir.path(), Some("Test"), None).unwrap().link
+}
+
 fn setup() -> (Service, tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -29,7 +33,7 @@ fn setup() -> (Service, tempfile::TempDir, String) {
     )
     .unwrap();
     let service = Service::default();
-    let link = service.open(dir.path(), "Test", None).unwrap();
+    let link = open(&service, &dir);
     (service, dir, link)
 }
 
@@ -47,29 +51,39 @@ fn wrong_pin_never_presents_the_token_and_expiration_refuses_a_fresh_link() {
         io::ErrorKind::InvalidData
     );
     device.request(&link, "Test").unwrap();
-    let link = service.open(dir.path(), "Test", None).unwrap();
-    let state = service.0.lock().unwrap().as_ref().unwrap().state.clone();
+    let link = open(&service, &dir);
+    let front = Arc::clone(&service.listener().as_ref().unwrap().front);
     assert_eq!(LIFETIME, Duration::from_secs(300));
-    state.lock().unwrap().as_mut().unwrap().expires -= LIFETIME;
+    front.window().as_mut().unwrap().expires = clock::Clock::default().after(Duration::ZERO);
     assert_eq!(
         device.request(&link, "Test").unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
-    assert!(service.pending().is_none());
+    assert!(service.status(dir.path()).request.is_none());
 }
 
 #[test]
 fn a_server_that_keeps_administrator_rights_never_pairs() {
     let (_, dir, _) = setup();
     let service = Service::default();
-    service.1.close_for_good();
-    let refused = service.open(dir.path(), "Test", None).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::NotSupported);
-    assert!(
-        refused.message.contains("--elevated"),
-        "{}",
-        refused.message
-    );
+    service.network.close_for_good();
+    for pairing in [
+        serde_json::json!({"listen": ["127.0.0.1:0"]}),
+        serde_json::json!({"relay": "http://127.0.0.1:9/"}),
+    ] {
+        std::fs::write(
+            paneflow_home::config_path_in(dir.path()),
+            serde_json::json!({"server": {"pairing": pairing}}).to_string(),
+        )
+        .unwrap();
+        let refused = service.open(dir.path(), Some("Test"), None).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotSupported);
+        assert!(
+            refused.message.contains("--elevated"),
+            "{}",
+            refused.message
+        );
+    }
     assert!(service.listeners().is_empty());
 }
 
@@ -77,16 +91,22 @@ fn a_server_that_keeps_administrator_rights_never_pairs() {
 fn reveal_requires_a_commitment_and_the_live_challenge() {
     let (service, dir, _) = setup();
     for case in 0..4 {
-        service.open(dir.path(), "Test", None).unwrap();
+        open(&service, &dir);
         let device = Device::generate().unwrap();
         let key = device.0.public_key_raw().try_into().unwrap();
         let (mut stream, token) = {
-            let slot = service.0.lock().unwrap();
+            let slot = service.listener();
             let listener = slot.as_ref().unwrap();
-            let token = listener.state.lock().unwrap().as_ref().unwrap().token;
+            let token = listener.front.window().as_ref().unwrap().token;
             (
-                transport::connect(&listener.addresses, listener.pin, &device.0, true, LIFETIME)
-                    .unwrap(),
+                transport::connect(
+                    &listener.addresses,
+                    listener.front.pin,
+                    &device.0,
+                    true,
+                    LIFETIME,
+                )
+                .unwrap(),
                 token,
             )
         };
@@ -111,7 +131,7 @@ fn reveal_requires_a_commitment_and_the_live_challenge() {
         match case {
             2 => challenge[0] ^= 1,
             3 => {
-                service.open(dir.path(), "Test", None).unwrap();
+                open(&service, &dir);
             }
             _ => {}
         }
@@ -124,26 +144,31 @@ fn reveal_requires_a_commitment_and_the_live_challenge() {
         )
         .unwrap();
         assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
-        assert!(service.pending().is_none());
+        assert!(service.status(dir.path()).request.is_none());
     }
 }
 
 #[test]
 fn an_unpaired_certificate_cannot_open_control_or_commit_a_different_key() {
-    let (service, _dir, _link) = setup();
+    let (service, dir, _link) = setup();
     let (addresses, pin, token) = {
-        let slot = service.0.lock().unwrap();
+        let slot = service.listener();
         let listener = slot.as_ref().unwrap();
-        let token = listener.state.lock().unwrap().as_ref().unwrap().token;
-        (listener.addresses.clone(), listener.pin, token)
+        let token = listener.front.window().as_ref().unwrap().token;
+        (listener.addresses.clone(), listener.front.pin, token)
     };
     let device = Device::generate().unwrap();
-    let entry = Entry(Credentials {
-        addresses: addresses.clone(),
-        pin,
-        name: "Test".into(),
-        key: device.0.serialize_der(),
-    });
+    let entry = Entry {
+        home: dir.path().into(),
+        credentials: client::Credentials {
+            addresses: addresses.clone(),
+            pin,
+            name: "Test".into(),
+            key: device.0.serialize_der(),
+            server: None,
+            relay: None,
+        },
+    };
     use paneflow_wire::client::{Control, Opened, hello};
     assert!(
         matches!(Control::open(entry.endpoint().unwrap(),&hello(1,1,None),LIFETIME).unwrap(),Opened::Refused(r) if r.status==403)
@@ -161,7 +186,7 @@ fn an_unpaired_certificate_cannot_open_control_or_commit_a_different_key() {
     )
     .unwrap();
     assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
-    assert!(service.pending().is_none());
+    assert!(service.status(dir.path()).request.is_none());
 }
 
 #[test]
@@ -170,14 +195,13 @@ fn only_a_removed_device_is_told_it_is_not_paired_and_a_closing_server_never_say
     let laptop = tempfile::tempdir().unwrap();
     let pending = Device::generate().unwrap().begin(&link, "Laptop").unwrap();
     let id = pending.request.device_id.clone();
-    let decide = |method| service.decide(home.path(), method, &id).unwrap();
-    decide("server.pairing.confirm");
+    service.decide(&id, true).unwrap();
     let endpoint = pending.wait(laptop.path()).unwrap().endpoint().unwrap();
     let ask = || paneflow_wire::client::get(&endpoint, "/api/help", LIFETIME).unwrap();
     let closing = ask();
     assert_eq!(closing.status, 403);
     assert!(!closing.refuses_an_unpaired_device(), "{closing:?}");
-    decide("server.pairing.remove");
+    service.remove(home.path(), &id).unwrap();
     let removed = ask();
     assert_eq!(removed.status, 403);
     assert!(removed.refuses_an_unpaired_device(), "{removed:?}");
@@ -188,7 +212,7 @@ fn a_tls_send_cut_short_by_its_deadline_breaks_the_link() {
     const PAYLOAD: usize = 64 * 1024 * 1024;
     let wait = Duration::from_secs(20);
     let server_key = Device::generate().unwrap();
-    let (pin, config) = tls::server(&server_key.0).unwrap();
+    let (pin, config) = tls::server(&server_key.0, None).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -212,7 +236,7 @@ fn a_tls_send_cut_short_by_its_deadline_breaks_the_link() {
         received
     });
     let device = Device::generate().unwrap();
-    let channel = transport::api(&address, pin, &device.0, wait).unwrap();
+    let channel = transport::api(&address, pin, &device.0, wait).unwrap().0;
     let (recv, mut send) = paneflow_wire::Duplex::remote(channel).split();
     let peer = send.peer();
     let cut = send
@@ -239,7 +263,7 @@ fn a_tls_link_keeps_reading_while_its_own_send_waits_for_the_peer() {
     const PAYLOAD: usize = 16 * 1024 * 1024;
     let wait = Duration::from_secs(20);
     let server_key = Device::generate().unwrap();
-    let (pin, config) = tls::server(&server_key.0).unwrap();
+    let (pin, config) = tls::server(&server_key.0, None).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let server = std::thread::spawn(move || {
@@ -255,13 +279,13 @@ fn a_tls_link_keeps_reading_while_its_own_send_waits_for_the_peer() {
         std::io::Result::Ok(received.iter().all(|&byte| byte == 7))
     });
     let device = Device::generate().unwrap();
-    let channel = transport::api(&address, pin, &device.0, wait).unwrap();
+    let channel = transport::api(&address, pin, &device.0, wait).unwrap().0;
     let (mut recv, mut send) = paneflow_wire::Duplex::remote(channel).split();
     let reader = std::thread::spawn(move || {
         let mut chunk = vec![0u8; 64 * 1024];
         let mut read = 0;
         while read < PAYLOAD {
-            match recv.recv(&mut chunk, Instant::now() + wait) {
+            match recv.recv(&mut chunk, std::time::Instant::now() + wait) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => read += count,
             }

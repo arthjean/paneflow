@@ -54,6 +54,7 @@ use super::{
 use crate::host::WriteTarget;
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
+use paneflow_relay_protocol::Identity as DeviceKey;
 
 const KEYS_CALL_BUDGET: Duration = Duration::from_secs(1);
 
@@ -238,6 +239,7 @@ pub(crate) struct ControlShared {
     facts: std::sync::OnceLock<ServerFacts>,
     pub(super) network: Arc<super::network::Network>,
     pub(super) pairing: crate::pairing::Service,
+    pub(super) tunnels: crate::pairing::Tunnels,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
@@ -310,6 +312,7 @@ impl ControlShared {
             listeners: Mutex::default(),
             facts: std::sync::OnceLock::new(),
             pairing: crate::pairing::Service::on(network.clone()),
+            tunnels: crate::pairing::Tunnels::on(network.clone()),
             network,
             hosts: Mutex::new(()),
             performs: Mutex::new(HashMap::new()),
@@ -755,6 +758,7 @@ fn door(api: HostApi) -> FrontDoor {
         written: Mutex::default(),
     });
     let service = Arc::new(api);
+    let dialer = Arc::clone(&service);
     Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
         .get(
@@ -769,12 +773,44 @@ fn door(api: HostApi) -> FrontDoor {
             paneflow_api::help::LLMS_HTML_PATH,
             guide.page("text/html; charset=utf-8", |guide| &guide.html),
         )
+        .tunnel(
+            crate::pairing::DIAL_PATH,
+            Arc::new(move |head, peer| dialer.dial_paired(head, peer)),
+        )
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
             Arc::new(move |upgrade| {
                 paneflow_wire::data::serve(&*provider, upgrade, data);
             }),
         )
+}
+
+impl HostApi {
+    fn dial_paired(
+        &self,
+        head: &paneflow_wire::http::Head,
+        peer: &Peer,
+    ) -> Result<Box<dyn paneflow_wire::transport::RemoteStream>, ApiError> {
+        let hello = ClientHello::control(CONTROL_CLAIM);
+        let is_known = matches!(self.origin, Origin::Local)
+            && !matches!(
+                classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal,
+                Principal::Unverified { .. }
+            );
+        if !is_known {
+            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+        }
+        let present = self.shared.presence.enter(peer.watch());
+        if present.is_turned_away() || self.shutdown.load(Ordering::Acquire) {
+            return Err(crate::pairing::stopping());
+        }
+        crate::pairing::may_use(&self.shared.network)?;
+        let query = head.query.as_deref().unwrap_or_default();
+        let server = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name == "server").then_some(value))
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected server."))?;
+        self.shared.tunnels.dial(self.host.home(), &server, present)
+    }
 }
 
 fn remote_peer() -> PeerRead {
@@ -1135,6 +1171,10 @@ fn protocol_value() -> Value {
         "call": {
             "path": paneflow_wire::CALL_PATH,
             "body_bytes": control.max_message_bytes,
+        },
+        "pairing": {
+            "dial_path": crate::pairing::DIAL_PATH,
+            "upgrade": paneflow_wire::http::BYTES_PROTOCOL,
         },
         "help_path": paneflow_api::help::HELP_PATH,
         "llms_txt_path": paneflow_api::help::LLMS_PATH,
@@ -2542,6 +2582,11 @@ impl HostApi {
                     host.home()
                 )?));
             }
+            let service = &self.shared.pairing;
+            if method == "server.pairing.close" {
+                service.close();
+                return Ok(serde_json::json!({"pairing": service.status(host.home())}));
+            }
             if method != "server.pairing.open" {
                 if !matches!(
                     method,
@@ -2553,21 +2598,29 @@ impl HostApi {
                     ));
                 }
                 let asked = serde_json::from_value::<paneflow_api::methods::host::DeviceId>(params)
-                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a device ID."))?;
-                self.shared
-                    .pairing
-                    .decide(host.home(), method, &asked.device_id)?;
-                return Ok(serde_json::json!(asked));
+                    .ok()
+                    .filter(|asked| asked.device_id.parse::<DeviceKey>().is_ok())
+                    .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected a device ID."))?;
+                match method {
+                    "server.pairing.remove" => service.remove(host.home(), &asked.device_id)?,
+                    _ => service.decide(&asked.device_id, method == "server.pairing.confirm")?,
+                }
+                return Ok(serde_json::json!(
+                    paneflow_api::methods::host::PairingChange {
+                        device_id: asked.device_id,
+                        pairing: service.status(host.home()),
+                    }
+                ));
             }
             let asked: paneflow_api::methods::host::PairingOpenParams =
                 serde_json::from_value(params)
                     .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a server name."))?;
-            let link = self.shared.pairing.open(
+            let opened = service.open(
                 host.home(),
-                &asked.name,
+                asked.name.as_deref(),
                 Some((Arc::downgrade(&self.host), self.shutdown.clone())),
             )?;
-            return Ok(serde_json::json!({"link":link}));
+            return Ok(serde_json::json!(opened));
         }
         if method == "server.status" {
             let mut counters = host.work_counters();
@@ -2581,7 +2634,7 @@ impl HostApi {
             let history = History::shipped();
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
-                    pairing: local_owner.then(|| self.shared.pairing.pending()).flatten(),
+                    pairing: local_owner.then(|| self.shared.pairing.status(host.home())),
                     counters,
                     pid: identity.pid,
                     version: identity.version.clone(),

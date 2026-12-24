@@ -98,11 +98,15 @@ pub(crate) fn of_paired_device(
     name: Option<String>,
     address: Option<SocketAddr>,
 ) -> CallerIdentity {
+    let path: &[&str] = match address {
+        Some(_) => &["tcp", "tls", "device_key"],
+        None => &["relay", "quic", "device_key"],
+    };
     CallerIdentity {
         display: Some(name.unwrap_or_else(|| id.clone())),
         remote_addr: address.map(|address| address.to_string()),
         device_id: Some(id),
-        path: route(&["tcp", "tls", "device_key"]),
+        path: route(path),
         ..CallerIdentity::new(CallerKind::PairedDevice, Transport::Pairing)
     }
 }

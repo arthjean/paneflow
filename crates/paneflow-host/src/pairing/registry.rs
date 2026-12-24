@@ -1,7 +1,9 @@
 use super::*;
 use crate::{SessionHost, server::RemoteAccess};
+use paneflow_api::methods::host::PairedDevice;
+use paneflow_relay_protocol::Identity as Key;
 use paneflow_wire::http::{refused_by_listener, refused_unpaired_device};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Weak, atomic::AtomicBool};
 
@@ -59,10 +61,16 @@ pub(super) fn load<T: serde::de::DeserializeOwned>(home: &Path, name: &str) -> i
     Ok(serde_json::from_reader(file)?)
 }
 
+fn unreadable() -> ApiError {
+    ApiError::new(ErrorCode::Conflict, "Could not read paired devices.")
+}
+
 #[derive(Serialize, Deserialize)]
 struct Identity {
     key: Vec<u8>,
     devices: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paired_at: BTreeMap<String, String>,
 }
 
 pub(super) struct KnownDevice {
@@ -85,6 +93,7 @@ impl Registry {
                 let identity = Identity {
                     key: Device::generate()?.0.serialize_der(),
                     devices: BTreeMap::new(),
+                    paired_at: BTreeMap::new(),
                 };
                 save(home, "server", &identity)?;
                 identity
@@ -108,27 +117,64 @@ impl Registry {
         match load::<Identity>(home, "server") {
             Ok(identity) => Ok(identity.devices),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(_) => Err(ApiError::new(
-                ErrorCode::Internal,
-                "Could not read paired devices.",
-            )),
+            Err(_) => Err(unreadable()),
         }
     }
 
     pub(super) fn remove_offline(home: &Path, id: &str) -> Result<(), ApiError> {
         let identity = load(home, "server").map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => missing(),
-            _ => ApiError::new(ErrorCode::Internal, "Could not read paired devices."),
+            _ => unreadable(),
         })?;
         Self::new(home, identity, None).remove(id)
     }
 
-    fn update(&mut self, devices: BTreeMap<String, String>) -> Result<(), ApiError> {
-        let old = std::mem::replace(&mut self.identity.devices, devices);
+    pub(super) fn offline(home: &Path) -> Result<Vec<PairedDevice>, ApiError> {
+        match load(home, "server") {
+            Ok(identity) => Ok(Self::new(home, identity, None).paired()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(unreadable()),
+        }
+    }
+
+    pub(super) fn paired(&self) -> Vec<PairedDevice> {
+        let mut devices: Vec<_> = self
+            .identity
+            .devices
+            .iter()
+            .map(|(id, name)| PairedDevice {
+                id: id.clone(),
+                name: name.clone(),
+                paired_at: self.identity.paired_at.get(id).cloned(),
+                connected: self.grants.get(id).is_some_and(RemoteAccess::is_connected),
+            })
+            .collect();
+        devices.sort_by(|a, b| a.paired_at.cmp(&b.paired_at));
+        devices
+    }
+
+    pub(super) fn identities(&self) -> BTreeSet<Key> {
+        self.identity
+            .devices
+            .keys()
+            .filter_map(|id| id.parse().ok())
+            .collect()
+    }
+
+    pub(super) fn is_paired(&self, key: Hash) -> bool {
+        self.identity.devices.contains_key(&device_id(key))
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Identity)) -> Result<(), ApiError> {
+        let old = (
+            self.identity.devices.clone(),
+            self.identity.paired_at.clone(),
+        );
+        change(&mut self.identity);
         if save(&self.home, "server", &self.identity).is_err() {
-            self.identity.devices = old;
+            (self.identity.devices, self.identity.paired_at) = old;
             return Err(ApiError::new(
-                ErrorCode::Internal,
+                ErrorCode::Conflict,
                 "Could not save paired devices.",
             ));
         }
@@ -136,15 +182,21 @@ impl Registry {
     }
 
     pub(super) fn add(&mut self, request: &PairingRequest) -> Result<(), ApiError> {
-        let mut devices = self.identity.devices.clone();
-        devices.insert(request.device_id.clone(), request.name.clone());
-        self.update(devices)
+        let id = request.device_id.clone();
+        self.update(|identity| {
+            identity.devices.insert(id.clone(), request.name.clone());
+            identity.paired_at.insert(id, paneflow_api::time::now());
+        })
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Result<(), ApiError> {
-        let mut devices = self.identity.devices.clone();
-        devices.remove(id).ok_or_else(missing)?;
-        self.update(devices)?;
+        if !self.identity.devices.contains_key(id) {
+            return Err(missing());
+        }
+        self.update(|identity| {
+            identity.devices.remove(id);
+            identity.paired_at.remove(id);
+        })?;
         if let Some(grant) = self.grants.remove(id) {
             grant.revoke();
         }

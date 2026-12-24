@@ -9,11 +9,15 @@ use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Hub};
 use crate::deflate;
 use crate::error::{ApiError, ErrorCode};
 use crate::memory::Body;
-use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
+use crate::transport::{Duplex, Peer, RecvHalf, RemoteStream, SendHalf, SignsOfLife, is_timeout};
 use crate::ws::{FrameReader, FrameWriter, MessageReader, MessageWriter};
 
 const MAX_HEADERS: usize = 64;
 const WEBSOCKET_VERSION: &str = "13";
+const TUNNEL_CHUNK: usize = 64 * 1024;
+const TUNNEL_READ_SLICE: Duration = Duration::from_secs(60);
+const TUNNEL_WATCH: Duration = Duration::from_millis(500);
+pub const BYTES_PROTOCOL: &str = "paneflow.bytes.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrontDoorLimits {
@@ -212,6 +216,7 @@ pub fn reason_phrase(status: u16) -> &'static str {
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
         _ => "Status",
@@ -302,6 +307,8 @@ pub struct Page {
 pub type UpgradeHandler = Arc<dyn Fn(Upgrade) + Send + Sync>;
 pub type PostHandler = Arc<dyn Fn(Post) -> Reply + Send + Sync>;
 pub type GetHandler = Arc<dyn Fn(&Head, &Peer) -> Page + Send + Sync>;
+pub type TunnelHandler =
+    Arc<dyn Fn(&Head, &Peer) -> Result<Box<dyn RemoteStream>, ApiError> + Send + Sync>;
 
 #[derive(Clone)]
 enum Handler {
@@ -312,6 +319,7 @@ enum Handler {
     },
     Post(PostHandler),
     Get(GetHandler),
+    Tunnel(TunnelHandler),
 }
 
 #[derive(Clone)]
@@ -403,6 +411,14 @@ impl FrontDoor {
         self
     }
 
+    pub fn tunnel(mut self, path: &'static str, open: TunnelHandler) -> Self {
+        self.routes.push(Route {
+            path,
+            handler: Handler::Tunnel(open),
+        });
+        self
+    }
+
     fn linger(&self, recv: &mut RecvHalf) {
         recv.discard(
             Instant::now() + self.limits.linger,
@@ -482,6 +498,7 @@ impl FrontDoor {
                 (Handler::WebSocket { .. }, true) if head.method == "GET" => Some(&route.handler),
                 (Handler::Post(_), false) if head.method == "POST" => Some(&route.handler),
                 (Handler::Get(_), false) if head.method == "GET" => Some(&route.handler),
+                (Handler::Tunnel(_), _) if head.method == "GET" => Some(&route.handler),
                 _ => None,
             });
         match handler {
@@ -493,6 +510,7 @@ impl FrontDoor {
                 self.upgrade(head, (recv, send, peer), *subprotocol, *compresses, serve);
             }
             Some(Handler::Post(serve)) => self.serve_post(head, recv, send, peer, serve),
+            Some(Handler::Tunnel(open)) => self.serve_tunnel(&head, recv, send, &peer, open),
             Some(Handler::Get(serve)) => {
                 let page = serve(&head, &peer);
                 let _ = write_response(
@@ -601,6 +619,90 @@ impl FrontDoor {
             reader,
             writer,
             peer,
+        });
+    }
+
+    fn serve_tunnel(
+        &self,
+        head: &Head,
+        mut recv: RecvHalf,
+        mut send: SendHalf,
+        peer: &Peer,
+        open: &TunnelHandler,
+    ) {
+        let asks =
+            head.has_token("connection", "upgrade") && head.has_token("upgrade", BYTES_PROTOCOL);
+        let opened = if asks {
+            open(head, peer)
+        } else {
+            Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("{} expects an upgrade to {BYTES_PROTOCOL}", head.path),
+            ))
+        };
+        let write_deadline = self.limits.write_deadline;
+        let remote = match opened {
+            Ok(remote) => remote,
+            Err(error) => {
+                let _ = write_json(&mut send, error.status, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+                return;
+            }
+        };
+        let headers = [("Upgrade", BYTES_PROTOCOL), ("Connection", "Upgrade")];
+        if write_response(&mut send, 101, &headers, &[], write_deadline).is_err() {
+            remote.break_off();
+            return;
+        }
+        let (far, near) = (SignsOfLife::default(), SignsOfLife::default());
+        std::thread::scope(|threads| {
+            let arriving = threads.spawn(|| {
+                let mut chunk = vec![0u8; TUNNEL_CHUNK];
+                loop {
+                    match remote.recv(&mut chunk, TUNNEL_READ_SLICE) {
+                        Err(error) if is_timeout(&error) && !peer.is_broken() => {}
+                        Ok(count) if count > 0 => {
+                            far.heard();
+                            let waits_longer = near.extend_by(write_deadline);
+                            if send
+                                .send_while(&chunk[..count], write_deadline, &waits_longer)
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(_) | Err(_) => break,
+                    }
+                }
+            });
+            let mut chunk = vec![0u8; TUNNEL_CHUNK];
+            let mut leaving = None;
+            loop {
+                let now = Instant::now();
+                if arriving.is_finished() {
+                    leaving.get_or_insert(now + self.limits.linger);
+                }
+                if leaving.is_some_and(|gone| gone <= now) {
+                    break;
+                }
+                match recv.recv(&mut chunk, now + TUNNEL_WATCH) {
+                    Err(error) if is_timeout(&error) => {}
+                    Ok(count) if count > 0 => {
+                        near.heard();
+                        let waits_longer = far.extend_by(write_deadline);
+                        if leaving.is_none()
+                            && remote
+                                .send_while(&chunk[..count], write_deadline, &waits_longer)
+                                .is_err()
+                        {
+                            leaving = Some(Instant::now() + self.limits.linger);
+                        }
+                    }
+                    Ok(_) | Err(_) => break,
+                }
+            }
+            remote.break_off();
+            peer.break_off();
         });
     }
 

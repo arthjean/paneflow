@@ -36,6 +36,7 @@ mod other_account;
 mod own_agent_events;
 #[path = "../../paneflow-host/tests/ownership_probes.rs"]
 mod ownership_probes;
+mod paired_servers;
 #[path = "../../paneflow-host/tests/pane_authorization.rs"]
 mod pane_authorization;
 #[path = "../../paneflow-host/tests/pane_facts.rs"]

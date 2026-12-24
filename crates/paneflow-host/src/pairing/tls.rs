@@ -6,10 +6,16 @@ use sha2::{Digest, Sha256};
 use std::{io, sync::Arc};
 use x509_parser::prelude::*;
 
-pub(super) fn server(key: &rcgen::KeyPair) -> io::Result<([u8; 32], Arc<ServerConfig>)> {
-    let cert = rcgen::CertificateParams::default()
-        .self_signed(key)
-        .map_err(io::Error::other)?;
+pub(super) fn server(
+    key: &rcgen::KeyPair,
+    relay: Option<&str>,
+) -> io::Result<([u8; 32], Arc<ServerConfig>)> {
+    let mut params = rcgen::CertificateParams::default();
+    if let Some(relay) = relay {
+        let address = relay.try_into().map_err(io::Error::other)?;
+        params.subject_alt_names = vec![rcgen::SanType::URI(address)];
+    }
+    let cert = params.self_signed(key).map_err(io::Error::other)?;
     let mut config = ServerConfig::builder_with_provider(default_provider().into())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?
@@ -98,6 +104,22 @@ pub(super) fn public_key(
         .as_ref()
         .try_into()
         .map_err(|_| invalid())
+}
+
+pub(super) fn relay(end: &CertificateDer<'_>) -> Option<String> {
+    let (_, cert) = parse_x509_certificate(end.as_ref()).ok()?;
+    let names = cert.subject_alternative_name().ok()??;
+    names
+        .value
+        .general_names
+        .iter()
+        .find_map(|name| match name {
+            GeneralName::URI(address) => address
+                .parse::<paneflow_relay_protocol::RelayAddress>()
+                .ok()
+                .map(|address| address.to_string()),
+            _ => None,
+        })
 }
 
 #[derive(Debug)]
