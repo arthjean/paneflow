@@ -1,4 +1,5 @@
 use paneflow_agent_config::runtime_catalog::{self, Runtime};
+use paneflow_peer::{Lifetime, ParentLink};
 use serde::{Deserialize, Serialize};
 
 use crate::process::ProcessIdentity;
@@ -104,7 +105,7 @@ fn walk_foreground_job(
         return None;
     }
     crate::work_counters::FOREGROUND_OBSERVATIONS.increment();
-    platform::foreground_job(session_leader.pid, foreground_process_group)
+    platform::foreground_job(session_leader, foreground_process_group)
         .filter(|_| session_leader.is_provably_live())
 }
 
@@ -415,10 +416,15 @@ fn ancestry_depth(pid: u32, ancestor: u32, processes: &[ForegroundProcess]) -> O
         let process = processes
             .iter()
             .find(|candidate| candidate.pid == current)?;
-        if process.parent_pid == 0 || process.parent_pid == current {
-            return None;
-        }
-        current = process.parent_pid;
+        let link = ParentLink {
+            pid: process.pid,
+            parent_pid: process.parent_pid,
+            started_at: process.started_at,
+        };
+        current = processes
+            .iter()
+            .find(|parent| link.is_child_of(Lifetime::running(parent.pid, parent.started_at)))?
+            .pid;
     }
     None
 }
@@ -628,9 +634,13 @@ fn bounded_evidence_argv(argv: Option<&[String]>, evidence_len: usize) -> Option
 mod platform {
     use std::collections::{HashSet, VecDeque};
 
+    use paneflow_peer::{Lifetime, ParentLink};
+
     use super::{ForegroundJob, ForegroundProcess};
+    use crate::process::ProcessIdentity;
 
     struct ProcessStat {
+        started_at: u64,
         parent_pid: u32,
         process_group: u32,
         session: u32,
@@ -638,18 +648,18 @@ mod platform {
     }
 
     pub(super) fn foreground_job(
-        session_leader_pid: u32,
+        session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
     ) -> Option<ForegroundJob> {
         let process_group = u32::try_from(foreground_process_group?)
             .ok()
             .filter(|group| *group > 1)?;
         let mut processes = Vec::new();
-        for pid in process_tree_pids([session_leader_pid, process_group]) {
+        for pid in process_tree_pids([session_leader.pid, process_group]) {
             let Some(stat) = process_stat(pid) else {
                 continue;
             };
-            if stat.process_group != process_group || stat.session != session_leader_pid {
+            if stat.process_group != process_group || stat.session != session_leader.pid {
                 continue;
             }
             let started_at = crate::process::process_start_time(pid);
@@ -688,9 +698,23 @@ mod platform {
     }
 
     pub(super) fn process_children(pid: u32) -> Vec<u32> {
+        let Some(parent) = process_stat(pid) else {
+            return Vec::new();
+        };
+        let parent = Lifetime::running(pid, Some(parent.started_at));
         let mut children: Vec<u32> = process_task_ids(pid)
             .into_iter()
             .flat_map(|task_id| process_task_children(pid, task_id))
+            .filter(|child| {
+                process_stat(*child).is_some_and(|stat| {
+                    ParentLink {
+                        pid: *child,
+                        parent_pid: stat.parent_pid,
+                        started_at: Some(stat.started_at),
+                    }
+                    .is_child_of(parent)
+                })
+            })
             .collect();
         children.sort_unstable();
         children
@@ -725,11 +749,9 @@ mod platform {
         let mut pids = Vec::new();
         while let Some(pid) = pending.pop_front() {
             pids.push(pid);
-            for task_id in process_task_ids(pid) {
-                for child_pid in process_task_children(pid, task_id) {
-                    if child_pid > 1 && visited.insert(child_pid) {
-                        pending.push_back(child_pid);
-                    }
+            for child_pid in process_children(pid) {
+                if child_pid > 1 && visited.insert(child_pid) {
+                    pending.push_back(child_pid);
                 }
             }
         }
@@ -771,6 +793,7 @@ mod platform {
             .split_whitespace()
             .collect::<Vec<_>>();
         Some(ProcessStat {
+            started_at: fields.get(19)?.parse().ok()?,
             parent_pid: fields.get(1)?.parse().ok()?,
             process_group: fields.get(2)?.parse().ok()?,
             session: fields.get(3)?.parse().ok()?,
@@ -784,8 +807,11 @@ mod platform {
 
         #[test]
         fn the_stat_parser_survives_a_name_with_spaces_and_parentheses() {
-            let parsed =
-                parse_process_stat("123 (name with ) paren) S 7 456 789 0 456").expect("stat");
+            let parsed = parse_process_stat(
+                "123 (name with ) paren) S 7 456 789 0 456 0 0 0 0 0 0 0 0 0 0 0 1 0 5150",
+            )
+            .expect("stat");
+            assert_eq!(parsed.started_at, 5_150);
             assert_eq!(parsed.name, "name with ) paren");
             assert_eq!(parsed.parent_pid, 7);
             assert_eq!(parsed.process_group, 456);
@@ -796,13 +822,16 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use paneflow_peer::{Lifetime, ParentLink, process_record};
+
     use super::{ForegroundJob, ForegroundProcess};
+    use crate::process::ProcessIdentity;
 
     const PROC_PGRP_ONLY: u32 = 2;
     const PROC_PPID_ONLY: u32 = 6;
 
     pub(super) fn foreground_job(
-        session_leader_pid: u32,
+        session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
     ) -> Option<ForegroundJob> {
         let process_group = u32::try_from(foreground_process_group?)
@@ -814,7 +843,7 @@ mod platform {
                 continue;
             };
             if info.pbi_pgid != process_group
-                || unsafe { libc::getsid(pid as libc::pid_t) } != session_leader_pid as libc::pid_t
+                || unsafe { libc::getsid(pid as libc::pid_t) } != session_leader.pid as libc::pid_t
             {
                 continue;
             }
@@ -849,13 +878,27 @@ mod platform {
     }
 
     pub(super) fn process_children(pid: u32) -> Vec<u32> {
+        let Ok(parent) = process_record(pid) else {
+            return Vec::new();
+        };
+        let parent = Lifetime::running(pid, Some(parent.started_at));
         let mut children = list_pids(PROC_PPID_ONLY, pid);
+        children.retain(|child| {
+            process_record(*child).is_ok_and(|record| {
+                ParentLink {
+                    pid: *child,
+                    parent_pid: record.parent_pid,
+                    started_at: Some(record.started_at),
+                }
+                .is_child_of(parent)
+            })
+        });
         children.sort_unstable();
         children
     }
 
     pub(super) fn process_group_of(pid: u32) -> Option<u32> {
-        process_bsdinfo(pid).map(|info| info.pbi_pgid)
+        process_record(pid).ok().map(|record| record.group)
     }
 
     fn list_pids(selector: u32, selected: u32) -> Vec<u32> {
@@ -938,7 +981,10 @@ mod platform {
 mod platform {
     use std::collections::{HashSet, VecDeque};
 
+    use paneflow_peer::Lifetime;
+
     use super::{ForegroundJob, ForegroundProcess};
+    use crate::process::{ProcessIdentity, WindowsProcessEntry};
 
     const MAX_OBSERVED_PROCESSES: usize = 64;
 
@@ -959,15 +1005,18 @@ mod platform {
     }
 
     pub(super) fn foreground_job(
-        session_leader_pid: u32,
+        session_leader: ProcessIdentity,
         _foreground_process_group: Option<i32>,
     ) -> Option<ForegroundJob> {
         let listing =
             crate::process_listing::shared().recent(crate::process_listing::LISTING_INTERVAL * 2);
         let entries = listing.entries.as_ref().as_ref().ok()?;
         let mut processes = Vec::new();
-        for entry in descendants(session_leader_pid, entries) {
-            let identity = crate::process::ProcessIdentity::capture(entry.pid);
+        for entry in descendants(session_leader, entries) {
+            let identity = ProcessIdentity {
+                pid: entry.pid,
+                started_at: entry.started_at,
+            };
             if !identity.is_provably_live() {
                 continue;
             }
@@ -979,40 +1028,80 @@ mod platform {
             processes.push(ForegroundProcess {
                 pid: entry.pid,
                 parent_pid: entry.parent_pid,
-                process_group: session_leader_pid,
+                process_group: session_leader.pid,
                 started_at,
                 name: entry.name,
                 argv,
             });
         }
         (!processes.is_empty()).then_some(ForegroundJob {
-            process_group: session_leader_pid,
+            process_group: session_leader.pid,
             processes,
         })
     }
 
     fn descendants(
-        root_pid: u32,
-        entries: &[crate::process::WindowsProcessEntry],
-    ) -> Vec<crate::process::WindowsProcessEntry> {
-        let mut collected = Vec::new();
-        let mut visited = HashSet::new();
-        let mut pending = VecDeque::from([root_pid]);
-        visited.insert(root_pid);
-        while let Some(pid) = pending.pop_front() {
+        root: ProcessIdentity,
+        entries: &[WindowsProcessEntry],
+    ) -> Vec<WindowsProcessEntry> {
+        let mut collected: Vec<WindowsProcessEntry> = Vec::new();
+        let mut visited = HashSet::from([root.pid]);
+        let mut pending: VecDeque<&WindowsProcessEntry> = entries
+            .iter()
+            .filter(|entry| entry.pid == root.pid && entry.started_at == root.started_at)
+            .collect();
+        while let Some(process) = pending.pop_front() {
             if collected.len() >= MAX_OBSERVED_PROCESSES {
                 break;
             }
-            if let Some(entry) = entries.iter().find(|entry| entry.pid == pid) {
-                collected.push(entry.clone());
-            }
-            for entry in entries.iter().filter(|entry| entry.parent_pid == pid) {
+            let parent = Lifetime::running(process.pid, process.started_at);
+            for entry in entries.iter().filter(|entry| entry.is_child_of(parent)) {
                 if visited.insert(entry.pid) {
-                    pending.push_back(entry.pid);
+                    pending.push_back(entry);
                 }
             }
+            collected.push(process.clone());
         }
         collected
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_process_older_than_the_shell_or_of_unknown_age_is_never_observed_in_its_pane() {
+            let entry = |pid, parent_pid, started_at| WindowsProcessEntry {
+                pid,
+                parent_pid,
+                started_at,
+                name: format!("{pid}.exe"),
+            };
+            let entries = [
+                entry(10, 1, Some(100)),
+                entry(20, 10, Some(100)),
+                entry(30, 20, Some(150)),
+                entry(40, 10, Some(99)),
+                entry(41, 40, Some(200)),
+                entry(50, 10, None),
+                entry(51, 50, Some(200)),
+            ];
+            let observed = |started_at| {
+                let root = ProcessIdentity {
+                    pid: 10,
+                    started_at,
+                };
+                descendants(root, &entries)
+                    .iter()
+                    .map(|entry| entry.pid)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(observed(Some(100)), [10, 20, 30]);
+            assert!(
+                observed(Some(300)).is_empty(),
+                "the listing holds another shell"
+            );
+        }
     }
 }
 
@@ -1223,12 +1312,12 @@ mod tests {
     #[test]
     fn the_platform_layer_enumerates_the_live_foreground_job() {
         #[cfg(windows)]
-        let job = platform::foreground_job(std::process::id(), None);
+        let job = platform::foreground_job(ProcessIdentity::capture(std::process::id()), None);
         #[cfg(unix)]
         let job = {
             let session = unsafe { libc::getsid(0) };
             let group = unsafe { libc::getpgrp() };
-            platform::foreground_job(session as u32, Some(group))
+            platform::foreground_job(ProcessIdentity::capture(session as u32), Some(group))
         };
 
         #[cfg(any(windows, unix))]

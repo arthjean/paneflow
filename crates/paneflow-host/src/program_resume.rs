@@ -910,11 +910,10 @@ mod tests {
     #[cfg(windows)]
     impl Drop for TreeGuard {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            crate::process::terminate_windows_process_tree(
+                self.0.id(),
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+            );
             let _ = self.0.kill();
             let _ = self.0.wait();
         }

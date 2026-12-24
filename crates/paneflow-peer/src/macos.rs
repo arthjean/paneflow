@@ -16,9 +16,11 @@ const AUDIT_TOKEN_PID: usize = 5;
 const KINFO_PROC_BYTES: usize = 648;
 const KINFO_START_SECONDS: usize = 0;
 const KINFO_START_MICROS: usize = 8;
+const KINFO_STATUS: usize = 36;
 const KINFO_PID: usize = 40;
 const KINFO_REAL_USER: usize = 392;
 const KINFO_PARENT: usize = 560;
+const KINFO_GROUP: usize = 564;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -56,9 +58,37 @@ pub(crate) fn bsd_info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
     Err(error)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessRecord {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub group: u32,
+    pub started_at: u64,
+    pub exited: bool,
+}
+
+pub fn process_record(pid: u32) -> io::Result<ProcessRecord> {
+    let signed = i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no process {pid}")))?;
+    match bsd_info(signed) {
+        Ok(info) => Ok(ProcessRecord {
+            pid,
+            parent_pid: info.pbi_ppid,
+            group: info.pbi_pgid,
+            started_at: started_at(&info),
+            exited: info.pbi_status == libc::SZOMB,
+        }),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            kernel_process(signed).map(|process| process.record)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) struct KernelProcess {
-    pub(crate) parent: u32,
-    pub(crate) started_at: u64,
+    pub(crate) record: ProcessRecord,
     pub(crate) real_user: u32,
 }
 
@@ -107,13 +137,20 @@ pub(crate) fn kernel_process(pid: i32) -> io::Result<KernelProcess> {
     let seconds = i64::from_ne_bytes(field(&buffer, KINFO_START_SECONDS)?);
     let micros = i32::from_ne_bytes(field(&buffer, KINFO_START_MICROS)?);
     let parent = i32::from_ne_bytes(field(&buffer, KINFO_PARENT)?);
+    let group = i32::from_ne_bytes(field(&buffer, KINFO_GROUP)?);
+    let [status] = field(&buffer, KINFO_STATUS)?;
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "a negative kinfo_proc field");
     Ok(KernelProcess {
-        parent: u32::try_from(parent).map_err(|_| invalid())?,
-        started_at: u64::try_from(seconds)
-            .map_err(|_| invalid())?
-            .saturating_mul(1_000_000)
-            + u64::try_from(micros).map_err(|_| invalid())?,
+        record: ProcessRecord {
+            pid: u32::try_from(pid).map_err(|_| invalid())?,
+            parent_pid: u32::try_from(parent).map_err(|_| invalid())?,
+            group: u32::try_from(group).map_err(|_| invalid())?,
+            started_at: u64::try_from(seconds)
+                .map_err(|_| invalid())?
+                .saturating_mul(1_000_000)
+                + u64::try_from(micros).map_err(|_| invalid())?,
+            exited: u32::from(status) == libc::SZOMB,
+        },
         real_user: u32::from_ne_bytes(field(&buffer, KINFO_REAL_USER)?),
     })
 }
@@ -265,20 +302,13 @@ impl ProcessTable for LiveTable {
             .ok()
             .filter(|pid| *pid > 0)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no process {pid}")))?;
-        let (parent, started) = match bsd_info(signed) {
-            Ok(info) if info.pbi_status == libc::SZOMB => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("process {pid} has exited"),
-                ));
-            }
-            Ok(info) => (info.pbi_ppid, started_at(&info)),
-            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
-                let process = kernel_process(signed)?;
-                (process.parent, process.started_at)
-            }
-            Err(error) => return Err(error),
-        };
+        let record = process_record(pid)?;
+        if record.exited {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("process {pid} has exited"),
+            ));
+        }
         let session = unsafe { libc::getsid(signed) };
         if session < 0 {
             let error = io::Error::last_os_error();
@@ -288,9 +318,9 @@ impl ProcessTable for LiveTable {
             return Err(error);
         }
         Ok(ProcessFacts {
-            parent,
+            parent: record.parent_pid,
             session: session as u32,
-            started_at: started,
+            started_at: record.started_at,
         })
     }
 
@@ -375,8 +405,10 @@ mod tests {
         let start = crate::process_start_time(pid);
         let _ = child.kill();
         let _ = child.wait();
-        let record = record.unwrap();
-        assert_eq!(record.parent, std::process::id());
+        let record = record.unwrap().record;
+        assert_eq!(record.parent_pid, std::process::id());
+        assert_eq!(record.group, pid);
+        assert!(!record.exited);
         assert_eq!(Some(record.started_at), start);
         let facts = facts.unwrap();
         assert_eq!(facts.parent, std::process::id());
@@ -396,17 +428,22 @@ mod tests {
                 continue;
             };
             let read = bsd_info(pid);
-            let unchanged = kernel_process(pid).is_ok_and(|again| {
-                again.parent == record.parent && again.started_at == record.started_at
-            });
+            let unchanged = kernel_process(pid).is_ok_and(|again| again.record == record.record);
             if !unchanged {
                 continue;
             }
             match read {
                 Ok(info) => {
                     compared += 1;
-                    assert_eq!(record.parent, info.pbi_ppid, "parent of {pid}");
+                    let record = record.record;
+                    assert_eq!(record.parent_pid, info.pbi_ppid, "parent of {pid}");
+                    assert_eq!(record.group, info.pbi_pgid, "group of {pid}");
                     assert_eq!(record.started_at, started_at(&info), "start of {pid}");
+                    assert_eq!(
+                        record.exited,
+                        info.pbi_status == libc::SZOMB,
+                        "state of {pid}"
+                    );
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EPERM) => sysctl_only += 1,
                 Err(_) => {}

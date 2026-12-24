@@ -7,15 +7,12 @@ use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, LookupAccountSidW, RevertToSelf, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
-};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT,
@@ -34,7 +31,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::job_changes::JobChanges;
-use crate::{Account, Membership, PaneLeader, PeerIdentity, PeerRead, PeerSource};
+use crate::process_list::{WindowsProcessEntry, windows_processes};
+use crate::{Account, Lifetime, Membership, PaneLeader, PeerIdentity, PeerRead, PeerSource};
 
 const MAX_ANCESTORS: usize = 1024;
 
@@ -464,54 +462,60 @@ pub(crate) fn open_for_reading(pid: u32) -> io::Result<OwnedHandle> {
     open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
 }
 
-pub(crate) struct ProcessEntry {
-    pub(crate) pid: u32,
-    pub(crate) parent: u32,
-    pub(crate) name: String,
+struct Parents(HashMap<u32, WindowsProcessEntry>);
+
+enum Parent {
+    Of(u32, u64),
+    Missing,
+    None,
+    Unreadable(u32),
+    Reused(u32),
 }
 
-fn parents() -> io::Result<HashMap<u32, u32>> {
-    Ok(processes()?
-        .into_iter()
-        .map(|process| (process.pid, process.parent))
-        .collect())
-}
+impl Parents {
+    fn read() -> io::Result<Self> {
+        Ok(Self(
+            windows_processes()?
+                .into_iter()
+                .map(|entry| (entry.pid, entry))
+                .collect(),
+        ))
+    }
 
-pub(crate) fn processes() -> io::Result<Vec<ProcessEntry>> {
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+    fn of(&self, pid: u32, started_at: u64) -> Parent {
+        let Some(entry) = self
+            .0
+            .get(&pid)
+            .filter(|entry| entry.started_at == Some(started_at))
+        else {
+            return Parent::Missing;
+        };
+        let parent = entry.parent_pid;
+        if parent == 0 || parent == pid {
+            return Parent::None;
+        }
+        let parent_started = self
+            .0
+            .get(&parent)
+            .and_then(|parent| parent.started_at)
+            .or_else(|| crate::process_start_time(parent));
+        match parent_started {
+            None => Parent::Unreadable(parent),
+            Some(started) if entry.is_child_of(Lifetime::running(parent, parent_started)) => {
+                Parent::Of(parent, started)
+            }
+            Some(_) => Parent::Reused(parent),
+        }
     }
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut processes = Vec::new();
-    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
-    while more {
-        let name = &entry.szExeFile;
-        let length = name
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(name.len());
-        processes.push(ProcessEntry {
-            pid: entry.th32ProcessID,
-            parent: entry.th32ParentProcessID,
-            name: String::from_utf16_lossy(&name[..length]),
-        });
-        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
-    }
-    Ok(processes)
 }
 
 pub(crate) fn parent_process() -> Option<(u32, u64)> {
     let me = std::process::id();
     let started = crate::process_start_time(me)?;
-    let parent = *parents().ok()?.get(&me)?;
-    if parent == 0 || parent == me {
-        return None;
+    match Parents::read().ok()?.of(me, started) {
+        Parent::Of(parent, started) => Some((parent, started)),
+        _ => None,
     }
-    let parent_started = crate::process_start_time(parent)?;
-    (parent_started <= started).then_some((parent, parent_started))
 }
 
 fn leader_at(leaders: &[PaneLeader], pid: u32, started_at: u64) -> Option<&PaneLeader> {
@@ -552,7 +556,7 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
     if leaders.is_empty() {
         return Membership::NotInPane;
     }
-    let parents = match parents() {
+    let parents = match Parents::read() {
         Ok(parents) => parents,
         Err(error) => {
             return Membership::Unverified {
@@ -565,16 +569,8 @@ pub(crate) fn classify(pid: u32, started_at: u64, leaders: &[PaneLeader]) -> Mem
         if let Some(leader) = leader_at(leaders, current.0, current.1) {
             return Membership::pane(leader);
         }
-        let Some(&parent) = parents.get(&current.0) else {
-            return Membership::NotInPane;
-        };
-        if parent == 0 || parent == current.0 {
-            return Membership::NotInPane;
-        }
-        match crate::process_start_time(parent) {
-            Some(parent_started) if parent_started <= current.1 => {
-                current = (parent, parent_started);
-            }
+        match parents.of(current.0, current.1) {
+            Parent::Of(parent, started) => current = (parent, started),
             _ => return Membership::NotInPane,
         }
     }
@@ -600,7 +596,7 @@ pub(crate) fn lineage(pid: u32, started_at: u64, leader: crate::LeaderStamp) -> 
             "process {pid} ended and its id was reused before its parents were read"
         ));
     }
-    let parents = match parents() {
+    let parents = match Parents::read() {
         Ok(parents) => parents,
         Err(error) => return Lineage::broken(format!("the process snapshot failed: {error}")),
     };
@@ -623,29 +619,27 @@ pub(crate) fn lineage(pid: u32, started_at: u64, leader: crate::LeaderStamp) -> 
                 leader.pid
             ));
         }
-        let Some(&parent) = parents.get(&current.0) else {
-            return Lineage::broken(format!(
-                "process {} is missing from the process snapshot",
-                current.0
-            ));
-        };
-        if parent == 0 || parent == current.0 {
-            return Lineage::broken(format!(
-                "the parents of process {pid} end at {} without the pane's shell {}",
-                current.0, leader.pid
-            ));
-        }
-        match crate::process_start_time(parent) {
-            Some(parent_started) if parent_started <= current.1 => {
-                current = (parent, parent_started);
+        match parents.of(current.0, current.1) {
+            Parent::Of(parent, started) => current = (parent, started),
+            Parent::Missing => {
+                return Lineage::broken(format!(
+                    "process {} is missing from the process snapshot",
+                    current.0
+                ));
             }
-            Some(_) => {
+            Parent::None => {
+                return Lineage::broken(format!(
+                    "the parents of process {pid} end at {} without the pane's shell {}",
+                    current.0, leader.pid
+                ));
+            }
+            Parent::Reused(parent) => {
                 return Lineage::broken(format!(
                     "the parent {parent} of process {} started after it, so its id was reused",
                     current.0
                 ));
             }
-            None => {
+            Parent::Unreadable(parent) => {
                 return Lineage::broken(format!(
                     "cannot read the parent {parent} of process {}",
                     current.0
@@ -667,7 +661,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED;
+    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::{
         CreateWellKnownSid, SECURITY_MAX_SID_SIZE, WinLocalSystemSid,
     };
@@ -801,29 +795,33 @@ mod tests {
     }
 
     fn pid_named(image: &str) -> Option<u32> {
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
-        while more {
-            let length = entry
-                .szExeFile
-                .iter()
-                .position(|unit| *unit == 0)
-                .unwrap_or(entry.szExeFile.len());
-            if OsString::from_wide(&entry.szExeFile[..length])
-                .to_string_lossy()
-                .eq_ignore_ascii_case(image)
+        windows_processes()
+            .ok()?
+            .into_iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(image))
+            .map(|entry| entry.pid)
+    }
+
+    #[test]
+    fn the_listing_gives_the_start_time_the_process_itself_reports_and_the_ones_it_hides() {
+        let mut compared = 0;
+        for entry in windows_processes().unwrap() {
+            let Ok(process) = open_process(entry.pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+                continue;
+            };
+            if still_running(process.as_raw_handle())
+                && let started_at @ Some(_) = creation_time(process.as_raw_handle())
+                && started_at <= crate::process_start_time(std::process::id())
             {
-                return Some(entry.th32ProcessID);
+                assert_eq!(entry.started_at, started_at, "{entry:?}");
+                compared += 1;
             }
-            more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
         }
-        None
+        assert!(compared > 1);
+        let services = pid_named("services.exe").expect("services.exe runs on every Windows");
+        assert!(open_process(services, PROCESS_TERMINATE).is_err());
+        assert!(crate::process_start_time(services).is_some());
+        assert_eq!(crate::process_start_time(0), None);
     }
 
     #[test]

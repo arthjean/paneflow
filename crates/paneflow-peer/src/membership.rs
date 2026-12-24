@@ -1,6 +1,9 @@
 #[cfg(unix)]
 use std::io;
 
+#[cfg(unix)]
+use crate::{Lifetime, ParentLink};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
     Pane {
@@ -40,6 +43,18 @@ pub(crate) struct ProcessFacts {
     pub(crate) parent: u32,
     pub(crate) session: u32,
     pub(crate) started_at: u64,
+}
+
+#[cfg(unix)]
+impl ProcessFacts {
+    pub(crate) fn is_the_parent_of(&self, pid: u32, child_pid: u32, child: &Self) -> bool {
+        ParentLink {
+            pid: child_pid,
+            parent_pid: child.parent,
+            started_at: Some(child.started_at),
+        }
+        .is_child_of(Lifetime::running(pid, Some(self.started_at)))
+    }
 }
 
 #[cfg(unix)]
@@ -172,7 +187,7 @@ pub(crate) fn classify_in(
                 };
             }
         };
-        if facts.started_at > current.started_at {
+        if !facts.is_the_parent_of(parent, current_pid, &current) {
             return Membership::Unverified {
                 reason: format!(
                     "the parent {parent} of process {current_pid} started after it, so its PID was reused"

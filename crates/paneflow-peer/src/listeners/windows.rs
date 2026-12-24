@@ -3,9 +3,10 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 
 use super::{Bound, HeldPort, KnownMembers, PanePorts, PortHolder};
-use crate::PaneLeader;
+use crate::process_list::{WindowsProcessEntry, windows_processes};
 use crate::tcp::windows::listeners;
-use crate::windows::{ProcessEntry, creation_time, open_for_reading, processes, still_running};
+use crate::windows::{creation_time, open_for_reading, still_running};
+use crate::{Lifetime, PaneLeader};
 
 const OTHER_SYSTEM_LAUNCHER: &str = "wsl.exe";
 
@@ -56,14 +57,18 @@ impl Members {
 }
 
 fn members(
-    entries: &[ProcessEntry],
+    entries: &[WindowsProcessEntry],
     leaders: &[PaneLeader],
     known: &KnownMembers,
     panes: &mut [PanePorts],
 ) -> Members {
     let mut members = Members {
         pane_of: HashMap::new(),
-        started: HashMap::new(),
+        started: entries
+            .iter()
+            .filter(|entry| entry.started_at.is_some())
+            .map(|entry| (entry.pid, entry.started_at))
+            .collect(),
     };
     for (pane, leader) in leaders.iter().enumerate() {
         if members.started_at(leader.pid) == Some(leader.started_at) {
@@ -90,26 +95,25 @@ fn members(
             members.pane_of.insert(entry.pid, pane);
         }
     }
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut children: HashMap<u32, Vec<&WindowsProcessEntry>> = HashMap::new();
     for entry in entries {
-        children.entry(entry.parent).or_default().push(entry.pid);
+        children.entry(entry.parent_pid).or_default().push(entry);
     }
     let mut pending: VecDeque<u32> = members.pane_of.keys().copied().collect();
     while let Some(parent) = pending.pop_front() {
         let Some(pane) = members.pane_of.get(&parent).copied() else {
             continue;
         };
-        for child in children.get(&parent).into_iter().flatten().copied() {
-            if members.pane_of.contains_key(&child) {
+        let lifetime = Lifetime::running(parent, members.started_at(parent));
+        for child in children.get(&parent).into_iter().flatten() {
+            if members.pane_of.contains_key(&child.pid) {
                 continue;
             }
-            match (members.started_at(parent), members.started_at(child)) {
-                (Some(parent_started), Some(child_started)) if parent_started <= child_started => {
-                    members.pane_of.insert(child, pane);
-                    pending.push_back(child);
-                }
-                (Some(_), None) => panes[pane].partial = true,
-                _ => {}
+            if child.is_child_of(lifetime) {
+                members.pane_of.insert(child.pid, pane);
+                pending.push_back(child.pid);
+            } else if child.started_at.is_none() && lifetime.started_at.is_some() {
+                panes[pane].partial = true;
             }
         }
     }
@@ -135,7 +139,7 @@ pub(super) fn attribute(
     leaders: &[PaneLeader],
     known: &mut KnownMembers,
 ) -> io::Result<Vec<PanePorts>> {
-    let entries = processes()?;
+    let entries = windows_processes()?;
     let mut panes = vec![PanePorts::default(); leaders.len()];
     let mut members = members(&entries, leaders, known, &mut panes);
     for entry in &entries {

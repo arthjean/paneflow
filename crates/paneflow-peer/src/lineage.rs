@@ -112,7 +112,7 @@ pub(crate) fn lineage_in(
                 ));
             }
         };
-        if facts.started_at > current.started_at {
+        if !facts.is_the_parent_of(parent, current_pid, &current) {
             return Lineage::broken(format!(
                 "the parent {parent} of process {current_pid} started after it, so its id was reused"
             ));

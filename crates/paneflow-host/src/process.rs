@@ -1,3 +1,8 @@
+use paneflow_peer::Lifetime;
+#[cfg(unix)]
+use paneflow_peer::ParentLink;
+#[cfg(windows)]
+pub use paneflow_peer::WindowsProcessEntry;
 use serde::{Deserialize, Serialize};
 use std::io;
 #[cfg(windows)]
@@ -19,6 +24,10 @@ impl ProcessIdentity {
             pid,
             started_at: process_start_time(pid),
         }
+    }
+
+    pub(crate) fn lifetime(&self) -> Lifetime {
+        Lifetime::running(self.pid, self.started_at)
     }
 
     pub fn is_provably_live(&self) -> bool {
@@ -83,14 +92,20 @@ fn process_is_absent(pid: u32) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+    };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
-        return None;
+        if unsafe { GetLastError() } != ERROR_ACCESS_DENIED {
+            return None;
+        }
+        let listed = windows_process_entries_named().ok()?;
+        return Some(listed.iter().any(|entry| entry.pid == pid));
     }
     let mut code = 0u32;
     let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
@@ -111,20 +126,9 @@ pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
-    let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0);
-    let pid = pid?;
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&raw mut info).cast::<libc::c_void>(),
-            size,
-        )
-    };
-    (written == size).then_some(info.pbi_status != libc::SZOMB)
+    paneflow_peer::process_record(pid)
+        .ok()
+        .map(|record| !record.exited)
 }
 
 pub use paneflow_peer::process_start_time;
@@ -269,21 +273,17 @@ pub fn unix_process_entries() -> io::Result<Vec<(ProcessIdentity, u32, i32)>> {
         .take(written as usize / std::mem::size_of::<i32>())
         .filter(|pid| *pid > 0)
     {
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        let written = unsafe {
-            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        let Ok(record) = paneflow_peer::process_record(pid as u32) else {
+            continue;
         };
-        if written == size && info.pbi_status != libc::SZOMB {
+        if !record.exited {
             entries.push((
                 ProcessIdentity {
-                    pid: pid as u32,
-                    started_at: Some(
-                        info.pbi_start_tvsec.saturating_mul(1_000_000) + info.pbi_start_tvusec,
-                    ),
+                    pid: record.pid,
+                    started_at: Some(record.started_at),
                 },
-                info.pbi_ppid,
-                info.pbi_pgid as i32,
+                record.parent_pid,
+                record.group as i32,
             ));
         }
     }
@@ -303,6 +303,10 @@ impl UnixProcessTreeOwner {
             #[cfg(target_os = "macos")]
             root_reaped: false,
         }
+    }
+
+    pub(crate) fn root(&self) -> ProcessIdentity {
+        self.root
     }
 
     pub(crate) fn root_is_gone(&self) -> bool {
@@ -360,18 +364,22 @@ impl UnixProcessTreeOwner {
         loop {
             let before = self.descendants.len();
             for (identity, parent, group) in entries {
-                let is_older_than_the_root = matches!((self.root.started_at, identity.started_at), (Some(root), Some(child)) if child < root);
                 if identity.pid == self.root.pid
-                    || is_older_than_the_root
+                    || !self.root.lifetime().saw_the_start_of(identity.started_at)
                     || self.descendants.contains(identity)
                 {
                     continue;
                 }
-                let related = (root_retained && *parent == self.root.pid)
+                let link = ParentLink {
+                    pid: identity.pid,
+                    parent_pid: *parent,
+                    started_at: identity.started_at,
+                };
+                let related = (root_retained && link.is_child_of(self.root.lifetime()))
                     || self.group == Some(*group)
                     || (self.session.is_some() && self.session == session_of(identity.pid))
                     || self.descendants.iter().any(|known| {
-                        known.pid == *parent && known.verify() == ProcessVerdict::Live
+                        link.is_child_of(known.lifetime()) && known.verify() == ProcessVerdict::Live
                     });
                 if related {
                     self.descendants.push(*identity);
@@ -579,74 +587,9 @@ pub struct WindowsProcessTreeTerminationResult {
 }
 
 #[cfg(windows)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowsProcessEntry {
-    pub pid: u32,
-    pub parent_pid: u32,
-    pub name: String,
-}
-
-#[cfg(windows)]
 pub fn windows_process_entries_named() -> io::Result<Vec<WindowsProcessEntry>> {
-    use std::mem;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-
     crate::work_counters::PROCESS_LISTINGS.increment();
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut entries: Vec<WindowsProcessEntry> = Vec::with_capacity(256);
-    let mut entry: PROCESSENTRY32W = unsafe { mem::zeroed() };
-    entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
-    if unsafe { Process32FirstW(snap, &mut entry) } == 0 {
-        let error = io::Error::last_os_error();
-        unsafe { CloseHandle(snap) };
-        return Err(error);
-    }
-    loop {
-        let end = entry
-            .szExeFile
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(entry.szExeFile.len());
-        entries.push(WindowsProcessEntry {
-            pid: entry.th32ProcessID,
-            parent_pid: entry.th32ParentProcessID,
-            name: String::from_utf16_lossy(&entry.szExeFile[..end]),
-        });
-        if unsafe { Process32NextW(snap, &mut entry) } == 0 {
-            break;
-        }
-    }
-    unsafe { CloseHandle(snap) };
-    Ok(entries)
-}
-
-#[cfg(windows)]
-fn windows_process_entries() -> io::Result<Vec<(u32, u32)>> {
-    Ok(windows_process_entries_named()?
-        .into_iter()
-        .map(|entry| (entry.pid, entry.parent_pid))
-        .collect())
-}
-
-#[cfg(windows)]
-fn windows_root_exit_time_bounds_adoption(
-    root_started_at: Option<u64>,
-    root_exited_at: Option<u64>,
-    child_started_at: Option<u64>,
-) -> bool {
-    match (root_started_at, child_started_at) {
-        (Some(_), Some(child)) if root_exited_at.is_some_and(|exit| child > exit) => false,
-        (Some(parent), Some(child)) => child >= parent,
-        _ => true,
-    }
+    paneflow_peer::windows_processes()
 }
 
 #[cfg(windows)]
@@ -729,6 +672,13 @@ impl WindowsTerminationHandle {
         self.times().map(|(_, exit)| exit).filter(|exit| *exit != 0)
     }
 
+    fn lifetime(&self) -> Lifetime {
+        Lifetime {
+            ended_at: self.exited_at(),
+            ..self.identity.lifetime()
+        }
+    }
+
     fn exited(&self) -> bool {
         (unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.raw(), 0) })
             == windows_sys::Win32::Foundation::WAIT_OBJECT_0
@@ -742,7 +692,6 @@ pub(crate) struct WindowsProcessTreeOwner {
     handles: Vec<WindowsTerminationHandle>,
     unresolved: Vec<ProcessIdentity>,
     snapshot_failed: bool,
-    inherited_links: Vec<(u32, u32)>,
     #[cfg(test)]
     pub(crate) before_termination: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -756,24 +705,11 @@ impl WindowsProcessTreeOwner {
             handles: Vec::new(),
             unresolved: Vec::new(),
             snapshot_failed: false,
-            inherited_links: Vec::new(),
             #[cfg(test)]
             before_termination: None,
         };
         owner.retain(root);
-        if let Ok(entries) = windows_process_entries() {
-            owner.record_inherited_links(root.pid, &entries);
-        }
         owner
-    }
-
-    fn record_inherited_links(&mut self, parent: u32, entries: &[(u32, u32)]) {
-        self.inherited_links.extend(
-            entries
-                .iter()
-                .copied()
-                .filter(|&(child, linked)| linked == parent && child != parent),
-        );
     }
 
     fn retain(&mut self, identity: ProcessIdentity) {
@@ -789,6 +725,10 @@ impl WindowsProcessTreeOwner {
             Ok(process) => self.handles.push(process),
             Err(_) => self.unresolved.push(identity),
         }
+    }
+
+    pub(crate) fn root(&self) -> ProcessIdentity {
+        self.root
     }
 
     pub(crate) fn root_is_gone(&self) -> bool {
@@ -818,22 +758,18 @@ impl WindowsProcessTreeOwner {
         self.quiet.proven = false;
         match listing {
             Ok(entries) => {
-                let links: Vec<(u32, u32)> = entries
-                    .iter()
-                    .map(|entry| (entry.pid, entry.parent_pid))
-                    .collect();
                 let known = self.handles.len() + self.unresolved.len();
-                self.discover_in(&links);
-                if self.snapshot_failed {
-                    return;
-                }
+                self.snapshot_failed = false;
+                self.discover_in(entries);
                 let found_more = self.handles.len() + self.unresolved.len() > known;
                 self.quiet.listed(taken_at, found_more);
                 let root = self.root;
                 self.handles.retain(|process| {
                     process.identity == root
                         || process.seen_ended_at.is_none_or(|ended| ended > taken_at)
-                        || links.iter().any(|(pid, _)| *pid == process.identity.pid)
+                        || entries
+                            .iter()
+                            .any(|entry| entry.pid == process.identity.pid)
                 });
             }
             Err(_) => self.snapshot_failed = true,
@@ -844,66 +780,39 @@ impl WindowsProcessTreeOwner {
         self.quiet.proven
     }
 
-    fn discover_in(&mut self, entries: &[(u32, u32)]) {
-        self.snapshot_failed = false;
-        let mut index = 0;
-        while index < self.handles.len() {
-            let root = self.handles[index].identity;
-            let root_exited_at = self.handles[index].exited_at();
-            index += 1;
-            for (pid, parent) in entries {
-                if *parent != root.pid || *pid == root.pid {
-                    continue;
-                }
-                let identity = ProcessIdentity::capture(*pid);
+    fn discover_in(&mut self, entries: &[WindowsProcessEntry]) {
+        let identity_of = |entry: &WindowsProcessEntry| ProcessIdentity {
+            pid: entry.pid,
+            started_at: entry.started_at,
+        };
+        let mut parents: Vec<Lifetime> = self
+            .handles
+            .iter()
+            .map(WindowsTerminationHandle::lifetime)
+            .collect();
+        parents.extend(
+            self.unresolved
+                .iter()
+                .filter(|known| entries.iter().any(|entry| identity_of(entry) == **known))
+                .map(ProcessIdentity::lifetime),
+        );
+        let mut next = 0;
+        while next < parents.len() {
+            let parent = parents[next];
+            next += 1;
+            for entry in entries.iter().filter(|entry| entry.is_child_of(parent)) {
+                let identity = identity_of(entry);
                 if self.handles.iter().any(|known| known.identity == identity)
                     || self.unresolved.contains(&identity)
+                    || identity == self.root
                 {
                     continue;
                 }
-                if !windows_root_exit_time_bounds_adoption(
-                    root.started_at,
-                    root_exited_at,
-                    identity.started_at,
-                ) {
-                    continue;
-                }
-                match (root.started_at, identity.started_at) {
-                    (Some(_), Some(_)) => {}
-                    _ => {
-                        if !self.inherited_links.contains(&(*pid, root.pid))
-                            && identity.verify() != ProcessVerdict::Gone
-                        {
-                            self.unresolved.push(identity);
-                        }
-                        continue;
-                    }
-                }
+                parents.push(identity.lifetime());
                 match WindowsTerminationHandle::open(identity) {
-                    Ok(process) => match windows_process_entries() {
-                        Ok(current) if current.contains(&(*pid, root.pid)) => {
-                            self.handles.push(process);
-                            self.record_inherited_links(*pid, entries);
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            self.snapshot_failed = true;
-                        }
-                    },
-                    Err(_) => match windows_process_entries() {
-                        Ok(current)
-                            if current.contains(&(*pid, root.pid))
-                                && identity.verify() == ProcessVerdict::Live =>
-                        {
-                            self.unresolved.push(identity)
-                        }
-                        Ok(_) => {
-                            if identity.verify() == ProcessVerdict::Unverifiable {
-                                self.unresolved.push(identity);
-                            }
-                        }
-                        Err(_) => self.snapshot_failed = true,
-                    },
+                    Ok(process) => self.handles.push(process),
+                    Err(_) if identity.verify() == ProcessVerdict::Gone => {}
+                    Err(_) => self.unresolved.push(identity),
                 }
             }
         }
@@ -1190,41 +1099,6 @@ fn command_line_to_argv(command_line: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn a_child_born_after_the_root_exit_belongs_to_a_recycled_pid_not_to_the_root() {
-        assert!(windows_root_exit_time_bounds_adoption(
-            Some(100),
-            None,
-            Some(150)
-        ));
-        assert!(windows_root_exit_time_bounds_adoption(
-            Some(100),
-            Some(200),
-            Some(150)
-        ));
-        assert!(!windows_root_exit_time_bounds_adoption(
-            Some(100),
-            Some(200),
-            Some(201)
-        ));
-        assert!(!windows_root_exit_time_bounds_adoption(
-            Some(100),
-            None,
-            Some(50)
-        ));
-        assert!(windows_root_exit_time_bounds_adoption(
-            None,
-            Some(200),
-            Some(500)
-        ));
-        assert!(windows_root_exit_time_bounds_adoption(
-            Some(100),
-            Some(200),
-            None
-        ));
-    }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_exited_root_keeps_its_identity_and_group_until_it_is_reaped() {
@@ -1316,40 +1190,227 @@ mod tests {
         child.wait().unwrap();
     }
 
+    fn waiting_program() -> std::process::Child {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/D", "/Q", "/C", "pause"]);
+            command
+        } else {
+            std::process::Command::new("cat")
+        };
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn listed_under(
+        process: ProcessIdentity,
+        parent_pid: u32,
+    ) -> <SystemEntries as IntoIterator>::Item {
+        #[cfg(unix)]
+        return (process, parent_pid, 0);
+        #[cfg(windows)]
+        WindowsProcessEntry {
+            pid: process.pid,
+            parent_pid,
+            started_at: process.started_at,
+            name: "wininit.exe".into(),
+        }
+    }
+
+    #[test]
+    fn a_stop_spares_a_foreign_process_that_names_a_pane_process_as_its_parent() {
+        #[cfg(unix)]
+        type Owner = UnixProcessTreeOwner;
+        #[cfg(windows)]
+        type Owner = WindowsProcessTreeOwner;
+        let apart = || std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut older_than_the_shell = waiting_program();
+        apart();
+        let mut shell = waiting_program();
+        apart();
+        let mut older_than_the_program = waiting_program();
+        let mut of_unknown_age = waiting_program();
+        apart();
+        let mut program = waiting_program();
+        let identity = |child: &std::process::Child| ProcessIdentity::capture(child.id());
+        let spared = [
+            identity(&older_than_the_shell),
+            identity(&older_than_the_program),
+            identity(&of_unknown_age),
+        ];
+        let started = identity(&program);
+        let ageless = ProcessIdentity {
+            started_at: None,
+            ..spared[2]
+        };
+
+        let mut owner = Owner::new(identity(&shell));
+        owner.discover_from(
+            Instant::now(),
+            &Ok(vec![
+                listed_under(started, shell.id()),
+                listed_under(spared[0], shell.id()),
+                listed_under(spared[1], program.id()),
+                listed_under(ageless, shell.id()),
+            ]),
+        );
+        let (tracked, unresolved) = (owner.tracked(), owner.unresolved());
+        #[cfg(unix)]
+        owner.signal(true);
+        #[cfg(windows)]
+        owner.terminate(Instant::now() + WINDOWS_PROCESS_TREE_TERMINATION_BUDGET);
+        let lives = spared.map(|process| process.is_provably_live());
+        for child in [
+            &mut shell,
+            &mut older_than_the_shell,
+            &mut older_than_the_program,
+            &mut of_unknown_age,
+        ] {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        let stopped = !started.is_provably_live();
+        let _ = program.kill();
+        program.wait().unwrap();
+
+        assert_eq!(
+            (tracked, unresolved),
+            (1, 1),
+            "only the shell's program counts"
+        );
+        assert_eq!(lives, [true; 3], "the stop never reaches a foreign process");
+        assert!(stopped, "the stop reaches the shell's program");
+    }
+
+    #[cfg(windows)]
+    fn deny_every_access_to(process: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Security::{
+            ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl,
+            InitializeSecurityDescriptor, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+            SetSecurityDescriptorDacl,
+        };
+        let mut nobody: ACL = unsafe { std::mem::zeroed() };
+        let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let denied = unsafe {
+            InitializeAcl(&mut nobody, std::mem::size_of::<ACL>() as u32, ACL_REVISION) != 0
+                && InitializeSecurityDescriptor((&raw mut descriptor).cast(), 1) != 0
+                && SetSecurityDescriptorDacl((&raw mut descriptor).cast(), 1, &nobody, 0) != 0
+                && SetKernelObjectSecurity(
+                    process.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    (&raw mut descriptor).cast(),
+                ) != 0
+        };
+        assert!(denied, "{}", io::Error::last_os_error());
+    }
+
     #[cfg(windows)]
     #[test]
-    fn a_stale_parent_link_without_a_start_time_is_never_adopted() {
-        let system = ProcessIdentity::capture(4);
-        let mut root = std::process::Command::new("cmd.exe")
-            .args(["/D", "/Q", "/C", "pause"])
+    fn a_program_this_account_cannot_open_and_what_it_started_still_count_in_the_pane() {
+        use std::io::Write;
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let mut program = std::process::Command::new("cmd.exe")
+            .args([
+                "/D",
+                "/Q",
+                "/C",
+                "set /p go= & ping.exe -n 60 127.0.0.1 >NUL",
+            ])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let identity = ProcessIdentity::capture(root.id());
-        let stale_link = [(system.pid, identity.pid)];
+        let ends_with_the_test =
+            paneflow_peer::PaneJob::contain_until_this_process_ends(program.id()).unwrap();
+        let identity = ProcessIdentity::capture(program.id());
+        program.stdin.take().unwrap().write_all(b"\r\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let grandchild = loop {
+            let listed = windows_process_entries_named().unwrap();
+            let found = listed.iter().find(|entry| {
+                entry.is_child_of(identity.lifetime())
+                    && entry.name.eq_ignore_ascii_case("ping.exe")
+            });
+            if let Some(entry) = found {
+                break ProcessIdentity::capture(entry.pid);
+            }
+            assert!(Instant::now() < deadline, "the program never started ping");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        deny_every_access_to(&program);
+        let refused = WindowsTerminationHandle::open(identity)
+            .err()
+            .and_then(|error| error.raw_os_error());
+        assert_eq!(refused, Some(ERROR_ACCESS_DENIED as i32));
 
-        let mut inherited = WindowsProcessTreeOwner::new(identity);
-        inherited.record_inherited_links(identity.pid, &stale_link);
-        inherited.discover_in(&stale_link);
-        assert_eq!(
-            inherited.unresolved(),
-            0,
-            "a process that listed this pid as its parent before the root existed is not its child"
+        assert_eq!(identity.verify(), ProcessVerdict::Live);
+        let mut owner = WindowsProcessTreeOwner::new(ProcessIdentity::capture(std::process::id()));
+        owner.discover();
+        assert!(owner.unresolved() > 0);
+        assert!(owner.unresolved.contains(&identity), "the program counts");
+        assert!(
+            owner
+                .handles
+                .iter()
+                .any(|process| process.identity == grandchild),
+            "what the program started counts"
         );
 
-        let mut late = WindowsProcessTreeOwner::new(identity);
-        late.discover_in(&stale_link);
-        if system.started_at.is_none() {
-            assert_eq!(
-                late.unresolved(),
-                1,
-                "a link that appears after the root exists stays unresolved without a start time"
-            );
+        drop(ends_with_the_test);
+        program.wait().unwrap();
+        drop(program);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while owner.unresolved() > 0 {
+            assert!(Instant::now() < deadline, "an ended program still counts");
+            std::thread::sleep(Duration::from_millis(10));
         }
+    }
 
-        root.kill().unwrap();
-        root.wait().unwrap();
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_gives_the_age_of_a_process_of_another_account() {
+        let entries = unix_process_entries().unwrap();
+        let first = entries.iter().find(|(process, _, _)| process.pid == 1);
+        let (first, parent, _) = first.expect("the first process of the system is listed");
+        assert_eq!(*parent, 0);
+        assert!(first.started_at.is_some());
+        assert_eq!(first.verify(), ProcessVerdict::Live);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_started_in_the_same_clock_tick_as_its_parent_is_found() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut shared_a_tick = false;
+        while !shared_a_tick {
+            assert!(Instant::now() < deadline, "no child shared a tick");
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", "sleep 60 & echo $!; wait"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(shell.stdout.take().unwrap()),
+                &mut said,
+            )
+            .unwrap();
+            let child = ProcessIdentity::capture(said.trim().parse().unwrap());
+            let parent = ProcessIdentity::capture(shell.id());
+            let children = crate::runtime_observer::process_children(shell.id());
+            let mut owner = UnixProcessTreeOwner::new(parent);
+            owner.discover();
+            let tracked = owner.tracked();
+            owner.signal(true);
+            shell.wait().unwrap();
+            assert_eq!(children, [child.pid]);
+            assert_eq!(tracked, 1);
+            shared_a_tick = child.started_at == parent.started_at;
+        }
     }
 
     #[cfg(windows)]
@@ -1454,18 +1515,14 @@ mod tests {
         owner.retain(ProcessIdentity::capture(launcher.id()));
         launcher.wait().unwrap();
         std::thread::sleep(Duration::from_millis(50));
-        let mut foreign = std::process::Command::new("cmd.exe")
-            .args(["/D", "/Q", "/C", "pause"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut foreign = waiting_program();
         owner.unresolved();
         owner.discover_from(
             Instant::now(),
             &Ok(vec![WindowsProcessEntry {
                 pid: foreign.id(),
                 parent_pid: launcher.id(),
+                started_at: process_start_time(foreign.id()),
                 name: "cmd.exe".into(),
             }]),
         );

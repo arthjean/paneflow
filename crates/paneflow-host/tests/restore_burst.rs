@@ -127,14 +127,14 @@ impl Drop for BurstHost {
         if wait_until(Duration::from_secs(10), || !self.process.is_provably_live()) {
             return;
         }
-        let pid = self.process.pid.to_string();
         #[cfg(windows)]
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid])
-            .status();
+        paneflow_host::process::terminate_windows_process_tree(
+            self.process.pid,
+            Instant::now() + Duration::from_secs(5),
+        );
         #[cfg(unix)]
         let _ = std::process::Command::new("kill")
-            .args(["-9", &pid])
+            .args(["-9", &self.process.pid.to_string()])
             .status();
         wait_until(Duration::from_secs(5), || !self.process.is_provably_live());
     }

@@ -2062,7 +2062,7 @@ impl Session {
             return None;
         }
         let key = self.foreground_key();
-        self.owner_reader.read(self.child_pid, key, cause)
+        self.owner_reader.read(self.process_tree.root(), key, cause)
     }
 
     #[cfg(unix)]

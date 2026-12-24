@@ -138,7 +138,7 @@ fn hidden_process(pid: i32) -> Result<Option<HiddenProcess>, String> {
         Ok(process) if process.real_user != unsafe { libc::geteuid() } => Ok(None),
         Ok(process) => Ok(Some(HiddenProcess {
             pid: pid as u32,
-            started_at: process.started_at,
+            started_at: process.record.started_at,
             name: LiveTable.describe(pid as u32).0,
         })),
         Err(error) if is_gone(&error) => Ok(None),

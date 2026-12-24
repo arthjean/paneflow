@@ -22,6 +22,9 @@ mod listeners;
 #[cfg(target_os = "macos")]
 mod macos;
 mod membership;
+mod parentage;
+#[cfg(windows)]
+mod process_list;
 mod start_time;
 mod tcp;
 #[cfg(windows)]
@@ -31,8 +34,11 @@ pub use account::{Account, own_account_name};
 pub use lineage::{Ancestor, LeaderStamp, Lineage, LineageReader, LiveLineage};
 pub use listeners::{Bound, HeldPort, PanePorts, PortHolder, PortScanner, Thoroughness};
 #[cfg(target_os = "macos")]
-pub use macos::{kernel_process_arguments, process_executable};
+pub use macos::{ProcessRecord, kernel_process_arguments, process_executable, process_record};
 pub use membership::{Membership, PaneLeader, classify};
+pub use parentage::{Lifetime, ParentLink};
+#[cfg(windows)]
+pub use process_list::{WindowsProcessEntry, windows_processes};
 #[cfg(unix)]
 pub use start_time::process_session;
 pub use start_time::{parent_process, process_start_time};

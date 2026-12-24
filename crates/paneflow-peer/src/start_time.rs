@@ -1,6 +1,6 @@
 #[cfg(windows)]
 pub fn process_start_time(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     if pid == 0 {
@@ -8,7 +8,9 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
     }
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
-        return None;
+        return (unsafe { GetLastError() } == ERROR_ACCESS_DENIED)
+            .then(|| crate::process_list::listed_start_time(pid))
+            .flatten();
     }
     let created = crate::windows::creation_time(handle);
     unsafe { CloseHandle(handle) };
@@ -28,7 +30,7 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
         Ok(info) => Some(crate::macos::started_at(&info)),
         Err(_) => crate::macos::kernel_process(pid)
             .ok()
-            .map(|process| process.started_at),
+            .map(|process| process.record.started_at),
     }
 }
 
@@ -49,7 +51,14 @@ pub fn parent_process() -> Option<(u32, u64)> {
     let parent = u32::try_from(unsafe { libc::getppid() })
         .ok()
         .filter(|pid| *pid > 0)?;
-    Some((parent, process_start_time(parent)?))
+    let started_at = process_start_time(parent);
+    crate::ParentLink {
+        pid: std::process::id(),
+        parent_pid: parent,
+        started_at: process_start_time(std::process::id()),
+    }
+    .is_child_of(crate::Lifetime::running(parent, started_at))
+    .then_some((parent, started_at?))
 }
 
 #[cfg(windows)]

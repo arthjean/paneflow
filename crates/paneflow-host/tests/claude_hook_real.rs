@@ -125,11 +125,10 @@ fn wait_for_claude_prompt(control: &mut HostClient, session: &SessionId) {
 }
 
 fn terminate_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    paneflow_host::process::terminate_windows_process_tree(
+        pid,
+        Instant::now() + Duration::from_secs(5),
+    );
 }
 
 #[test]

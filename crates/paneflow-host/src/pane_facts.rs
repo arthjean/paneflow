@@ -4,10 +4,13 @@ use paneflow_api::methods::program_records::{
     ProgramRecordChanged, ProgramRecordRemoved, ProgramStatusRecord, RecordChangeReason,
     RecordNews, RecordRemovalReason,
 };
+#[cfg(any(windows, test))]
+use paneflow_peer::{Lifetime, ParentLink};
 use paneflow_terminal_ghostty::program_status::{
     ProgramStatusRecord as HeldRecord, RecordChange, RemovalCause,
 };
 
+use crate::process::ProcessIdentity;
 use crate::program_status::without_format_characters;
 use crate::wrapped_command::Foreground;
 
@@ -141,7 +144,7 @@ pub enum OwnerCause {
 impl OwnerReader {
     pub fn read(
         &mut self,
-        session_leader: u32,
+        session_leader: ProcessIdentity,
         key: ForegroundKey,
         cause: OwnerCause,
     ) -> Option<Foreground> {
@@ -152,15 +155,15 @@ impl OwnerReader {
 
     fn read_with(
         &mut self,
-        session_leader: u32,
+        session_leader: ProcessIdentity,
         key: ForegroundKey,
         cause: OwnerCause,
-        mut foreground_owner: impl FnMut(u32, Option<i32>, bool) -> Option<Foreground>,
+        mut foreground_owner: impl FnMut(ProcessIdentity, Option<i32>, bool) -> Option<Foreground>,
     ) -> Option<Foreground> {
         let by_group = matches!(key, ForegroundKey::ProcessGroup(_));
         let names_a_program = |owner: &Option<Foreground>| {
             owner.as_ref().is_some_and(|owner| {
-                !owner.may_start_another() && (by_group || owner.leader.pid != session_leader)
+                !owner.may_start_another() && (by_group || owner.leader.pid != session_leader.pid)
             })
         };
         let rereads_the_leader = cause == OwnerCause::Arrival;
@@ -207,7 +210,7 @@ pub fn children_of(pid: u32) -> Vec<ProcessRef> {
 
 #[cfg(unix)]
 mod platform {
-    use super::ProcessRef;
+    use super::{ProcessIdentity, ProcessRef};
 
     pub(super) fn children_of(pid: u32) -> Vec<ProcessRef> {
         crate::runtime_observer::process_children(pid)
@@ -220,7 +223,7 @@ mod platform {
     }
 
     pub(super) fn foreground_owner(
-        _session_leader: u32,
+        _session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
         _fresh: bool,
     ) -> Option<ProcessRef> {
@@ -237,14 +240,16 @@ mod platform {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Instant;
 
-    use super::{ListedProcess, OWNER_READ_REUSE, ProcessRef};
+    use super::{ListedProcess, OWNER_READ_REUSE, ProcessIdentity, ProcessRef};
     use crate::process::WindowsProcessEntry;
 
     pub(super) fn children_of(pid: u32) -> Vec<ProcessRef> {
         let entries = recent_entries(false).unwrap_or_default();
-        let started_at = crate::process::process_start_time;
-        super::children_in(&entries, pid, started_at(pid), started_at)
-            .map(|(child, _)| ProcessRef {
+        let Some(parent) = entries.iter().find(|entry| entry.pid == pid) else {
+            return Vec::new();
+        };
+        super::children_in(&entries, parent)
+            .map(|child| ProcessRef {
                 pid: child.pid,
                 name: child.name.clone(),
             })
@@ -252,12 +257,12 @@ mod platform {
     }
 
     pub(super) fn foreground_owner(
-        session_leader: u32,
+        session_leader: ProcessIdentity,
         _foreground_process_group: Option<i32>,
         fresh: bool,
     ) -> Option<ProcessRef> {
         let entries = recent_entries(fresh)?;
-        super::job_leader(session_leader, &entries, crate::process::process_start_time)
+        super::job_leader(session_leader, &entries)
     }
 
     fn recent_entries(fresh: bool) -> Option<Arc<Vec<ListedProcess>>> {
@@ -275,6 +280,7 @@ mod platform {
             .map(|entry: WindowsProcessEntry| ListedProcess {
                 pid: entry.pid,
                 parent_pid: entry.parent_pid,
+                started_at: entry.started_at,
                 name: entry.name,
             })
             .collect();
@@ -286,14 +292,14 @@ mod platform {
 
 #[cfg(not(any(unix, windows)))]
 mod platform {
-    use super::ProcessRef;
+    use super::{ProcessIdentity, ProcessRef};
 
     pub(super) fn children_of(_pid: u32) -> Vec<ProcessRef> {
         Vec::new()
     }
 
     pub(super) fn foreground_owner(
-        _session_leader: u32,
+        _session_leader: ProcessIdentity,
         _foreground_process_group: Option<i32>,
         _fresh: bool,
     ) -> Option<ProcessRef> {
@@ -306,7 +312,20 @@ mod platform {
 struct ListedProcess {
     pid: u32,
     parent_pid: u32,
+    started_at: Option<u64>,
     name: String,
+}
+
+#[cfg(any(windows, test))]
+impl ListedProcess {
+    fn is_child_of(&self, parent: &Self) -> bool {
+        ParentLink {
+            pid: self.pid,
+            parent_pid: self.parent_pid,
+            started_at: self.started_at,
+        }
+        .is_child_of(Lifetime::running(parent.pid, parent.started_at))
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -326,42 +345,30 @@ fn hands_its_job_on(name: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn children_in(
-    entries: &[ListedProcess],
-    parent: u32,
-    parent_start: Option<u64>,
-    started_at: impl Fn(u32) -> Option<u64>,
-) -> impl Iterator<Item = (&ListedProcess, Option<u64>)> {
+fn children_in<'a>(
+    entries: &'a [ListedProcess],
+    parent: &'a ListedProcess,
+) -> impl Iterator<Item = &'a ListedProcess> {
     entries
         .iter()
-        .filter(move |entry| entry.parent_pid == parent && entry.pid != parent)
+        .filter(move |entry| entry.is_child_of(parent))
         .filter(|entry| !CONSOLE_HOSTS.contains(&entry.name.to_ascii_lowercase().as_str()))
-        .map(move |entry| (entry, started_at(entry.pid)))
-        .filter(move |(_, start)| match (parent_start, start) {
-            (Some(parent), Some(child)) => *child >= parent,
-            _ => true,
-        })
 }
 
 #[cfg(any(windows, test))]
-fn job_leader(
-    root: u32,
-    entries: &[ListedProcess],
-    started_at: impl Fn(u32) -> Option<u64>,
-) -> Option<ProcessRef> {
-    let mut current = entries.iter().find(|entry| entry.pid == root)?;
-    let mut current_start = started_at(current.pid);
+fn job_leader(root: ProcessIdentity, entries: &[ListedProcess]) -> Option<ProcessRef> {
+    let mut current = entries
+        .iter()
+        .find(|entry| entry.pid == root.pid && entry.started_at == root.started_at)?;
     for _ in 0..MAX_DESCENDANT_DEPTH {
         if !hands_its_job_on(&current.name) {
             break;
         }
-        let newest = children_in(entries, current.pid, current_start, &started_at)
-            .max_by_key(|(_, start)| start.unwrap_or(0));
-        let Some((child, child_start)) = newest else {
+        let Some(newest) = children_in(entries, current).max_by_key(|child| child.started_at)
+        else {
             break;
         };
-        current = child;
-        current_start = child_start;
+        current = newest;
     }
     Some(ProcessRef {
         pid: current.pid,
@@ -379,7 +386,15 @@ mod tests {
         ListedProcess {
             pid,
             parent_pid,
+            started_at: Some(u64::from(pid) * 10),
             name: name.to_string(),
+        }
+    }
+
+    fn leader(pid: u32) -> ProcessIdentity {
+        ProcessIdentity {
+            pid,
+            started_at: Some(u64::from(pid) * 10),
         }
     }
 
@@ -393,9 +408,7 @@ mod tests {
             entry(14, 13, "bash.exe"),
             entry(15, 99, "other.exe"),
         ];
-        let started = |pid: u32| Some(u64::from(pid) * 10);
-
-        let owner = job_leader(10, &entries, started);
+        let owner = job_leader(leader(10), &entries);
 
         assert_eq!(
             owner,
@@ -415,9 +428,7 @@ mod tests {
             entry(13, 12, "claude.exe"),
             entry(14, 13, "bash.exe"),
         ];
-        let started = |pid: u32| Some(u64::from(pid) * 10);
-
-        let owner = job_leader(10, &entries, started);
+        let owner = job_leader(leader(10), &entries);
 
         assert_eq!(
             owner.map(|owner| owner.name),
@@ -428,34 +439,57 @@ mod tests {
     #[test]
     fn a_pane_that_runs_a_program_directly_keeps_it_as_the_foreground() {
         let entries = [entry(10, 1, "claude.exe"), entry(11, 10, "bash.exe")];
-        let started = |pid: u32| Some(u64::from(pid) * 10);
-
-        let owner = job_leader(10, &entries, started);
+        let owner = job_leader(leader(10), &entries);
 
         assert_eq!(owner.map(|owner| owner.pid), Some(10));
     }
 
     #[test]
-    fn a_child_older_than_its_parent_is_a_reused_pid_and_not_a_descendant() {
-        let entries = [entry(10, 1, "pwsh.exe"), entry(5, 10, "stale.exe")];
-        let started = |pid: u32| Some(if pid == 5 { 1 } else { 100 });
+    fn a_process_older_than_the_shell_or_of_unknown_age_never_takes_its_foreground() {
+        for foreign_start in [Some(1), None] {
+            let foreign = ListedProcess {
+                started_at: foreign_start,
+                ..entry(5, 10, "wininit.exe")
+            };
+            let alone = [entry(10, 1, "pwsh.exe"), foreign.clone()];
+            let owner = job_leader(leader(10), &alone);
+            assert_eq!(owner.map(|owner| owner.name), Some("pwsh.exe".to_string()));
 
-        let owner = job_leader(10, &entries, started);
+            let beside = [entry(10, 1, "pwsh.exe"), foreign, entry(12, 10, "git.exe")];
+            let owner = job_leader(leader(10), &beside);
+            assert_eq!(owner.map(|owner| owner.name), Some("git.exe".to_string()));
+        }
+    }
 
-        assert_eq!(owner.map(|owner| owner.name), Some("pwsh.exe".to_string()));
+    #[test]
+    fn a_program_that_starts_in_the_same_clock_tick_as_its_shell_is_its_child() {
+        let entries = [
+            entry(10, 1, "pwsh.exe"),
+            ListedProcess {
+                started_at: Some(100),
+                ..entry(12, 10, "git.exe")
+            },
+        ];
+        let owner = job_leader(leader(10), &entries);
+        assert_eq!(owner.map(|owner| owner.pid), Some(12));
     }
 
     #[test]
     fn a_session_leader_missing_from_the_listing_has_no_foreground() {
         let entries = [entry(10, 1, "pwsh.exe")];
 
-        assert_eq!(job_leader(3, &entries, |_| None), None);
+        assert_eq!(job_leader(leader(3), &entries), None);
+        let recycled = ProcessIdentity {
+            started_at: Some(99),
+            ..leader(10)
+        };
+        assert_eq!(job_leader(recycled, &entries), None);
     }
 
     fn counting_reader(
         reads: &std::cell::RefCell<Vec<bool>>,
         owner: u32,
-    ) -> impl FnMut(u32, Option<i32>, bool) -> Option<Foreground> + '_ {
+    ) -> impl FnMut(ProcessIdentity, Option<i32>, bool) -> Option<Foreground> + '_ {
         move |_, _, fresh| {
             reads.borrow_mut().push(fresh);
             Some(Foreground::of(ProcessRef {
@@ -474,7 +508,12 @@ mod tests {
         };
         let mut reader = OwnerReader::default();
 
-        let owner = reader.read_with(10, key, OwnerCause::Scan, counting_reader(&reads, 10));
+        let owner = reader.read_with(
+            leader(10),
+            key,
+            OwnerCause::Scan,
+            counting_reader(&reads, 10),
+        );
 
         assert_eq!(owner.map(|owner| owner.leader.pid), Some(10));
         assert_eq!(*reads.borrow(), [false]);
@@ -489,7 +528,12 @@ mod tests {
         };
         let mut reader = OwnerReader::default();
 
-        reader.read_with(10, key, OwnerCause::Arrival, counting_reader(&reads, 10));
+        reader.read_with(
+            leader(10),
+            key,
+            OwnerCause::Arrival,
+            counting_reader(&reads, 10),
+        );
 
         assert_eq!(*reads.borrow(), [false, true]);
     }
