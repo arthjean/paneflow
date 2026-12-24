@@ -37,7 +37,7 @@ fn seen(home: &Path) -> Value {
     call(home, "action.invoke", json!({"name": "seen"}))["result"].clone()
 }
 
-fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
+pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -60,7 +60,7 @@ fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContex
     (app, cx)
 }
 
-fn pump_until(
+pub(super) fn pump_until(
     app: &Entity<PaneFlowApp>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -91,7 +91,7 @@ fn entries(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) -> Vec<(String
     cx.update(|_, cx| app.read(cx).command_palette_entries(cx))
 }
 
-fn open_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext, query: &str) {
+pub(super) fn open_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext, query: &str) {
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             if !app.command_palette_is_open() {
@@ -103,7 +103,7 @@ fn open_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext, query: &s
     cx.run_until_parked();
 }
 
-fn close_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) {
+pub(super) fn close_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| app.update(cx, |app, cx| app.close_command_palette(window, cx)));
     cx.run_until_parked();
 }
@@ -320,15 +320,16 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
 
     std::fs::write(
         paneflow_home::init_lua_path_in(&home),
-        "paneflow.action{ name = 'ok', title = 'Ok', run = function() end }\n\
-         paneflow.action{ name = 'ok', title = 'Ok again', run = function() end }\n",
+        "paneflow.action{ name = 'ok', title = 'Ok', run = function() end }\n\n\
+         paneflow.bind('ctrl-alt-u', 'ok')\n\
+         paneflow.bind('ctrl-alt-u>x', 'ok')\n",
     )
     .expect("init.lua");
     call(&home, "config.reload", json!({}));
-    pump_until(&app, cx, "the warning count toast", |app, _| {
+    pump_until(&app, cx, "the conflict toast", |app, _| {
         app.toast_messages()
             .iter()
-            .any(|message| message == "init.lua: 1 warning")
+            .any(|message| message.starts_with("init.lua:3: ") && message.contains("ctrl-alt-u>x"))
     });
     assert_eq!(
         count(&app, cx),

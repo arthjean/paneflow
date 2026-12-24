@@ -1,4 +1,6 @@
-use paneflow_api::client_key::{ClientKey, KeyAction as Action, WrittenChord};
+use paneflow_api::client_key::{
+    ClientKey, KeyAction as Action, WrittenChord, us_key_of_shifted_symbol,
+};
 use paneflow_terminal_ghostty::{Key, KeyAction, KeyInput, Modifiers};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +33,28 @@ impl Chord {
             },
         };
         Some(Self(key, mods))
+    }
+
+    pub fn candidates(input: &KeyInput, in_a_sequence: bool) -> Vec<Self> {
+        let Some(typed) = Self::from_input(input) else {
+            return Vec::new();
+        };
+        let mut chords = vec![typed];
+        let on_the_layout = input
+            .unshifted_codepoint
+            .filter(|c| us_key_of_shifted_symbol(*c).is_none() && !c.is_control())
+            .map(|c| Self(Key::Character(c), typed.1));
+        let mut typed_text = input.text.chars();
+        let as_typed = match (in_a_sequence, typed_text.next(), typed_text.next()) {
+            (true, Some(c), None) if !c.is_alphabetic() => Self::parse(c.encode_utf8(&mut [0; 4])),
+            _ => None,
+        };
+        for chord in on_the_layout.into_iter().chain(as_typed) {
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        }
+        chords
     }
 
     pub fn has_a_wire_name(self) -> bool {
@@ -140,6 +164,22 @@ fn names(mods: Modifiers) -> String {
         .filter_map(|(name, flag)| mods.contains(*flag).then_some(*name))
         .collect::<Vec<_>>()
         .join("+")
+}
+
+pub fn physical_spelling(event: &ClientKey) -> Option<String> {
+    let mods = parse_modifiers(&event.mods).ok()?;
+    let held = [
+        (Modifiers::CONTROL, "ctrl-"),
+        (Modifiers::ALT, "alt-"),
+        (Modifiers::SHIFT, "shift-"),
+        (Modifiers::SUPER, "cmd-"),
+    ];
+    (event.key != "unidentified").then(|| {
+        held.into_iter()
+            .filter_map(|(flag, name)| mods.contains(flag).then_some(name))
+            .chain([event.key.as_str()])
+            .collect()
+    })
 }
 
 pub fn parse_modifiers(value: &str) -> Result<Modifiers, String> {

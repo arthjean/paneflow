@@ -445,6 +445,7 @@ impl PaneFlowApp {
             sidebar_scroll: gpui::ScrollHandle::new(),
             effective_shortcuts: Vec::new(),
             recording_shortcut: None,
+            key_modes: Default::default(),
             pending_settings: std::collections::HashMap::new(),
             background_style_save_sequence: 0,
             quit_choice_write: None,

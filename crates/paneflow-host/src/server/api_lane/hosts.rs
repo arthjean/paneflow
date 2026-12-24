@@ -103,6 +103,9 @@ fn within(mut problems: Vec<ConfigProblem>, room: usize) -> Vec<ConfigProblem> {
     problems.truncate(kept);
     if dropped > 0 && room >= 256 {
         problems.push(ConfigProblem {
+            action: None,
+            key: None,
+            mode: None,
             file: None,
             line: None,
             severity: Severity::Warning,
@@ -120,6 +123,9 @@ fn sorted(mut hosts: Vec<Host>) -> Vec<Host> {
 fn left_out(host: &Host, reason: &str) -> ConfigProblem {
     let place = host.source.as_deref().and_then(|at| at.rsplit_once(':'));
     ConfigProblem {
+        action: None,
+        key: None,
+        mode: None,
         file: place.map(|(file, _)| file.to_string()),
         line: place.and_then(|(_, line)| line.parse().ok()),
         severity: Severity::Warning,
@@ -155,6 +161,9 @@ impl Book {
                     message: format!(
                         "the servers init.lua declares cannot be read until it loads again: {error}"
                     ),
+                    action: None,
+                    key: None,
+                    mode: None,
                 }],
             })
         } else {

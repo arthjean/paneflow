@@ -45,7 +45,7 @@ fn an_action_is_registered_with_its_defaults_and_its_source() {
         &harness,
         "paneflow.action{ name = 'dev_layout', title = 'Dev layout', run = function() end }\n\
          paneflow.action{ name = 'tail', title = 'Tail', description = 'Follow a log', category = 'Logs',\n\
-           keywords = {'log', 'follow'}, agents = true, args = { file = 'string', ratio = 'number?' },\n\
+           keywords = {'log', 'follow'}, agents = true, repeats = true, args = { file = 'string', ratio = 'number?' },\n\
            run = function() end }",
     );
     assert!(report.ok, "{report:?}");
@@ -56,11 +56,13 @@ fn an_action_is_registered_with_its_defaults_and_its_source() {
     assert!(!first.agents);
     assert!(first.keywords.is_empty());
     assert_eq!(first.source, "init.lua:1");
+    assert_eq!(first.repeats, None);
     let tail = &report.actions[1];
     assert_eq!(tail.category, "Logs");
     assert_eq!(tail.description.as_deref(), Some("Follow a log"));
     assert_eq!(tail.keywords, ["log", "follow"]);
     assert!(tail.agents);
+    assert_eq!(tail.repeats, Some(true));
     assert_eq!(tail.source, "init.lua:2");
     assert_eq!(
         tail.args,
@@ -383,7 +385,7 @@ fn bindings_are_recorded_with_their_source_and_unbind_removes_them() {
          paneflow.bind('ctrl-alt-q', 'dev', { file = 'a' })\n\
          paneflow.unbind('ctrl+alt+q')\n\
          paneflow.unbind('ctrl-shift-w')\n\
-         paneflow.bind('ctrl-alt-f', function() end)\n\
+         paneflow.bind('resize/f', function() end)\n\
          seen = paneflow.bindings()",
     );
     let keymap = &report.keymap;
@@ -445,6 +447,117 @@ fn minus_and_plus_are_two_keys_to_bind_and_to_unbind() {
     }
     let unbinds = "paneflow.unbind('ctrl--') paneflow.unbind('ctrl-+') paneflow.unbind('ctrl++')";
     assert_eq!(keys(unbinds).1, ["ctrl--", "ctrl++"]);
+}
+
+#[test]
+fn a_file_lists_the_sequences_modes_and_functions_it_bound() {
+    let (harness, _root) = config_harness(FakeBackend::new());
+    let report = load(
+        &harness,
+        "paneflow.mode('resize', { exclusive = true })\n\
+         paneflow.bind('Ctrl+B>c', 'new_tab')\n\
+         paneflow.bind('ctrl-r', 'enter_mode', { name = 'resize' })\n\
+         paneflow.bind('resize/left', 'focus_left')\n\
+         paneflow.bind('zoom/z', 'toggle_zoom')\n\
+         paneflow.bind('ctrl-e', function() end)\n\
+         paneflow.mode('Bad Name')\n\
+         paneflow.mode('ok', { loud = true })\n\
+         modes = paneflow.modes()\n\
+         all = paneflow.bindings()\n\
+         by_key = paneflow.bindings{ key = 'left' }\n\
+         by_full_key = paneflow.bindings{ key = 'resize/left' }\n\
+         by_mode = paneflow.bindings{ mode = 'zoom' }\n\
+         by_action = paneflow.bindings{ action = 'new_tab' }\n\
+         takes_a_function = type(paneflow.bindings{ key = 'ctrl-e' }[1].fn)\n\
+         for _, row in ipairs(all) do row.fn = nil end\n\
+         ok, why = pcall(paneflow.bindings, { keys = 'left' })",
+    );
+    let global = |name: &str| -> Value {
+        let lua = harness.runtime.lua();
+        paneflow_script::json::to_json(lua, &lua.globals().get(name).unwrap()).unwrap()
+    };
+    let left =
+        json!({"key": "left", "mode": "resize", "action": "focus_left", "source": "init.lua:4"});
+    let zoom = json!({"key": "z", "mode": "zoom", "action": "toggle_zoom", "source": "init.lua:5"});
+    let sequence = json!({"key": "Ctrl+B>c", "action": "new_tab", "source": "init.lua:2"});
+    assert_eq!(
+        global("all"),
+        json!([
+            sequence,
+            {"key": "ctrl-r", "action": "enter_mode", "args": {"name": "resize"}, "source": "init.lua:3"},
+            left,
+            zoom,
+            {"key": "ctrl-e", "action": "client.key.forward", "source": "init.lua:6"}
+        ])
+    );
+    assert_eq!(global("by_key"), json!([left]));
+    assert_eq!(global("by_full_key"), json!([left]));
+    assert_eq!(global("by_mode"), json!([zoom]));
+    assert_eq!(global("by_action"), json!([sequence]));
+    assert_eq!(global("takes_a_function"), "function");
+    assert!(global("why").as_str().unwrap().contains("named 'keys'"));
+    assert_eq!(
+        global("modes"),
+        json!([
+            {"name": "resize", "exclusive": true, "source": "init.lua:1"},
+            {"name": "zoom", "exclusive": false, "source": "init.lua:5"}
+        ])
+    );
+    let row = &report.keymap.bindings[0];
+    assert_eq!(row.keys, ["ctrl-b", "c"]);
+    let lines: Vec<_> = report.problems.iter().map(|problem| problem.line).collect();
+    assert_eq!(lines, [Some(7), Some(8)], "{:?}", report.problems);
+}
+
+#[test]
+fn unbind_takes_an_action_a_mode_or_a_listed_binding() {
+    let left = |script: &str| {
+        let (harness, _root) = config_harness(FakeBackend::new());
+        let report = load(&harness, script);
+        assert!(report.ok, "{report:?}");
+        let keymap = report.keymap;
+        let keys: Vec<_> = keymap.bindings.into_iter().map(|row| row.key).collect();
+        (keys, keymap.unbound, keymap.modes)
+    };
+    let bound = "paneflow.mode('resize', { exclusive = true })\n\
+         paneflow.bind('ctrl-b', 'quit') paneflow.bind('ctrl-b>c', 'new_tab')\n\
+         paneflow.bind('left', 'focus_left') paneflow.bind('resize/left', 'focus_left')\n\
+         paneflow.bind('ctrl-e', function() end)\n";
+    let (keys, unbound, _) = left(&format!("{bound}paneflow.unbind('ctrl-b')"));
+    assert_eq!(keys, ["ctrl-b>c", "left", "resize/left", "ctrl-e"]);
+    assert!(unbound[0].removed_one);
+    let (keys, ..) = left(&format!("{bound}paneflow.unbind('ctrl-b', 'new_tab')"));
+    assert_eq!(keys.len(), 5);
+    let (keys, unbound, modes) = left(&format!("{bound}paneflow.unbind{{ mode = 'resize' }}"));
+    assert_eq!(keys, ["ctrl-b", "ctrl-b>c", "left", "ctrl-e"]);
+    assert_eq!(unbound[0].mode.as_deref(), Some("resize"));
+    assert!(modes.is_empty());
+    let (keys, ..) = left(&format!(
+        "{bound}for _, row in ipairs(paneflow.bindings()) do\n\
+         if row.mode or row.fn then paneflow.unbind(row) end end"
+    ));
+    assert_eq!(keys, ["ctrl-b", "ctrl-b>c", "left"]);
+}
+
+#[test]
+fn a_key_bound_twice_is_reported_with_both_lines_and_functions_stack() {
+    let (harness, _root) = config_harness(FakeBackend::new());
+    let report = load(
+        &harness,
+        "paneflow.bind('ctrl-k', 'quit')\n\
+         paneflow.bind('ctrl+k', 'new_tab')\n\
+         paneflow.bind('ctrl-e', function() end)\n\
+         paneflow.bind('ctrl-e', function() end)",
+    );
+    assert_eq!(report.keymap.bindings.len(), 3);
+    let [problem] = &report.problems[..] else {
+        panic!("{:?}", report.problems);
+    };
+    assert_eq!(problem.severity, Severity::Warning);
+    assert_eq!(problem.line, Some(2));
+    assert_eq!(problem.key.as_deref(), Some("ctrl-k"));
+    assert_eq!(problem.action.as_deref(), Some("new_tab"));
+    assert!(problem.message.contains("init.lua:1"), "{problem:?}");
 }
 
 #[test]

@@ -3,6 +3,7 @@ mod activity;
 mod create_close;
 mod groups;
 mod ids;
+mod key_modes;
 mod keyboard_copy;
 mod lua;
 mod ownership;

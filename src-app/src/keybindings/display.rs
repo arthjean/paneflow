@@ -4,13 +4,15 @@ use gpui::Keystroke;
 
 use super::defaults::{DEFAULTS, PLATFORM_DEFAULTS};
 use super::registry::{ACTIONS, action_description};
-use paneflow_api::methods::config::{BindingTarget, ClientKeymap, KeyBindingRow};
-use paneflow_host::client_key::Chord;
+use paneflow_api::client_key::WrittenKeys;
+use paneflow_api::methods::config::{
+    BindingTarget, ClientKeymap, ENTER_MODE, EXIT_ALL_MODES, EXIT_MODE, KeyBindingRow,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutOwner {
     Builtin(&'static str),
-    Lua(Chord),
+    Lua(u64),
 }
 
 impl ShortcutOwner {
@@ -68,7 +70,31 @@ pub(super) fn split_keystroke(raw_key: &str) -> (&str, &str) {
     }
 }
 
+pub(super) fn needs_more_than_one_key(raw: &str) -> bool {
+    let written = WrittenKeys::parse(raw);
+    written.mode.is_some() || written.is_a_sequence()
+}
+
+pub(super) fn join_keys(raw: &str, mut shown: impl FnMut(&str) -> String) -> String {
+    if !needs_more_than_one_key(raw) {
+        return shown(raw);
+    }
+    let written = WrittenKeys::parse(raw);
+    let keys: Vec<_> = written.keys.iter().map(|key| shown(key)).collect();
+    match written.mode {
+        Some(mode) => format!("{mode}: {}", keys.join(" ")),
+        None => keys.join(" "),
+    }
+}
+
+pub fn format_keys(raw: &str) -> String {
+    join_keys(raw, format_keystroke)
+}
+
 pub fn as_written(raw_key: &str) -> Vec<Keystroke> {
+    if needs_more_than_one_key(raw_key) {
+        return Vec::new();
+    }
     let mut keystrokes: Vec<_> = super::apply::written_keystroke(raw_key)
         .into_iter()
         .chain(super::apply::canonical_keystroke(raw_key))
@@ -151,7 +177,22 @@ fn key_label(key: &str) -> String {
     }
 }
 
-fn ascii_key_forms(raw_key: &str) -> String {
+fn ascii_key_forms(raw: &str) -> String {
+    let written = WrittenKeys::parse(raw);
+    if written.mode.is_none() && !written.is_a_sequence() {
+        return ascii_forms_of_one_key(raw);
+    }
+    let keys = written.keys.iter().map(|key| ascii_forms_of_one_key(key));
+    written
+        .mode
+        .iter()
+        .cloned()
+        .chain(keys)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ascii_forms_of_one_key(raw_key: &str) -> String {
     let (modifier_part, key) = split_keystroke(raw_key);
 
     let alternatives: Vec<Vec<&str>> = modifier_part
@@ -199,6 +240,7 @@ pub fn effective_shortcuts(keymap: &ClientKeymap) -> Vec<ShortcutEntry> {
             continue;
         };
         rows.sort_by_key(|row| match row.source.as_str() {
+            _ if row.mode.is_some() => (4, row.key.as_str()),
             "paneflow.json" => (0, row.key.as_str()),
             "default"
                 if PLATFORM_DEFAULTS
@@ -236,15 +278,33 @@ pub fn effective_shortcuts(keymap: &ClientKeymap) -> Vec<ShortcutEntry> {
 
     let lua = keymap.bindings.iter().map(|row| &row.binding);
     entries.extend(
-        lua.filter(|binding| binding.target == BindingTarget::Lua)
-            .filter_map(lua_entry),
+        lua.filter(|binding| {
+            binding.target != BindingTarget::Builtin
+                || paneflow_api::methods::config::is_a_mode_action(&binding.action)
+        })
+        .map(lua_entry),
     );
     entries
 }
 
-fn lua_entry(binding: &KeyBindingRow) -> Option<ShortcutEntry> {
-    Some(ShortcutEntry {
-        key: format_keystroke(&binding.key),
+fn lua_entry(binding: &KeyBindingRow) -> ShortcutEntry {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut identity = DefaultHasher::new();
+    (&binding.mode, &binding.keys, &binding.source).hash(&mut identity);
+    let name = binding.args.as_ref().and_then(|args| args.get("name"));
+    let action = match binding.action.as_str() {
+        _ if binding.target == BindingTarget::Function => "Lua function".to_owned(),
+        ENTER_MODE => format!(
+            "Enter key mode {}",
+            name.and_then(serde_json::Value::as_str).unwrap_or_default()
+        ),
+        EXIT_MODE => "Leave key mode".to_owned(),
+        EXIT_ALL_MODES => "Leave every key mode".to_owned(),
+        name => name.to_owned(),
+    };
+    ShortcutEntry {
+        key: format_keys(&binding.key),
         raw_key: Some(binding.key.clone()),
         extra_raw_keys: Vec::new(),
         extra_keys: Vec::new(),
@@ -253,15 +313,15 @@ fn lua_entry(binding: &KeyBindingRow) -> Option<ShortcutEntry> {
             .map(|keystroke| (0, keystroke))
             .collect(),
         customized: false,
-        description: binding.action.clone(),
-        action_name: ShortcutOwner::Lua(Chord::parse(&binding.key)?),
+        description: action.clone(),
+        action_name: ShortcutOwner::Lua(identity.finish()),
         lua: Some(LuaBinding {
-            action: binding.action.clone(),
+            action,
             source: binding.source.clone(),
         }),
         group: super::registry::ShortcutGroup::Lua,
         search_key: ascii_key_forms(&binding.key),
-    })
+    }
 }
 
 fn bound_entry(
@@ -271,10 +331,10 @@ fn bound_entry(
     customized: bool,
 ) -> ShortcutEntry {
     ShortcutEntry {
-        key: format_keystroke(primary),
+        key: format_keys(primary),
         raw_key: Some((*primary).to_string()),
         extra_raw_keys: extras.iter().map(|key| (*key).to_string()).collect(),
-        extra_keys: extras.iter().map(|key| format_keystroke(key)).collect(),
+        extra_keys: extras.iter().map(|key| format_keys(key)).collect(),
         typed_as: std::iter::once(primary)
             .chain(extras.iter().copied())
             .enumerate()
@@ -320,7 +380,25 @@ mod tests {
             std::time::Duration::ZERO,
             0,
         );
-        effective_shortcuts(&runtime.client_keymap())
+        effective_shortcuts(&runtime.window_shortcuts())
+    }
+
+    #[test]
+    fn a_key_and_a_sequence_starting_with_it_are_two_shortcuts() {
+        use crate::keybindings::keystrokes_conflict;
+
+        assert!(keystrokes_conflict("Ctrl+B>c", "ctrl-b>c"));
+        assert!(!keystrokes_conflict("ctrl-b", "ctrl-b>c"));
+        assert!(!keystrokes_conflict("left", "resize/left"));
+        assert_eq!(
+            format_keys("resize/ctrl-b>left"),
+            format!(
+                "resize: {} {}",
+                format_keystroke("ctrl-b"),
+                format_keystroke("left")
+            )
+        );
+        assert!(ascii_key_forms("ctrl-b>c").contains("ctrl+b c"));
     }
 
     #[test]

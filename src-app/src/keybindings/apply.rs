@@ -140,6 +140,11 @@ pub(super) fn canonical_keystroke(keystrokes: &str) -> Option<Keystroke> {
 }
 
 pub fn keystrokes_conflict(a: &str, b: &str) -> bool {
+    use super::display::needs_more_than_one_key;
+    if needs_more_than_one_key(a) || needs_more_than_one_key(b) {
+        let written = paneflow_api::client_key::WrittenKeys::parse;
+        return written(a) == written(b);
+    }
     match (canonical_keystroke(a), canonical_keystroke(b)) {
         (Some(ka), Some(kb)) if ka == kb => true,
         (Some(_), Some(_)) => Chord::parse(a).is_some_and(|chord| Chord::parse(b) == Some(chord)),

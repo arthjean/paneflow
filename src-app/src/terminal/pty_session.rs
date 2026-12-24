@@ -10,7 +10,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use super::clipboard_gate::ClipboardGate;
 use super::ghostty_session::{
     BottomReturn, GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent,
-    MissedDrag, ProgramNotification, UserScroll,
+    KeyReader, MissedDrag, ProgramNotification, UserScroll,
 };
 use super::host_link::{HostLinkState, HostedAttachment, HostedSession};
 use super::marks::SharedMarkRing;
@@ -906,6 +906,30 @@ impl TerminalState {
     }
 
     #[cfg(test)]
+    pub(crate) fn queued_keys_for_test(&self) -> Vec<String> {
+        let queued = self.pending_input.lock().unwrap();
+        let keys = queued.iter().filter_map(|input| match input {
+            PendingTerminalInput::Key(key) => Some(&key.params),
+            _ => None,
+        });
+        keys.map(|params| {
+            let key = serde_json::to_value(&params.key).unwrap();
+            let shown = match &params.binding {
+                Some(binding) => format!("runs {binding}"),
+                None if params.program_only => "for the program".to_owned(),
+                None => "for anyone".to_owned(),
+            };
+            let text = Some(params.key.text.as_str()).filter(|text| !text.is_empty());
+            format!(
+                "{} {} {shown}",
+                key["action"].as_str().unwrap(),
+                text.unwrap_or(&params.key.key)
+            )
+        })
+        .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn queued_key_input_for_test(&self) -> Vec<paneflow_terminal_ghostty::KeyInput> {
         self.pending_input
             .lock()
@@ -1041,12 +1065,12 @@ impl TerminalState {
 
     pub(super) fn write_ghostty_key(
         &self,
-        workspace_id: u64,
-        surface_id: u64,
+        (workspace_id, surface_id): (u64, u64),
         window_id: Option<u64>,
         input: paneflow_terminal_ghostty::KeyInput,
         option_as_meta: bool,
         bottom_return: BottomReturn,
+        reader: KeyReader,
     ) -> BackendInputResult {
         let Ok(key) = paneflow_host::client_key::to_wire(&input) else {
             return BackendInputResult::Rejected;
@@ -1055,14 +1079,26 @@ impl TerminalState {
             .ghostty
             .type_key(paneflow_api::methods::host::ClientKeyParams {
                 workspace_id,
-                surface_id,
+                surface_id: Some(surface_id),
                 window_id,
                 attachment: None,
                 key,
                 option_as_meta,
                 shortcut_only: matches!(bottom_return, BottomReturn::UnlessBound(_)),
+                prefix: Vec::new(),
+                binding: None,
+                program_only: reader == KeyReader::Program,
             });
         typed.bottom_return = bottom_return;
+        if let KeyReader::Binding {
+            key,
+            may_be_refused,
+        } = reader
+        {
+            typed.params.binding = Some(key);
+            typed.params.shortcut_only = true;
+            typed.goes_to_the_program_if_refused = may_be_refused;
+        }
         self.dispatch_ghostty_input(PendingTerminalInput::Key(typed), true)
     }
 
@@ -1075,7 +1111,7 @@ impl TerminalState {
             match input {
                 PendingTerminalInput::Key(key) => {
                     key.params.workspace_id = workspace_id;
-                    key.params.surface_id = surface_id;
+                    key.params.surface_id = Some(surface_id);
                 }
                 PendingTerminalInput::Surface(params) => {
                     params.workspace_id = workspace_id;
@@ -1353,12 +1389,15 @@ mod tests {
             PendingTerminalInput::Key(typed_in.ghostty.type_key(
                 paneflow_api::methods::host::ClientKeyParams {
                     workspace_id: 1,
-                    surface_id: 2,
+                    surface_id: Some(2),
                     window_id: None,
                     attachment: None,
                     key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
                     option_as_meta: false,
                     shortcut_only: false,
+                    prefix: Vec::new(),
+                    binding: None,
+                    program_only: false,
                 },
             ))
         };
@@ -1379,12 +1418,12 @@ mod tests {
 
         assert_eq!(
             state.write_ghostty_key(
-                1,
-                2,
+                (1, 2),
                 None,
                 test_key_input(paneflow_terminal_ghostty::KeyAction::Press),
                 false,
                 BottomReturn::NotNeeded,
+                KeyReader::Anyone,
             ),
             BackendInputResult::Accepted
         );
@@ -1412,7 +1451,7 @@ mod tests {
         let queued = state.pending_input.lock().expect("pending_input lock");
         assert_eq!(queued.len(), 4);
         assert!(
-            matches!(&queued[0], PendingTerminalInput::Key(key) if key.params.workspace_id==11 && key.params.surface_id==12)
+            matches!(&queued[0], PendingTerminalInput::Key(key) if key.params.workspace_id==11 && key.params.surface_id==Some(12))
         );
         assert!(matches!(
             queued[1],

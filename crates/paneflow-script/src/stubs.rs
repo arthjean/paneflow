@@ -496,6 +496,7 @@ function paneflow.log(level, message) end
 ---@field keywords string[]? Extra words the palette filter matches
 ---@field args table<string, string|table>? Argument types such as "string" or "number?", or JSON Schema tables
 ---@field agents boolean? Whether agents may run the action, false by default
+---@field repeats boolean? Whether holding its key down runs the action again; by default only a key bound alone does
 ---@field run fun(ctx: paneflow.action.ctx, args: table): any
 
 ---Declare an action while init.lua loads; call paneflow.action.invoke or paneflow.invoke to run one.
@@ -510,26 +511,71 @@ paneflow.action = {}
 ---@return string? message
 function paneflow.invoke(name, args) end
 
----Bind a key to an action name while init.lua loads; Settings shortcuts win over it.
----@param key string A key in the syntax of paneflow.json shortcuts, such as "ctrl-alt-d"
----@param action string A Lua action or a built-in action name
----@param args table? Arguments for a Lua action
+---@class paneflow.key.event
+---@field key string The key, such as "key_s" or "arrow_left"
+---@field mods string The modifiers held down, joined with +, such as "shift+ctrl"
+---@field consumed_mods string The modifiers the keyboard layout used to produce the text
+---@field text string The text the key typed, empty for a key that types nothing
+---@field unshifted_codepoint integer The character the key types without shift, 0 when there is none
+---@field composing boolean Whether the key is part of an unfinished composition
+---@field action "press"|"repeat" repeat while the key is held down
+---@field keybinding string The key in the syntax of paneflow.bind, such as "ctrl-s"
+---@field physical_keybinding string The same key by its position, such as "ctrl-key_s"
+---@field prefix string[]? The keys pressed before it when it ends a sequence, such as { "ctrl-x" }
+
+---Bind a key to an action name or a function while init.lua loads; Settings shortcuts win over it.
+---A function runs in terminals and returns true to keep the key; otherwise the program receives it.
+---@param key string A key in the syntax of paneflow.json shortcuts: "ctrl-alt-d", "ctrl-b>c" for a sequence, "resize/left" for a key of the mode resize
+---@param action string|fun(ctx: paneflow.action.ctx, ev: paneflow.key.event): boolean? A Lua action, a built-in action name, or a function
+---@param args table? Arguments for the action
 ---@return boolean?
 function paneflow.bind(key, action, args) end
 
----Remove this file's bindings of a key and drop the window's default for it.
----@param key string
+---@class paneflow.mode.removal
+---@field mode string
+
+---Remove a key's bindings, this file's and those beneath it. In a mode, a key removed without an action name is also blocked.
+---@param key string|paneflow.mode.removal|paneflow.binding A key, { mode = "resize" } for a whole mode, or a binding from paneflow.bindings()
+---@param action string? Remove only the binding to this action
 ---@return boolean
-function paneflow.unbind(key) end
+function paneflow.unbind(key, action) end
 
 ---@class paneflow.binding
----@field key string
----@field action string
+---@field key string The key as written, without its mode
+---@field mode string? The mode it belongs to
+---@field action string "client.key.forward" for a function
 ---@field args table?
 ---@field source string
+---@field fn function? The function bound to the key
 
+---@class paneflow.bindings.filter
+---@field key string?
+---@field mode string?
+---@field action string?
+
+---List the bindings this file made so far, all of them or those that match every field of the filter.
+---@param filter paneflow.bindings.filter?
 ---@return paneflow.binding[]
-function paneflow.bindings() end
+function paneflow.bindings(filter) end
+
+---@class paneflow.mode.options
+---@field exclusive boolean? Ignore the keys the mode does not bind while it is active, false by default
+
+---Set the options of a key mode while init.lua loads. A mode exists as soon as a key is bound in it.
+---Enter it with the action enter_mode and { name = "resize" }; Escape or exit_mode leaves it.
+---@param name string Lowercase letters, digits, underscores and hyphens
+---@param opts paneflow.mode.options?
+---@return boolean?
+function paneflow.mode(name, opts) end
+
+---@class paneflow.mode.info
+---@field name string
+---@field exclusive boolean
+---@field source string
+
+---List the key modes this file declared or bound a key in, sorted by name.
+---@return paneflow.mode.info[]
+function paneflow.modes() end
 
 ---@class paneflow.client
 paneflow.client = {}

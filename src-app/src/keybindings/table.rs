@@ -1,5 +1,5 @@
 use gpui::{App, KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke};
-use paneflow_api::methods::config::{BindingTarget, ClientBinding, ClientKeymap};
+use paneflow_api::methods::config::{BindingTarget, ClientBinding, ClientKeymap, KeymapMode};
 use paneflow_host::client_key::Chord;
 
 use super::ShortcutEntry;
@@ -14,6 +14,32 @@ pub struct TypedShortcut {
 }
 
 impl TypedShortcut {
+    pub fn within_a_sequence(event: &KeyDownEvent, cx: &App) -> PressedKey {
+        let typed = &event.keystroke;
+        let mut in_character = typed.key_char.iter().flat_map(|text| text.chars());
+        let character = match (in_character.next(), in_character.next()) {
+            (Some(c), None) if !c.is_alphabetic() => Chord::parse(c.encode_utf8(&mut [0; 4])),
+            _ => None,
+        };
+        let as_digit = digit_key::digit_of_the_key(typed, cx);
+        let as_typed = named_by_its_character(typed);
+        let mut chords = Vec::new();
+        let found = [
+            chord_of(&as_typed),
+            character,
+            as_digit.as_ref().and_then(chord_of),
+        ];
+        for chord in found.into_iter().flatten() {
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        }
+        PressedKey {
+            chords,
+            shown: super::format_keystroke(&as_typed.unparse(super::host_os())),
+        }
+    }
+
     pub fn read(typed: &Keystroke, cx: &App) -> Self {
         Self {
             as_typed: named_by_its_character(typed),
@@ -45,14 +71,32 @@ fn chord_of(keystroke: &Keystroke) -> Option<Chord> {
     Chord::parse(&keystroke.unparse(super::host_os()))
 }
 
+#[derive(Clone, Debug)]
+pub struct PressedKey {
+    chords: Vec<Chord>,
+    pub shown: String,
+}
+
 pub struct MatchedShortcut<'a> {
     pub row: &'a ClientBinding,
     pub server_matches_it_too: bool,
 }
 
+impl MatchedShortcut<'_> {
+    pub fn starts_a_sequence(&self) -> bool {
+        self.row.binding.keys.len() > 1
+    }
+}
+
+pub enum FoundKeys<'a> {
+    Runs(&'a ClientBinding),
+    Waits,
+    Blocked,
+}
+
 pub struct ShortcutTable {
     keymap: ClientKeymap,
-    chords: Vec<Option<Chord>>,
+    chords: Vec<Vec<Chord>>,
     labels: Vec<String>,
     labels_follow_the_keyboard: bool,
     entries: Vec<ShortcutEntry>,
@@ -63,6 +107,10 @@ impl ShortcutTable {
         keymap: ClientKeymap {
             revision: 0,
             bindings: Vec::new(),
+            modes: Vec::new(),
+            diagnostics: Vec::new(),
+            actions: Vec::new(),
+            config: None,
         },
         chords: Vec::new(),
         labels: Vec::new(),
@@ -79,12 +127,15 @@ impl ShortcutTable {
         let chords = keymap
             .bindings
             .iter()
-            .map(|row| Chord::parse(&row.binding.key))
+            .map(|row| {
+                let chords = keys_of(row).iter().map(|key| Chord::parse(key));
+                chords.collect::<Option<Vec<_>>>().unwrap_or_default()
+            })
             .collect();
         let labels = keymap
             .bindings
             .iter()
-            .map(|row| super::format_keystroke(&row.binding.key))
+            .map(|row| super::format_keys(&row.binding.key))
             .collect();
         Self {
             keymap,
@@ -136,6 +187,10 @@ impl ShortcutTable {
     }
 
     pub fn shown(&self, raw: &str, cx: &App) -> String {
+        super::display::join_keys(raw, |key| self.shown_key(key, cx))
+    }
+
+    fn shown_key(&self, raw: &str, cx: &App) -> String {
         let Some(written) = super::apply::written_keystroke(raw) else {
             return super::format_keystroke(raw);
         };
@@ -155,6 +210,9 @@ impl ShortcutTable {
     }
 
     fn presses_that_answer(&self, raw: &str, cx: &App) -> Vec<Keystroke> {
+        if super::display::needs_more_than_one_key(raw) {
+            return Vec::new();
+        }
         let Some(written) = super::apply::written_keystroke(raw) else {
             return Vec::new();
         };
@@ -192,7 +250,11 @@ impl ShortcutTable {
                 .bindings
                 .iter()
                 .zip(&self.chords)
-                .any(|(row, key)| *key == Some(chord) && beats_the_digit(row))
+                .any(|(row, keys)| {
+                    row.binding.mode.is_none()
+                        && keys.first() == Some(&chord)
+                        && beats_the_digit(row)
+                })
         })
     }
 
@@ -206,14 +268,63 @@ impl ShortcutTable {
             .iter()
             .zip(&self.chords)
             .rev()
-            .find(|(row, key)| {
-                **key == Some(chord)
-                    && row.context.as_deref().is_none_or(|context| {
-                        KeyBindingContextPredicate::parse(context)
-                            .is_ok_and(|predicate| predicate.eval(contexts))
-                    })
+            .find(|(row, keys)| {
+                row.binding.mode.is_none()
+                    && keys.first() == Some(&chord)
+                    && applies_in(row, contexts)
             })
             .map(|(row, _)| row)
+    }
+
+    pub fn mode(&self, name: &str) -> Option<&KeymapMode> {
+        self.keymap.modes.iter().find(|mode| mode.name == name)
+    }
+
+    pub fn pressed(
+        &self,
+        mode: Option<&str>,
+        pressed: &[PressedKey],
+        contexts: &[KeyContext],
+    ) -> Option<FoundKeys<'_>> {
+        let bound = || {
+            self.keymap
+                .bindings
+                .iter()
+                .zip(&self.chords)
+                .rev()
+                .filter(|(row, _)| row.binding.mode.as_deref() == mode && applies_in(row, contexts))
+        };
+        let (last, before) = pressed.split_last()?;
+        let begins = |keys: &[Chord]| {
+            keys.len() > before.len()
+                && before
+                    .iter()
+                    .zip(keys)
+                    .all(|(pressed, key)| pressed.chords.contains(key))
+        };
+        for chord in &last.chords {
+            let found = bound()
+                .find(|(_, keys)| begins(keys.as_slice()) && keys.get(before.len()) == Some(chord));
+            if let Some((row, keys)) = found {
+                return Some(if keys.len() == pressed.len() {
+                    FoundKeys::Runs(row)
+                } else {
+                    FoundKeys::Waits
+                });
+            }
+        }
+        let blocked = mode.and_then(|name| self.mode(name)).into_iter();
+        for keys in blocked.flat_map(|mode| &mode.blocked) {
+            let keys: Vec<_> = keys.iter().filter_map(|key| Chord::parse(key)).collect();
+            if begins(&keys) && last.chords.contains(&keys[before.len()]) {
+                return Some(if keys.len() == pressed.len() {
+                    FoundKeys::Blocked
+                } else {
+                    FoundKeys::Waits
+                });
+            }
+        }
+        None
     }
 
     pub fn typed(
@@ -268,11 +379,26 @@ impl ShortcutTable {
             .bindings
             .iter()
             .zip(&self.labels)
-            .find(|(row, _)| {
+            .filter(|(row, _)| {
                 row.binding.target == BindingTarget::Lua && row.binding.action == action
             })
+            .min_by_key(|(row, _)| row.binding.mode.is_some())
             .map(|(_, label)| label.clone())
     }
+}
+
+pub fn keys_of(row: &ClientBinding) -> &[String] {
+    if row.binding.keys.is_empty() {
+        std::slice::from_ref(&row.binding.key)
+    } else {
+        &row.binding.keys
+    }
+}
+
+fn applies_in(row: &ClientBinding, contexts: &[KeyContext]) -> bool {
+    row.context.as_deref().is_none_or(|context| {
+        KeyBindingContextPredicate::parse(context).is_ok_and(|predicate| predicate.eval(contexts))
+    })
 }
 
 fn with_shift(written: &Keystroke) -> Keystroke {
@@ -338,18 +464,37 @@ mod tests {
     use paneflow_api::methods::config::KeyBindingRow;
 
     fn table(set_by_the_user: &[(&str, &str)]) -> ShortcutTable {
-        let row = |key: &str, action: &str, source: &str, context: Option<&str>| ClientBinding {
-            binding: KeyBindingRow {
-                key: key.into(),
-                action: action.into(),
-                source: source.into(),
-                target: BindingTarget::Builtin,
-                args: None,
-            },
-            context: context.map(str::to_owned),
+        let row = |key: &str, action: &str, source: &str, context: Option<&str>| {
+            let written = paneflow_api::client_key::WrittenKeys::parse(key);
+            ClientBinding {
+                binding: KeyBindingRow {
+                    key: key.into(),
+                    keys: written.keys,
+                    mode: written.mode,
+                    action: action.into(),
+                    source: source.into(),
+                    target: BindingTarget::Builtin,
+                    args: None,
+                    function: None,
+                },
+                context: context.map(str::to_owned),
+                repeats: true,
+            }
         };
         ShortcutTable::new(ClientKeymap {
             revision: 1,
+            modes: vec![
+                KeymapMode {
+                    name: "resize".into(),
+                    exclusive: true,
+                    blocked: Vec::new(),
+                },
+                KeymapMode {
+                    name: "jump".into(),
+                    exclusive: false,
+                    blocked: vec![vec!["ctrl-c".into()]],
+                },
+            ],
             bindings: DEFAULTS
                 .iter()
                 .chain(PLATFORM_DEFAULTS)
@@ -360,6 +505,7 @@ mod tests {
                         .map(|(key, action)| row(key, action, "init.lua:1", None)),
                 )
                 .collect(),
+            ..Default::default()
         })
     }
 
@@ -399,6 +545,31 @@ mod tests {
             ],
             "Windows, Belgian" | "macOS, French" => &[],
             _ => &["secondary-6"],
+        }
+    }
+
+    #[test]
+    fn the_places_of_a_context_are_those_where_the_window_applies_it() {
+        use paneflow_api::default_bindings::{DEFAULTS, PLATFORM_DEFAULTS};
+        use paneflow_api::places::{PLACES, Places};
+
+        for default in DEFAULTS.iter().chain(PLATFORM_DEFAULTS) {
+            let Some(context) = default.context else {
+                continue;
+            };
+            let predicate = KeyBindingContextPredicate::parse(context).unwrap();
+            for place in PLACES {
+                let stack: Vec<_> = place
+                    .contexts()
+                    .iter()
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect();
+                assert_eq!(
+                    Places::of_context(Some(context)).has(place),
+                    predicate.eval(&stack),
+                    "{context} in {place:?}"
+                );
+            }
         }
     }
 

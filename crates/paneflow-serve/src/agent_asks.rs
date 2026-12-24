@@ -328,6 +328,27 @@ impl crate::server::Worker {
             .wait(&run_id, Some(wait_ms), asker.as_deref())
     }
 
+    pub(crate) fn run_key_function(
+        self: &std::sync::Arc<Self>,
+        index: usize,
+        press: paneflow_script::config::KeyPress,
+        mut context: InvokeContext,
+        principal: &Principal,
+        connection: ConnectionId,
+        revision: u64,
+    ) -> Result<bool, ServeError> {
+        let typed_by_an_agent = self.agent_caller(connection, principal).is_some()
+            || calling_session(principal).is_some_and(|session| self.agent_runs_in(session));
+        if typed_by_an_agent
+            || crate::authority::refuse_in_sandbox(self, principal, "a key function").is_err()
+        {
+            return Ok(false);
+        }
+        context.client_id = self.run_client(&context, principal, connection)?;
+        let _run = self.acting.start(principal.clone(), &mut context);
+        self.config.call_function(index, press, context, revision)
+    }
+
     pub fn wait_action(
         &self,
         params: WaitRunParams,

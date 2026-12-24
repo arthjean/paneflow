@@ -7,6 +7,7 @@ pub mod element;
 mod find_bar;
 mod ghostty_session;
 pub(crate) use ghostty_session::note_ownership_scope_change;
+pub(crate) mod held_keys;
 pub(crate) mod host_link;
 mod input;
 pub(crate) use input::Prefill;

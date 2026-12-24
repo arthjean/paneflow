@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
 use paneflow_api::Principal;
+use paneflow_api::client_key::ClientKey;
 use paneflow_api::history::Layouts;
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::SurfaceTypeList;
 use paneflow_peer::PeerIdentity;
 use serde_json::Value;
+
+use crate::client_key::Chord;
 
 pub const ATTACH_INSTEAD: &str = "workspace.attach";
 pub const DATA_INSTEAD: &str = "data.connect";
@@ -76,8 +79,16 @@ pub enum BindingOutcome {
     },
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct KeyRequest {
+    pub prefix: Vec<Chord>,
+    pub chords: Vec<Chord>,
+    pub binding: Option<String>,
+    pub event: Option<ClientKey>,
+}
+
 pub enum BindingRequest<'a> {
-    Key(crate::client_key::Chord),
+    Key(KeyRequest),
     Action(&'a paneflow_api::methods::host::ClientActionParams),
 }
 
@@ -112,6 +123,8 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
         event: &SurfaceEvent,
     ) -> Option<Result<bool, LaneError>>;
+
+    fn surface_in_front(&self, workspace: u64) -> Option<u64>;
 
     fn start_in_surface(
         &self,

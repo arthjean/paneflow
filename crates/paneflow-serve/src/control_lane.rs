@@ -1,6 +1,6 @@
 mod builtin;
 
-pub use builtin::runs_on_server;
+pub use builtin::{runs_on_server, server_actions};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -170,9 +170,8 @@ impl ControlLane {
         binding: paneflow_api::methods::config::KeyBindingRow,
     ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
-            BindingTarget, InvokeContext, InvokeParams, RunStatus, ShortcutProblem,
+            BindingTarget, InvokeContext, InvokeParams, RunStatus,
         };
-        use paneflow_api::methods::events::{EventData, EventIds};
         use serde_json::json;
 
         if surface == 0
@@ -212,26 +211,73 @@ impl ControlLane {
                 data: Some(json!({"reason":"rate_limited"})),
             }),
             Ok(_) => Ok(BindingOutcome::Handled),
-            Err(error) => {
-                let (file, line) = paneflow_script::config::split_location(&binding.source);
-                worker.events.append(
-                    EventIds::default(),
-                    &EventData::ConfigError(ShortcutProblem {
-                        source: binding.source,
-                        file,
-                        line,
-                        key: binding.key,
-                        message: error.message.clone(),
-                    }),
-                );
-                let mut error = lane_error(error);
-                if error.code == crate::config_runtime::ERR_ACTION_TIMEOUT {
-                    error.code = paneflow_host::protocol::ERR_DEADLINE;
-                }
-                Err(error)
-            }
+            Err(error) => Err(key_failed(worker, binding.source, binding.key, error)),
         }
     }
+
+    fn offer_to_functions(
+        &self,
+        worker: &Arc<Worker>,
+        caller: &LaneCaller<'_>,
+        (workspace, surface): (u64, u64),
+        revision: u64,
+        functions: Vec<paneflow_api::methods::config::KeyBindingRow>,
+        event: &paneflow_api::client_key::ClientKey,
+    ) -> Result<BindingOutcome, LaneError> {
+        let connection = self.connection_of(worker, caller);
+        let principal = worker.principal_of(connection);
+        for mut binding in functions {
+            let (Some(index), Some(keybinding)) = (binding.function, binding.keys.pop()) else {
+                continue;
+            };
+            let press = paneflow_script::config::KeyPress {
+                physical_keybinding: paneflow_host::client_key::physical_spelling(event)
+                    .unwrap_or_else(|| keybinding.clone()),
+                event: event.clone(),
+                keybinding,
+                prefix: binding.keys,
+            };
+            let context = paneflow_api::methods::config::InvokeContext {
+                origin: Some("key".into()),
+                workspace_id: Some(workspace),
+                surface_id: Some(surface),
+                ..Default::default()
+            };
+            let taken = worker
+                .run_key_function(index, press, context, &principal, connection, revision)
+                .map_err(|error| key_failed(worker, binding.source, binding.key, error))?;
+            if taken {
+                return Ok(BindingOutcome::Handled);
+            }
+        }
+        Ok(BindingOutcome::Unbound)
+    }
+}
+
+fn key_failed(
+    worker: &Worker,
+    source: String,
+    key: String,
+    error: crate::registry::ServeError,
+) -> LaneError {
+    use paneflow_api::methods::config::ShortcutProblem;
+    use paneflow_api::methods::events::{EventData, EventIds};
+    let (file, line) = paneflow_script::config::split_location(&source);
+    worker.events.append(
+        EventIds::default(),
+        &EventData::ConfigError(ShortcutProblem {
+            source,
+            file,
+            line,
+            key,
+            message: error.message.clone(),
+        }),
+    );
+    let mut error = lane_error(error);
+    if error.code == crate::config_runtime::ERR_ACTION_TIMEOUT {
+        error.code = paneflow_host::protocol::ERR_DEADLINE;
+    }
+    error
 }
 
 impl WorkerLane for ControlLane {
@@ -261,10 +307,41 @@ impl WorkerLane for ControlLane {
         request: BindingRequest<'_>,
     ) -> Result<BindingOutcome, LaneError> {
         let worker = self.worker()?;
-        let Some((revision, binding)) = worker.config.key_binding(request) else {
-            return Ok(BindingOutcome::Unbound);
+        let at = (workspace, surface);
+        let (revision, binding) = match request {
+            BindingRequest::Action(params) => {
+                let named = worker
+                    .config
+                    .action_binding(&params.action, params.key.as_deref());
+                let Some(found) = named else {
+                    return Ok(BindingOutcome::Unbound);
+                };
+                found
+            }
+            BindingRequest::Key(typed) => {
+                let (revision, bindings) = worker.config.key_bindings(&typed);
+                let Some(first) = bindings.first() else {
+                    return Ok(BindingOutcome::Unbound);
+                };
+                let repeated = typed.event.as_ref().is_some_and(|event| {
+                    matches!(event.action, paneflow_api::client_key::KeyAction::Repeat)
+                });
+                if repeated && !first.repeats {
+                    return Ok(BindingOutcome::Handled);
+                }
+                if first.binding.function.is_some() {
+                    let Some(event) = &typed.event else {
+                        return Ok(BindingOutcome::Unbound);
+                    };
+                    let functions = bindings.into_iter().map(|row| row.binding).collect();
+                    return self
+                        .offer_to_functions(&worker, caller, at, revision, functions, event)
+                        .map_err(LaneError::of_action);
+                }
+                (revision, first.binding.clone())
+            }
         };
-        self.run_binding(&worker, caller, (workspace, surface), revision, binding)
+        self.run_binding(&worker, caller, at, revision, binding)
             .map_err(LaneError::of_action)
     }
 
@@ -305,6 +382,13 @@ impl WorkerLane for ControlLane {
             .running(surface)
             .filter(|_| ids.workspace_id == Some(workspace))?;
         Some(running.event(event.clone()).map_err(lane_error))
+    }
+
+    fn surface_in_front(&self, workspace: u64) -> Option<u64> {
+        builtin::shown_surface(
+            &*self.worker.upgrade()?,
+            paneflow_layout::WorkspaceId(workspace),
+        )
     }
 
     fn start_in_surface(
@@ -557,6 +641,10 @@ mod tests {
     #[test]
     fn builtins_keep_the_callers_authority_and_return_window_actions_to_the_host() {
         use paneflow_host::client_key::Chord;
+        let typed = |key: &str| paneflow_host::worker_lane::KeyRequest {
+            chords: vec![Chord::parse(key).unwrap()],
+            ..Default::default()
+        };
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("paneflow.json"),
@@ -575,12 +663,7 @@ mod tests {
             peer: None,
         };
         let refused = lane
-            .handle_binding(
-                &caller,
-                1,
-                1,
-                BindingRequest::Key(Chord::parse("x").unwrap()),
-            )
+            .handle_binding(&caller, 1, 1, BindingRequest::Key(typed("x")))
             .unwrap_err();
         assert_eq!(refused.data.unwrap()["reason"], "unverified_caller");
         assert_eq!(worker.layout.revision(), before);
@@ -590,13 +673,8 @@ mod tests {
             peer: None,
         };
         assert_eq!(
-            lane.handle_binding(
-                &caller,
-                1,
-                1,
-                BindingRequest::Key(Chord::parse("y").unwrap())
-            )
-            .unwrap(),
+            lane.handle_binding(&caller, 1, 1, BindingRequest::Key(typed("y")))
+                .unwrap(),
             BindingOutcome::Client {
                 action: "open_settings".into(),
                 args: None

@@ -16,11 +16,11 @@ pub use digit_key::{digit_shortcut_lost_to_text, types_a_character};
 #[cfg(test)]
 pub use display::as_written;
 pub use display::{
-    ShortcutEntry, ShortcutOwner, default_keys, effective_shortcuts, format_keystroke,
+    ShortcutEntry, ShortcutOwner, default_keys, effective_shortcuts, format_keys, format_keystroke,
     is_bare_modifier,
 };
 pub use registry::ShortcutGroup;
-pub use table::{ShortcutTable, TypedShortcut, label_in};
+pub use table::{FoundKeys, PressedKey, ShortcutTable, TypedShortcut, label_in};
 
 pub const APP_KEY_CONTEXT: &str = "Paneflow";
 

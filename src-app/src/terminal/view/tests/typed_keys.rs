@@ -1089,3 +1089,92 @@ fn a_line_that_reaches_the_server_after_it_was_given_up_never_runs(cx: &mut gpui
     assert!(!ran(&mut pane, "pf-late"));
     pane.close();
 }
+
+const SEQUENCES: &str = "paneflow.action{ name = 'quiet', title = 'Quiet', run = function() end }
+paneflow.bind('ctrl-b>c', 'quiet')
+paneflow.bind('ctrl-b>f', function() return false end)
+";
+
+#[gpui::test]
+fn keys_typed_in_a_burst_around_a_sequence_arrive_in_order_over_a_slow_link(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::terminal::held_keys::{HeldBefore, HeldSequence, KeyOrder, KeyUse, order_next_key};
+
+    let mut pane = TypedPane::open(cx, SEQUENCES, "ctrl-b>c");
+    pane.lane.round_trip_ms.store(150, Ordering::Release);
+    let (wake, _woken) = crate::app::wake::AppWake::channel();
+    let sequence = HeldSequence::new(wake);
+    let run = |binding: &str, may_be_refused| {
+        order_next_key(Some(KeyOrder {
+            before: HeldBefore::GiveBack,
+            key: KeyUse::Run {
+                binding: binding.to_owned(),
+                may_be_refused,
+            },
+        }));
+    };
+    for key in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+        match key {
+            "a" => order_next_key(Some(KeyOrder {
+                before: HeldBefore::GiveBack,
+                key: KeyUse::Hold(std::rc::Rc::clone(&sequence)),
+            })),
+            "d" => run("ctrl-b>c", false),
+            "f" => run("ctrl-b>f", true),
+            _ => {}
+        }
+        pane.cx.simulate_keystrokes(key);
+        pane.up(key);
+    }
+    assert!(!sequence.is_held(), "the next key gave the held one back");
+    let terminal = pane.terminal.clone();
+    settle_until(pane.cx, "the burst in the program", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.trim_end().ends_with("abcefghij"))
+        })
+    });
+    let mut sent = pane.lane.sent();
+    sent.retain(|key| key.starts_with("press") || key.starts_with("shortcut-only"));
+    assert_eq!(
+        sent,
+        [
+            "press key_a",
+            "press key_b",
+            "press key_c",
+            "shortcut-only press key_d",
+            "press key_e",
+            "shortcut-only press key_f",
+            "press key_f",
+            "press key_g",
+            "press key_h",
+            "press key_i",
+            "press key_j",
+        ],
+        "only the key its function refused is sent again, before the keys after it"
+    );
+    pane.close();
+}
+
+#[gpui::test]
+fn a_window_that_ignores_text_types_none_of_it(cx: &mut gpui::TestAppContext) {
+    use crate::app::key_modes::ignore_text;
+
+    let pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let window = pane
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    pane.cx.update(|_, cx| ignore_text(window, true, cx));
+    pane.cx.simulate_keystrokes("p");
+    pane.cx.update(|_, cx| ignore_text(window, false, cx));
+    pane.cx.simulate_keystrokes("q");
+    let lane = Arc::clone(&pane.lane);
+    settle_until(pane.cx, "the key after the mode", |_| {
+        lane.sent().contains(&"press key_q".to_owned())
+    });
+    let mut sent = pane.lane.sent();
+    sent.retain(|key| key.ends_with("key_p") || key.ends_with("key_q"));
+    assert_eq!(sent, ["press key_q"]);
+    pane.close();
+}

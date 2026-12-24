@@ -25,6 +25,28 @@ enum Action {
     Client,
 }
 
+const ON_THE_SERVER: &[&str] = &[
+    "split_horizontally",
+    "split_vertically",
+    "clear_scroll_history",
+    "reset_terminal",
+    "stop_session",
+    "new_tab",
+    "next_tab",
+    "previous_tab",
+    "undo_close_pane",
+    "toggle_zoom",
+    "split_equalize",
+    "layout_even_horizontal",
+    "layout_even_vertical",
+    "layout_main_vertical",
+    "layout_tiled",
+];
+
+pub fn server_actions() -> impl Iterator<Item = &'static str> {
+    ON_THE_SERVER.iter().copied()
+}
+
 pub fn runs_on_server(name: &str) -> bool {
     destination(name).is_some_and(|action| action != Action::Client)
 }
@@ -158,7 +180,10 @@ pub(super) fn dispatch(
     Ok(BindingOutcome::Handled)
 }
 
-fn shown_surface(worker: &Worker, workspace: paneflow_layout::WorkspaceId) -> Option<u64> {
+pub(super) fn shown_surface(
+    worker: &Worker,
+    workspace: paneflow_layout::WorkspaceId,
+) -> Option<u64> {
     let state = worker.layout.current_state();
     let ws = state.workspaces.iter().find(|ws| ws.id == workspace)?;
     let tab = ws.tabs.get(ws.active_tab)?;
@@ -187,6 +212,9 @@ mod tests {
                 "fork_conversation",
                 "check_for_updates",
                 "clone_repository",
+                "enter_mode",
+                "exit_mode",
+                "exit_all_modes",
             ])
         {
             assert!(destination(action).is_some(), "{action}");
@@ -194,26 +222,7 @@ mod tests {
                 server.insert(action);
             }
         }
-        assert_eq!(
-            server,
-            std::collections::BTreeSet::from([
-                "split_horizontally",
-                "split_vertically",
-                "new_tab",
-                "next_tab",
-                "previous_tab",
-                "undo_close_pane",
-                "toggle_zoom",
-                "split_equalize",
-                "layout_even_horizontal",
-                "layout_even_vertical",
-                "layout_main_vertical",
-                "layout_tiled",
-                "clear_scroll_history",
-                "reset_terminal",
-                "stop_session",
-            ])
-        );
+        assert_eq!(server, server_actions().collect());
         assert_eq!(destination("not_an_action"), None);
         assert!(!runs_on_server("not_an_action"));
     }

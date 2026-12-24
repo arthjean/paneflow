@@ -83,6 +83,17 @@ pub struct ConfigProblem {
     pub line: Option<u32>,
     pub severity: Severity,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The action the problem is about, as written")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The key the problem is about, a sequence with its keys joined by spaces, such as ctrl-b c"
+    )]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The key mode the problem is about")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -156,6 +167,11 @@ pub struct ActionSummary {
     pub args: Value,
     #[schemars(description = "Whether agents may run the action")]
     pub agents: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Whether holding its key down runs the action again. Absent when the action does not say: then a key alone repeats it, and a key sequence or a key of a mode does not"
+    )]
+    pub repeats: Option<bool>,
     #[schemars(description = "Where the action is declared, such as init.lua:12")]
     pub source: String,
 }
@@ -281,26 +297,53 @@ pub struct WaitRunParams {
 pub enum BindingTarget {
     Lua,
     Builtin,
+    Function,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct KeyBindingRow {
-    #[schemars(description = "The key as written, in the syntax of paneflow.json shortcuts")]
+    #[schemars(
+        description = "The key as written, in the syntax of paneflow.json shortcuts: ctrl-b>c for a sequence, resize/left for a key of the mode resize"
+    )]
     pub key: String,
+    #[serde(default)]
+    #[schemars(
+        description = "The keys to press, in order and in their standard spelling: one for a key alone, more for a sequence"
+    )]
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The mode the binding belongs to; it applies only while that mode is active"
+    )]
+    pub mode: Option<String>,
+    #[schemars(
+        description = "The action's name; client.key.forward when a Lua function takes the key, which only client.key can run"
+    )]
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Map<String, Value>>,
     pub source: String,
     #[schemars(
-        description = "lua for an action of init.lua, builtin for a name the window resolves"
+        description = "lua for an action of init.lua, function for a Lua function bound to the key, builtin for a name the window resolves"
     )]
     pub target: BindingTarget,
+    #[serde(skip)]
+    pub function: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UnboundKey {
+    #[schemars(description = "Empty with mode set when the whole mode was removed")]
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The one action taken off the key; absent when the key is cleared")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The mode that was removed with everything bound in it")]
+    pub mode: Option<String>,
     pub source: String,
+    #[serde(skip)]
+    pub removed_one: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -308,6 +351,16 @@ pub struct Keymap {
     pub bindings: Vec<KeyBindingRow>,
     #[schemars(description = "Keys init.lua unbound, for the window to drop their defaults")]
     pub unbound: Vec<UnboundKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The key modes init.lua declared with paneflow.mode")]
+    pub modes: Vec<DeclaredMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeclaredMode {
+    pub name: String,
+    pub exclusive: bool,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -443,27 +496,220 @@ pub struct ClientBinding {
     pub binding: KeyBindingRow,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(default = "by_default")]
+    #[schemars(description = "Whether holding the last key down runs the binding again")]
+    pub repeats: bool,
+}
+
+fn by_default() -> bool {
+    true
+}
+
+pub const FORWARD_KEY: &str = "client.key.forward";
+pub const ENTER_MODE: &str = "enter_mode";
+pub const EXIT_MODE: &str = "exit_mode";
+pub const EXIT_ALL_MODES: &str = "exit_all_modes";
+
+pub fn is_a_mode_action(name: &str) -> bool {
+    matches!(name, ENTER_MODE | EXIT_MODE | EXIT_ALL_MODES)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeymapMode {
+    #[schemars(description = "The name enter_mode takes as its name argument")]
+    pub name: String,
+    #[schemars(
+        description = "True when a key the mode does not bind is ignored while it is active; false when it does what it does outside the mode"
+    )]
+    pub exclusive: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Keys that do nothing while the mode is active, unless the mode binds them; each is a list of keys, like the keys of a binding"
+    )]
+    pub blocked: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeymapConfig {
+    #[schemars(description = "Absolute path of init.lua, whether or not it exists")]
+    pub path: String,
+    #[schemars(description = "Whether the file existed when the server last read it")]
+    pub exists: bool,
+    #[schemars(description = "How many times this server has read its configuration")]
+    pub generation: u64,
+    #[schemars(description = "Another value means the server restarted")]
+    pub instance_id: String,
+    #[schemars(
+        description = "SHA-256 of init.lua and the modules it requires while it loads, in lowercase hexadecimal; empty without a file"
+    )]
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Lua,
+    Server,
+    Client,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KeymapAction {
+    pub name: String,
+    #[schemars(
+        description = "What runs it: lua for an action of init.lua, server for an action of the server, client for one the client declared"
+    )]
+    pub kind: ActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "JSON Schema of the arguments; absent when it takes none")]
+    pub args: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Whether holding its key down runs it again")]
+    pub repeats: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Where it is declared, such as init.lua:12")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientKeymap {
     pub revision: u64,
+    #[schemars(
+        description = "The bindings, a later one above an earlier one. A binding that can never run is left out and named in diagnostics"
+    )]
     pub bindings: Vec<ClientBinding>,
+    #[serde(default)]
+    #[schemars(
+        description = "Every key mode, sorted by name. The client decides which one is active"
+    )]
+    pub modes: Vec<KeymapMode>,
+    #[serde(default)]
+    #[schemars(
+        description = "Problems to show the user, such as two bindings that cannot both run"
+    )]
+    pub diagnostics: Vec<ConfigProblem>,
+    #[serde(default)]
+    #[schemars(description = "The actions of init.lua, then those the server runs itself")]
+    pub actions: Vec<KeymapAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The configuration file the keymap came from")]
+    pub config: Option<KeymapConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerBinding {
+    #[schemars(
+        description = "The keys to press, one element per key, such as [\"ctrl-b\", \"c\"]; an element is never split at >"
+    )]
+    pub keys: Vec<String>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The mode the binding belongs to")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeymapRemoval {
+    #[serde(default)]
+    #[schemars(description = "The keys to clear; empty with mode set removes the whole mode")]
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The one action to take off the keys; absent clears them")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The mode to remove the keys from. Without an action, the keys are also blocked in the mode"
+    )]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeymapLayer {
+    #[schemars(
+        description = "The source its bindings report; unique in the request, without a colon"
+    )]
+    pub name: String,
+    #[serde(default)]
+    pub bindings: Vec<LayerBinding>,
+    #[serde(default)]
+    #[schemars(description = "What the layer takes off the layers beneath it, never its own")]
+    pub removals: Vec<KeymapRemoval>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientDeclaredAction {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Whether holding its key down runs it again")]
+    pub repeats: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerActions {
+    #[default]
+    All,
+    Configured,
+    None,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKeymapParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The actions the client performs itself. With them, a binding of any layer to an action nobody has is reported in diagnostics"
+    )]
+    pub actions: Option<Vec<ClientDeclaredAction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Which actions the answer lists: all by default, configured for those of init.lua, or none"
+    )]
+    pub server_actions: Option<ServerActions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The client's own default layers, lowest first, instead of the defaults of the Paneflow window. They sit beneath init.lua"
+    )]
+    pub defaults: Option<Vec<KeymapLayer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Layers above init.lua and paneflow.json, lowest first")]
+    pub overrides: Option<Vec<KeymapLayer>>,
 }
 
 method! {
     GetClientKeymap {
         name: "client.keymap",
-        summary: "List the active shortcuts after applying init.lua and paneflow.json.",
+        summary: "List the active shortcuts after applying init.lua and paneflow.json, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
-        params: NoParams,
+        params: ClientKeymapParams,
         result: ClientKeymap,
         examples: [({} => {
             "revision": 1,
-            "bindings": [{"key":"ctrl-alt-d","action":"dev_layout","source":"init.lua:9","target":"lua"}]
+            "bindings": [
+                {"key":"ctrl-b>d","keys":["ctrl-b","d"],"action":"dev_layout","source":"init.lua:9","target":"lua","repeats":false},
+                {"key":"resize/left","keys":["left"],"mode":"resize","action":"focus_left","source":"init.lua:10","target":"builtin","repeats":true}
+            ],
+            "modes": [{"name":"resize","exclusive":true}],
+            "diagnostics": [{"file":"init.lua","line":3,"severity":"warning","message":"ctrl-b never runs quit: the sequence ctrl-b>d (init.lua:9) is bound over it","action":"quit","key":"ctrl-b"}],
+            "actions": [{"name":"dev_layout","kind":"lua","title":"Dev layout","source":"init.lua:1"}],
+            "config": {"path":"/home/me/.paneflow/init.lua","exists":true,"generation":2,"instance_id":"e-1a2b","hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
         })],
     }
 }
@@ -479,7 +725,7 @@ method! {
         params: NoParams,
         result: Keymap,
         examples: [({} => {
-            "bindings": [{"key": "ctrl-alt-d", "action": "dev_layout", "args": {"file": "app.log"}, "source": "init.lua:9", "target": "lua"}],
+            "bindings": [{"key": "ctrl-alt-d", "action": "dev_layout", "args": {"file": "app.log"}, "keys": ["ctrl-alt-d"], "source": "init.lua:9", "target": "lua"}],
             "unbound": [{"key": "ctrl-shift-w", "source": "init.lua:10"}]
         })],
     }

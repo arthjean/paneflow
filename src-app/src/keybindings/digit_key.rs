@@ -39,8 +39,23 @@ fn is_a_shortcut_without_shift(modifiers: Modifiers) -> bool {
     !modifiers.shift && (modifiers.control || modifiers.alt || modifiers.platform)
 }
 
+pub fn digit_of_the_key(typed: &Keystroke, cx: &App) -> Option<Keystroke> {
+    if typed.modifiers.modified() {
+        as_digit_shortcut(typed, cx)
+    } else {
+        digit_sent_with_shift(typed, cx)
+    }
+}
+
 fn digit_on_the_key_of(typed: &Keystroke, cx: &App) -> Option<Keystroke> {
-    if !is_a_shortcut_without_shift(typed.modifiers) || a_numpad_operator_is_down() {
+    if !is_a_shortcut_without_shift(typed.modifiers) {
+        return None;
+    }
+    digit_sent_with_shift(typed, cx)
+}
+
+fn digit_sent_with_shift(typed: &Keystroke, cx: &App) -> Option<Keystroke> {
+    if a_numpad_operator_is_down() {
         return None;
     }
     SHIFTED_SYMBOLS

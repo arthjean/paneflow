@@ -444,7 +444,11 @@ pub struct ClientKeyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
     pub workspace_id: u64,
-    pub surface_id: u64,
+    #[serde(default)]
+    #[schemars(
+        description = "The terminal the key is typed in; the one in front of the workspace by default"
+    )]
+    pub surface_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<SurfaceAttachment>,
     pub key: crate::client_key::ClientKey,
@@ -455,6 +459,21 @@ pub struct ClientKeyParams {
         description = "Run the shortcut the key is bound to, if any, and never write the key to the program"
     )]
     pub shortcut_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The keys pressed before this one when it ends a key sequence, in order, such as [\"ctrl-b\"]. The key then reaches only the binding of that exact sequence. The server remembers no key between requests"
+    )]
+    pub prefix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Run the binding client.keymap lists under this key, instead of matching the key itself. For a client that resolved a mode, a sequence or a keyboard layout"
+    )]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Write the key to the program without looking for a shortcut, as for the keys of a sequence that was abandoned"
+    )]
+    pub program_only: bool,
 }
 
 pub const MAX_KEYS_PER_CALL: usize = 256;
@@ -493,6 +512,21 @@ pub struct KeyInCall {
         description = "For a release: write it only when an earlier press of the same key in this call went to the program, and not to a shortcut"
     )]
     pub with_its_press: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The keys pressed before this one when it ends a key sequence, in order, such as [\"ctrl-b\"]. The key then reaches only the binding of that exact sequence. The server remembers no key between requests"
+    )]
+    pub prefix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Run the binding client.keymap lists under this key, instead of matching the key itself. For a client that resolved a mode, a sequence or a keyboard layout"
+    )]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Write the key to the program without looking for a shortcut, as for the keys of a sequence that was abandoned"
+    )]
+    pub program_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -585,7 +619,7 @@ method! {
 method! {
     ClientKey {
         name: "client.key",
-        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. A Lua function bound to the key runs first; when it does not return true, the next function bound to the key runs, then the key goes to the program. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

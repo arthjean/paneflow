@@ -196,6 +196,9 @@ mod tests {
             line: Some(4),
             severity: Severity::Error,
             message: "unexpected symbol".into(),
+            action: None,
+            key: None,
+            mode: None,
         };
         assert_eq!(
             problem_line(&problem),

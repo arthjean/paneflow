@@ -10,10 +10,11 @@ use std::time::Duration;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value as LuaValue};
 use serde_json::{Map, Value, json};
 
-use paneflow_api::client_key::WrittenChord;
+use paneflow_api::client_key::{ClientKey, WrittenKeys, is_a_mode_name};
+use paneflow_api::methods::config::FORWARD_KEY;
 pub use paneflow_api::methods::config::{
-    ActionSummary, BindingTarget, ConfigProblem, InvokeContext, KeyBindingRow, Keymap, Severity,
-    UnboundKey,
+    ActionSummary, BindingTarget, ConfigProblem, DeclaredMode, InvokeContext, KeyBindingRow,
+    Keymap, Severity, UnboundKey,
 };
 
 use crate::error::{self, located};
@@ -63,6 +64,43 @@ pub(crate) struct ActionDef {
 
 struct BindingDef {
     row: KeyBindingRow,
+    written: WrittenKeys,
+}
+
+impl BindingDef {
+    fn is_on(&self, keys: &WrittenKeys) -> bool {
+        same_keys(&self.written, keys)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct About {
+    pub action: Option<String>,
+    pub key: Option<String>,
+    pub mode: Option<String>,
+}
+
+impl About {
+    pub fn binding(action: &str, keys: &WrittenKeys) -> Self {
+        Self {
+            action: Some(action.to_string()),
+            key: Some(keys.keys.join(" ")),
+            mode: keys.mode.clone(),
+        }
+    }
+
+    pub fn problem(self, severity: Severity, source: &str, message: String) -> ConfigProblem {
+        let (file, line) = split_location(source);
+        ConfigProblem {
+            file,
+            line,
+            severity,
+            message,
+            action: self.action,
+            key: self.key,
+            mode: self.mode,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -70,6 +108,8 @@ pub(crate) struct Config {
     actions: RefCell<Vec<Rc<ActionDef>>>,
     bindings: RefCell<Vec<BindingDef>>,
     unbound: RefCell<Vec<UnboundKey>>,
+    modes: RefCell<Vec<DeclaredMode>>,
+    functions: RefCell<Vec<Function>>,
     problems: RefCell<Vec<ConfigProblem>>,
     keymap: RefCell<Keymap>,
 }
@@ -100,31 +140,46 @@ impl Config {
     }
 
     pub fn report(&self, severity: Severity, location: &str, message: impl Into<String>) {
-        let (file, line) = split_location(location);
-        self.problems.borrow_mut().push(ConfigProblem {
-            file,
-            line,
-            severity,
-            message: message.into(),
-        });
+        self.report_about(severity, location, message, About::default());
+    }
+
+    fn report_about(
+        &self,
+        severity: Severity,
+        location: &str,
+        message: impl Into<String>,
+        about: About,
+    ) {
+        self.problems
+            .borrow_mut()
+            .push(about.problem(severity, location, message.into()));
+    }
+
+    fn function(&self, index: usize) -> Option<Function> {
+        self.functions.borrow().get(index).cloned()
     }
 
     pub fn finalize(&self) {
         let mut rows = Vec::new();
         for binding in self.bindings.borrow().iter() {
             let mut row = binding.row.clone();
+            if row.target == BindingTarget::Function {
+                rows.push(row);
+                continue;
+            }
             match self.action(&row.action) {
                 Some(action) => {
                     row.target = BindingTarget::Lua;
                     let args = Value::Object(row.args.clone().unwrap_or_default());
                     if let Err(message) = check_arguments(&action, &args) {
-                        self.report(
+                        self.report_about(
                             Severity::Warning,
                             &row.source,
                             format!(
                                 "the binding of {} to {} is left out: {message}",
                                 row.key, row.action
                             ),
+                            About::binding(&row.action, &binding.written),
                         );
                         continue;
                     }
@@ -136,6 +191,7 @@ impl Config {
         *self.keymap.borrow_mut() = Keymap {
             bindings: rows,
             unbound: self.unbound.borrow().clone(),
+            modes: self.modes.borrow().clone(),
         };
     }
 }
@@ -162,6 +218,9 @@ pub fn problem_from_message(severity: Severity, message: &str) -> ConfigProblem 
             line,
             severity,
             message: rest,
+            action: None,
+            key: None,
+            mode: None,
         };
     }
     ConfigProblem {
@@ -169,6 +228,9 @@ pub fn problem_from_message(severity: Severity, message: &str) -> ConfigProblem 
         line: None,
         severity,
         message: message.to_string(),
+        action: None,
+        key: None,
+        mode: None,
     }
 }
 
@@ -584,6 +646,15 @@ fn parse_action(lua: &Lua, spec: &Table, source: &str) -> Result<ActionDef, Stri
             ));
         }
     };
+    let repeats = match spec.get::<LuaValue>("repeats") {
+        Ok(LuaValue::Nil) => None,
+        Ok(LuaValue::Boolean(flag)) => Some(flag),
+        _ => {
+            return Err(format!(
+                "paneflow.action {name}: repeats must be true or false"
+            ));
+        }
+    };
     let arguments = spec
         .get::<LuaValue>("args")
         .map_err(|error| error::describe(&error))
@@ -598,6 +669,7 @@ fn parse_action(lua: &Lua, spec: &Table, source: &str) -> Result<ActionDef, Stri
             keywords,
             args: arguments.schema,
             agents,
+            repeats,
             source: source.to_string(),
         },
         labels: arguments.labels,
@@ -626,22 +698,29 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
             ));
         }
     };
-    let action = match target {
-        LuaValue::String(name) => name.to_string_lossy(),
-        LuaValue::Function(_) => {
+    let written = WrittenKeys::parse(&key);
+    let (action, function) = match target {
+        LuaValue::String(name) => (name.to_string_lossy(), None),
+        LuaValue::Function(_) if written.mode.is_some() => {
             return refuse(format!(
-                "paneflow.bind({key}, function): a key binds an action name, not a function; define the function as an action with paneflow.action{{ name = ..., title = ..., run = ... }} and bind its name"
+                "paneflow.bind({key}, function): a key of a mode binds an action name, not a function; define the function as an action with paneflow.action{{ name = ..., title = ..., run = ... }} and bind its name"
             ));
         }
+        LuaValue::Function(function) => (FORWARD_KEY.to_string(), Some(function)),
         other => {
             return refuse(format!(
-                "paneflow.bind({key}): the second argument must be an action name, not a {}",
+                "paneflow.bind({key}): the second argument must be an action name or a function, not a {}",
                 other.type_name()
             ));
         }
     };
     let args = match args {
         LuaValue::Nil => None,
+        _ if function.is_some() => {
+            return refuse(format!(
+                "paneflow.bind({key}, function): a function takes no arguments of its own; it receives ctx and the key"
+            ));
+        }
         LuaValue::Table(_) => match to_json(lua, &args) {
             Ok(Value::Object(map)) => Some(map),
             Ok(Value::Array(items)) if items.is_empty() => Some(Map::new()),
@@ -659,57 +738,349 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
             ));
         }
     };
-    let mut bindings = shared.config.bindings.borrow_mut();
-    bindings.retain(|binding| !same_key(&binding.row.key, &key));
-    bindings.push(BindingDef {
+    let mut replaced = None;
+    shared.config.bindings.borrow_mut().retain(|held| {
+        let gives_way = held.is_on(&written) && (function.is_none() || held.row.function.is_none());
+        if gives_way {
+            replaced = Some(held.row.source.clone());
+        }
+        !gives_way
+    });
+    if let Some(earlier) = replaced {
+        shared.config.report_about(
+            Severity::Warning,
+            &source,
+            format!("{key} is bound again; this binding replaces the one at {earlier}"),
+            About::binding(&action, &written),
+        );
+    }
+    let function = function.map(|function| {
+        let mut functions = shared.config.functions.borrow_mut();
+        functions.push(function);
+        functions.len() - 1
+    });
+    shared.config.bindings.borrow_mut().push(BindingDef {
         row: KeyBindingRow {
             key,
+            keys: written.keys.clone(),
+            mode: written.mode.clone(),
             action,
             args,
             source,
-            target: BindingTarget::Builtin,
+            target: if function.is_some() {
+                BindingTarget::Function
+            } else {
+                BindingTarget::Builtin
+            },
+            function,
         },
+        written,
     });
     Ok(LuaValue::Boolean(true))
 }
 
-fn same_key(one: &str, other: &str) -> bool {
-    match (WrittenChord::parse(one), WrittenChord::parse(other)) {
-        (Some(one), Some(other)) => one == other,
-        _ => one.eq_ignore_ascii_case(other),
+fn same_keys(one: &WrittenKeys, other: &WrittenKeys) -> bool {
+    one.mode == other.mode
+        && one.keys.len() == other.keys.len()
+        && one
+            .keys
+            .iter()
+            .zip(&other.keys)
+            .all(|(one, other)| one.eq_ignore_ascii_case(other))
+}
+
+struct Removal {
+    key: String,
+    action: Option<String>,
+    mode: Option<String>,
+    function: Option<Function>,
+}
+
+fn whole_mode(name: String) -> Result<Removal, String> {
+    if !is_a_mode_name(&name) {
+        return Err(not_a_mode_name(&name));
+    }
+    Ok(Removal {
+        key: String::new(),
+        action: None,
+        mode: Some(name),
+        function: None,
+    })
+}
+
+fn not_a_mode_name(name: &str) -> String {
+    format!(
+        "'{name}' is not a mode name; use lowercase letters, digits, underscores and hyphens, and not root"
+    )
+}
+
+fn parse_removal(key: LuaValue, action: Option<String>) -> Result<Removal, String> {
+    match key {
+        LuaValue::String(key) => Ok(Removal {
+            key: key.to_string_lossy().trim().to_string(),
+            action,
+            mode: None,
+            function: None,
+        }),
+        LuaValue::Table(table) => {
+            let mode = string_field(&table, "mode")?;
+            let Some(key) = string_field(&table, "key")? else {
+                return match (mode, action) {
+                    (Some(mode), None) => whole_mode(mode),
+                    (Some(_), Some(_)) => Err(
+                        "a whole mode is removed without an action name; to take one action off a key, write the key as \"resize/left\"".into(),
+                    ),
+                    (None, _) => Err(
+                        "give a key, a table such as { mode = \"resize\" }, or a binding from paneflow.bindings()".into(),
+                    ),
+                };
+            };
+            let function = match table.get::<LuaValue>("fn") {
+                Ok(LuaValue::Function(function)) => Some(function),
+                _ => None,
+            };
+            Ok(Removal {
+                key: mode.map_or(key.clone(), |mode| format!("{mode}/{key}")),
+                action: string_field(&table, "action")?,
+                mode: None,
+                function,
+            })
+        }
+        other => Err(format!(
+            "the key must be a string or a table, not a {}",
+            other.type_name()
+        )),
     }
 }
 
-fn unbind(lua: &Lua, key: String) -> mlua::Result<bool> {
+fn unbind(lua: &Lua, (key, action): (LuaValue, Option<String>)) -> mlua::Result<bool> {
     let shared = shared(lua)?;
     if !at_load(&shared) {
         return Err(loaded_error(lua, "paneflow.unbind"));
     }
     let source = source_of(lua);
-    let key = key.trim().to_string();
-    shared
-        .config
-        .bindings
-        .borrow_mut()
-        .retain(|binding| !same_key(&binding.row.key, &key));
-    let mut unbound = shared.config.unbound.borrow_mut();
-    unbound.retain(|held| !same_key(&held.key, &key));
-    unbound.push(UnboundKey { key, source });
+    let Removal {
+        key,
+        action,
+        mode,
+        function,
+    } = parse_removal(key, action)
+        .map_err(|message| located(lua, format!("paneflow.unbind: {message}")))?;
+    let config = &shared.config;
+    let written = WrittenKeys::parse(&key);
+    let removes = |held: &BindingDef| match (&mode, &function) {
+        (Some(mode), _) => held.row.mode.as_ref() == Some(mode),
+        (None, Some(function)) => held
+            .row
+            .function
+            .is_some_and(|index| config.functions.borrow()[index] == *function),
+        (None, None) => {
+            held.is_on(&written) && action.as_ref().is_none_or(|name| *name == held.row.action)
+        }
+    };
+    let mut removed_one = false;
+    config.bindings.borrow_mut().retain(|held| {
+        let removed = removes(held);
+        removed_one |= removed;
+        !removed
+    });
+    if function.is_some() {
+        return Ok(removed_one);
+    }
+    let mut unbound = config.unbound.borrow_mut();
+    if let Some(mode) = &mode {
+        let mut modes = config.modes.borrow_mut();
+        let declared = modes.len();
+        modes.retain(|held| held.name != *mode);
+        removed_one |= modes.len() != declared;
+        unbound.retain(|held| {
+            held.mode.as_ref() != Some(mode)
+                && WrittenKeys::parse(&held.key).mode.as_ref() != Some(mode)
+        });
+    } else {
+        unbound.retain(|held| {
+            held.mode.is_some()
+                || held.action != action
+                || !same_keys(&WrittenKeys::parse(&held.key), &written)
+        });
+    }
+    unbound.push(UnboundKey {
+        key,
+        action,
+        mode,
+        source,
+        removed_one,
+    });
     Ok(true)
 }
 
-fn bindings(lua: &Lua, (): ()) -> mlua::Result<Table> {
+fn declare_mode(lua: &Lua, (name, options): (LuaValue, LuaValue)) -> mlua::Result<LuaValue> {
     let shared = shared(lua)?;
+    if !at_load(&shared) {
+        return Err(loaded_error(lua, "paneflow.mode"));
+    }
+    let source = source_of(lua);
+    match parse_mode(name, options) {
+        Ok((name, exclusive)) => {
+            let mut modes = shared.config.modes.borrow_mut();
+            modes.retain(|held| held.name != name);
+            modes.push(DeclaredMode {
+                name,
+                exclusive,
+                source,
+            });
+            Ok(LuaValue::Boolean(true))
+        }
+        Err(message) => {
+            shared.config.report(
+                Severity::Error,
+                &source,
+                format!("paneflow.mode: {message}"),
+            );
+            Ok(LuaValue::Nil)
+        }
+    }
+}
+
+fn parse_mode(name: LuaValue, options: LuaValue) -> Result<(String, bool), String> {
+    let name = match name {
+        LuaValue::String(name) => name.to_string_lossy(),
+        other => {
+            return Err(format!(
+                "the name must be a string, not a {}",
+                other.type_name()
+            ));
+        }
+    };
+    if !is_a_mode_name(&name) {
+        return Err(not_a_mode_name(&name));
+    }
+    let mut exclusive = false;
+    match options {
+        LuaValue::Nil => {}
+        LuaValue::Table(options) => {
+            for option in options.pairs::<String, LuaValue>() {
+                match option.map_err(|error| error::describe(&error))? {
+                    (key, LuaValue::Boolean(flag)) if key == "exclusive" => exclusive = flag,
+                    (key, _) if key == "exclusive" => {
+                        return Err("exclusive must be true or false".into());
+                    }
+                    (key, _) => {
+                        return Err(format!("no option named '{key}'; a mode takes exclusive"));
+                    }
+                }
+            }
+        }
+        other => {
+            return Err(format!(
+                "the options must be a table, not a {}",
+                other.type_name()
+            ));
+        }
+    }
+    Ok((name, exclusive))
+}
+
+fn modes(lua: &Lua, (): ()) -> mlua::Result<Table> {
+    let shared = shared(lua)?;
+    let mut known: Vec<DeclaredMode> = shared.config.modes.borrow().clone();
+    for binding in shared.config.bindings.borrow().iter() {
+        if let Some(name) = &binding.row.mode
+            && !known.iter().any(|mode| mode.name == *name)
+        {
+            known.push(DeclaredMode {
+                name: name.clone(),
+                exclusive: false,
+                source: binding.row.source.clone(),
+            });
+        }
+    }
+    known.sort_by(|one, other| one.name.cmp(&other.name));
     let list = lua.create_table()?;
-    for (index, binding) in shared.config.bindings.borrow().iter().enumerate() {
+    for mode in known {
         let row = lua.create_table()?;
-        row.set("key", binding.row.key.as_str())?;
+        row.set("name", mode.name)?;
+        row.set("exclusive", mode.exclusive)?;
+        row.set("source", mode.source)?;
+        list.raw_push(row)?;
+    }
+    list.set_metatable(Some(lua.array_metatable()))?;
+    Ok(list)
+}
+
+#[derive(Default)]
+struct BindingFilter {
+    key: Option<WrittenKeys>,
+    mode: Option<String>,
+    action: Option<String>,
+}
+
+impl BindingFilter {
+    fn parse(filter: Option<Table>) -> Result<Self, String> {
+        let Some(filter) = filter else {
+            return Ok(Self::default());
+        };
+        for field in filter.pairs::<String, LuaValue>() {
+            let (field, _) = field.map_err(|error| error::describe(&error))?;
+            if !["key", "mode", "action"].contains(&field.as_str()) {
+                return Err(format!(
+                    "no field named '{field}'; filter by key, mode or action"
+                ));
+            }
+        }
+        Ok(Self {
+            key: string_field(&filter, "key")?.map(|key| WrittenKeys::parse(&key)),
+            mode: string_field(&filter, "mode")?,
+            action: string_field(&filter, "action")?,
+        })
+    }
+
+    fn keeps(&self, binding: &BindingDef) -> bool {
+        let on_the_key = self.key.as_ref().is_none_or(|key| {
+            let mode = key.mode.clone().or_else(|| binding.written.mode.clone());
+            let key = WrittenKeys {
+                mode,
+                keys: key.keys.clone(),
+            };
+            binding.is_on(&key)
+        });
+        on_the_key
+            && self
+                .mode
+                .as_ref()
+                .is_none_or(|mode| binding.row.mode.as_ref() == Some(mode))
+            && self
+                .action
+                .as_ref()
+                .is_none_or(|action| binding.row.action == *action)
+    }
+}
+
+fn bindings(lua: &Lua, filter: Option<Table>) -> mlua::Result<Table> {
+    let shared = shared(lua)?;
+    let filter = BindingFilter::parse(filter)
+        .map_err(|message| located(lua, format!("paneflow.bindings: {message}")))?;
+    let list = lua.create_table()?;
+    for binding in shared.config.bindings.borrow().iter() {
+        if !filter.keeps(binding) {
+            continue;
+        }
+        let row = lua.create_table()?;
+        let key = match &binding.row.mode {
+            Some(mode) => &binding.row.key[mode.len() + 1..],
+            None => binding.row.key.as_str(),
+        };
+        row.set("key", key)?;
+        row.set("mode", binding.row.mode.as_deref())?;
         row.set("action", binding.row.action.as_str())?;
         if let Some(args) = &binding.row.args {
             row.set("args", to_lua(lua, &Value::Object(args.clone()))?)?;
         }
+        if let Some(index) = binding.row.function {
+            row.set("fn", &shared.config.functions.borrow()[index])?;
+        }
         row.set("source", binding.row.source.as_str())?;
-        list.raw_set(index + 1, row)?;
+        list.raw_push(row)?;
     }
     list.set_metatable(Some(lua.array_metatable()))?;
     Ok(list)
@@ -932,6 +1303,8 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Re
     paneflow.set("bind", lua.create_function(bind)?)?;
     paneflow.set("unbind", lua.create_function(unbind)?)?;
     paneflow.set("bindings", lua.create_function(bindings)?)?;
+    paneflow.set("mode", lua.create_function(declare_mode)?)?;
+    paneflow.set("modes", lua.create_function(modes)?)?;
     let invoke = lua.create_async_function(invoke)?;
     paneflow.set(
         "invoke",
@@ -1034,10 +1407,11 @@ pub fn timeout_message(name: &str) -> String {
 }
 
 fn timeout_after(name: &str, limit: Duration) -> String {
-    format!(
-        "timeout: the action {name} was stopped after {} s",
-        limit.as_secs()
-    )
+    stopped_after(&format!("the action {name}"), limit)
+}
+
+fn stopped_after(what: &str, limit: Duration) -> String {
+    format!("timeout: {what} was stopped after {} s", limit.as_secs())
 }
 
 pub(crate) fn spawn_action(
@@ -1056,6 +1430,122 @@ pub(crate) fn spawn_action(
         }));
         return;
     };
+    spawn(lua, shared, Work::Action(action, args), context, reply, key);
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyPress {
+    pub event: ClientKey,
+    pub keybinding: String,
+    pub physical_keybinding: String,
+    pub prefix: Vec<String>,
+}
+
+impl KeyPress {
+    fn table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let table = match lua.to_value(&self.event)? {
+            LuaValue::Table(table) => table,
+            _ => lua.create_table()?,
+        };
+        table.set("keybinding", self.keybinding.as_str())?;
+        table.set("physical_keybinding", self.physical_keybinding.as_str())?;
+        if !self.prefix.is_empty() {
+            table.set("prefix", self.prefix.clone())?;
+        }
+        Ok(table)
+    }
+}
+
+pub(crate) fn spawn_function(
+    lua: &Lua,
+    shared: &Rc<Shared>,
+    index: usize,
+    press: KeyPress,
+    context: InvokeContext,
+    reply: Reply,
+) {
+    let Some(function) = shared.config.function(index) else {
+        reply(Err(ActionFailure {
+            message: format!("no function is bound to {}", press.keybinding),
+            timeout: false,
+        }));
+        return;
+    };
+    let work = Work::Function(function, Box::new(press));
+    spawn(lua, shared, work, context, reply, true);
+}
+
+enum Work {
+    Action(Rc<ActionDef>, Value),
+    Function(Function, Box<KeyPress>),
+}
+
+impl Work {
+    fn label(&self) -> Option<ActionLabel> {
+        match self {
+            Self::Action(action, _) => Some(ActionLabel::of(action)),
+            Self::Function(..) => None,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Action(action, _) => format!("the action {}", action.summary.name),
+            Self::Function(_, press) => {
+                let keys: Vec<_> = press
+                    .prefix
+                    .iter()
+                    .chain([&press.keybinding])
+                    .map(String::as_str)
+                    .collect();
+                format!("the function bound to {}", keys.join(">"))
+            }
+        }
+    }
+
+    async fn run(self, lua: &Lua, shared: &Rc<Shared>) -> Result<Option<Value>, String> {
+        match self {
+            Self::Action(action, args) => call_action(lua, shared, &action, args).await,
+            Self::Function(function, press) => call_function(lua, shared, &function, &press).await,
+        }
+    }
+}
+
+async fn call_function(
+    lua: &Lua,
+    shared: &Rc<Shared>,
+    function: &Function,
+    press: &KeyPress,
+) -> Result<Option<Value>, String> {
+    let scope = current_task(shared)
+        .and_then(|task| shared.tasks.borrow().get(&task).cloned())
+        .unwrap_or_default();
+    let ctx = scope_table(lua, &scope).map_err(|error| error::describe(&error))?;
+    let event = press.table(lua).map_err(|error| error::describe(&error))?;
+    let called = crate::profile::placed(
+        shared,
+        crate::profile::place_of(function),
+        function.call_async::<LuaValue>((ctx, event)),
+    );
+    let callback = format!("key {}", press.keybinding);
+    match crate::profile::measured(shared, callback, called).await {
+        Ok(LuaValue::Nil | LuaValue::Boolean(false)) => Ok(None),
+        Ok(_) => Ok(Some(Value::Bool(true))),
+        Err(error) => Err(match error::halt_of(&error) {
+            Some(halt) => halt.to_string(),
+            None => error::describe(&error),
+        }),
+    }
+}
+
+fn spawn(
+    lua: &Lua,
+    shared: &Rc<Shared>,
+    work: Work,
+    context: InvokeContext,
+    reply: Reply,
+    key: bool,
+) {
     let lua = lua.weak();
     let task_shared = shared.clone();
     let executor = shared.executor.clone();
@@ -1077,7 +1567,7 @@ pub(crate) fn spawn_action(
                     tab_id: context.tab_id,
                     workspace_id: context.workspace_id,
                 },
-                action: Some(ActionLabel::of(&action)),
+                action: work.label(),
                 origin: context.origin.clone().unwrap_or_else(|| "api".to_string()),
                 client_id: context.client_id.clone(),
                 grant: context.grant.clone(),
@@ -1091,11 +1581,11 @@ pub(crate) fn spawn_action(
                     .flatten(),
             },
         );
+        let what = work.describe();
         let run = {
             let lua = lua.clone();
             let shared = shared.clone();
-            let action = action.clone();
-            async move { call_action(&lua, &shared, &action, args).await }
+            async move { work.run(&lua, &shared).await }
         };
         let outcome = Deadline {
             future: Box::pin(run),
@@ -1129,8 +1619,8 @@ pub(crate) fn spawn_action(
                         .await;
                     if let Some(Err(error)) = answer {
                         shared.sink.report(&format!(
-                            "the action {} queued a built-in action that failed: {}",
-                            action.summary.name, error.message
+                            "{what} queued a built-in action that failed: {}",
+                            error.message
                         ));
                     }
                 }
@@ -1141,7 +1631,7 @@ pub(crate) fn spawn_action(
                 message,
             }),
             None => Err(ActionFailure {
-                message: timeout_after(&action.summary.name, limit),
+                message: stopped_after(&what, limit),
                 timeout: true,
             }),
         };
@@ -1236,8 +1726,12 @@ mod tests {
 
     #[test]
     fn keys_compare_with_either_separator_and_any_case() {
-        assert!(same_key("Ctrl+Alt+D", "ctrl-alt-d"));
-        assert!(same_key("Ctrl+Nope", "ctrl+nope"));
-        assert!(!same_key("ctrl-alt-d", "ctrl-d"));
+        let same = |one, other| same_keys(&WrittenKeys::parse(one), &WrittenKeys::parse(other));
+        assert!(same("Ctrl+Alt+D", "ctrl-alt-d"));
+        assert!(same("Ctrl+Nope", "ctrl+nope"));
+        assert!(!same("ctrl-alt-d", "ctrl-d"));
+        assert!(same("Ctrl+B>C", "ctrl-b>c"));
+        assert!(!same("ctrl-b", "ctrl-b>c"));
+        assert!(!same("resize/left", "left"));
     }
 }

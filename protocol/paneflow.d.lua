@@ -184,6 +184,7 @@ function paneflow.log(level, message) end
 ---@field keywords string[]? Extra words the palette filter matches
 ---@field args table<string, string|table>? Argument types such as "string" or "number?", or JSON Schema tables
 ---@field agents boolean? Whether agents may run the action, false by default
+---@field repeats boolean? Whether holding its key down runs the action again; by default only a key bound alone does
 ---@field run fun(ctx: paneflow.action.ctx, args: table): any
 
 ---Declare an action while init.lua loads; call paneflow.action.invoke or paneflow.invoke to run one.
@@ -198,26 +199,71 @@ paneflow.action = {}
 ---@return string? message
 function paneflow.invoke(name, args) end
 
----Bind a key to an action name while init.lua loads; Settings shortcuts win over it.
----@param key string A key in the syntax of paneflow.json shortcuts, such as "ctrl-alt-d"
----@param action string A Lua action or a built-in action name
----@param args table? Arguments for a Lua action
+---@class paneflow.key.event
+---@field key string The key, such as "key_s" or "arrow_left"
+---@field mods string The modifiers held down, joined with +, such as "shift+ctrl"
+---@field consumed_mods string The modifiers the keyboard layout used to produce the text
+---@field text string The text the key typed, empty for a key that types nothing
+---@field unshifted_codepoint integer The character the key types without shift, 0 when there is none
+---@field composing boolean Whether the key is part of an unfinished composition
+---@field action "press"|"repeat" repeat while the key is held down
+---@field keybinding string The key in the syntax of paneflow.bind, such as "ctrl-s"
+---@field physical_keybinding string The same key by its position, such as "ctrl-key_s"
+---@field prefix string[]? The keys pressed before it when it ends a sequence, such as { "ctrl-x" }
+
+---Bind a key to an action name or a function while init.lua loads; Settings shortcuts win over it.
+---A function runs in terminals and returns true to keep the key; otherwise the program receives it.
+---@param key string A key in the syntax of paneflow.json shortcuts: "ctrl-alt-d", "ctrl-b>c" for a sequence, "resize/left" for a key of the mode resize
+---@param action string|fun(ctx: paneflow.action.ctx, ev: paneflow.key.event): boolean? A Lua action, a built-in action name, or a function
+---@param args table? Arguments for the action
 ---@return boolean?
 function paneflow.bind(key, action, args) end
 
----Remove this file's bindings of a key and drop the window's default for it.
----@param key string
+---@class paneflow.mode.removal
+---@field mode string
+
+---Remove a key's bindings, this file's and those beneath it. In a mode, a key removed without an action name is also blocked.
+---@param key string|paneflow.mode.removal|paneflow.binding A key, { mode = "resize" } for a whole mode, or a binding from paneflow.bindings()
+---@param action string? Remove only the binding to this action
 ---@return boolean
-function paneflow.unbind(key) end
+function paneflow.unbind(key, action) end
 
 ---@class paneflow.binding
----@field key string
----@field action string
+---@field key string The key as written, without its mode
+---@field mode string? The mode it belongs to
+---@field action string "client.key.forward" for a function
 ---@field args table?
 ---@field source string
+---@field fn function? The function bound to the key
 
+---@class paneflow.bindings.filter
+---@field key string?
+---@field mode string?
+---@field action string?
+
+---List the bindings this file made so far, all of them or those that match every field of the filter.
+---@param filter paneflow.bindings.filter?
 ---@return paneflow.binding[]
-function paneflow.bindings() end
+function paneflow.bindings(filter) end
+
+---@class paneflow.mode.options
+---@field exclusive boolean? Ignore the keys the mode does not bind while it is active, false by default
+
+---Set the options of a key mode while init.lua loads. A mode exists as soon as a key is bound in it.
+---Enter it with the action enter_mode and { name = "resize" }; Escape or exit_mode leaves it.
+---@param name string Lowercase letters, digits, underscores and hyphens
+---@param opts paneflow.mode.options?
+---@return boolean?
+function paneflow.mode(name, opts) end
+
+---@class paneflow.mode.info
+---@field name string
+---@field exclusive boolean
+---@field source string
+
+---List the key modes this file declared or bound a key in, sorted by name.
+---@return paneflow.mode.info[]
+function paneflow.modes() end
 
 ---@class paneflow.client
 paneflow.client = {}
@@ -878,8 +924,10 @@ function buffer.unpack(b, offset, format) end
 ---@field type "config_error"
 
 ---The key bindings changed: read client.keymap unless you already hold this revision.
----Example: `{ payload = { revision = 4 }, revision = 4, seq = 42, source = "server", type = "keymap_changed" }`
+---Example: `{ generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", payload = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, revision = 4, seq = 42, source = "server", type = "keymap_changed" }`
 ---@class paneflow.event.keymap_changed: paneflow.event
+---@field generation integer How many times this server has read its configuration
+---@field hash string SHA-256 of init.lua and the modules it requires while it loads; empty without a file
 ---@field revision integer
 ---@field type "keymap_changed"
 
@@ -1255,7 +1303,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
 ---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
----Example: `{ data = { revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
+---Example: `{ data = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
 ---Example: `{ data = { file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", source = "init.lua:12" }, seq = 42, ts = 1763600000000, type = "config_error" }`
 ---Example: `{ reason = "the worker is stopping", type = "end" }`
 ---@class paneflow.sent.events.follow
@@ -1277,7 +1325,7 @@ function paneflow.on(event, fn) end
 ---@field hash string The hash hosts.list now returns
 
 ---The payload a connected client receives; a script does not hear it. The key bindings changed: read client.keymap unless you already hold this revision. Sent to every client attached to a workspace.
----Example: `{ data = { revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
+---Example: `{ data = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
 ---@class paneflow.sent.keymap_changed
 ---@field data table
 ---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
@@ -1749,10 +1797,13 @@ paneflow.client.follow = function(params) end
 
 ---@class paneflow.client.key.params
 ---@field attachment? table
+---@field binding? string Run the binding client.keymap lists under this key, instead of matching the key itself. For a client that resolved a mode, a sequence or a keyboard layout
 ---@field key table
 ---@field option_as_meta? boolean
+---@field prefix? string[] The keys pressed before this one when it ends a key sequence, in order, such as ["ctrl-b"]. The key then reaches only the binding of that exact sequence. The server remembers no key between requests
+---@field program_only? boolean Write the key to the program without looking for a shortcut, as for the keys of a sequence that was abandoned
 ---@field shortcut_only? boolean Run the shortcut the key is bound to, if any, and never write the key to the program
----@field surface_id integer
+---@field surface_id? integer The terminal the key is typed in; the one in front of the workspace by default
 ---@field window_id? integer
 ---@field workspace_id integer
 
@@ -1762,7 +1813,7 @@ paneflow.client.follow = function(params) end
 ---@field owner? string
 ---@field written? boolean
 
----Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. A Lua function bound to the key runs first; when it does not return true, the next function bound to the key runs, then the key goes to the program. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message
@@ -1770,12 +1821,20 @@ paneflow.client.follow = function(params) end
 paneflow.client.key = function(params) end
 
 ---@class paneflow.client.keymap.params
+---@field actions? table[] The actions the client performs itself. With them, a binding of any layer to an action nobody has is reported in diagnostics
+---@field defaults? table[] The client's own default layers, lowest first, instead of the defaults of the Paneflow window. They sit beneath init.lua
+---@field overrides? table[] Layers above init.lua and paneflow.json, lowest first
+---@field server_actions? "all"|"configured"|"none" Which actions the answer lists: all by default, configured for those of init.lua, or none
 
 ---@class paneflow.client.keymap.result
+---@field actions table[]
 ---@field bindings table[]
+---@field config? table
+---@field diagnostics table[]
+---@field modes table[]
 ---@field revision integer
 
----List the active shortcuts after applying init.lua and paneflow.json.
+---List the active shortcuts after applying init.lua and paneflow.json, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.
 ---@param params paneflow.client.keymap.params?
 ---@return paneflow.client.keymap.result? result
 ---@return string? message
@@ -2025,6 +2084,7 @@ paneflow.keymap = {}
 
 ---@class paneflow.keymap.list.result
 ---@field bindings table[]
+---@field modes? table[]
 ---@field unbound table[]
 
 ---List the key bindings init.lua declared and the keys it unbound, for the window to apply.

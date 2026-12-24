@@ -240,6 +240,7 @@ pub struct TerminalView {
     pub(super) minimum_contrast: f32,
     was_focused: bool,
     action_origin: gpui::EntityId,
+    pub(super) held_keys: super::held_keys::HeldKeys,
     focus_subscriptions: Option<(gpui::WindowId, [gpui::Subscription; 3])>,
     pub(super) ghostty_pressed_keys:
         std::collections::HashMap<String, paneflow_terminal_ghostty::KeyInput>,
@@ -932,6 +933,7 @@ impl TerminalView {
             minimum_contrast,
             was_focused: false,
             action_origin: cx.entity_id(),
+            held_keys: Default::default(),
             focus_subscriptions: None,
             ghostty_pressed_keys: std::collections::HashMap::new(),
             ghostty_pending_text_key: None,
@@ -1213,6 +1215,9 @@ impl TerminalView {
         if self.ime_marked_text.is_empty() && !text.is_empty() {
             self.terminal.session_backend().clear_selection();
         }
+        if !text.is_empty() {
+            self.give_back_held_keys();
+        }
         self.ime_marked_text = text;
         {
             self.ghostty_pending_text_key = None;
@@ -1270,17 +1275,28 @@ impl TerminalView {
         input: paneflow_terminal_ghostty::KeyInput,
         bottom_return: BottomReturn,
     ) -> super::pty_session::BackendInputResult {
+        let anyone = super::ghostty_session::KeyReader::Anyone;
+        self.write_key_for(input, bottom_return, anyone)
+    }
+
+    pub(super) fn write_key_for(
+        &self,
+        input: paneflow_terminal_ghostty::KeyInput,
+        bottom_return: BottomReturn,
+        reader: super::ghostty_session::KeyReader,
+    ) -> super::pty_session::BackendInputResult {
         self.terminal.write_ghostty_key(
-            self.launch.workspace_id,
-            self.launch.surface_id,
+            (self.launch.workspace_id, self.launch.surface_id),
             self.client_action_target(),
             input,
             self.option_as_meta,
             bottom_return,
+            reader,
         )
     }
 
     pub fn commit_text(&mut self, text: &str) {
+        self.give_back_held_keys();
         let was_composing = !self.ime_marked_text.is_empty();
         self.ime_marked_text.clear();
         {
@@ -1752,6 +1768,9 @@ impl TerminalView {
     }
 
     pub(super) fn apply_terminal_focus(&mut self, focused: bool) {
+        if !focused {
+            self.give_back_held_keys();
+        }
         if focused == self.was_focused {
             return;
         }

@@ -1307,11 +1307,14 @@ impl HostApi {
                 ClientKeyParams {
                     window_id: params.window_id,
                     workspace_id: params.workspace_id,
-                    surface_id: params.surface_id,
+                    surface_id: Some(params.surface_id),
                     attachment: params.attachment.clone(),
                     key: typed.key,
                     option_as_meta: params.option_as_meta,
                     shortcut_only: typed.shortcut_only,
+                    prefix: typed.prefix,
+                    binding: typed.binding,
+                    program_only: typed.program_only,
                 },
             );
             match answer {
@@ -1352,32 +1355,55 @@ impl HostApi {
         desk: &KeyDesk<'_>,
         params: paneflow_api::methods::host::ClientKeyParams,
     ) -> Result<paneflow_api::methods::host::KeyResult, ApiError> {
-        use crate::worker_lane::BindingRequest;
+        use crate::client_key::Chord;
+        use crate::worker_lane::{BindingRequest, KeyRequest};
         use paneflow_api::methods::host::KeyResult;
         let host = &*self.host;
         let repeat = matches!(
             params.key.action,
             paneflow_api::client_key::KeyAction::Repeat
         );
-        let (session, generation) = self.key_target(
-            desk,
-            params.workspace_id,
-            params.surface_id,
-            params.attachment,
-        )?;
+        let surface_id = params
+            .surface_id
+            .or_else(|| desk.lane.surface_in_front(params.workspace_id))
+            .ok_or_else(no_matching_surface)?;
+        let (session, generation) =
+            self.key_target(desk, params.workspace_id, surface_id, params.attachment)?;
+        let event = params.key.clone();
         let input = crate::client_key::from_wire(params.key)
             .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
-        let outcome = match crate::client_key::Chord::from_input(&input) {
-            Some(chord) => desk
-                .lane
+        let prefix = params
+            .prefix
+            .iter()
+            .map(|key| {
+                Chord::parse(key).ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!("prefix holds '{key}', which is not a key"),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let released = matches!(event.action, paneflow_api::client_key::KeyAction::Release);
+        let chords = Chord::candidates(&input, !prefix.is_empty());
+        let may_be_bound = !released && (params.binding.is_some() || !chords.is_empty());
+        let outcome = if may_be_bound && !params.program_only {
+            let typed = KeyRequest {
+                prefix,
+                chords,
+                binding: params.binding,
+                event: Some(event),
+            };
+            desk.lane
                 .handle_binding(
                     &desk.caller,
                     params.workspace_id,
-                    params.surface_id,
-                    BindingRequest::Key(chord),
+                    surface_id,
+                    BindingRequest::Key(typed),
                 )
-                .map_err(worker_error)?,
-            None => BindingOutcome::Unbound,
+                .map_err(worker_error)?
+        } else {
+            BindingOutcome::Unbound
         };
         if outcome != BindingOutcome::Unbound {
             self.run_binding(

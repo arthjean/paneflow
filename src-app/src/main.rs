@@ -318,6 +318,7 @@ struct PaneFlowApp {
     sidebar_scroll: gpui::ScrollHandle,
     effective_shortcuts: Vec<keybindings::ShortcutEntry>,
     recording_shortcut: Option<&'static str>,
+    key_modes: app::key_modes::KeyModes,
     pending_settings: std::collections::HashMap<String, crate::app::settings::PendingSetting>,
     background_style_save_sequence: u64,
     quit_choice_write: Option<gpui::Task<bool>>,

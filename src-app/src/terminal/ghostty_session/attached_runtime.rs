@@ -139,6 +139,19 @@ impl QueuedKey {
         matches!(self.typed.bottom_return, BottomReturn::UnlessBound(_))
     }
 
+    fn is_typed_by_the_user_for_the_pane(&self) -> bool {
+        let params = &self.typed.params;
+        !params.shortcut_only || params.binding.is_some()
+    }
+
+    fn refused_by_its_binding(&mut self) {
+        self.typed.goes_to_the_program_if_refused = false;
+        let params = &mut self.typed.params;
+        params.binding = None;
+        params.shortcut_only = false;
+        params.program_only = true;
+    }
+
     fn goes_to_the_same_surface(&self, other: &Self) -> bool {
         let target = |key: &Self| {
             let params = &key.typed.params;
@@ -953,7 +966,7 @@ fn one_call(
     ClientKeysParams {
         window_id: target.window_id,
         workspace_id: target.workspace_id,
-        surface_id: target.surface_id,
+        surface_id: target.surface_id.unwrap_or_default(),
         attachment: Some(attachment),
         option_as_meta: target.option_as_meta,
         run_by: None,
@@ -963,6 +976,9 @@ fn one_call(
                 key: sent.key.typed.params.key.clone(),
                 shortcut_only: sent.key.typed.params.shortcut_only,
                 with_its_press: sent.with_its_press,
+                prefix: sent.key.typed.params.prefix.clone(),
+                binding: sent.key.typed.params.binding.clone(),
+                program_only: sent.key.typed.params.program_only,
             })
             .collect(),
     }
@@ -1243,7 +1259,7 @@ impl HostControl {
             self.until = Some(deadline_of(first.key.queued, self.budget, self.answered));
             if run
                 .iter()
-                .any(|sent| sent.key.pressed() && !sent.key.typed.params.shortcut_only)
+                .any(|sent| sent.key.pressed() && sent.key.is_typed_by_the_user_for_the_pane())
             {
                 self.claim(link, inner, false);
             }
@@ -1356,7 +1372,8 @@ impl HostControl {
                 });
                 continue;
             }
-            let mut ends_the_run = key.returns_unless_bound();
+            let mut ends_the_run =
+                key.returns_unless_bound() || key.typed.goes_to_the_program_if_refused;
             if !key.typed.params.shortcut_only {
                 let mut gap = lock_typing_gap(inner);
                 let passage = gap.passage_of_key(&key.typed.params.key, key.typed.typed_at);
@@ -1443,7 +1460,14 @@ impl HostControl {
                     keys.push_front(sent.key);
                 }
                 let mut owner = None;
-                for (sent, answer) in run.into_iter().zip(answers) {
+                for (mut sent, answer) in run.into_iter().zip(answers) {
+                    let refused = sent.key.typed.goes_to_the_program_if_refused
+                        && answer.as_ref().is_ok_and(|reply| reply["bound"] != true);
+                    if refused {
+                        sent.key.refused_by_its_binding();
+                        keys.push_front(sent.key);
+                        continue;
+                    }
                     owner = self.key_answered(inner, link, sent.key, answer).or(owner);
                 }
                 if let Some(owner) = owner {
@@ -1474,6 +1498,7 @@ impl HostControl {
             bottom_return,
             selection_generation,
             typed_at,
+            ..
         } = *key.typed;
         let (bound, written) = match &answer {
             Ok(reply) => (reply["bound"] == true, reply["written"] == true),
@@ -5462,7 +5487,7 @@ paneflow.bind('y','broken')
         let key = ClientKeyParams {
             window_id: None,
             workspace_id: 0,
-            surface_id: 0,
+            surface_id: Some(0),
             attachment: None,
             key: paneflow_api::client_key::ClientKey {
                 key: "shift_left".to_owned(),
@@ -5475,6 +5500,9 @@ paneflow.bind('y','broken')
             },
             option_as_meta: false,
             shortcut_only: false,
+            prefix: Vec::new(),
+            binding: None,
+            program_only: false,
         };
 
         let (first, _first_events) = open(other_target, other_stream, first_size);

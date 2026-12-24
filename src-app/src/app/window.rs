@@ -318,6 +318,9 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
                 window.is_window_active(),
             );
             crate::terminal::blink::show_cursor(cx);
+            if !window.is_window_active() {
+                this.key_modes_left_by_the_window(cx);
+            }
             if window.is_window_active()
                 && let Some(idx) = this.shown_workspace_idx()
             {

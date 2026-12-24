@@ -481,7 +481,10 @@ pub fn context_for(action: &str) -> Option<Option<&'static str>> {
         | "move_workspace_to_space"
         | "fork_conversation"
         | "check_for_updates"
-        | "clone_repository" => Some(None),
+        | "clone_repository"
+        | crate::methods::config::ENTER_MODE
+        | crate::methods::config::EXIT_MODE
+        | crate::methods::config::EXIT_ALL_MODES => Some(None),
         _ => DEFAULTS
             .iter()
             .chain(MACOS_PLATFORM_DEFAULTS)
@@ -489,4 +492,31 @@ pub fn context_for(action: &str) -> Option<Option<&'static str>> {
             .find(|d| d.action_name == action)
             .map(|d| d.context),
     }
+}
+
+pub fn repeats_while_held(action: &str) -> bool {
+    matches!(
+        action,
+        "focus_left"
+            | "focus_right"
+            | "focus_up"
+            | "focus_down"
+            | "font_size_increase"
+            | "font_size_decrease"
+            | "scroll_page_up"
+            | "scroll_page_down"
+            | "markdown_scroll_page_up"
+            | "markdown_scroll_page_down"
+            | "jump_prev_prompt"
+            | "jump_next_prompt"
+            | "search_prev"
+            | "search_next"
+            | "markdown_find_prev"
+            | "markdown_find_next"
+            | "previous_tab"
+            | "next_tab"
+            | "next_workspace"
+            | "previous_space"
+            | "next_space"
+    )
 }

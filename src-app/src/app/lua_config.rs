@@ -7,7 +7,7 @@ use paneflow_api::default_bindings::context_for;
 use paneflow_api::methods::config::{
     ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, BindingTarget,
     CONFIG_RELOADED, ClientKeymap, ConfigProblem, ConfigStatus, InvokeContext, KEYMAP_CHANGED,
-    Keymap, Severity,
+    Keymap, Severity, is_a_mode_action,
 };
 use serde_json::{Map, Value, json};
 
@@ -112,7 +112,7 @@ pub(super) fn keys_init_lua_gives_to_others(
         crate::control_link::request(endpoint, "keymap.list", json!({}), REQUEST_DEADLINE)?;
     let keymap: Keymap = serde_json::from_value(answer).map_err(|error| error.to_string())?;
     let held = keymap.bindings.into_iter().filter(|binding| {
-        binding.target == BindingTarget::Lua
+        binding.target != BindingTarget::Builtin
             || (binding.action != action && context_for(&binding.action).is_some())
     });
     Ok(held.map(|binding| binding.key).collect())
@@ -250,11 +250,7 @@ pub(crate) fn problem_notice(problem: &ConfigProblem) -> String {
 }
 
 pub(crate) fn warnings_notice(count: usize) -> String {
-    if count == 1 {
-        "init.lua: 1 warning".to_string()
-    } else {
-        format!("init.lua: {count} warnings")
-    }
+    format!("init.lua: {count} warnings")
 }
 
 pub(crate) fn notice_for(
@@ -278,8 +274,11 @@ pub(crate) fn notice_for(
     if !reloaded {
         return None;
     }
-    let count = status.problems.len();
-    (count > 0).then(|| (warnings_notice(count), status.problems.first()))
+    match status.problems.as_slice() {
+        [] => None,
+        [only] => Some((problem_notice(only), Some(only))),
+        [first, ..] => Some((warnings_notice(status.problems.len()), Some(first))),
+    }
 }
 
 fn config_file(home: &Path, problem: Option<&ConfigProblem>) -> PathBuf {
@@ -336,6 +335,8 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn process_lua_config_frames(&mut self, cx: &mut Context<Self>) {
+        self.settle_key_modes(cx);
+        let mut mode_actions = Vec::new();
         if let Some(stream) = &self.lua_config.client_actions {
             for index in 0..DRAIN_MAX_PER_TICK {
                 let Some(frame) = stream.try_recv() else {
@@ -363,6 +364,20 @@ impl PaneFlowApp {
                     }
                     continue;
                 }
+                if let Some(action) = payload["action"]
+                    .as_str()
+                    .filter(|name| is_a_mode_action(name))
+                {
+                    let ours = self
+                        .lua_config
+                        .window
+                        .is_some_and(|handle| handle.window_id().as_u64() == id);
+                    if ours {
+                        mode_actions
+                            .push((action.to_owned(), payload["args"].as_object().cloned()));
+                    }
+                    continue;
+                }
                 let Some(action) = payload["action"]
                     .as_str()
                     .and_then(crate::keybindings::action_for_name)
@@ -387,6 +402,9 @@ impl PaneFlowApp {
                     });
                 }
             }
+        }
+        for (action, args) in mode_actions {
+            self.run_mode_action(&action, args.as_ref(), cx);
         }
         let mut pending = Vec::new();
         if let Some(frames) = self.lua_config.frames.as_ref() {
@@ -553,35 +571,14 @@ impl PaneFlowApp {
         }
     }
 
-    pub(super) fn handle_client_shortcut(
+    pub(super) fn run_client_shortcut(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        binding: paneflow_api::methods::config::KeyBindingRow,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::keybindings::TypedShortcut;
-
-        let contexts = window.context_stack();
-        let in_a_terminal = contexts
-            .last()
-            .is_some_and(|context| context.contains("Terminal"));
-        if self.recording_shortcut.is_some() || (in_a_terminal && event.prefer_character_input) {
-            return;
-        }
-        let typed = TypedShortcut::pressed(event, cx);
-        let remote = self.remote_hosts.shortcuts();
-        let Some(row) = remote
-            .unwrap_or(&self.lua_config.shortcuts)
-            .typed(&typed, &contexts)
-            .filter(|matched| !(in_a_terminal && matched.server_matches_it_too))
-            .map(|matched| matched.row.clone())
-        else {
-            return;
-        };
-        let remote = remote.is_some();
-        cx.stop_propagation();
-        if remote {
-            self.run_remote_shortcut(row.binding, cx);
+        if self.remote_hosts.shortcuts().is_some() {
+            self.run_remote_shortcut(binding, cx);
             return;
         }
         if !self.lua_config.reachable {
@@ -600,8 +597,8 @@ impl PaneFlowApp {
         };
         let params = paneflow_api::methods::host::ClientActionParams {
             grant: None,
-            action: row.binding.action.clone(),
-            key: Some(row.binding.key.clone()),
+            action: binding.action,
+            key: Some(binding.key),
             workspace_id,
             surface_id,
             window_id: Some(window.window_handle().window_id().as_u64()),
@@ -727,6 +724,9 @@ mod tests {
             line,
             severity,
             message: message.into(),
+            action: None,
+            key: None,
+            mode: None,
         }
     }
 
@@ -772,6 +772,15 @@ mod tests {
         assert_eq!(
             notice_for(&warned, true).map(|(message, _)| message),
             Some("init.lua: 2 warnings".to_string())
+        );
+        let conflict = status(
+            true,
+            vec![problem(Severity::Warning, Some(4), "ctrl-b hides ctrl-b>c")],
+        );
+        assert_eq!(
+            notice_for(&conflict, true).map(|(message, _)| message),
+            Some("init.lua:4: ctrl-b hides ctrl-b>c".to_string()),
+            "one warning is shown whole"
         );
         assert_eq!(notice_for(&warned, false), None);
         assert_eq!(notice_for(&status(true, Vec::new()), true), None);

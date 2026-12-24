@@ -231,10 +231,18 @@ pub(super) enum BottomReturn {
     UnlessBound(UserScroll),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum KeyReader {
+    Anyone,
+    Program,
+    Binding { key: String, may_be_refused: bool },
+}
+
 #[derive(Clone)]
 pub(super) struct TypedKey {
     pub(super) params: ClientKeyParams,
     pub(super) bottom_return: BottomReturn,
+    pub(super) goes_to_the_program_if_refused: bool,
     selection_generation: u64,
     typed_at: Instant,
 }
@@ -518,6 +526,7 @@ impl GhosttySession {
         TypedKey {
             params,
             bottom_return: BottomReturn::NotNeeded,
+            goes_to_the_program_if_refused: false,
             selection_generation: self.lock_gesture().generation,
             typed_at: Instant::now(),
         }
@@ -1563,7 +1572,14 @@ mod tests {
             composing: false,
         };
         assert_eq!(
-            state.write_ghostty_key(21, 22, None, key.clone(), true, BottomReturn::NotNeeded),
+            state.write_ghostty_key(
+                (21, 22),
+                None,
+                key.clone(),
+                true,
+                BottomReturn::NotNeeded,
+                KeyReader::Anyone
+            ),
             BackendInputResult::Accepted
         );
         let saturated = runtime_pending.mailbox.drain();
@@ -1577,7 +1593,7 @@ mod tests {
         state.process_backend_wakeup();
         assert!(matches!(
             runtime_pending.mailbox.try_recv(),
-            Ok(RuntimeMessage::KeyInput(retried)) if retried.params.workspace_id == 21 && retried.params.surface_id == 22 && retried.params.option_as_meta && paneflow_host::client_key::from_wire(retried.params.key.clone()).unwrap() == key
+            Ok(RuntimeMessage::KeyInput(retried)) if retried.params.workspace_id == 21 && retried.params.surface_id == Some(22) && retried.params.option_as_meta && paneflow_host::client_key::from_wire(retried.params.key.clone()).unwrap() == key
         ));
     }
 
@@ -1601,7 +1617,14 @@ mod tests {
         press(2.0);
         while session.write(vec![b'x']).is_sent() {}
         assert_eq!(
-            state.write_ghostty_key(1, 1, None, option_a_key(), false, BottomReturn::NotNeeded),
+            state.write_ghostty_key(
+                (1, 1),
+                None,
+                option_a_key(),
+                false,
+                BottomReturn::NotNeeded,
+                KeyReader::Anyone
+            ),
             BackendInputResult::Accepted
         );
         mailbox.drain();

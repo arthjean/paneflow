@@ -265,7 +265,7 @@ pub(crate) fn actions(
     let Some(known) = shown.known else {
         return to_value(AvailableActions::default());
     };
-    let keymap = worker.config.client_keymap().bindings;
+    let keymap = worker.config.window_shortcuts().bindings;
     let mut declared = Vec::new();
     for (name, method) in &known.described.api.methods {
         let run_by = known.driver.key_action(name);

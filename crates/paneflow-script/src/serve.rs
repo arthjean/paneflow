@@ -9,17 +9,27 @@ use mlua::MultiValue;
 use serde_json::Value;
 
 use crate::clock::Wake;
-use crate::config::{ActionFailure, InvokeContext, LoadReport, Reply};
+use crate::config::{ActionFailure, InvokeContext, KeyPress, LoadReport, Reply};
 use crate::error::{self, Halt};
 use crate::executor::TaskKind;
 use crate::runtime::{Chunk, Runtime, Shared};
 
 struct Invocation {
-    name: String,
-    args: Value,
+    target: Target,
     context: InvokeContext,
     reply: Reply,
-    key: bool,
+}
+
+enum Target {
+    Action {
+        name: String,
+        args: Value,
+        key: bool,
+    },
+    Function {
+        index: usize,
+        press: KeyPress,
+    },
 }
 
 enum Request {
@@ -58,18 +68,28 @@ impl Mailbox {
     }
 
     pub fn invoke(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
-        self.enqueue(name, args, context, reply, false);
+        let key = false;
+        self.enqueue(Target::Action { name, args, key }, context, reply);
     }
 
     pub fn invoke_key(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
-        self.enqueue(name, args, context, reply, true);
+        let key = true;
+        self.enqueue(Target::Action { name, args, key }, context, reply);
     }
 
-    fn enqueue(&self, name: String, args: Value, context: InvokeContext, reply: Reply, key: bool) {
+    pub fn call_function(
+        &self,
+        index: usize,
+        press: KeyPress,
+        context: InvokeContext,
+        reply: Reply,
+    ) {
+        self.enqueue(Target::Function { index, press }, context, reply);
+    }
+
+    fn enqueue(&self, target: Target, context: InvokeContext, reply: Reply) {
         let request = Request::Invoke(Box::new(Invocation {
-            key,
-            name,
-            args,
+            target,
             context,
             reply,
         }));
@@ -162,22 +182,30 @@ impl Runtime {
                 match request {
                     Request::Invoke(invocation) => {
                         let Invocation {
-                            name,
-                            args,
+                            target,
                             context,
                             reply,
-                            key,
                         } = *invocation;
                         let lua = lua.upgrade();
-                        crate::config::spawn_action(
-                            &lua,
-                            &pump_shared,
-                            name,
-                            args,
-                            context,
-                            reply,
-                            key,
-                        );
+                        match target {
+                            Target::Action { name, args, key } => crate::config::spawn_action(
+                                &lua,
+                                &pump_shared,
+                                name,
+                                args,
+                                context,
+                                reply,
+                                key,
+                            ),
+                            Target::Function { index, press } => crate::config::spawn_function(
+                                &lua,
+                                &pump_shared,
+                                index,
+                                press,
+                                context,
+                                reply,
+                            ),
+                        }
                     }
                     Request::Retire => {
                         refuse(pump_shared.mailbox.close());

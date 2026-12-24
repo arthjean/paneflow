@@ -10,10 +10,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::config::{
-    ActionList, ActionSummary, ClientKeymap, ConfigProblem, ConfigReloaded, ConfigStatus,
-    InvokeParams, Invoked, KeyBindingRow, Keymap, Severity,
+    ActionList, ActionSummary, ClientBinding, ClientKeymap, ClientKeymapParams, ConfigProblem,
+    ConfigReloaded, ConfigStatus, InvokeParams, Invoked, KeyBindingRow, Keymap, KeymapConfig,
+    Severity,
 };
-use paneflow_api::methods::events::{ChangedRevision, EventData, EventIds};
+use paneflow_api::methods::events::{EventData, EventIds, KeymapChange};
+use paneflow_script::config::KeyPress;
 use paneflow_script::config::problem_from_message;
 use paneflow_script::hosts::DeclaredHosts;
 use paneflow_script::settings::{declared_at, resume_rules};
@@ -24,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::registry::ServeError;
 use crate::server::Worker;
-use shortcuts::Shortcuts;
+use shortcuts::{Shortcuts, Sources, listed_actions};
 
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub const ERR_ACTION_FAILED: i64 = -32050;
@@ -67,17 +69,39 @@ struct Active {
     required: Vec<PathBuf>,
     loaded: bool,
     loaded_contents: HashMap<PathBuf, Option<u64>>,
+    reads: u64,
+    hash: String,
 }
 
 impl Active {
     fn rebuild(&mut self, worker: &Worker, settings: HashMap<String, String>) {
         let revision = self.shortcuts.revision + 1;
-        self.shortcuts = Shortcuts::build(revision, &self.keymap, settings);
-        self.shortcuts.report(worker);
+        let built = Shortcuts::build(
+            revision,
+            &Sources {
+                lua: &self.keymap,
+                actions: &self.actions,
+                settings: &settings,
+            },
+        );
+        let before = std::mem::replace(&mut self.shortcuts, built);
+        self.shortcuts.report(worker, &before);
         worker.events.append(
             EventIds::default(),
-            &EventData::KeymapChanged(ChangedRevision { revision }),
+            &EventData::KeymapChanged(KeymapChange {
+                revision,
+                generation: self.reads,
+                hash: self.hash.clone(),
+            }),
         );
+    }
+
+    fn sources(&self) -> Sources<'_> {
+        Sources {
+            lua: &self.keymap,
+            actions: &self.actions,
+            settings: &self.shortcuts.settings,
+        }
     }
 }
 
@@ -99,7 +123,7 @@ enum Started {
         interrupter: Interrupter,
         stats: Arc<Stats>,
     },
-    Failed(LoadReport),
+    Failed(String),
 }
 
 fn failed_report(message: String) -> LoadReport {
@@ -126,6 +150,29 @@ pub fn check_settings(report: &mut LoadReport) {
     }
 }
 
+fn configuration_hash(path: &Path, required: &[PathBuf]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    let Ok(source) = std::fs::read(path) else {
+        return String::new();
+    };
+    hasher.update(source);
+    for module in required {
+        if let Ok(source) = std::fs::read(module) {
+            hasher.update(source);
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn keymap_changed() -> ServeError {
+    ServeError::invalid_params("the keymap changed before the action ran".to_string())
+}
+
 fn now_ms() -> u64 {
     crate::state::now_ms()
 }
@@ -137,11 +184,14 @@ impl ConfigRuntime {
             active: Mutex::new(Active {
                 shortcuts: Shortcuts::build(
                     1,
-                    &Keymap::default(),
-                    paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(
-                        home,
-                    ))
-                    .shortcuts,
+                    &Sources {
+                        lua: &Keymap::default(),
+                        actions: &[],
+                        settings: &paneflow_config::loader::load_config_from_path(
+                            &paneflow_home::config_path_in(home),
+                        )
+                        .shortcuts,
+                    },
                 ),
                 status: ConfigStatus {
                     path: path.display().to_string(),
@@ -178,6 +228,7 @@ impl ConfigRuntime {
             status.handler_errors = generation.stats.handler_errors();
             status.timer_errors = generation.stats.timer_errors();
         }
+        status.problems.extend(active.shortcuts.warnings().cloned());
         status
     }
 
@@ -187,23 +238,85 @@ impl ConfigRuntime {
         }
     }
 
-    pub fn client_keymap(&self) -> ClientKeymap {
+    pub fn client_keymap(
+        &self,
+        worker: &Worker,
+        params: &ClientKeymapParams,
+    ) -> Result<ClientKeymap, ServeError> {
+        let active = self.lock();
+        let asks_for_its_own =
+            params.actions.is_some() || params.defaults.is_some() || params.overrides.is_some();
+        let listed = if asks_for_its_own {
+            let revision = active.shortcuts.revision;
+            Shortcuts::for_client(revision, &active.sources(), params)
+                .map_err(ServeError::invalid_params)?
+                .list()
+        } else {
+            active.shortcuts.list()
+        };
+        Ok(ClientKeymap {
+            actions: listed_actions(&active.actions, params.server_actions.unwrap_or_default()),
+            config: Some(KeymapConfig {
+                path: active.status.path.clone(),
+                exists: active.status.found,
+                generation: active.reads,
+                instance_id: worker.events.epoch().to_owned(),
+                hash: active.hash.clone(),
+            }),
+            ..listed
+        })
+    }
+
+    pub fn window_shortcuts(&self) -> ClientKeymap {
         self.lock().shortcuts.list()
     }
 
-    pub fn key_binding(
-        &self,
-        request: paneflow_host::worker_lane::BindingRequest<'_>,
-    ) -> Option<(u64, KeyBindingRow)> {
+    pub fn action_binding(&self, name: &str, key: Option<&str>) -> Option<(u64, KeyBindingRow)> {
         let active = self.lock();
-        use paneflow_host::worker_lane::BindingRequest;
-        let binding = match request {
-            BindingRequest::Key(chord) => active.shortcuts.lookup(chord),
-            BindingRequest::Action(params) => active
-                .shortcuts
-                .named(&params.action, params.key.as_deref()),
-        }?;
+        let binding = active.shortcuts.named(name, key)?;
         Some((active.shortcuts.revision, binding))
+    }
+
+    pub fn key_bindings(
+        &self,
+        request: &paneflow_host::worker_lane::KeyRequest,
+    ) -> (u64, Vec<ClientBinding>) {
+        let active = self.lock();
+        (active.shortcuts.revision, active.shortcuts.lookup(request))
+    }
+
+    pub(crate) fn call_function(
+        &self,
+        index: usize,
+        press: KeyPress,
+        context: paneflow_api::methods::config::InvokeContext,
+        revision: u64,
+    ) -> Result<bool, ServeError> {
+        let mailbox = {
+            let active = self.lock();
+            if active.shortcuts.revision != revision {
+                return Err(keymap_changed());
+            }
+            active
+                .generation
+                .as_ref()
+                .map(|generation| generation.mailbox.clone())
+        }
+        .ok_or_else(runtime_stopped)?;
+        let (reply_tx, reply_rx) = channel();
+        mailbox.call_function(
+            index,
+            press,
+            context,
+            Box::new(move |result| {
+                let _ = reply_tx.send(result);
+            }),
+        );
+        match reply_rx.recv() {
+            Ok(Ok(taken)) => Ok(taken.is_some()),
+            Ok(Err(failure)) => Err(action_error(failure)),
+            Err(_) => Err(runtime_stopped()),
+        }
     }
 
     fn update_settings(&self, worker: &Worker, settings: HashMap<String, String>) {
@@ -258,29 +371,29 @@ impl ConfigRuntime {
                 let runtime = match Runtime::new(backend, options) {
                     Ok(runtime) => runtime,
                     Err(message) => {
-                        let _ = started_tx.send(Started::Failed(failed_report(message)));
+                        let _ = started_tx.send(Started::Failed(message));
                         return;
                     }
                 };
                 let source = match std::fs::read(&path) {
                     Ok(source) => source,
                     Err(error) => {
-                        let _ = started_tx.send(Started::Failed(failed_report(format!(
+                        let _ = started_tx.send(Started::Failed(format!(
                             "{}: {error}",
                             paneflow_home::INIT_LUA_FILE_NAME
-                        ))));
+                        )));
                         return;
                     }
                 };
                 let chunk = match runtime.compile(&source, "@init.lua") {
                     Ok(chunk) => chunk,
                     Err(message) => {
-                        let _ = started_tx.send(Started::Failed(failed_report(message)));
+                        let _ = started_tx.send(Started::Failed(message));
                         return;
                     }
                 };
                 if let Err(message) = runtime.attach() {
-                    let _ = started_tx.send(Started::Failed(failed_report(message)));
+                    let _ = started_tx.send(Started::Failed(message));
                     return;
                 }
                 let _ = started_tx.send(Started::Serving {
@@ -308,9 +421,9 @@ impl ConfigRuntime {
                 interrupter,
                 stats,
             }) => (mailbox, interrupter, stats),
-            Some(Started::Failed(report)) => {
+            Some(Started::Failed(message)) => {
                 self.retire_thread(thread);
-                return (None, report);
+                return (None, failed_report(message));
             }
             None => {
                 self.retire_thread(thread);
@@ -414,9 +527,11 @@ impl ConfigRuntime {
                 }
                 active.actions.clear();
                 active.keymap = Keymap::default();
-                active.rebuild(worker, settings);
                 active.required.clear();
                 active.loaded = false;
+                active.reads += 1;
+                active.hash.clear();
+                active.rebuild(worker, settings);
                 self.keep_settings(&LoadReport::default());
                 active.status = ConfigStatus {
                     path: self.path.display().to_string(),
@@ -490,6 +605,8 @@ impl ConfigRuntime {
                     }
                 }
             }
+            active.reads += 1;
+            active.hash = configuration_hash(&self.path, &active.required);
             active.rebuild(worker, settings);
             reap(&mut active.retiring);
         }
@@ -573,9 +690,7 @@ impl ConfigRuntime {
         let mailbox = {
             let active = self.lock();
             if key_revision.is_some_and(|revision| active.shortcuts.revision != revision) {
-                return Err(ServeError::invalid_params(
-                    "the keymap changed before the action ran".to_string(),
-                ));
+                return Err(keymap_changed());
             }
             if !active
                 .actions
@@ -663,7 +778,7 @@ impl ConfigRuntime {
             self.reload_as(worker, true);
         } else {
             self.declare_hosts(worker, DeclaredHosts::default());
-            self.lock().shortcuts.report(worker);
+            self.lock().shortcuts.report(worker, &Shortcuts::default());
         }
     }
 

@@ -261,11 +261,15 @@ logged_events! {
             bindings: 1,
             errors: 1,
             warnings: 0,
-            problem: Some(ConfigProblem { file: Some("init.lua".into()), line: Some(7), severity: Severity::Error, message: "unexpected symbol near 'end'".into() }),
+            problem: Some(ConfigProblem { file: Some("init.lua".into()), line: Some(7), severity: Severity::Error, message: "unexpected symbol near 'end'".into(), action: None, key: None, mode: None }),
         };
-    KeymapChanged(ChangedRevision) = "keymap_changed", Config, Nothing,
+    KeymapChanged(KeymapChange) = "keymap_changed", Config, Nothing,
         "The key bindings changed: read client.keymap unless you already hold this revision.",
-        ChangedRevision { revision: 4 };
+        KeymapChange {
+            revision: 4,
+            generation: 2,
+            hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+        };
     ConfigError(ShortcutProblem) = "config_error", Config, Nothing,
         "A shortcut could not be read, or the action it runs failed.",
         ShortcutProblem { source: "init.lua:12".into(), file: Some("init.lua".into()), line: Some(12), key: "ctrl-alt-d".into(), message: "no action named dev".into() };
@@ -435,6 +439,17 @@ pub struct PaneFocus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChangedRevision {
     pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeymapChange {
+    pub revision: u64,
+    #[schemars(description = "How many times this server has read its configuration")]
+    pub generation: u64,
+    #[schemars(
+        description = "SHA-256 of init.lua and the modules it requires while it loads; empty without a file"
+    )]
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

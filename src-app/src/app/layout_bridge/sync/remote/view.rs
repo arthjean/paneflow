@@ -230,6 +230,10 @@ impl RemoteHosts {
         self.current.is_some()
     }
 
+    pub(crate) fn shown_host(&self) -> Option<&str> {
+        self.current.as_ref().map(|route| route.id.as_str())
+    }
+
     pub(crate) fn shortcuts(&self) -> Option<&ShortcutTable> {
         let route = self.current.as_ref()?;
         Some(

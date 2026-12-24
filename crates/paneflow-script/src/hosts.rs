@@ -44,6 +44,9 @@ impl Hosts {
     fn report(&self, config: &Config, source: &str, message: String) {
         let (file, line) = split_location(source);
         self.declared.borrow_mut().problems.push(ConfigProblem {
+            action: None,
+            key: None,
+            mode: None,
             file,
             line,
             severity: Severity::Warning,

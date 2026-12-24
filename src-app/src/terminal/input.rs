@@ -90,7 +90,7 @@ pub(super) fn selection_too_large_notice(limit: usize) -> String {
     )
 }
 
-fn direct_key(
+pub(super) fn direct_key(
     keystroke: &gpui::Keystroke,
     option_as_meta: bool,
     prefer_character_input: bool,
@@ -408,6 +408,10 @@ impl TerminalView {
             return;
         }
 
+        if self.used_up_by_a_shortcut(event, cx) {
+            return;
+        }
+
         if !self.terminal.host_link.accepts_input() {
             if event.keystroke.key == "enter" {
                 self.resume_hosted_session(cx);
@@ -491,6 +495,9 @@ impl TerminalView {
             return;
         }
         let release_id = ghostty_release_id(&event.keystroke);
+        if self.held_keys.takes_the_release_of(&release_id) {
+            return;
+        }
         if let Some(input) = self.ghostty_pressed_keys.remove(&release_id)
             && self.write_client_key(input, BottomReturn::NotNeeded) == BackendInputResult::Rejected
         {
@@ -829,6 +836,7 @@ impl TerminalView {
     ) {
         self.focus_handle(cx).focus(window, cx);
         self.terminal.claim_terminal();
+        self.give_back_held_keys();
 
         if event.button == MouseButton::Left
             && let Some(metrics) = self.scrollbar_hit(event.position)
@@ -1441,6 +1449,7 @@ impl TerminalView {
         confirmed: bool,
         location: ghostty::ClipboardLocation,
     ) -> BackendInputResult {
+        self.give_back_held_keys();
         let clears_the_selection =
             !text.is_empty() && matches!(location, ghostty::ClipboardLocation::Standard);
         let result = self.terminal.write_ghostty_paste(

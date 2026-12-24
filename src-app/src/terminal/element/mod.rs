@@ -2198,11 +2198,15 @@ impl gpui::InputHandler for TerminalInputHandler {
         &mut self,
         _replacement_range: Option<std::ops::Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) {
+        let ignored = crate::app::key_modes::ignores_text(window, cx);
         self.terminal_view.update(cx, |view, cx| {
             view.clear_marked_text(cx);
+            if ignored {
+                return;
+            }
             view.commit_text(text);
         });
     }
@@ -2212,9 +2216,12 @@ impl gpui::InputHandler for TerminalInputHandler {
         _range_utf16: Option<std::ops::Range<usize>>,
         new_text: &str,
         _new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) {
+        if crate::app::key_modes::ignores_text(window, cx) {
+            return;
+        }
         self.terminal_view.update(cx, |view, cx| {
             view.set_marked_text(new_text.to_string(), cx);
         });

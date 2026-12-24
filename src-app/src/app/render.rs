@@ -237,6 +237,7 @@ impl Render for PaneFlowApp {
         crate::work_counters::count(&crate::work_counters::ROOT_RENDERS);
         startup_trace::on_app_render(window);
         self.lua_config.window = Some(window.window_handle());
+        self.settle_key_modes(cx);
         let sidebar_view = self.sidebar_view(cx);
         self.watch_worker_boot(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
@@ -469,15 +470,18 @@ impl Render for PaneFlowApp {
             if self.unsaved_dialog.is_some() {
                 content = content.child(self.render_unsaved_dialog(window, cx));
             }
+            content = content.children(self.render_key_mode_badge(ui));
             if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
                 content = content.child(self.render_toast(&toast, ui, cx));
             }
-            let content = Self::menu_bar_actions(content, cx).capture_key_down(cx.listener(
-                |this, event: &gpui::KeyDownEvent, window, cx| {
+            let content = Self::menu_bar_actions(content, cx)
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     this.window_touched = true;
                     this.handle_client_shortcut(event, window, cx);
-                },
-            ));
+                }))
+                .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                    this.handle_client_key_up(event, cx);
+                }));
             return crate::window_chrome::csd::client_side_window_shell(
                 content,
                 window,
@@ -870,6 +874,9 @@ impl Render for PaneFlowApp {
                     this.handle_client_shortcut(e, window, cx);
                 }
             }))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                this.handle_client_key_up(event, cx);
+            }))
             .capture_any_mouse_down(
                 cx.listener(|this, _e: &gpui::MouseDownEvent, _window, _cx| {
                     this.window_touched = true;
@@ -1176,6 +1183,7 @@ impl Render for PaneFlowApp {
         if self.clone_job.is_some() {
             app_content = app_content.child(self.render_clone_bubble(window, cx));
         }
+        app_content = app_content.children(self.render_key_mode_badge(ui));
         if let Some(toast) =
             self.shown_toast(self.primary_sidebar_visible() && self.settings_section.is_none())
         {
