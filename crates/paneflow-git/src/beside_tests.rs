@@ -328,7 +328,7 @@ fn a_folder_swapped_before_each_step_is_never_written_through(swapped: &str) {
         let _root = scoped_root(bench.at("worktrees"));
         let repo = bench.repo("repo");
         fixture::run(&repo, &["worktree", "add", "-q", "--detach", "../first"]);
-        let folder = repo.join(".git").join(swapped);
+        let folder: PathBuf = repo.join(".git").join(swapped).components().collect();
         let outside = bench.at("outside");
         copy_folder(&folder, &outside);
         let untouched = everything_in(&outside);
