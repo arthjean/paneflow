@@ -59,6 +59,21 @@ fn wrong_pin_never_presents_the_token_and_expiration_refuses_a_fresh_link() {
 }
 
 #[test]
+fn a_server_that_keeps_administrator_rights_never_pairs() {
+    let (_, dir, _) = setup();
+    let service = Service::default();
+    service.1.close_for_good();
+    let refused = service.open(dir.path(), "Test", None).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotSupported);
+    assert!(
+        refused.message.contains("--elevated"),
+        "{}",
+        refused.message
+    );
+    assert!(service.listeners().is_empty());
+}
+
+#[test]
 fn reveal_requires_a_commitment_and_the_live_challenge() {
     let (service, dir, _) = setup();
     for case in 0..4 {

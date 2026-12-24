@@ -445,10 +445,12 @@ impl Duplex {
         #[cfg(windows)]
         {
             use interprocess::ConnectWaitMode;
-            let pipe = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
-                endpoint.as_os_str(),
-                ConnectWaitMode::Timeout(timeout),
-            )?;
+            let pipe = paneflow_ipc_client::windows_pipe::reaching_a_server(|| {
+                DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+                    endpoint.as_os_str(),
+                    ConnectWaitMode::Timeout(timeout),
+                )
+            })?;
             Ok(Self::new(
                 Transport::Local(Pipe::Connected(pipe)),
                 Vec::new(),

@@ -62,11 +62,20 @@ pub trait IpcTransport {
     }
 }
 
+pub const HELD_BY_ADMINISTRATOR: &str = "permission denied; the server most likely runs with administrator rights, so only a program that has them can connect. Run this from a terminal opened with Run as administrator";
+
 pub fn connect_with_timeout(socket: &Path, timeout: Duration) -> io::Result<Stream> {
-    ConnectOptions::new()
+    let options = ConnectOptions::new()
         .name(socket.to_fs_name::<GenericFilePath>()?)
-        .wait_mode(ConnectWaitMode::Timeout(timeout))
-        .connect_sync()
+        .wait_mode(ConnectWaitMode::Timeout(timeout));
+    #[cfg(windows)]
+    {
+        windows_pipe::reaching_a_server(|| options.connect_sync())
+    }
+    #[cfg(not(windows))]
+    {
+        options.connect_sync()
+    }
 }
 
 #[cfg(windows)]
@@ -81,6 +90,20 @@ pub mod windows_pipe {
     use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    pub fn reaching_a_server<T>(connect: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        paneflow_process::rights::let_ordinary_programs_identify_this_process();
+        connect().map_err(|error| {
+            if paneflow_process::rights::refused_for_lack_of_rights(&error) {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    super::HELD_BY_ADMINISTRATOR,
+                )
+            } else {
+                error
+            }
+        })
+    }
 
     struct Event(HANDLE);
 

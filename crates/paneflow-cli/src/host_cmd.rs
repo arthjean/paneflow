@@ -38,6 +38,11 @@ pub struct StartArgs {
         help = "Set a variable for the server and its programs, or pass on this terminal's value of NAME (repeatable)"
     )]
     variables: Vec<(String, OsString)>,
+    #[arg(
+        long,
+        help = "Keep the administrator rights of a terminal opened with Run as administrator, and admit only programs that have them (Windows only)"
+    )]
+    elevated: bool,
     #[arg(long, help = "Print the result as JSON, the default")]
     json: bool,
     #[arg(
@@ -90,14 +95,18 @@ fn not_applied(asked: &StartArgs) -> Option<String> {
         .serve
         .iter()
         .map(|flag| flag.to_string_lossy().into_owned())
-        .filter(|flag| flag.starts_with("--"))
+        .filter(|flag| flag.starts_with("--") && flag != paneflow_host::bootstrap::ELEVATED_FLAG)
         .map(|flag| flag.split('=').next().unwrap_or_default().to_string());
     let left: Vec<String> = names.chain(flags).collect();
     (!left.is_empty()).then(|| left.join(", "))
 }
 
 fn start(home: &Path, asked: StartArgs) -> Result<i32, CliError> {
-    let flags = asked.serve.clone();
+    let mut flags = asked.serve.clone();
+    let elevated = paneflow_host::bootstrap::ELEVATED_FLAG;
+    if asked.elevated && !flags.iter().any(|flag| flag == elevated) {
+        flags.push(elevated.into());
+    }
     let controller = std::env::current_exe()
         .map_err(|e| CliError::runtime(format!("cannot locate the paneflow executable: {e}")))?;
     let adoption = super::server::announcing_a_wait(home, || {

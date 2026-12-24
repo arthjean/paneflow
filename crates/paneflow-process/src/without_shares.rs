@@ -28,9 +28,9 @@ use crate::windows_job::Job;
 
 const SE_GROUP_ENABLED: u32 = 0x4;
 
-const SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x10;
+pub(crate) const SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x10;
 
-const SE_GROUP_INTEGRITY: u32 = 0x20;
+pub(crate) const SE_GROUP_INTEGRITY: u32 = 0x20;
 
 thread_local! {
     static REFUSALS_IN_FORCE: Cell<usize> = const { Cell::new(0) };
@@ -433,7 +433,7 @@ fn token_refused_by_every_share() -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
-fn token_of(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
+pub(crate) fn token_of(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(process, access, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
@@ -441,7 +441,10 @@ fn token_of(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
-fn information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
+pub(crate) fn information(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> io::Result<Vec<u64>> {
     let token = token.as_raw_handle();
     let mut size = 0;
     unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut size) };

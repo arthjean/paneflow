@@ -18,6 +18,7 @@ use paneflow_wire::{ApiError, Duplex, ErrorCode, FrontDoor, tailnet, transport::
 use serde::Deserialize;
 
 use super::identity::{of_network_program, of_tailnet_device};
+use super::network::Network;
 use super::options::{OriginPattern, ServeOptions, refused};
 use super::{
     ConnectionGuard, MAX_CONNECTIONS, Placed, RemoteAccess, SessionHost, classify_read,
@@ -47,6 +48,13 @@ struct Server {
     allow_anonymous: bool,
     allowed_origins: Vec<String>,
     tailnet: Tailnet,
+    pairing: Pairing,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Pairing {
+    listen: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -57,10 +65,11 @@ struct Tailnet {
 }
 
 impl Tailnet {
-    fn listener(&self, socket: PathBuf) -> io::Result<Option<(u16, Admission)>> {
+    fn listener(&self, network: &Network, socket: PathBuf) -> io::Result<Option<(u16, Admission)>> {
         if !self.enabled {
             return Ok(None);
         }
+        network.allowed()?;
         let port = self
             .port
             .filter(|p| *p != 0)
@@ -417,12 +426,34 @@ fn configured(home: &Path, options: &ServeOptions) -> Server {
     server
 }
 
+pub(super) fn refuse_a_network(home: &Path, options: &ServeOptions) -> io::Result<()> {
+    let server = configured(home, options);
+    let asked = if !options.listen.is_empty() {
+        "--extra-listen"
+    } else if !server.listen.is_empty() {
+        "server.listen in paneflow.json"
+    } else if server.tailnet.enabled {
+        "server.tailnet in paneflow.json"
+    } else if !server.pairing.listen.is_empty() {
+        "server.pairing.listen in paneflow.json"
+    } else {
+        return Ok(());
+    };
+    Err(refused(format!(
+        "{asked} cannot be used with --elevated: a server that keeps administrator rights listens only on its named pipe, where Windows keeps ordinary programs out"
+    )))
+}
+
 pub(super) struct Requested {
     url: String,
     socket: TcpListener,
 }
 
-pub(super) fn bind_requested(home: &Path, options: &ServeOptions) -> io::Result<Vec<Requested>> {
+pub(super) fn bind_requested(
+    network: &Network,
+    home: &Path,
+    options: &ServeOptions,
+) -> io::Result<Vec<Requested>> {
     if options.listen.is_empty() {
         return Ok(Vec::new());
     }
@@ -433,7 +464,7 @@ pub(super) fn bind_requested(home: &Path, options: &ServeOptions) -> io::Result<
         .map(|url| {
             let addr = address(url, allow_anonymous)
                 .map_err(|reason| refused(format!("--extra-listen {url}: {reason}")))?;
-            let socket = TcpListener::bind(addr).map_err(|error| {
+            let socket = network.listen(addr).map_err(|error| {
                 io::Error::new(error.kind(), format!("cannot listen on {url}: {error}"))
             })?;
             Ok(Requested {
@@ -473,8 +504,12 @@ pub(super) fn start(
     let mut handles = Vec::new();
     let mut loopback = requested;
     for url in server.listen {
-        let bound = address(&url, server.allow_anonymous)
-            .and_then(|addr| TcpListener::bind(addr).map_err(|error| error.to_string()));
+        let bound = address(&url, server.allow_anonymous).and_then(|addr| {
+            shared
+                .network
+                .listen(addr)
+                .map_err(|error| error.to_string())
+        });
         match bound {
             Ok(socket) => loopback.push(Requested { url, socket }),
             Err(reason) => log::warn!("server.listen refused {url:?}: {reason}"),
@@ -496,14 +531,19 @@ pub(super) fn start(
             Err(error) => log::warn!("server.listen failed for {url}: {error}"),
         }
     }
-    match server.tailnet.listener(tailnet::SOCKET.into()) {
+    match server
+        .tailnet
+        .listener(&shared.network, tailnet::SOCKET.into())
+    {
         Ok(Some((port, admission))) => {
             let policy = make_listener(admission);
             let mut addresses = Vec::new();
             if let Admission::Tailnet { node, .. } = &policy.admission {
                 for ip in node.addresses() {
                     let addr = SocketAddr::new(ip, port);
-                    match TcpListener::bind(addr)
+                    match shared
+                        .network
+                        .listen(addr)
                         .and_then(|socket| listen(socket, policy.clone(), active.clone()))
                     {
                         Ok(handle) => {
@@ -587,10 +627,147 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     #[test]
+    fn a_server_that_keeps_administrator_rights_refuses_every_network_address() {
+        let home = tempfile::tempdir().unwrap();
+        let refusal = |config: serde_json::Value, listen: &[&str]| {
+            std::fs::write(
+                paneflow_home::config_path_in(home.path()),
+                config.to_string(),
+            )
+            .unwrap();
+            let options = ServeOptions {
+                listen: listen.iter().map(ToString::to_string).collect(),
+                elevated: true,
+                ..Default::default()
+            };
+            refuse_a_network(home.path(), &options).map_err(|error| error.to_string())
+        };
+        assert_eq!(refusal(json!({}), &[]), Ok(()));
+        assert_eq!(
+            refusal(
+                json!({"server": {"tailnet": {"enabled": false, "port": 7}}}),
+                &[]
+            ),
+            Ok(())
+        );
+        for (config, listen, named) in [
+            (json!({}), &["tcp://127.0.0.1:0"][..], "--extra-listen"),
+            (
+                json!({"server": {"listen": ["tcp://127.0.0.1:0"]}}),
+                &[],
+                "server.listen",
+            ),
+            (
+                json!({"server": {"tailnet": {"enabled": true, "port": 7}}}),
+                &[],
+                "server.tailnet",
+            ),
+            (
+                json!({"server": {"pairing": {"listen": ["127.0.0.1:0"]}}}),
+                &[],
+                "server.pairing.listen",
+            ),
+        ] {
+            let said = refusal(config, listen).unwrap_err();
+            assert!(
+                said.starts_with(named) && said.contains("cannot be used with --elevated"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_that_keeps_administrator_rights_stays_off_the_network_when_its_settings_change() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let [listened, paired] = [(); 2].map(|()| {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        });
+        let write = |settings: serde_json::Value| {
+            std::fs::write(
+                paneflow_home::config_path_in(home.path()),
+                json!({ "server": settings }).to_string(),
+            )
+            .unwrap();
+        };
+        let everything = json!({
+            "listen": [format!("tcp://{listened}")],
+            "allow_anonymous": true,
+            "tailnet": {"enabled": true, "port": 7000},
+            "pairing": {"listen": [paired.to_string()]},
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        thread::scope(|scope| {
+            let (ready, started) = std::sync::mpsc::channel();
+            let serving = scope.spawn(|| {
+                let options = ServeOptions {
+                    elevated: true,
+                    ..Default::default()
+                };
+                crate::server::serve_with(
+                    host.clone(),
+                    &endpoint,
+                    shutdown.clone(),
+                    options,
+                    move || {
+                        write(everything);
+                        ready.send(()).unwrap();
+                        Ok(())
+                    },
+                )
+            });
+            started.recv_timeout(WAIT).unwrap();
+            let request = hello(paneflow_api::history::API_REVISION, 1, None);
+            let Opened::Welcome(mut client) =
+                Control::open(Endpoint::from(endpoint.as_path()), &request, WAIT).unwrap()
+            else {
+                panic!("expected welcome")
+            };
+            let opened = client
+                .call("server.pairing.open", json!({"name": "Test"}))
+                .unwrap();
+            let status = client.call("server.status", json!({})).unwrap();
+            let reached =
+                [listened, paired].map(|addr| TcpStream::connect_timeout(&addr, WAIT).is_ok());
+            drop(client);
+            crate::server::stop_serving(&host, &shutdown);
+            serving.join().unwrap().unwrap();
+            assert_eq!(reached, [false, false], "{status}");
+            assert_eq!(opened["error"]["code"], "not_supported", "{opened}");
+            assert_eq!(
+                status["payload"]["listeners"].as_array().unwrap().len(),
+                1,
+                "{status}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_closed_network_opens_no_address_and_never_asks_tailscale() {
+        let network = Network::default();
+        assert!(network.listen("127.0.0.1:0").is_ok());
+        network.close_for_good();
+        let tailnet = Tailnet {
+            enabled: true,
+            port: Some(7000),
+        };
+        for refused in [
+            network.listen("127.0.0.1:0").map(drop),
+            tailnet.listener(&network, PathBuf::new()).map(drop),
+        ] {
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains("--elevated"), "{said}");
+        }
+    }
+
+    #[test]
     fn tailnet_requires_opt_in_and_port_before_contacting_the_service() {
         assert!(
             Tailnet::default()
-                .listener(PathBuf::new())
+                .listener(&Network::default(), PathBuf::new())
                 .unwrap()
                 .is_none()
         );
@@ -601,7 +778,7 @@ mod tests {
             };
             assert!(
                 config
-                    .listener(PathBuf::new())
+                    .listener(&Network::default(), PathBuf::new())
                     .err()
                     .unwrap()
                     .to_string()
@@ -672,7 +849,12 @@ mod tests {
         let config: Config =
             serde_json::from_value(json!({"server":{"tailnet":{"enabled":true,"port":8080}}}))
                 .unwrap();
-        let (port, admission) = config.server.tailnet.listener(socket).unwrap().unwrap();
+        let (port, admission) = config
+            .server
+            .tailnet
+            .listener(&Network::default(), socket)
+            .unwrap()
+            .unwrap();
         let Admission::Tailnet { node, .. } = &admission else {
             panic!("expected tailnet")
         };
@@ -832,7 +1014,10 @@ mod tests {
                 enabled: true,
                 port: Some(8080),
             };
-            let (port, tailnet) = config.listener(socket).unwrap().unwrap();
+            let (port, tailnet) = config
+                .listener(&Network::default(), socket)
+                .unwrap()
+                .unwrap();
             let admission = match via {
                 Via::Tailnet => tailnet,
                 Via::Loopback => Admission::Loopback,

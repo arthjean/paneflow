@@ -186,8 +186,7 @@ fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
 pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
     match command {
         ServerCommand::Status { human, .. } => {
-            let client = running_server()
-                .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable"))?;
+            let client = running_server_or("no running Paneflow server is reachable")?;
             let status = client.call("server.status", json!({}))?;
             if human {
                 println!("{}", summary(&status));
@@ -473,12 +472,28 @@ pub(super) fn server() -> Result<&'static Server, CliError> {
 }
 
 pub(super) fn running_server() -> Option<&'static Server> {
+    running_server_or("").ok()
+}
+
+pub(super) fn running_server_or(missing: &str) -> Result<&'static Server, CliError> {
     if let Some(Ok(server)) = SERVER.get() {
-        return Some(server);
+        return Ok(server);
     }
-    let server = connect(false).ok()?;
+    let server = connect(false).map_err(|error| {
+        if error
+            .message
+            .contains(paneflow_ipc_client::HELD_BY_ADMINISTRATOR)
+        {
+            error
+        } else {
+            CliError::runtime(missing)
+        }
+    })?;
     let _ = SERVER.set(Ok(server));
-    SERVER.get().and_then(|server| server.as_ref().ok())
+    SERVER
+        .get()
+        .and_then(|server| server.as_ref().ok())
+        .ok_or_else(|| CliError::runtime(missing))
 }
 
 pub(super) fn call(method: &str, params: Value) -> Result<Value, CliError> {

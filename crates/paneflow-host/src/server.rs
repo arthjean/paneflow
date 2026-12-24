@@ -42,6 +42,7 @@ pub(crate) mod api_lane;
 pub use api_lane::{DeclaredHosts, RemoteAccess, remote_front_door};
 mod identity;
 pub(crate) mod in_process;
+pub(crate) mod network;
 #[cfg(windows)]
 pub(crate) mod open_pipes;
 mod options;
@@ -60,9 +61,6 @@ const CONTROL_CALLS_IN_FLIGHT: usize = 8;
 pub const MAX_CONNECTIONS: usize = 128;
 pub const RESERVED_CONTROL_CONNECTIONS: usize = 8;
 const MAX_STREAMING_CONNECTIONS: usize = MAX_CONNECTIONS - RESERVED_CONTROL_CONNECTIONS;
-
-#[cfg(windows)]
-const WINDOWS_PIPE_SDDL: &str = "D:P(A;;GA;;;OW)";
 
 const _: () = assert!(
     MAX_CONNECTIONS
@@ -322,14 +320,18 @@ pub fn serve_with(
     options: ServeOptions,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let bound = tcp::bind_requested(host.home(), &options)?;
+    let shared = host.control_shared();
+    if options.elevated {
+        shared.network.close_for_good();
+        tcp::refuse_a_network(host.home(), &options)?;
+    }
+    let bound = tcp::bind_requested(&shared.network, host.home(), &options)?;
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
     #[cfg(unix)]
     if let Some(mode) = options.socket_mode {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(mode))?;
     }
-    let shared = host.control_shared();
     shared.describe_server(&options);
     ready()?;
     if let Err(error) = shared
@@ -364,7 +366,26 @@ pub fn serve_with(
 
 #[cfg(windows)]
 pub fn bind_owner_only(endpoint: &Path, label: &str) -> io::Result<Listener> {
-    bind_with_sddl(endpoint, label, WINDOWS_PIPE_SDDL)
+    let sddl = private_pipe_sddl("").map_err(io::Error::other)?;
+    bind_with_sddl(endpoint, label, &sddl)
+}
+
+#[cfg(windows)]
+pub fn private_pipe_sddl(also: &str) -> Result<String, String> {
+    let integrity = paneflow_process::rights::integrity_of_this_process()
+        .map_err(|error| format!("cannot read the integrity level of this process: {error}"))?;
+    let user = crate::sandbox::current_user_sid()?;
+    Ok(pipe_sddl(&user, also, integrity))
+}
+
+#[cfg(windows)]
+fn pipe_sddl(user: &str, also: &str, integrity: u32) -> String {
+    let access = format!("D:P(A;;GA;;;{user}){also}");
+    if integrity > paneflow_process::rights::ORDINARY_INTEGRITY {
+        format!("{access}S:(ML;;NWNR;;;S-1-16-{integrity})")
+    } else {
+        access
+    }
 }
 
 #[cfg(windows)]
@@ -4981,6 +5002,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_pipe_made_with_administrator_rights_is_closed_to_ordinary_programs() {
+        let ordinary = paneflow_process::rights::ORDINARY_INTEGRITY;
+        assert_eq!(
+            pipe_sddl("S-1-5-21-1", "", ordinary),
+            "D:P(A;;GA;;;S-1-5-21-1)"
+        );
+        assert_eq!(
+            pipe_sddl("S-1-5-21-1", "(A;;GRGW;;;S-1-5-21-2)", 0x3000),
+            "D:P(A;;GA;;;S-1-5-21-1)(A;;GRGW;;;S-1-5-21-2)S:(ML;;NWNR;;;S-1-16-12288)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_served_named_pipe_grants_access_to_its_owner_only() {
         use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
         use std::os::windows::io::AsRawHandle;
@@ -5025,6 +5060,7 @@ mod tests {
             LocalFree(text.cast());
             LocalFree(descriptor);
         }
+        let user = crate::sandbox::current_user_sid().unwrap();
         let aces: Vec<&str> = sddl
             .split('(')
             .skip(1)
@@ -5035,7 +5071,7 @@ mod tests {
             let fields: Vec<&str> = ace.split(';').collect();
             assert_eq!(fields.len(), 6, "{sddl}");
             assert_eq!(fields[0], "A", "{sddl}");
-            assert_eq!(fields[5], "OW", "a trustee other than the owner: {sddl}");
+            assert_eq!(fields[5], user, "a trustee other than the user: {sddl}");
         }
         drop(pipe);
         server.stop().unwrap();

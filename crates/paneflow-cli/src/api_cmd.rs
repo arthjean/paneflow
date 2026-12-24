@@ -94,8 +94,8 @@ pub(crate) fn list_rows() -> Result<Vec<Value>, CliError> {
 }
 
 pub(crate) fn running_list_rows() -> Result<Vec<Value>, CliError> {
-    let server = super::server::running_server()
-        .ok_or_else(|| CliError::runtime("no Paneflow server is running for this PANEFLOW_HOME"))?;
+    let server =
+        super::server::running_server_or("no Paneflow server is running for this PANEFLOW_HOME")?;
     Ok(methods_of(&help_document_of(server)?))
 }
 

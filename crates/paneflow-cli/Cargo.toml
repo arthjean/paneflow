@@ -66,6 +66,7 @@ tempfile.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+paneflow-process.workspace = true
 win32job = "2.0.3"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

@@ -59,5 +59,7 @@ mod sandboxed_pane_macos;
 mod sandboxed_pane_requests;
 #[path = "../../paneflow-host/tests/sandboxed_pane_windows.rs"]
 mod sandboxed_pane_windows;
+#[cfg(windows)]
+mod server_rights;
 mod server_surfaces;
 mod workspace_view;

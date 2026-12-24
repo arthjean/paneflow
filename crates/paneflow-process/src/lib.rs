@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 mod login_path;
 #[cfg(windows)]
+pub mod rights;
+#[cfg(windows)]
 mod without_shares;
 
 #[cfg(unix)]

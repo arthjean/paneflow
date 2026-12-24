@@ -736,18 +736,36 @@ fn an_option_that_cannot_hold_stops_the_start_with_its_reason() {
         (&["--config", "missing.lua"], "no file at missing.lua"),
         (&["--socket-mode", "0666"], "only the owner and group bits"),
         (&["--log-max-size", "big"], "50MiB"),
-        (&["--elevated"], "unexpected argument"),
     ] {
         let said = refused(flags);
         assert!(said.contains(reason), "{flags:?}: {said}");
     }
     #[cfg(windows)]
     {
+        if crate::server_rights::ordinary() {
+            assert!(
+                refused(&["--elevated"])
+                    .contains("--elevated needs a terminal opened with Run as administrator")
+            );
+        } else {
+            assert!(
+                refused(&["--reduced-rights"])
+                    .contains("refusing to serve: the server must run with reduced rights")
+            );
+            let network = [
+                "--elevated",
+                "--allow-anonymous",
+                "--extra-listen",
+                "tcp://127.0.0.1:0",
+            ];
+            assert!(refused(&network).contains("cannot be used with --elevated"));
+        }
         assert!(refused(&["--socket-mode", "0660"]).contains("not available on Windows"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        assert!(refused(&["--elevated"]).contains("--elevated is only available on Windows"));
         let server = started(home.path(), &["--socket-mode", "0660"]);
         host_identity(home.path());
         let endpoint = paneflow_home::host_endpoint_path(home.path());

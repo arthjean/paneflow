@@ -462,6 +462,16 @@ pub enum BootstrapError {
         executable: PathBuf,
         source: io::Error,
     },
+    #[error("cannot reduce the server's rights, so it was not started: {0}")]
+    RightsKept(io::Error),
+    #[error("{0}")]
+    CannotElevate(String),
+    #[error(
+        "a server without administrator rights already runs at {0}. Stop it with `paneflow server stop`, then try again"
+    )]
+    AlreadyOrdinary(PathBuf),
+    #[error("cannot check the rights of the server at {0}: {1}")]
+    RightsUnknown(PathBuf, io::Error),
     #[error("{}", home_still_held(home, *pid, *asked_to_stop, *waited))]
     HomeStillHeld {
         home: PathBuf,
@@ -471,7 +481,7 @@ pub enum BootstrapError {
     },
     #[error("the host at {0} is incompatible with this controller: {1}")]
     Incompatible(PathBuf, String),
-    #[error("the endpoint {0} answered with something that is not a compatible host: {1}")]
+    #[error("cannot use the server at {0}: {1}")]
     EndpointFaulted(PathBuf, String),
     #[error(
         "the host on {0} is running but refused the connection because every slot is taken ({1}); retry once other clients disconnect"
@@ -881,6 +891,61 @@ impl Default for HostStart {
 
 const DETACHED_LOG_LIMIT: &str = "--log-max-size=50MiB";
 
+pub const ELEVATED_FLAG: &str = "--elevated";
+
+pub const REDUCED_RIGHTS_FLAG: &str = "--reduced-rights";
+
+impl HostStart {
+    fn keeps_administrator_rights(&self) -> bool {
+        self.flags.iter().any(|flag| flag == ELEVATED_FLAG)
+    }
+}
+
+pub fn refuse_elevation() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use paneflow_process::rights::{ORDINARY_INTEGRITY, integrity_of_this_process};
+        match integrity_of_this_process() {
+            Ok(level) if level > ORDINARY_INTEGRITY => None,
+            Ok(_) => Some(format!(
+                "{ELEVATED_FLAG} needs a terminal opened with Run as administrator"
+            )),
+            Err(error) => Some(format!("cannot check the rights of this program: {error}")),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Some(format!("{ELEVATED_FLAG} is only available on Windows"))
+    }
+}
+
+#[cfg(windows)]
+fn process_serving(endpoint: &Path) -> io::Result<u32> {
+    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let interprocess::local_socket::Stream::NamedPipe(pipe) =
+        paneflow_ipc_client::connect_with_timeout(endpoint, REQUEST_DEADLINE)?;
+    let mut pid = 0;
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_handle().as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
+#[cfg(windows)]
+fn has_administrator_rights(endpoint: &Path) -> Result<(), BootstrapError> {
+    match process_serving(endpoint).and_then(paneflow_process::rights::integrity_of_process) {
+        Ok(level) if level > paneflow_process::rights::ORDINARY_INTEGRITY => Ok(()),
+        Ok(_) => Err(BootstrapError::AlreadyOrdinary(endpoint.to_path_buf())),
+        Err(error) => Err(BootstrapError::RightsUnknown(endpoint.to_path_buf(), error)),
+    }
+}
+
+#[cfg(not(windows))]
+fn has_administrator_rights(endpoint: &Path) -> Result<(), BootstrapError> {
+    Err(BootstrapError::AlreadyOrdinary(endpoint.to_path_buf()))
+}
+
 pub fn ensure_host_as(
     home: &Path,
     client_name: &str,
@@ -890,14 +955,24 @@ pub fn ensure_host_as(
 ) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
+    if start.keeps_administrator_rights()
+        && let Some(reason) = refuse_elevation()
+    {
+        return Err(BootstrapError::CannotElevate(reason));
+    }
     let previous = PreviousServer::of(home, &endpoint);
     let mut startup = BootstrapLock::acquire(home, report)?;
     match previous.joined_unless_ended(&hello, &mut startup)? {
-        Some(client) => Ok(HostAdoption {
-            identity: client.identity().clone(),
-            started: false,
-            executable: None,
-        }),
+        Some(client) => {
+            if start.keeps_administrator_rights() {
+                has_administrator_rights(&endpoint)?;
+            }
+            Ok(HostAdoption {
+                identity: client.identity().clone(),
+                started: false,
+                executable: None,
+            })
+        }
         None => {
             startup.enter(StartupStep::Starting);
             start_host(home, client_name, start, prepare()?)
@@ -1310,7 +1385,38 @@ fn spawn_detached_host(
         arguments.push(std::ffi::OsStr::new("--exit-with"));
         arguments.push(std::ffi::OsStr::new(&caller));
     }
-    spawn_with_output(executable, &arguments, log, Some(output), &start.variables)
+    #[cfg(windows)]
+    {
+        let token = if start.keeps_administrator_rights() {
+            None
+        } else {
+            ordinary_token_if_needed().map_err(BootstrapError::RightsKept)?
+        };
+        if token.is_some() {
+            arguments.push(std::ffi::OsStr::new(REDUCED_RIGHTS_FLAG));
+        }
+        spawn_as(
+            token.as_ref(),
+            executable,
+            &arguments,
+            log,
+            Some(output),
+            &start.variables,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        spawn_with_output(executable, &arguments, log, Some(output), &start.variables)
+    }
+}
+
+#[cfg(windows)]
+fn ordinary_token_if_needed() -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
+    use paneflow_process::rights::{kept_by_this_process, ordinary_token};
+    match kept_by_this_process()? {
+        None => Ok(None),
+        Some(_) => ordinary_token().map(Some),
+    }
 }
 
 #[cfg(windows)]
@@ -1493,12 +1599,25 @@ fn spawn_with_output(
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
+    spawn_as(None, executable, arguments, log, output, env)
+}
+
+#[cfg(windows)]
+fn spawn_as(
+    token: Option<&std::os::windows::io::OwnedHandle>,
+    executable: &Path,
+    arguments: &[&std::ffi::OsStr],
+    log: &Path,
+    output: Option<io::PipeWriter>,
+    env: &[(OsString, OsString)],
+) -> Result<DetachedChild, BootstrapError> {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
-        CreateProcessW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
+        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
     let spawn_failed = |source: io::Error| BootstrapError::SpawnFailed {
         executable: executable.to_path_buf(),
@@ -1536,25 +1655,42 @@ fn spawn_with_output(
     command_line.push(0);
     let environment = (!env.is_empty()).then(|| environment_block(std::env::vars_os(), env));
     let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_BREAKAWAY_FROM_JOB
+        | CREATE_NEW_PROCESS_GROUP
+        | DETACHED_PROCESS
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT;
+    let environment = environment
+        .as_ref()
+        .map_or(std::ptr::null(), |block| block.as_ptr().cast());
     let created = unsafe {
-        CreateProcessW(
-            program.as_ptr(),
-            command_line.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-            CREATE_BREAKAWAY_FROM_JOB
-                | CREATE_NEW_PROCESS_GROUP
-                | DETACHED_PROCESS
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
-            environment
-                .as_ref()
-                .map_or(std::ptr::null(), |block| block.as_ptr().cast()),
-            std::ptr::null(),
-            &startup.StartupInfo,
-            &mut information,
-        )
+        match token {
+            Some(token) => CreateProcessAsUserW(
+                token.as_raw_handle(),
+                program.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags,
+                environment,
+                std::ptr::null(),
+                &startup.StartupInfo,
+                &mut information,
+            ),
+            None => CreateProcessW(
+                program.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags,
+                environment,
+                std::ptr::null(),
+                &startup.StartupInfo,
+                &mut information,
+            ),
+        }
     };
     if created == 0 {
         return Err(classify_spawn_error(executable, io::Error::last_os_error()));
@@ -2174,6 +2310,56 @@ mod tests {
             !paneflow_home::host_instance_record_path_in(home.path()).exists(),
             "no owner record appears without a running host"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_started_with_reduced_rights_gets_its_arguments_and_its_output() {
+        use paneflow_process::rights::{ORDINARY_INTEGRITY, integrity_of_process, ordinary_token};
+        let folder = tempfile::tempdir().unwrap();
+        let (mut reader, writer) = io::pipe().unwrap();
+        let mut child = spawn_as(
+            Some(&ordinary_token().unwrap()),
+            Path::new(r"C:\Windows\System32\ping.exe"),
+            &["-n", "30", "127.0.0.1"].map(std::ffi::OsStr::new),
+            &folder.path().join("server.log"),
+            Some(writer),
+            &[],
+        )
+        .unwrap();
+        let mut said = Vec::new();
+        while !String::from_utf8_lossy(&said).contains("127.0.0.1") {
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap();
+            said.extend(byte);
+        }
+        let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(child.process) };
+        assert_eq!(integrity_of_process(pid).unwrap(), ORDINARY_INTEGRITY);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_rights_of_a_running_server_are_those_of_the_process_that_holds_its_pipe() {
+        use paneflow_process::rights::{ORDINARY_INTEGRITY, integrity_of_this_process};
+        let endpoint = PathBuf::from(format!(r"\\.\pipe\paneflow-rights-{}", std::process::id()));
+        assert!(matches!(
+            has_administrator_rights(&endpoint),
+            Err(BootstrapError::RightsUnknown(..))
+        ));
+        let held = crate::server::bind_owner_only(&endpoint, "rights").unwrap();
+        std::thread::spawn(move || {
+            use interprocess::local_socket::traits::Listener as _;
+            while held.accept().is_ok() {}
+        });
+        assert_eq!(process_serving(&endpoint).unwrap(), std::process::id());
+        let checked = has_administrator_rights(&endpoint);
+        if integrity_of_this_process().unwrap() > ORDINARY_INTEGRITY {
+            assert!(checked.is_ok());
+        } else {
+            assert!(matches!(checked, Err(BootstrapError::AlreadyOrdinary(_))));
+        }
     }
 
     #[cfg(windows)]

@@ -7,7 +7,7 @@ use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
@@ -86,6 +86,7 @@ impl Write for Socket {
 
 impl Listener {
     pub(super) fn bind(
+        network: &crate::server::network::Network,
         configured: Vec<String>,
         home: &std::path::Path,
         target: Option<Target>,
@@ -99,7 +100,7 @@ impl Listener {
         let mut listening = Vec::new();
         let mut sockets = Vec::new();
         for addr in &configured {
-            let socket = TcpListener::bind(addr)?;
+            let socket = network.listen(addr)?;
             socket.set_nonblocking(true)?;
             let bound = socket.local_addr()?;
             listening.push(ListenerStatus {

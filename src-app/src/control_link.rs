@@ -448,6 +448,29 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_window_refused_by_an_administrators_server_reads_why() {
+        use paneflow_process::rights::{ORDINARY_INTEGRITY, integrity_of_this_process};
+        if integrity_of_this_process().unwrap() > ORDINARY_INTEGRITY {
+            return;
+        }
+        let home = tempfile::tempdir().expect("a server home");
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let _closed =
+            paneflow_host::server::bind_with_sddl(&endpoint, "administrator", "D:P(A;;GA;;;SY)")
+                .expect("a pipe closed to this program");
+        let Err(refused) = client(&endpoint, &ClientHello::local("test")) else {
+            panic!("a closed pipe admitted the window");
+        };
+        assert!(
+            refused
+                .to_string()
+                .contains(paneflow_ipc_client::HELD_BY_ADMINISTRATOR),
+            "{refused}"
+        );
+    }
+
     fn heard(events: &Receiver<LinkEvent>, wanted: impl Fn(&LinkEvent) -> bool) {
         let deadline = Instant::now() + WAIT;
         while !wanted(

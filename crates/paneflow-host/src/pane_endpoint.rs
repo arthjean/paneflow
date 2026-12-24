@@ -319,9 +319,8 @@ fn bind_pane_endpoint(session: &str, endpoint: &Path) -> io::Result<Listener> {
 
 #[cfg(windows)]
 pub fn pane_pipe_sddl(session: &str) -> Result<String, String> {
-    Ok(format!(
-        "D:P(A;;GA;;;{})(A;;GRGW;;;{})",
-        crate::sandbox::current_user_sid()?,
+    crate::server::private_pipe_sddl(&format!(
+        "(A;;GRGW;;;{})",
         paneflow_home::pane_sandbox_sid(session)
     ))
 }

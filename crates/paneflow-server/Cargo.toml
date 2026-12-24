@@ -48,6 +48,7 @@ tempfile.workspace = true
 which.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+paneflow-process.workspace = true
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

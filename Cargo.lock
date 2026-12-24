@@ -5803,6 +5803,7 @@ dependencies = [
  "paneflow-launch",
  "paneflow-layout",
  "paneflow-peer",
+ "paneflow-process",
  "paneflow-program-resume",
  "paneflow-script",
  "paneflow-serve",
@@ -5944,6 +5945,7 @@ version = "0.20.0"
 dependencies = [
  "interprocess",
  "libc",
+ "paneflow-process",
  "serde_json",
  "tempfile",
  "windows-sys 0.59.0",
@@ -6188,6 +6190,7 @@ dependencies = [
  "paneflow-ipc-client",
  "paneflow-launch",
  "paneflow-peer",
+ "paneflow-process",
  "paneflow-program-resume",
  "paneflow-serve",
  "paneflow-terminal-ghostty",

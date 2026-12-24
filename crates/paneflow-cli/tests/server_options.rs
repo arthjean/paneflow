@@ -162,6 +162,62 @@ fn a_start_option_the_server_refuses_is_reported_with_its_reason() {
 }
 
 #[test]
+fn a_start_that_keeps_administrator_rights_needs_them() {
+    #[cfg(windows)]
+    if paneflow_process::rights::integrity_of_this_process().unwrap()
+        > paneflow_process::rights::ORDINARY_INTEGRITY
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    for asked in [
+        &["host", "start", "--elevated"][..],
+        &["host", "start", "--", "--elevated"],
+    ] {
+        let refused = run(home.path(), asked);
+        assert_eq!(refused.status.code(), Some(1));
+        let reason = if cfg!(windows) {
+            "--elevated needs a terminal opened with Run as administrator"
+        } else {
+            "--elevated is only available on Windows"
+        };
+        assert!(said(&refused).contains(reason), "{}", said(&refused));
+        assert!(!runs(home.path()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_ordinary_program_refused_by_an_administrators_server_reads_why() {
+    if paneflow_process::rights::integrity_of_this_process().unwrap()
+        > paneflow_process::rights::ORDINARY_INTEGRITY
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let _closed =
+        paneflow_host::server::bind_with_sddl(&endpoint, "administrator", "D:P(A;;GA;;;SY)")
+            .unwrap();
+    for asked in [
+        &["ls"][..],
+        &["host", "start"],
+        &["host", "status"],
+        &["server", "status"],
+        &["server", "stop", "--yes"],
+    ] {
+        let answer = run(home, asked);
+        let read = said(&answer) + &printed(&answer);
+        assert!(
+            read.contains("most likely runs with administrator rights")
+                && read.contains("Run as administrator"),
+            "{asked:?}: {read}"
+        );
+    }
+}
+
+#[test]
 fn a_stop_if_idle_leaves_a_used_server_alone_and_a_discard_deletes_what_was_saved() {
     let home = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();

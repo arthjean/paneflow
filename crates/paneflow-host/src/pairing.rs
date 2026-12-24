@@ -3,6 +3,7 @@ mod tls;
 use registry::Registry;
 mod transport;
 
+use crate::server::network::Network;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use paneflow_api::methods::host::PairingRequest;
 use paneflow_api::methods::hosts::{PAIRED_PREFIX, label_from_name};
@@ -53,7 +54,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Service(Mutex<Option<Listener>>);
+pub(crate) struct Service(Mutex<Option<Listener>>, Arc<Network>);
 
 struct Listener {
     registry: Arc<Mutex<Registry>>,
@@ -89,11 +90,21 @@ struct Window {
 }
 
 impl Service {
+    pub(crate) fn on(network: Arc<Network>) -> Self {
+        Self(Mutex::default(), network)
+    }
+
     pub(crate) fn configure(
         &self,
         home: &Path,
         target: Option<registry::Target>,
     ) -> Result<(), ApiError> {
+        if self.1.allowed().is_err() {
+            return Err(ApiError::new(
+                ErrorCode::NotSupported,
+                "A server started with --elevated cannot pair, because it listens only on its named pipe. Start it without administrator rights to pair.",
+            ));
+        }
         let configured =
             paneflow_config::loader::read_config_string(&paneflow_home::config_path_in(home))
                 .ok()
@@ -121,9 +132,9 @@ impl Service {
         }
         match slot.as_ref() {
             Some(listener) => listener,
-            None => slot.insert(Listener::bind(configured, home, target).map_err(|_| {
-                ApiError::new(ErrorCode::Internal, "Could not bind server.pairing.listen.")
-            })?),
+            None => slot.insert(Listener::bind(&self.1, configured, home, target).map_err(
+                |_| ApiError::new(ErrorCode::Internal, "Could not bind server.pairing.listen."),
+            )?),
         };
         Ok(())
     }

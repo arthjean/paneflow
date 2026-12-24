@@ -236,6 +236,7 @@ pub(crate) struct ControlShared {
     pub(super) presence: Arc<Presence>,
     listeners: Mutex<Vec<ListenerStatus>>,
     facts: std::sync::OnceLock<ServerFacts>,
+    pub(super) network: Arc<super::network::Network>,
     pub(super) pairing: crate::pairing::Service,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
@@ -299,6 +300,7 @@ impl ControlShared {
 
     pub(crate) fn speaking(history: History) -> Self {
         let hub = Hub::new(history, events::check_event);
+        let network = Arc::<super::network::Network>::default();
         Self {
             data: Arc::new(data::DataBook::within(hub.stream_memory())),
             owners: Mutex::default(),
@@ -307,7 +309,8 @@ impl ControlShared {
             presence: Arc::default(),
             listeners: Mutex::default(),
             facts: std::sync::OnceLock::new(),
-            pairing: Default::default(),
+            pairing: crate::pairing::Service::on(network.clone()),
+            network,
             hosts: Mutex::new(()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),

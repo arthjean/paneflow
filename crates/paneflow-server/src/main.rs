@@ -131,6 +131,13 @@ struct ServeArgs {
     socket_mode: Option<u32>,
     #[arg(
         long,
+        help = "Keep the administrator rights of a terminal opened with Run as administrator, and admit only programs that have them (Windows only)"
+    )]
+    elevated: bool,
+    #[arg(long, hide = true, conflicts_with = "elevated")]
+    reduced_rights: bool,
+    #[arg(
+        long,
         value_name = "PID",
         help = "End every session and stop once the process with this id exits"
     )]
@@ -293,6 +300,27 @@ fn unusable(asked: &ServeArgs) -> Option<String> {
     if asked.socket_mode.is_some() && cfg!(windows) {
         return Some("--socket-mode is not available on Windows".into());
     }
+    if asked.elevated
+        && let Some(reason) = paneflow_host::bootstrap::refuse_elevation()
+    {
+        return Some(reason);
+    }
+    #[cfg(windows)]
+    if asked.reduced_rights {
+        match paneflow_process::rights::kept_by_this_process() {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                return Some(format!(
+                    "refusing to serve: the server must run with reduced rights, but {kept}"
+                ));
+            }
+            Err(error) => {
+                return Some(format!(
+                    "refusing to serve: cannot check the rights of the server: {error}"
+                ));
+            }
+        }
+    }
     match &asked.config {
         Some(config) if !config.is_file() => {
             Some(format!("--config: no file at {}", config.display()))
@@ -338,9 +366,9 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     let _unsaved = UnsavedSessions(
         (asked.restore == Some(false)).then(|| paneflow_home::serve_without_saved_sessions(home)),
     );
-    if cfg!(windows) && paneflow_host::program_resume::host_is_elevated() {
+    if cfg!(windows) && !asked.elevated && paneflow_host::program_resume::host_is_elevated() {
         log::warn!(
-            "paneflow-server: this server and its programs have administrator rights, and any program of this account can use them; start Paneflow from an ordinary terminal instead"
+            "paneflow-server: this server and its programs have administrator rights because it was run directly from an administrator terminal; `paneflow host start` starts one without them"
         );
     }
     let options = ServeOptions {
@@ -349,6 +377,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         allowed_origins: asked.allow_origin,
         exit_when_empty_for: asked.exit_empty.then_some(EMPTY_GRACE),
         socket_mode: asked.socket_mode,
+        elevated: asked.elevated,
         build: build_info(),
     };
     let ServeArgs {

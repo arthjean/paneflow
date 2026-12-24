@@ -32,7 +32,9 @@ fn protect(dir: &Path) -> io::Result<()> {
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
     };
-    let sddl = U16CString::from_str("D:P(A;OICI;FA;;;OW)").map_err(io::Error::other)?;
+    let user = crate::sandbox::current_user_sid().map_err(io::Error::other)?;
+    let sddl =
+        U16CString::from_str(format!("D:P(A;OICI;FA;;;{user})")).map_err(io::Error::other)?;
     let mut descriptor = SecurityDescriptor::deserialize(sddl.as_ucstr())?;
     let path = U16CString::from_os_str(dir).map_err(io::Error::other)?;
     if unsafe {

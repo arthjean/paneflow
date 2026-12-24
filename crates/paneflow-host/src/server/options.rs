@@ -15,6 +15,7 @@ pub struct ServeOptions {
     pub allowed_origins: Vec<OriginPattern>,
     pub exit_when_empty_for: Option<Duration>,
     pub socket_mode: Option<u32>,
+    pub elevated: bool,
     pub build: BuildInfo,
 }
 
