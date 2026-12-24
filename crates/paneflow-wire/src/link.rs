@@ -785,6 +785,14 @@ impl Link {
         }
     }
 
+    pub fn supports(&self, method: &str, payload: &Value) -> bool {
+        let required = self.required_revision(method, payload);
+        lock(&self.inner.state)
+            .connection
+            .as_ref()
+            .is_none_or(|connection| required <= connection.revision)
+    }
+
     fn required_revision(&self, method: &str, payload: &Value) -> u32 {
         self.inner.hello.history.request_since(method, payload)
     }

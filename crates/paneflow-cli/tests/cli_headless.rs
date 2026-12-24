@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use paneflow_host::ssh::Questions;
 use serde_json::{Value, json};
 use support::ServerProcess;
 
@@ -18,7 +19,7 @@ const SHELL: &str = "cmd.exe";
 #[cfg(not(windows))]
 const SHELL: &str = "/bin/sh";
 
-fn command(home: &Path, args: &[&str]) -> Command {
+pub(crate) fn command(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(crate::paneflow_executable());
     command
         .args(args)
@@ -73,7 +74,7 @@ fn lines(child: &mut Child) -> Receiver<String> {
     receiver
 }
 
-fn configured_home(extra: Value) -> tempfile::TempDir {
+pub(crate) fn configured_home(extra: Value) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let mut config = json!({"default_shell": SHELL, "shell_integration": false});
     if let (Some(config), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
@@ -595,7 +596,7 @@ fn a_read_verb_starts_the_server_through_the_app_start_path() {
     server.stop();
 }
 
-fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
+pub(crate) fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
     let source = bin.join("ssh.rs");
     std::fs::write(&source, include_str!("support/ssh.rs")).unwrap();
     let exe = bin.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
@@ -615,7 +616,7 @@ fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
     .unwrap()
 }
 
-fn assert_terminal_round_trip(link: &paneflow_wire::link::Link) {
+pub(crate) fn assert_terminal_round_trip(link: &paneflow_wire::link::Link) {
     use paneflow_wire::data::{DataStream, StreamRead, TERMINAL_SUBPROTOCOL, Ticket};
     let created = link
         .call(
@@ -778,9 +779,12 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
         "bad_request"
     );
     assert!(
-        paneflow_host::remote::connect(&host, office.path(), |_| -> Result<(), String> {
-            panic!("a different home cannot dial a paired host")
-        })
+        paneflow_host::remote::connect(
+            &host,
+            office.path(),
+            &Questions::unattended(),
+            |_| -> Result<(), String> { panic!("a different home cannot dial a paired host") }
+        )
         .is_err()
     );
     let check = ok_text(local.path(), &["hosts", "check"]);
@@ -797,7 +801,7 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
         );
     }
     let (link, selected, failures) =
-        paneflow_host::remote::connect(&host, local.path(), |endpoint| {
+        paneflow_host::remote::connect(&host, local.path(), &Questions::unattended(), |endpoint| {
             Link::open(endpoint, hello(), |_, _| {}).map_err(|e| e.message)
         })
         .unwrap();
@@ -845,11 +849,12 @@ fn saved_loopback_uses_the_selected_control_endpoint_for_terminal_data() {
         endpoints: vec![format!("ws://{addr}")],
         ..Default::default()
     };
-    let (link, _, _) = paneflow_host::remote::connect(&host, home.path(), |endpoint| {
-        Link::open(endpoint, LinkHello::new("cli", "test", "1"), |_, _| {})
-            .map_err(|error| error.message)
-    })
-    .unwrap();
+    let (link, _, _) =
+        paneflow_host::remote::connect(&host, home.path(), &Questions::unattended(), |endpoint| {
+            Link::open(endpoint, LinkHello::new("cli", "test", "1"), |_, _| {})
+                .map_err(|error| error.message)
+        })
+        .unwrap();
     assert_terminal_round_trip(&link);
     link.close();
 }
@@ -860,7 +865,8 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
     use paneflow_wire::link::{Link, LinkHello};
     const TARGET: &str = "ssh://probe@lab:2222";
     if std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").is_some() {
-        let endpoint = paneflow_wire::Endpoint::ssh(TARGET).unwrap();
+        let endpoint =
+            paneflow_host::remote::address_endpoint(TARGET, &Questions::unattended()).unwrap();
         let Opened::Closed(Some((_, reason))) =
             Control::open(&endpoint, &hello(99999, 99999, None), SETTLE).unwrap()
         else {
@@ -880,6 +886,11 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
     let remote = configured_home(json!({}));
     let path = ssh_fixture(home.path());
     let _server = ServerProcess::adopt(remote.path());
+    let bridge = command(remote.path(), &["__internal", "dial-stdio"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(bridge.status.success() && bridge.stdout == paneflow_wire::mux::PREFACE);
     let run = |target| {
         command(home.path(), &["-S", target, "ls"])
             .env("PATH", &path)

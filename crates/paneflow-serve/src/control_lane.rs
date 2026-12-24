@@ -309,8 +309,17 @@ impl WorkerLane for ControlLane {
         let worker = self.worker()?;
         let connection = self.connection_of(&worker, caller);
         let principal = worker.principal_of(connection);
-        crate::control_follow::follow(&worker, method, &params, &principal, sink)
-            .map_err(lane_error)
+        crate::control_follow::follow(
+            &worker,
+            method,
+            &params,
+            &crate::prompts::Caller {
+                principal: &principal,
+                connection,
+            },
+            sink,
+        )
+        .map_err(lane_error)
     }
 
     fn team_split(&self, split: TeamSplit<'_>) -> Result<u64, LaneError> {

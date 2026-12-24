@@ -33,6 +33,7 @@ paneflow-config.workspace = true
 paneflow-home.workspace = true
 paneflow-ipc-client.workspace = true
 paneflow-peer.workspace = true
+paneflow-process.workspace = true
 paneflow-wire.workspace = true
 paneflow-program-resume = { path = "../paneflow-program-resume" }
 paneflow-resume-handoff.workspace = true
@@ -43,6 +44,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 which.workspace = true
+zeroize = { version = "1", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

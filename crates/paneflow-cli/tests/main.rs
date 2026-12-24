@@ -19,6 +19,7 @@ mod cli_mcp_tombstone;
 mod cli_read_scope;
 mod cli_relay;
 mod server_adoption;
+mod ssh_questions;
 mod worker_executable_lock;
 
 fn paneflow_executable() -> &'static str {

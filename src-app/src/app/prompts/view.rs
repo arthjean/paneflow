@@ -33,6 +33,7 @@ const DETAIL_MAX_WIDTH: f32 = 200.;
 const HEADER_GAP: f32 = 2.;
 const HEADER_TOP: f32 = 10.;
 const PICK_PLACEHOLDER: &str = "Filter…";
+const SECRET_PLACEHOLDER: &str = "Password or passphrase";
 const DEFAULT_CONFIRM: &str = "Confirm";
 const NO_ITEMS: &str = "No items";
 const NO_MATCHING_ITEM: &str = "No matching item";
@@ -96,6 +97,14 @@ fn quoted_use(text: &str) -> String {
 
 pub(crate) fn input_rows(spec: &PromptSpec, typed: &str) -> Vec<PromptRow> {
     let label = spec.confirm.clone().unwrap_or_else(|| quoted_use(typed));
+    vec![PromptRow::plain(RowKind::Confirm, label)]
+}
+
+pub(crate) fn secret_rows(spec: &PromptSpec) -> Vec<PromptRow> {
+    let label = spec
+        .confirm
+        .clone()
+        .unwrap_or_else(|| DEFAULT_CONFIRM.to_string());
     vec![PromptRow::plain(RowKind::Confirm, label)]
 }
 
@@ -172,7 +181,9 @@ pub(crate) fn answer_for(
     ticked: &[bool],
 ) -> Option<PromptAnswer> {
     match (spec.kind, row) {
-        (PromptKind::Input, RowKind::Confirm) => Some(PromptAnswer::Text(typed.to_string())),
+        (PromptKind::Input | PromptKind::Secret, RowKind::Confirm) => {
+            Some(PromptAnswer::Text(typed.to_string()))
+        }
         (PromptKind::Pick, RowKind::Item(index)) if !spec.multiple() => spec
             .items()
             .get(*index)
@@ -363,6 +374,10 @@ impl PaneFlowApp {
         let value = spec.value.clone().unwrap_or_default();
         let placeholder = match spec.kind {
             PromptKind::Input => spec.placeholder.clone().unwrap_or_default(),
+            PromptKind::Secret => spec
+                .placeholder
+                .clone()
+                .unwrap_or_else(|| SECRET_PLACEHOLDER.to_string()),
             PromptKind::Pick => spec
                 .placeholder
                 .clone()
@@ -378,6 +393,7 @@ impl PaneFlowApp {
         let rows = match spec.kind {
             PromptKind::Input => input_rows(&spec, &value),
             PromptKind::Pick => pick_rows(&spec, ""),
+            PromptKind::Secret => secret_rows(&spec),
         };
         self.prompts.shown = Some(ShownPrompt {
             ticked: spec.items().iter().map(PickItem::selected).collect(),
@@ -392,6 +408,7 @@ impl PaneFlowApp {
             return_focus,
         });
         self.prompt_input.update(cx, |input, cx| {
+            input.set_masked(spec.kind == PromptKind::Secret, cx);
             input.set_placeholder(placeholder, cx);
             input.set_value(value, cx);
             input.settle_caret_trail();
@@ -403,6 +420,10 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn prompt_query_changed(&mut self, cx: &mut Context<Self>) {
+        if self.prompt_input.read(cx).is_masked() {
+            cx.notify();
+            return;
+        }
         let typed = self.prompt_input.read(cx).value();
         let Some(shown) = self.prompts.shown.as_mut() else {
             return;
@@ -453,7 +474,15 @@ impl PaneFlowApp {
             .pending
             .retain(|pending| pending.id != prompt.id);
         send_reply(prompt.id, prompt.token, answer);
+        self.forget_typed_secret(cx);
         cx.notify();
+    }
+
+    pub(crate) fn forget_typed_secret(&mut self, cx: &mut Context<Self>) {
+        if self.prompts.shown.is_none() && self.prompt_input.read(cx).is_masked() {
+            self.prompt_input
+                .update(cx, |input, cx| input.set_masked(false, cx));
+        }
     }
 
     pub(crate) fn cancel_prompt(&mut self, cx: &mut Context<Self>) {

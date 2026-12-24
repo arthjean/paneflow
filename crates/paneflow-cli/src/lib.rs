@@ -42,6 +42,7 @@ mod server;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_read;
+mod terminal_questions;
 pub mod tmux_shim;
 mod up_cmd;
 mod wait_cmd;

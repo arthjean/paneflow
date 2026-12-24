@@ -5,6 +5,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
+use paneflow_host::ssh::Questions;
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use paneflow_serve::protocol::END_WORKER_STOPPING;
 use paneflow_wire::Endpoint;
@@ -182,44 +183,24 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     open(endpoint).map_err(|error| unreachable(error.message))
 }
 
-pub(super) fn dial_stdio() -> std::io::Result<()> {
-    use std::io::{self, Read, Write};
+pub(super) fn dial_stdio() -> io::Result<()> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| io::Error::other("cannot resolve the Paneflow state home"))?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
-    let connect = || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
-    let stream = match connect() {
-        Ok(stream) => stream,
-        Err(_) => {
+    let connect = move || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
+    let reach = move || {
+        connect().or_else(|_| {
             paneflow_bootstrap::host::ensure(&home, &std::env::current_exe()?, CLIENT_NAME)
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            connect()?
-        }
+            connect()
+        })
     };
-    let (mut recv, mut send) = stream.split();
-    std::thread::Builder::new().spawn(move || {
-        let mut input = io::stdin().lock();
-        let mut bytes = vec![0; 65536];
-        while let Ok(count) = input.read(&mut bytes) {
-            if count == 0 || send.send_all(&bytes[..count], CALL_DEADLINE).is_err() {
-                break;
-            }
-        }
-        send.peer().break_off();
-    })?;
-    let mut output = io::stdout().lock();
-    let mut bytes = vec![0; 65536];
-    loop {
-        match recv.recv(&mut bytes, Instant::now() + CALL_DEADLINE) {
-            Ok(0) => return Ok(()),
-            Ok(count) => {
-                output.write_all(&bytes[..count])?;
-                output.flush()?;
-            }
-            Err(error) if paneflow_wire::transport::is_timeout(&error) => continue,
-            Err(error) => return Err(error),
-        }
-    }
+    let first = reach()?;
+    let first = Mutex::new(Some(first));
+    paneflow_wire::mux::serve(io::stdin().lock(), io::stdout(), move || {
+        let ready = first.lock().unwrap_or_else(PoisonError::into_inner).take();
+        ready.map_or_else(&reach, Ok)
+    })
 }
 
 fn local_endpoint() -> Result<PathBuf, CliError> {
@@ -243,14 +224,22 @@ pub(super) fn find_host(list: HostList, label: &str) -> Result<Host, CliError> {
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
 
+fn asking_here() -> Questions {
+    Questions::to(super::terminal_questions::AtTheTerminal)
+}
+
 fn dial(address: &str) -> Result<Server, String> {
-    open(paneflow_host::remote::address_endpoint(address)?).map_err(|error| error_text(&error))
+    let questions = asking_here();
+    let endpoint = paneflow_host::remote::address_endpoint(address, &questions)?;
+    let opened = open(endpoint).map_err(|error| error_text(&error));
+    questions.settle();
+    opened
 }
 
 fn saved(host: &Host) -> Result<(Server, &str, Vec<String>), CliError> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
-    paneflow_host::remote::connect(host, &home, |endpoint| {
+    paneflow_host::remote::connect(host, &home, &asking_here(), |endpoint| {
         open(endpoint).map_err(|error| error_text(&error))
     })
     .map_err(CliError::target)

@@ -205,3 +205,86 @@ fn a_token_reaches_only_its_requested_frame_never_a_log_a_file_or_another_reply(
         );
     }
 }
+
+#[test]
+fn a_secret_is_given_once_to_the_connection_that_asks_and_leaves_no_trace() {
+    const SECRET: &str = "correct-horse-battery";
+    let _ = log::set_logger(&Recorder);
+    log::set_max_level(log::LevelFilter::Trace);
+    let home = tempfile::tempdir().unwrap();
+    seed_session(home.path());
+    let worker = support::open(home.path()).unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let kinds = json!({"kinds": ["input", "pick", "secret"]});
+    let mut asker = HostControl::connect(&endpoint, "asker").unwrap();
+    let mut other = HostControl::window(&endpoint, "other window").unwrap();
+    let mut events = HostControl::connect(&endpoint, "events").unwrap();
+    events.request("events.follow", json!({})).unwrap();
+    for follower in [&mut asker, &mut other] {
+        follower.request("prompt.follow", kinds.clone()).unwrap();
+    }
+
+    let ask = json!({"kind": "secret", "title": "Password", "timeout": 60});
+    let id = asker.request("prompt.request", ask.clone()).unwrap()["id"].clone();
+    let shown = next_requested(&mut asker);
+    assert_eq!(shown["id"], id);
+    let token = shown["token"].clone();
+    let taken = json!({"id": id, "answer": "stolen", "token": token});
+    let wait = json!({"id": id, "wait_ms": 0});
+    assert!(other.request("prompt.reply", taken).is_err());
+    assert!(other.request("prompt.wait", wait.clone()).is_err());
+    asker
+        .request(
+            "prompt.reply",
+            json!({"id": id, "answer": SECRET, "token": token}),
+        )
+        .unwrap();
+    assert!(other.request("prompt.wait", wait.clone()).is_err());
+    let given = asker.request("prompt.wait", wait.clone()).unwrap();
+    assert_eq!(given["answer"], SECRET);
+    assert!(asker.request("prompt.wait", wait).is_err());
+
+    asker
+        .request(
+            "prompt.request",
+            json!({"kind": "input", "title": "Public"}),
+        )
+        .unwrap();
+    assert_eq!(next_requested(&mut other)["spec"]["title"], "Public");
+
+    let left = asker.request("prompt.request", ask.clone()).unwrap()["id"].clone();
+    drop(asker);
+    assert!(
+        other
+            .request("prompt.wait", json!({"id": left, "wait_ms": 0}))
+            .is_err()
+    );
+    let nobody = call(home.path(), "prompt.request", ask).unwrap();
+    assert_eq!(nobody["status"], "no_client");
+
+    call(
+        home.path(),
+        "layout.apply",
+        json!({"op": {"op": "rename_surface", "surface": 13, "name": "after-the-secret"}}),
+    )
+    .unwrap();
+    loop {
+        let event = events.frame(PATIENCE).expect("the rename is announced");
+        assert!(!event.to_string().contains(SECRET), "{event}");
+        if event["type"] == "surface.renamed" {
+            break;
+        }
+    }
+    worker.stop();
+    for path in files_under(home.path()) {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(SECRET),
+            "{} holds the secret",
+            path.display()
+        );
+    }
+    let records = RECORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(!records.is_empty(), "the worker logged while it ran");
+    assert!(records.iter().all(|record| !record.contains(SECRET)));
+}

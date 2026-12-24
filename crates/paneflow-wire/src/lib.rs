@@ -5,7 +5,7 @@ mod endpoint;
 pub mod error;
 pub mod http;
 pub mod link;
-mod ssh;
+pub mod mux;
 pub mod tailnet;
 pub mod transport;
 pub mod ws;

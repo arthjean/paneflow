@@ -1,4 +1,5 @@
 use crate::pairing::Entry;
+use crate::ssh::Questions;
 use paneflow_api::methods::hosts::{Host, PAIRED_PREFIX, remote_endpoint};
 use paneflow_wire::Endpoint;
 use std::path::Path;
@@ -6,6 +7,7 @@ use std::path::Path;
 pub fn connect<'a, T>(
     host: &'a Host,
     home: &Path,
+    questions: &Questions,
     mut open: impl FnMut(Endpoint) -> Result<T, String>,
 ) -> Result<(T, &'a str, Vec<String>), String> {
     let entry = host
@@ -24,20 +26,22 @@ pub fn connect<'a, T>(
             host.label
         ));
     }
-    first_available(host, |address| {
+    let connected = first_available(host, questions, |address| {
         let endpoint = match &entry {
             Some(entry) => entry
                 .endpoint_for(address.trim_start_matches("wss://"))
                 .map_err(|e| e.to_string())?,
-            None => address_endpoint(address)?,
+            None => address_endpoint(address, questions)?,
         };
         open(endpoint)
-    })
+    });
+    questions.settle();
+    connected
 }
 
-pub fn address_endpoint(address: &str) -> Result<Endpoint, String> {
+pub fn address_endpoint(address: &str, questions: &Questions) -> Result<Endpoint, String> {
     if address.starts_with("ssh://") {
-        return Endpoint::ssh(address).map_err(|error| error.to_string());
+        return crate::ssh::endpoint(address, questions.clone()).map_err(|error| error.to_string());
     }
     if !remote_endpoint(address) {
         return Err("invalid remote server address".into());
@@ -54,12 +58,16 @@ pub fn address_endpoint(address: &str) -> Result<Endpoint, String> {
     Err("remote transport unavailable in this build".into())
 }
 
-fn first_available<T>(
-    host: &Host,
+fn first_available<'a, T>(
+    host: &'a Host,
+    questions: &Questions,
     mut try_address: impl FnMut(&str) -> Result<T, String>,
-) -> Result<(T, &str, Vec<String>), String> {
+) -> Result<(T, &'a str, Vec<String>), String> {
     let mut failures = Vec::new();
     for address in &host.endpoints {
+        if questions.stopped().is_some() {
+            break;
+        }
         match try_address(address) {
             Ok(value) => return Ok((value, address, failures)),
             Err(error) => failures.push(format!("{address}: {error}")),
@@ -73,19 +81,20 @@ mod tests {
     use super::*;
     #[test]
     fn loopback_websocket_requires_a_literal_local_socket() {
+        let unattended = Questions::unattended();
         for authority in ["127.0.0.1:8080", "[::1]:8080"] {
-            let endpoint = address_endpoint(&format!("ws://{authority}")).unwrap();
+            let endpoint = address_endpoint(&format!("ws://{authority}"), &unattended).unwrap();
             assert_eq!(endpoint.to_string(), authority);
             assert!(endpoint.local_path().is_none());
         }
-        assert!(address_endpoint("ws://127.0.0.1").is_err());
+        assert!(address_endpoint("ws://127.0.0.1", &unattended).is_err());
         assert_eq!(
-            address_endpoint("ws://Lab.tail.ts.net:8080")
+            address_endpoint("ws://Lab.tail.ts.net:8080", &unattended)
                 .unwrap()
                 .to_string(),
             "lab.tail.ts.net:8080"
         );
-        assert!(address_endpoint("tcp://127.0.0.1:8080").is_err());
+        assert!(address_endpoint("tcp://127.0.0.1:8080", &unattended).is_err());
     }
 
     #[test]
@@ -103,15 +112,16 @@ mod tests {
             ..Host::default()
         };
         let mut attempts = Vec::new();
-        let (endpoint, address, failures) = connect(&host, home.path(), |endpoint| {
-            attempts.push(endpoint.to_string());
-            if attempts.len() == 3 {
-                Ok(endpoint)
-            } else {
-                Err("offline".into())
-            }
-        })
-        .unwrap();
+        let (endpoint, address, failures) =
+            connect(&host, home.path(), &Questions::unattended(), |endpoint| {
+                attempts.push(endpoint.to_string());
+                if attempts.len() == 3 {
+                    Ok(endpoint)
+                } else {
+                    Err("offline".into())
+                }
+            })
+            .unwrap();
         assert_eq!(address, host.endpoints[2]);
         assert_eq!(attempts, ["paneflow", "[::1]:8080", "lab.tail.ts.net:8080"]);
         assert_eq!(endpoint.to_string(), attempts[2]);
@@ -128,7 +138,7 @@ mod tests {
             ..Host::default()
         };
         let mut attempted = Vec::new();
-        let result = first_available(&host, |address| {
+        let result = first_available(&host, &Questions::unattended(), |address| {
             assert!(remote_endpoint(address));
             attempted.push(address.to_owned());
             match address {

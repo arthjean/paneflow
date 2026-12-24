@@ -1,3 +1,4 @@
+pub(crate) mod ssh;
 mod view;
 
 use std::collections::HashSet;
@@ -21,7 +22,9 @@ const REPLY_THREAD_NAME: &str = "paneflow-prompt-reply";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const STREAM_SILENCE: Duration = Duration::from_secs(10);
 const FRAMES_PER_TICK: usize = 32;
-pub(crate) const SHOWN_KINDS: [PromptKind; 2] = [PromptKind::Input, PromptKind::Pick];
+pub(crate) const SHOWN_KINDS: [PromptKind; 3] =
+    [PromptKind::Input, PromptKind::Pick, PromptKind::Secret];
+const PUBLIC_KINDS: usize = 2;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AnswerToken(String);
@@ -191,6 +194,16 @@ fn now_ms() -> u64 {
 
 const FOLLOW_METHOD: &str = "prompt.follow";
 
+fn shown_kinds(endpoint: &Path) -> Result<Value, paneflow_host::client::HostClientError> {
+    let every_kind = json!({"kinds": SHOWN_KINDS});
+    let link = crate::control_link::link(endpoint)?;
+    Ok(if link.supports(FOLLOW_METHOD, &every_kind) {
+        every_kind
+    } else {
+        json!({"kinds": SHOWN_KINDS[..PUBLIC_KINDS]})
+    })
+}
+
 fn follow(endpoint: &Path, frames: &Sender<PromptFrame>, wake: &crate::app::wake::AppWake) {
     let send = |frame: PromptFrame| {
         let sent = frames.send(frame).is_ok();
@@ -200,7 +213,9 @@ fn follow(endpoint: &Path, frames: &Sender<PromptFrame>, wake: &crate::app::wake
     loop {
         let mut delivered = false;
         let mut desktop_gone = false;
-        match crate::control_link::follow(endpoint, FOLLOW_METHOD, json!({"kinds": SHOWN_KINDS})) {
+        match shown_kinds(endpoint)
+            .and_then(|kinds| crate::control_link::follow(endpoint, FOLLOW_METHOD, kinds))
+        {
             Ok((_, stream)) => loop {
                 match stream.recv_timeout(STREAM_SILENCE) {
                     Ok(crate::control_link::StreamFrame::Frame(value)) => {
@@ -403,6 +418,7 @@ impl PaneFlowApp {
             changed |= self.prompts.apply(frame);
         }
         if changed {
+            self.forget_typed_secret(cx);
             cx.notify();
         }
     }
@@ -423,6 +439,7 @@ impl PaneFlowApp {
         self.prompts.activated = Some(id);
         if self.prompts.shown_id().is_some_and(|shown| shown != id) {
             self.prompts.close_shown();
+            self.forget_typed_secret(cx);
         }
         cx.notify();
     }

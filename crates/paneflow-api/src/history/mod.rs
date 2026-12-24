@@ -6,9 +6,10 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = groups::REVISION;
+pub const API_REVISION: u32 = PRIVATE_PROMPTS_REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
+const PRIVATE_PROMPTS_REVISION: u32 = 5;
 const FLOATING_OPS: &[&str] = &[
     "float_pane",
     "open_floating",
@@ -105,6 +106,22 @@ fn uses_floating_panes(method: &str, payload: &Value) -> bool {
                 .is_some_and(|ops| ops.iter().any(is_floating_op)))
 }
 
+fn uses_private_prompts(method: &str, payload: &Value) -> bool {
+    let follows_secrets = |params: &Value| {
+        params["kinds"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "secret"))
+    };
+    match method {
+        "prompt.request" => payload["kind"] == "secret" || payload["private"] == true,
+        "prompt.follow" => follows_secrets(payload),
+        "client.follow" => {
+            payload["method"] == "prompt.follow" && follows_secrets(&payload["params"])
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoCommonRevision {
     pub client_min: u32,
@@ -161,6 +178,10 @@ impl History {
                 },
                 event_schemas::revision(),
                 groups::revision(),
+                Revision {
+                    requires: uses_private_prompts,
+                    ..Revision::new(PRIVATE_PROMPTS_REVISION)
+                },
             ],
         }
     }
@@ -391,12 +412,29 @@ mod tests {
         assert_eq!(history.negotiate(1, 2), Ok(2));
         assert_eq!(history.method_since("session.list"), 1);
         assert_eq!(history.method_since("client.keys"), 2);
-        assert_eq!(history.event_since("slot.created"), API_REVISION);
+        assert_eq!(history.event_since("slot.created"), groups::REVISION);
         assert_eq!(history.event_since("pane.created"), 1);
         assert_eq!(
             history.request_since("layout.apply", &json!({"ops": [{"op": "float_pane"}]})),
             2
         );
+        for (method, params, since) in [
+            ("prompt.request", json!({"kind": "secret"}), 5),
+            (
+                "prompt.request",
+                json!({"kind": "pick", "private": true}),
+                5,
+            ),
+            ("prompt.request", json!({"kind": "input"}), 1),
+            ("prompt.follow", json!({"kinds": ["input", "secret"]}), 5),
+            ("prompt.follow", json!({"kinds": ["input", "pick"]}), 1),
+        ] {
+            assert_eq!(history.request_since(method, &params), since, "{params}");
+            if method == "prompt.follow" {
+                let followed = json!({"method": method, "params": params});
+                assert_eq!(history.request_since("client.follow", &followed), since);
+            }
+        }
         assert_eq!(
             history.request_since("layout.apply", &json!({"op": {"op": "place_layer"}})),
             2

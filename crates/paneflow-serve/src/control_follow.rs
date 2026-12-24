@@ -9,6 +9,8 @@ use paneflow_host::worker_lane::{Frame, FrameSink};
 use serde_json::{Value, json};
 
 use crate::event_log::{Delivery, Filter, Logged};
+use crate::layout_authority::ConnectionId;
+use crate::prompts::Caller;
 use crate::protocol::{END_WORKER_STOPPING, ERR_EVICTED};
 use crate::registry::{ServeError, registry};
 use crate::server::Worker;
@@ -39,14 +41,21 @@ pub fn follow(
     worker: &Arc<Worker>,
     method: &str,
     params: &Value,
-    principal: &Principal,
+    caller: &Caller<'_>,
     sink: FrameSink,
 ) -> Result<Value, ServeError> {
-    let (params, authority) = registry()?.authorize_stream(worker, method, params, principal)?;
+    let (params, authority) =
+        registry()?.authorize_stream(worker, method, params, caller.principal)?;
     match method {
         "agent.follow" => follow_agents(worker, sink),
         "events.follow" => follow_events(worker, &params, sink),
-        "prompt.follow" => follow_prompts(worker, &params, authority.principal, sink),
+        "prompt.follow" => follow_prompts(
+            worker,
+            &params,
+            authority.principal,
+            caller.connection,
+            sink,
+        ),
         _ => Err(ServeError::invalid_params(format!(
             "{method} cannot be followed on a control connection"
         ))),
@@ -171,6 +180,7 @@ fn follow_prompts(
     worker: &Arc<Worker>,
     params: &Value,
     principal: Principal,
+    connection: ConnectionId,
     mut sink: FrameSink,
 ) -> Result<Value, ServeError> {
     use paneflow_api::methods::prompt::{FollowHeader, FollowParams, FollowingKind};
@@ -179,10 +189,12 @@ fn follow_prompts(
     })?;
     if params.kinds.is_empty() {
         return Err(ServeError::invalid_params(
-            "'kinds' must name at least one of input and pick",
+            "'kinds' must name at least one of input, pick and secret",
         ));
     }
-    let feed = worker.prompts.follow(params.kinds.clone(), principal);
+    let feed = worker
+        .prompts
+        .follow(params.kinds.clone(), principal, connection);
     let header = serde_json::to_value(FollowHeader {
         kind: FollowingKind::Following,
         kinds: params.kinds,
@@ -249,7 +261,10 @@ mod tests {
             running.worker(),
             "agent.follow",
             &json!({}),
-            &Principal::External,
+            &Caller {
+                principal: &Principal::External,
+                connection: ConnectionId::INTERNAL,
+            },
             Box::new(move |frame| {
                 let frame = frame.value;
                 match frame["type"].as_str() {

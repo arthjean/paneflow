@@ -145,7 +145,11 @@ enum SessionCommand {
 }
 
 fn main() {
-    let mut raw = std::env::args_os().skip(1);
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(code) = paneflow_host::ssh::askpass(&argv) {
+        std::process::exit(code);
+    }
+    let mut raw = argv.into_iter().skip(1);
     if raw
         .next()
         .is_some_and(|first| first == paneflow_host::sandbox::SANDBOX_EXEC_SUBCOMMAND)

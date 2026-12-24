@@ -1,9 +1,11 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
 use paneflow_config::schema::HostInstanceToken;
+use paneflow_host::ssh::{Asker, Questions, UNATTENDED};
 use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase, refusal_message};
@@ -21,6 +23,7 @@ mod view;
 
 type Dial = dyn Fn(
         Host,
+        &Questions,
         &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
     ) -> Result<Link, String>
     + Send
@@ -28,6 +31,8 @@ type Dial = dyn Fn(
 
 pub(crate) struct RemoteHost {
     dial: Option<Arc<Dial>>,
+    questions: Option<Questions>,
+    needs_an_answer: Arc<AtomicBool>,
     delay: Duration,
     pub(crate) host: Host,
     sync: LayoutSync,
@@ -54,6 +59,9 @@ impl RemoteHost {
             return;
         };
         let host = self.host.clone();
+        let questions = self.questions.take().unwrap_or_else(Questions::unattended);
+        self.questions = Some(questions.clone());
+        let needs_an_answer = self.needs_an_answer.clone();
         self.generation += 1;
         self.shortcuts = ShortcutTable::default();
         match LayoutLink::remote(
@@ -62,7 +70,12 @@ impl RemoteHost {
             self.delay,
             self.page.workspace_shown(),
             wake,
-            move |open| dial(host, open),
+            move |open| {
+                let dialed = dial(host, &questions, open);
+                let unanswered = dialed.is_err() && questions.went_unanswered();
+                needs_an_answer.store(unanswered, Ordering::Release);
+                dialed
+            },
         ) {
             Ok(link) => self.sync.link = Some(link),
             Err(error) => {
@@ -85,7 +98,15 @@ impl RemoteHost {
         &self.sync.rows
     }
 
+    fn stop_asking(&mut self) {
+        if let Some(questions) = self.questions.take() {
+            questions.cancel();
+        }
+        self.needs_an_answer = Arc::default();
+    }
+
     fn reset(&mut self) {
+        self.stop_asking();
         self.dial = None;
         self.server = None;
         self.control = None;
@@ -102,6 +123,11 @@ impl RemoteHost {
             self.error = Some(message);
             return;
         }
+        self.questions = None;
+        if self.needs_an_answer.load(Ordering::Acquire) {
+            self.stop_dialing(UNATTENDED);
+            return;
+        }
         self.sync = LayoutSync {
             phase: Phase::Away,
             rows: std::mem::take(&mut self.sync.rows),
@@ -113,7 +139,8 @@ impl RemoteHost {
         self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
     }
 
-    fn stop_dialing_without_access(&mut self) {
+    fn stop_dialing(&mut self, reason: &str) {
+        self.stop_asking();
         self.dial = None;
         self.delay = Duration::ZERO;
         self.sync = LayoutSync {
@@ -122,7 +149,7 @@ impl RemoteHost {
             ..LayoutSync::default()
         };
         self.shortcuts = ShortcutTable::default();
-        self.error = Some(crate::terminal::host_link::ACCESS_REMOVED.into());
+        self.error = Some(reason.into());
     }
 
     fn follow_the_new_link(&mut self, server: Option<HostInstanceToken>) {
@@ -158,7 +185,9 @@ impl RemoteHost {
                 self.shortcuts = keymap.map(ShortcutTable::new).unwrap_or_default();
             }
             Incoming::RemoteError(error) => self.lost(error),
-            Incoming::AccessRemoved => self.stop_dialing_without_access(),
+            Incoming::AccessRemoved => {
+                self.stop_dialing(crate::terminal::host_link::ACCESS_REMOVED)
+            }
             Incoming::Disconnected => self.lost("Connection lost.".into()),
             Incoming::ListChanged => sync.list_wanted = true,
             Incoming::ViewChanged {
@@ -253,6 +282,8 @@ impl RemoteHosts {
                     control: None,
                     shortcuts: ShortcutTable::default(),
                     dial: None,
+                    questions: None,
+                    needs_an_answer: Arc::default(),
                     delay: Duration::ZERO,
                     error: None,
                 }
@@ -261,18 +292,38 @@ impl RemoteHosts {
     }
 
     pub(crate) fn toggle(&mut self, id: &str, wake: AppWake) {
-        self.toggle_with(id, wake, |host, open| {
+        let asker = crate::app::prompts::ssh::InTheWindow::new();
+        self.toggle_asking(id, wake, asker, |host, questions, open| {
             let home = paneflow_home::paneflow_home().ok_or("Missing Paneflow home")?;
-            paneflow_host::remote::connect(&host, &home, open).map(|(link, _, _)| link)
+            paneflow_host::remote::connect(&host, &home, questions, open).map(|(link, _, _)| link)
         });
     }
 
+    #[cfg(test)]
     fn toggle_with(
         &mut self,
         id: &str,
         wake: AppWake,
         connect: impl Fn(
             Host,
+            &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<paneflow_wire::link::Link, String>,
+        ) -> Result<paneflow_wire::link::Link, String>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        let asker = crate::app::prompts::ssh::InTheWindow::new();
+        self.toggle_asking(id, wake, asker, move |host, _, open| connect(host, open));
+    }
+
+    fn toggle_asking(
+        &mut self,
+        id: &str,
+        wake: AppWake,
+        asker: impl Asker + 'static,
+        connect: impl Fn(
+            Host,
+            &Questions,
             &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<paneflow_wire::link::Link, String>,
         ) -> Result<paneflow_wire::link::Link, String>
         + Send
@@ -287,6 +338,7 @@ impl RemoteHosts {
             return;
         }
         item.error = None;
+        item.questions = Some(Questions::to(asker));
         item.dial = Some(Arc::new(connect));
         item.sync.phase = Phase::Connecting;
         item.start(wake);
@@ -578,6 +630,81 @@ mod tests {
         assert!(hosts.hosts[0].sync.link.is_none());
         assert_eq!(hosts.hosts[0].action(), "Connect");
         assert!(hosts.hosts[0].rows().is_empty());
+    }
+
+    #[test]
+    fn a_host_that_needs_an_answer_asks_after_a_click_and_never_on_its_own() {
+        use paneflow_host::ssh::{Answer, Question};
+        use std::sync::atomic::AtomicUsize;
+
+        struct Counting(Arc<AtomicUsize>);
+        impl Asker for Counting {
+            fn ask(&self, _: &Question, canceled: &dyn Fn() -> bool) -> Answer {
+                self.0.fetch_add(1, Ordering::AcqRel);
+                while !canceled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Answer::Refused
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let server = TestServer::start(home.path());
+        let mut hosts = RemoteHosts::default();
+        hosts.replace(HostList {
+            hosts: vec![Host {
+                id: "lab".into(),
+                label: "Lab".into(),
+                endpoints: vec!["ssh://lab".into()],
+            }],
+            hash: String::new(),
+        });
+        let (wake, _rx) = AppWake::channel();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let online = Arc::new(AtomicBool::new(true));
+        let click = |hosts: &mut RemoteHosts| {
+            let (dials, online, endpoint) =
+                (dials.clone(), online.clone(), server.endpoint.clone());
+            let asker = Counting(Arc::default());
+            hosts.toggle_asking("lab", wake.clone(), asker, move |_, questions, open| {
+                dials.fetch_add(1, Ordering::AcqRel);
+                if online.load(Ordering::Acquire) {
+                    questions.settle();
+                    return open((&endpoint).into());
+                }
+                let question = Question {
+                    kind: paneflow_host::ssh::QuestionKind::Secret,
+                    destination: "lab".into(),
+                    text: "Password:".into(),
+                    after_a_cut: false,
+                };
+                match questions.put(&question, &|| false) {
+                    Answer::Unavailable(reason) => Err(reason),
+                    _ => Err("refused".into()),
+                }
+            });
+        };
+        click(&mut hosts);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        online.store(false, Ordering::Release);
+        hosts.drop_link_for_test("lab");
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].error.as_deref() == Some(UNATTENDED)
+        });
+        assert_eq!(hosts.hosts[0].action(), "Retry");
+        std::thread::sleep(Duration::from_secs(1));
+        hosts.process(&wake);
+        assert_eq!(dials.load(Ordering::Acquire), 2, "one click, one reconnect");
+
+        click(&mut hosts);
+        wait_for(&mut hosts, &wake, |_| dials.load(Ordering::Acquire) == 3);
+        assert_eq!(hosts.hosts[0].action(), "Cancel");
+        click(&mut hosts);
+        assert_eq!(hosts.hosts[0].action(), "Connect");
+        online.store(true, Ordering::Release);
+        click(&mut hosts);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        assert_eq!(hosts.hosts[0].action(), "Disconnect");
     }
 
     #[test]

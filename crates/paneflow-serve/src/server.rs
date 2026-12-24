@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::event_log::EventLog;
 use crate::layout_authority::ConnectionId;
+use crate::prompts::Caller;
 use crate::protocol::{DEFAULT_ACTIVITY_LOG_LIMIT, WorkerIdentity};
 use crate::registry::{RegistryBuilder, ServeError, registry};
 use crate::snapshot_digest::SnapshotDigest;
@@ -157,6 +158,7 @@ impl Worker {
             .remove(&connection);
         self.lock_principals().remove(&connection);
         self.lock_agent_callers().remove(&connection);
+        self.prompts.forget_connection(connection);
     }
 
     pub fn lock_usage(&self) -> std::sync::MutexGuard<'_, Usage> {
@@ -678,14 +680,23 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .wait(
                     call.params.id,
                     call.params.wait_ms,
-                    &call.authority.principal,
+                    &Caller {
+                        principal: &call.authority.principal,
+                        connection: call.connection,
+                    },
                 )
                 .and_then(to_value)
         })
         .ready::<prompt::ReplyTo>(|worker, call| {
             worker
                 .prompts
-                .reply(call.params, &call.authority.principal)
+                .reply(
+                    call.params,
+                    &Caller {
+                        principal: &call.authority.principal,
+                        connection: call.connection,
+                    },
+                )
                 .and_then(to_value)
         })
         .stream::<prompt::Follow>()

@@ -2112,10 +2112,10 @@ paneflow.peer.classify = function(params) end
 paneflow.prompt = {}
 
 ---@class paneflow.prompt.follow.params
----@field kinds ("input"|"pick")[] The prompt kinds this client can show
+---@field kinds ("input"|"pick"|"secret")[] The prompt kinds this client can show
 
 ---@class paneflow.prompt.follow.result
----@field kinds ("input"|"pick")[]
+---@field kinds ("input"|"pick"|"secret")[]
 ---@field pending integer
 ---@field type "following"
 
@@ -2130,7 +2130,7 @@ paneflow.prompt.follow = function(params) end
 ---@field answer? string|string[]|table The text, the id, the list of ids or {text}, as the prompt's kind takes
 ---@field cancel? boolean Dismiss the prompt; the asker receives cancelled
 ---@field id integer
----@field token? string The requested frame's token; required for an agent's prompt
+---@field token? string The requested frame's token; required for an agent's prompt and to answer a private one
 
 ---@class paneflow.prompt.reply.result
 ---@field id integer
@@ -2148,10 +2148,11 @@ paneflow.prompt.reply = function(params) end
 ---@field body? string Shown under the title, line breaks kept; at most 16384 bytes
 ---@field confirm? string Label of the confirming row
 ---@field items? (string|table)[] The choices of a pick prompt, at most 2000: an id string or an item
----@field kind "input"|"pick" input asks for a line of text, pick for a choice among items
+---@field kind "input"|"pick"|"secret" input asks for a line of text, pick for a choice among items, secret for a password shown to nobody (revision 5)
 ---@field multiple? boolean Let the user tick several items; the answer is the list of ids
 ---@field origin? table Who asks, shown under the title
 ---@field placeholder? string
+---@field private? boolean Show the prompt only on the control connection that asks, and give its answer once, only there. Always so for a secret (revision 5)
 ---@field timeout? number Seconds before the prompt ends with timeout: 300 by default, at most 3600
 ---@field title string
 ---@field value? string Text the field starts with
@@ -2163,7 +2164,7 @@ paneflow.prompt.reply = function(params) end
 ---@field id? integer
 ---@field status "answered"|"pending"|"cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"rate_limited"|"failed"
 
----Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail.
+---Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail. A secret, and any prompt with private = true, goes only to the control connection that asks: no other client sees it, answers it or waits on it, and its answer is given once and then forgotten. It ends no_client when that connection follows no prompts or closes.
 ---@param params paneflow.prompt.request.params
 ---@return paneflow.prompt.request.result? result
 ---@return string? message
@@ -2180,7 +2181,7 @@ paneflow.prompt.request = function(params) end
 ---@field id? integer
 ---@field status "answered"|"pending"|"cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"rate_limited"|"failed"
 
----Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown.
+---Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown, and so does a private prompt of another connection.
 ---@param params paneflow.prompt.wait.params
 ---@return paneflow.prompt.wait.result? result
 ---@return string? message

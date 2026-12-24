@@ -12,6 +12,7 @@ use paneflow_config::schema::SessionId;
 use paneflow_layout::State;
 
 use crate::layout_authority::ConnectionId;
+use crate::prompts::Caller;
 use crate::registry::ServeError;
 
 pub const AN_AGENT: &str = "an agent";
@@ -428,7 +429,13 @@ impl crate::server::Worker {
                 return Ok(PromptOutcome::ended(PromptStatus::RateLimited, None));
             }
         }
-        self.prompts.request(&params, principal)
+        self.prompts.request(
+            &params,
+            &Caller {
+                principal,
+                connection,
+            },
+        )
     }
 }
 

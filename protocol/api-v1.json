@@ -8423,7 +8423,8 @@
           "PromptKind": {
             "enum": [
               "input",
-              "pick"
+              "pick",
+              "secret"
             ],
             "type": "string"
           },
@@ -16976,6 +16977,17 @@
             "id": 4,
             "status": "pending"
           }
+        },
+        {
+          "params": {
+            "kind": "secret",
+            "private": true,
+            "title": "Password for lab"
+          },
+          "result": {
+            "id": 5,
+            "status": "pending"
+          }
         }
       ],
       "fallback": null,
@@ -17052,7 +17064,8 @@
           "PromptKind": {
             "enum": [
               "input",
-              "pick"
+              "pick",
+              "secret"
             ],
             "type": "string"
           },
@@ -17158,7 +17171,7 @@
           },
           "kind": {
             "$ref": "#/$defs/PromptKind",
-            "description": "input asks for a line of text, pick for a choice among items"
+            "description": "input asks for a line of text, pick for a choice among items, secret for a password shown to nobody (revision 5)"
           },
           "multiple": {
             "description": "Let the user tick several items; the answer is the list of ids",
@@ -17181,6 +17194,13 @@
           "placeholder": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "private": {
+            "description": "Show the prompt only on the control connection that asks, and give its answer once, only there. Always so for a secret (revision 5)",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -17308,7 +17328,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail."
+      "summary": "Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail. A secret, and any prompt with private = true, goes only to the control connection that asks: no other client sees it, answers it or waits on it, and its answer is given once and then forgotten. It ends no_client when that connection follows no prompts or closes."
     },
     {
       "audience": "anyone",
@@ -17444,7 +17464,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown."
+      "summary": "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown, and so does a private prompt of another connection."
     },
     {
       "audience": "anyone",
@@ -17533,7 +17553,7 @@
             "type": "integer"
           },
           "token": {
-            "description": "The requested frame's token; required for an agent's prompt",
+            "description": "The requested frame's token; required for an agent's prompt and to answer a private one",
             "type": [
               "string",
               "null"
@@ -17603,6 +17623,24 @@
             "pending": 1,
             "type": "following"
           }
+        },
+        {
+          "params": {
+            "kinds": [
+              "input",
+              "pick",
+              "secret"
+            ]
+          },
+          "result": {
+            "kinds": [
+              "input",
+              "pick",
+              "secret"
+            ],
+            "pending": 0,
+            "type": "following"
+          }
         }
       ],
       "fallback": null,
@@ -17615,7 +17653,8 @@
           "PromptKind": {
             "enum": [
               "input",
-              "pick"
+              "pick",
+              "secret"
             ],
             "type": "string"
           }
@@ -17649,7 +17688,8 @@
           "PromptKind": {
             "enum": [
               "input",
-              "pick"
+              "pick",
+              "secret"
             ],
             "type": "string"
           }

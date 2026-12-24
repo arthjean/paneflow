@@ -53,6 +53,7 @@ const TRAIL_TAIL_ALPHA: f32 = 0.025;
 const TRAIL_RADIUS_RATIO: f32 = 0.2;
 const UNDO_COALESCE: Duration = Duration::from_millis(700);
 const UNDO_LIMIT: usize = 200;
+const MASK: &str = "\u{2022}";
 
 pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
@@ -178,6 +179,7 @@ pub struct TextInput {
     completion: Option<SharedString>,
     leaves_trail: bool,
     trail: Option<CaretTrail>,
+    masked: bool,
 }
 
 impl TextInput {
@@ -211,7 +213,51 @@ impl TextInput {
             completion: None,
             leaves_trail: false,
             trail: None,
+            masked: false,
         }
+    }
+
+    pub(crate) fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    pub(crate) fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.completion = None;
+            self.clear(cx);
+            self.masked = masked;
+        }
+    }
+
+    fn shown_text(&self) -> SharedString {
+        if self.masked {
+            MASK.repeat(self.content.graphemes(true).count()).into()
+        } else {
+            self.content.clone()
+        }
+    }
+
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.masked {
+            self.content[..offset].graphemes(true).count() * MASK.len()
+        } else {
+            offset
+        }
+    }
+
+    fn offset_shown_at(&self, shown: usize) -> usize {
+        if self.masked {
+            self.content
+                .grapheme_indices(true)
+                .nth(shown / MASK.len())
+                .map_or(self.content.len(), |(offset, _)| offset)
+        } else {
+            shown
+        }
+    }
+
+    fn shown_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.shown_offset(range.start)..self.shown_offset(range.end)
     }
 
     pub(crate) fn with_caret_trail(mut self) -> Self {
@@ -236,7 +282,11 @@ impl TextInput {
 
     pub(crate) fn completion_shown(&self) -> Option<SharedString> {
         let end = self.content.len();
-        if end == 0 || self.selected_range != (end..end) || self.marked_range.is_some() {
+        if self.masked
+            || end == 0
+            || self.selected_range != (end..end)
+            || self.marked_range.is_some()
+        {
             return None;
         }
         let rest = rest_after(self.completion.as_ref()?, &self.content)?;
@@ -494,6 +544,9 @@ impl TextInput {
     }
 
     fn push_undo(&mut self) {
+        if self.masked {
+            return;
+        }
         self.undo_stack.push(self.snapshot());
         if self.undo_stack.len() > UNDO_LIMIT {
             self.undo_stack.remove(0);
@@ -553,7 +606,7 @@ impl TextInput {
             self.select_to(self.content.len(), cx);
             self.drag_anchor = Some(0..self.content.len());
         } else if event.click_count == 2 {
-            let word = word_range(&self.content, index);
+            let word = self.word_at(index);
             self.move_to(word.start, cx);
             self.select_to(word.end, cx);
             self.drag_anchor = Some(word);
@@ -580,7 +633,7 @@ impl TextInput {
             self.select_to(index, cx);
             return;
         };
-        let unit = word_range(&self.content, index);
+        let unit = self.word_at(index);
         if unit.start < anchor.start {
             self.move_to(anchor.end, cx);
             self.select_to(unit.start, cx);
@@ -614,7 +667,7 @@ impl TextInput {
     }
 
     pub fn copy_selection(&self, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             crate::user_clipboard::copy(
                 cx,
                 ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()),
@@ -623,7 +676,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &TextInputCut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             crate::user_clipboard::copy(
                 cx,
                 ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()),
@@ -662,7 +715,9 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_left)
+        self.offset_shown_at(
+            line.closest_index_for_x(position.x - bounds.left() + self.scroll_left),
+        )
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -766,7 +821,18 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
+    fn word_at(&self, offset: usize) -> Range<usize> {
+        if self.masked {
+            0..self.content.len()
+        } else {
+            word_range(&self.content, offset)
+        }
+    }
+
     fn previous_word_boundary(&self, offset: usize) -> usize {
+        if self.masked {
+            return 0;
+        }
         self.content
             .split_word_bound_indices()
             .rev()
@@ -775,6 +841,9 @@ impl TextInput {
     }
 
     fn next_word_boundary(&self, offset: usize) -> usize {
+        if self.masked {
+            return self.content.len();
+        }
         self.content
             .split_word_bound_indices()
             .find_map(|(idx, word)| {
@@ -822,6 +891,9 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
@@ -916,7 +988,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.shown_range(&self.range_from_utf16(&range_utf16));
         let origin = bounds.left() - self.scroll_left;
         Some(Bounds::from_corners(
             point(origin + last_layout.x_for_index(range.start), bounds.top()),
@@ -932,10 +1004,11 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
+        if last_layout.text != self.shown_text() {
             return None;
         }
-        let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_left)?;
+        let utf8_index =
+            self.offset_shown_at(last_layout.index_for_x(line_point.x + self.scroll_left)?);
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -995,10 +1068,10 @@ impl Element for TextElement {
             .update(cx, |input, cx| input.caret_shown(window, cx));
         let input = self.input.read(cx);
         let previous_scroll = input.scroll_left;
-        let content = input.content.clone();
+        let content = input.shown_text();
         let is_empty = content.is_empty();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let selected_range = input.shown_range(&input.selected_range);
+        let cursor = input.shown_offset(input.cursor_offset());
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
@@ -1015,7 +1088,11 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = input
+            .marked_range
+            .as_ref()
+            .map(|range| input.shown_range(range))
+        {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -1232,9 +1309,13 @@ impl Render for TextInput {
 
         div()
             .id(("paneflow-text-input", cx.entity_id().as_u64()))
-            .role(gpui::accesskit::Role::TextInput)
+            .role(if self.masked {
+                gpui::accesskit::Role::PasswordInput
+            } else {
+                gpui::accesskit::Role::TextInput
+            })
             .aria_label(self.accessible_name())
-            .aria_value(self.content.clone())
+            .aria_value(self.shown_text())
             .aria_placeholder(self.placeholder.clone())
             .on_a11y_action(
                 gpui::accesskit::Action::SetValue,
@@ -1353,6 +1434,42 @@ mod tests {
         });
         let input = host.read_with(cx, |host, _| host.input.clone());
         (input, cx)
+    }
+
+    #[gpui::test]
+    fn a_masked_field_shows_and_exposes_only_dots(cx: &mut gpui::TestAppContext) {
+        let (input, cx) = painted_input("", "", cx);
+        input.update(cx, |input, cx| {
+            input.set_masked(true, cx);
+            input.set_value("h\u{e9} two", cx);
+        });
+        let node = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            input.update(cx, |input, cx| {
+                assert_eq!(input.text_for_range(0..3, &mut None, window, cx), None);
+                let element = input.render(window, cx).into_element();
+                let role = element.a11y_role().expect("a role");
+                let mut node = gpui::accesskit::Node::new(role);
+                element.write_a11y_info(&mut node);
+                node
+            })
+        });
+        let dots = MASK.repeat(6);
+        assert_eq!(node.role(), gpui::accesskit::Role::PasswordInput);
+        assert_eq!(node.value(), Some(dots.as_str()));
+        input.update_in(cx, |input, window, cx| {
+            let painted = input.last_layout.as_ref().expect("a painted line");
+            assert_eq!(painted.text.as_ref(), dots);
+            assert_eq!(input.shown_offset(3), 2 * MASK.len());
+            assert_eq!(input.offset_shown_at(2 * MASK.len()), 3);
+            input.move_to(3, cx);
+            assert_eq!(input.next_word_boundary(3), input.content.len());
+            input.replace_text_in_range(None, "x", window, cx);
+            assert_eq!(input.value(), "h\u{e9}x two");
+            assert!(input.undo_stack.is_empty());
+            input.set_masked(false, cx);
+            assert_eq!(input.value(), "");
+        });
     }
 
     #[gpui::test]

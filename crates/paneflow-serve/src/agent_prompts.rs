@@ -9,6 +9,7 @@ use paneflow_api::methods::prompt::{
 use serde_json::{Map, Value, json};
 
 use crate::layout_authority::ConnectionId;
+use crate::prompts::Caller;
 
 pub const ANSWER_IN_TERMINAL: &str = "Answer in the terminal";
 pub const DECIDE_IN_TERMINAL: &str = "Decide in the terminal";
@@ -228,7 +229,11 @@ impl crate::server::Worker {
         }
         params.timeout = Some(left.as_secs_f64().max(1.0));
         params.wait_ms = Some(MAX_WAIT_MS.min(left.as_millis() as u64));
-        let mut outcome = match self.prompts.request(&params, principal) {
+        let caller = &Caller {
+            principal,
+            connection: ConnectionId::INTERNAL,
+        };
+        let mut outcome = match self.prompts.request(&params, caller) {
             Ok(outcome) => outcome,
             Err(_) => return Asked::Declined("failed"),
         };
@@ -252,7 +257,7 @@ impl crate::server::Worker {
                     outcome = match self.prompts.wait(
                         id,
                         Some(MAX_WAIT_MS.min(left.as_millis() as u64)),
-                        principal,
+                        caller,
                     ) {
                         Ok(outcome) => outcome,
                         Err(_) => return Asked::Declined("failed"),
@@ -349,6 +354,7 @@ impl crate::server::Worker {
                 allow_other: (!question.multiple).then_some(true),
                 origin: origin.clone(),
                 wait_ms: None,
+                private: None,
             };
             match self.ask_until(request, principal, deadline) {
                 Asked::Answer(answer) => match chosen_label(question, &answer) {
@@ -394,6 +400,7 @@ impl crate::server::Worker {
             allow_other: None,
             origin,
             wait_ms: None,
+            private: None,
         };
         let request = permission_choices(request, params.payload.get("tool_input"));
         let may_allow = request
@@ -541,6 +548,7 @@ mod tests {
             allow_other: None,
             origin: None,
             wait_ms: None,
+            private: None,
         }
     }
 

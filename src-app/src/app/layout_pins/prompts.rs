@@ -86,7 +86,7 @@ fn pump_until(
     app: &Entity<PaneFlowApp>,
     cx: &mut VisualTestContext,
     what: &str,
-    done: impl Fn(&PaneFlowApp, &gpui::App) -> bool,
+    mut done: impl FnMut(&PaneFlowApp, &gpui::App) -> bool,
 ) {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -119,6 +119,23 @@ fn start(
     });
     pump_until(&app, cx, "the actions reaching the window", |app, _| {
         app.lua_config.actions.len() == 3
+    });
+    let mut trial = Value::Null;
+    pump_until(&app, cx, "the window following prompts", |_, _| {
+        trial = call(
+            &home,
+            "prompt.request",
+            json!({"kind": "input", "title": "Trial"}),
+        );
+        trial["status"] == "pending"
+    });
+    call(
+        &home,
+        "prompt.reply",
+        json!({"id": trial["id"], "cancel": true}),
+    );
+    pump_until(&app, cx, "the trial prompt leaving", |app, _| {
+        app.prompts.shown.is_none() && app.prompts.pending.is_empty()
     });
     (app, cx, home, worker)
 }
@@ -430,5 +447,119 @@ fn pin_an_agent_question_is_named_plain_and_waits_behind_the_users_own_prompt(
         second.join().expect("the agent waited")["status"],
         "cancelled"
     );
+    finish(cx, worker, &home);
+}
+
+#[gpui::test]
+fn pin_an_ssh_question_is_asked_and_masked_in_the_window_that_connects(cx: &mut TestAppContext) {
+    use paneflow_host::ssh::{Answer, Asker, Question, QuestionKind, Secret};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    if super::ran_in_its_own_home(
+        pin_an_ssh_question_is_asked_and_masked_in_the_window_that_connects,
+    ) {
+        return;
+    }
+    const SECRET: &str = "correct horse";
+    let (app, cx, home, worker) = start(cx);
+    let canceled = Arc::new(AtomicBool::new(false));
+    let ask = |kind, text: &str, after_a_cut| {
+        let window = crate::app::prompts::ssh::InTheWindow::at(endpoint(&home));
+        let question = Question {
+            kind,
+            destination: "dev@lab".into(),
+            text: text.into(),
+            after_a_cut,
+        };
+        let canceled = canceled.clone();
+        std::thread::spawn(move || window.ask(&question, &|| canceled.load(Ordering::Acquire)))
+    };
+    let shown_prompt = |app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext| {
+        pump_until(app, cx, "the ssh question", |app, _| {
+            app.prompts.shown.is_some()
+        });
+        shown(app, cx).expect("a shown question")
+    };
+
+    let password = ask(QuestionKind::Secret, "dev@lab's password:", false);
+    assert_eq!(
+        shown_prompt(&app, cx),
+        (
+            "dev@lab's password:".into(),
+            "Asked by the action Connect to dev@lab".into()
+        )
+    );
+    cx.simulate_input(SECRET);
+    pump(&app, cx);
+    assert_eq!(typed(&app, cx), SECRET);
+    assert_eq!(rows(&app, cx), ["Connect"]);
+    let id = cx
+        .update(|_, cx| app.read(cx).prompts.shown_id())
+        .expect("an id");
+    for (method, params) in [
+        ("prompt.wait", json!({"id": id, "wait_ms": 0})),
+        ("prompt.reply", json!({"id": id, "answer": "stolen"})),
+    ] {
+        let refused = crate::test_server::try_call(&endpoint(&home), method, params, PATIENCE);
+        assert!(refused.is_err(), "{method} reached a private question");
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    let masked = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |input, cx| {
+                input.select_all_text(cx);
+                input.copy_selection(cx);
+                input.is_masked()
+            })
+        })
+    });
+    assert!(masked, "a password is never drawn");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("before".into())
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        password.join().expect("the question ends"),
+        Answer::Given(Secret::new(SECRET.into()))
+    );
+    pump(&app, cx);
+    assert_eq!(typed(&app, cx), "", "the field forgets the password");
+
+    let fingerprint = "ED25519 key fingerprint is SHA256:abc.";
+    let trusted = ask(QuestionKind::Confirm, fingerprint, false);
+    assert_eq!(
+        shown_prompt(&app, cx).0,
+        "Continue connecting to dev@lab?".to_string()
+    );
+    assert_eq!(rows(&app, cx), ["Cancel", "Yes, continue"]);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        trusted.join().expect("the question ends"),
+        Answer::Given(Secret::new("yes".into()))
+    );
+    pump(&app, cx);
+
+    let refused = ask(QuestionKind::Confirm, fingerprint, false);
+    shown_prompt(&app, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(refused.join().expect("the question ends"), Answer::Refused);
+    pump(&app, cx);
+
+    let dropped = ask(QuestionKind::Secret, "dev@lab's password:", true);
+    shown_prompt(&app, cx);
+    let body = cx.update(|_, cx| {
+        let shown = app.read(cx).prompts.shown.as_ref();
+        shown.and_then(|shown| shown.prompt.spec.body.clone())
+    });
+    assert_eq!(body.as_deref(), Some(paneflow_host::ssh::CUT));
+    cx.simulate_input(SECRET);
+    canceled.store(true, Ordering::Release);
+    assert_eq!(dropped.join().expect("the question ends"), Answer::Refused);
+    pump_until(&app, cx, "the canceled question closing", |app, _| {
+        app.prompts.shown.is_none()
+    });
+    assert_eq!(typed(&app, cx), "");
     finish(cx, worker, &home);
 }

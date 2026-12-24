@@ -928,6 +928,16 @@ mod tests {
         assert!(file.is_file(), "{logs:?}");
     }
 
+    const NOWHERE: crate::layout_authority::ConnectionId =
+        crate::layout_authority::ConnectionId::INTERNAL;
+
+    fn by(principal: &paneflow_api::Principal) -> crate::prompts::Caller<'_> {
+        crate::prompts::Caller {
+            principal,
+            connection: NOWHERE,
+        }
+    }
+
     struct Followers {
         agents: std::sync::mpsc::Receiver<Value>,
         events: std::sync::mpsc::Receiver<Value>,
@@ -941,7 +951,10 @@ mod tests {
                     worker,
                     method,
                     &json!({}),
-                    &paneflow_api::Principal::External,
+                    &crate::prompts::Caller {
+                        principal: &paneflow_api::Principal::External,
+                        connection: crate::layout_authority::ConnectionId::INTERNAL,
+                    },
                     Box::new(move |frame| send.send(frame.value).is_ok()),
                 )
                 .expect("the follow opens");
@@ -1434,7 +1447,7 @@ mod tests {
         let worker = running.worker();
         let window = worker
             .prompts
-            .follow(vec![PromptKind::Input], Principal::Window);
+            .follow(vec![PromptKind::Input], Principal::Window, NOWHERE);
         for _ in 0..crate::agent_asks::AGENT_BURST {
             pending(
                 worker
@@ -1493,7 +1506,7 @@ mod tests {
         let worker = running.worker();
         let _window = worker
             .prompts
-            .follow(vec![PromptKind::Input], Principal::Window);
+            .follow(vec![PromptKind::Input], Principal::Window, NOWHERE);
         let exiting = paneflow_config::schema::SessionId::new();
         let removed = paneflow_config::schema::SessionId::new();
         let staying = paneflow_config::schema::SessionId::new();
@@ -1526,7 +1539,7 @@ mod tests {
             assert_eq!(
                 worker
                     .prompts
-                    .wait(id, None, &Principal::External)
+                    .wait(id, None, &by(&Principal::External))
                     .unwrap()
                     .status,
                 PromptStatus::Cancelled
@@ -1535,7 +1548,7 @@ mod tests {
         assert_eq!(
             worker
                 .prompts
-                .wait(kept, None, &Principal::External)
+                .wait(kept, None, &by(&Principal::External))
                 .unwrap()
                 .status,
             PromptStatus::Pending
@@ -1552,7 +1565,7 @@ mod tests {
         let worker = running.worker();
         let window = worker
             .prompts
-            .follow(vec![PromptKind::Input], Principal::Window);
+            .follow(vec![PromptKind::Input], Principal::Window, NOWHERE);
         let pane = |session: &str| Principal::Pane {
             session: session.to_string(),
             workspace: None,
@@ -1571,14 +1584,19 @@ mod tests {
             .try_recv()
             .expect("the window is shown the question");
         assert_eq!(shown["origin"]["session"], "real");
-        assert!(worker.prompts.wait(id, None, &pane("forged")).is_err());
-        assert!(worker.prompts.wait(id, None, &pane("other")).is_err());
+        assert!(worker.prompts.wait(id, None, &by(&pane("forged"))).is_err());
+        assert!(worker.prompts.wait(id, None, &by(&pane("other"))).is_err());
         assert_eq!(
-            pending(worker.prompts.wait(id, None, &pane("real")).unwrap()),
+            pending(worker.prompts.wait(id, None, &by(&pane("real"))).unwrap()),
             id
         );
         assert_eq!(
-            pending(worker.prompts.wait(id, None, &Principal::Window).unwrap()),
+            pending(
+                worker
+                    .prompts
+                    .wait(id, None, &by(&Principal::Window))
+                    .unwrap()
+            ),
             id,
             "a caller outside every pane is not a competing agent"
         );
@@ -1598,9 +1616,14 @@ mod tests {
                 .expect("the window is shown the question");
             assert_eq!(shown["origin"]["kind"], kind);
             assert_eq!(shown["origin"]["session"], "a-shell", "{shown}");
-            assert!(worker.prompts.wait(id, None, &pane("forged")).is_err());
+            assert!(worker.prompts.wait(id, None, &by(&pane("forged"))).is_err());
             assert_eq!(
-                pending(worker.prompts.wait(id, None, &pane("a-shell")).unwrap()),
+                pending(
+                    worker
+                        .prompts
+                        .wait(id, None, &by(&pane("a-shell")))
+                        .unwrap()
+                ),
                 id
             );
         }
@@ -1811,7 +1834,7 @@ mod tests {
         let worker = running.worker();
         let window = worker
             .prompts
-            .follow(vec![PromptKind::Pick], Principal::Window);
+            .follow(vec![PromptKind::Pick], Principal::Window, NOWHERE);
         let params: ResolveParams = serde_json::from_value(json!({
             "event": "ask_user_question",
             "agent": "claude",

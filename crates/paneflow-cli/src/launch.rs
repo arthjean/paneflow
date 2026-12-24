@@ -5,6 +5,10 @@ use crate::{Edition, tmux_shim};
 const USAGE: i32 = 2;
 
 pub fn enter() {
+    let argv: Vec<_> = std::env::args_os().collect();
+    if let Some(code) = paneflow_host::ssh::askpass(&argv) {
+        std::process::exit(code);
+    }
     if let Some(notice) = paneflow_home::retired_socket_notice_from_process() {
         eprintln!("{notice}");
     }

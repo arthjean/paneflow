@@ -5802,10 +5802,12 @@ dependencies = [
  "paneflow-ipc-client",
  "paneflow-launch",
  "paneflow-layout",
+ "paneflow-peer",
  "paneflow-program-resume",
  "paneflow-script",
  "paneflow-serve",
  "paneflow-wire",
+ "portable-pty",
  "regex",
  "serde",
  "serde_json",
@@ -5813,6 +5815,7 @@ dependencies = [
  "toml 0.8.23",
  "win32job",
  "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -5912,6 +5915,7 @@ dependencies = [
  "paneflow-ipc-client",
  "paneflow-launch",
  "paneflow-peer",
+ "paneflow-process",
  "paneflow-program-resume",
  "paneflow-resume-handoff",
  "paneflow-terminal-ghostty",
@@ -5931,6 +5935,7 @@ dependencies = [
  "widestring",
  "windows-sys 0.59.0",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -11096,6 +11101,7 @@ version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

@@ -30,6 +30,7 @@ pub const ICONS: &[&str] = &[
 pub enum PromptKind {
     Input,
     Pick,
+    Secret,
 }
 
 impl PromptKind {
@@ -37,6 +38,7 @@ impl PromptKind {
         match self {
             Self::Input => "input",
             Self::Pick => "pick",
+            Self::Secret => "secret",
         }
     }
 }
@@ -239,7 +241,9 @@ impl PromptOrigin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequestParams {
-    #[schemars(description = "input asks for a line of text, pick for a choice among items")]
+    #[schemars(
+        description = "input asks for a line of text, pick for a choice among items, secret for a password shown to nobody (revision 5)"
+    )]
     pub kind: PromptKind,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,9 +281,18 @@ pub struct RequestParams {
         description = "Milliseconds to wait for the answer before returning pending with the id, 0 by default, at most 25000"
     )]
     pub wait_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Show the prompt only on the control connection that asks, and give its answer once, only there. Always so for a secret (revision 5)"
+    )]
+    pub private: Option<bool>,
 }
 
 impl RequestParams {
+    pub fn is_private(&self) -> bool {
+        self.kind == PromptKind::Secret || self.private.unwrap_or(false)
+    }
+
     pub fn spec(&self) -> PromptSpec {
         PromptSpec {
             kind: self.kind,
@@ -302,12 +315,22 @@ pub struct OtherAnswer {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum PromptAnswer {
     Text(String),
     Ids(Vec<String>),
     Other(OtherAnswer),
+}
+
+impl std::fmt::Debug for PromptAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Text(_) => "Text(..)",
+            Self::Ids(_) => "Ids(..)",
+            Self::Other(_) => "Other(..)",
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -391,7 +414,9 @@ pub struct WaitParams {
 pub struct ReplyParams {
     pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The requested frame's token; required for an agent's prompt")]
+    #[schemars(
+        description = "The requested frame's token; required for an agent's prompt and to answer a private one"
+    )]
     pub token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
@@ -592,7 +617,7 @@ pub fn check_spec(spec: &PromptSpec) -> Result<(), String> {
         }
     }
     match spec.kind {
-        PromptKind::Input => {
+        PromptKind::Input | PromptKind::Secret => {
             for (field, set) in [
                 ("items", spec.items.is_some()),
                 ("multiple", spec.multiple.is_some()),
@@ -601,6 +626,9 @@ pub fn check_spec(spec: &PromptSpec) -> Result<(), String> {
                 if set {
                     return Err(format!("'{field}' is only for a pick prompt"));
                 }
+            }
+            if spec.kind == PromptKind::Secret && spec.value.is_some() {
+                return Err("'value' cannot prefill a secret prompt".to_string());
             }
         }
         PromptKind::Pick => {
@@ -641,8 +669,17 @@ pub fn normalize_answer(spec: &PromptSpec, answer: PromptAnswer) -> Result<Promp
     let items = spec.items();
     let known = |id: &str| items.iter().any(|item| item.id() == id);
     match (spec.kind, answer) {
-        (PromptKind::Input, PromptAnswer::Text(text)) => Ok(PromptAnswer::Text(text)),
-        (PromptKind::Input, _) => Err("'answer' to an input prompt is a string".to_string()),
+        (PromptKind::Input | PromptKind::Secret, PromptAnswer::Text(text)) => {
+            Ok(PromptAnswer::Text(text))
+        }
+        (kind @ (PromptKind::Input | PromptKind::Secret), _) => Err(format!(
+            "'answer' to {} prompt is a string",
+            if kind == PromptKind::Input {
+                "an input"
+            } else {
+                "a secret"
+            }
+        )),
         (PromptKind::Pick, PromptAnswer::Ids(ids)) if spec.multiple() => {
             if let Some(unknown) = ids.iter().find(|id| !known(id)) {
                 return Err(format!(
@@ -680,7 +717,7 @@ pub fn normalize_answer(spec: &PromptSpec, answer: PromptAnswer) -> Result<Promp
 method! {
     Request {
         name: "prompt.request",
-        summary: "Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail.",
+        summary: "Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail. A secret, and any prompt with private = true, goes only to the control connection that asks: no other client sees it, answers it or waits on it, and its answer is given once and then forgotten. It ends no_client when that connection follows no prompts or closes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -695,6 +732,7 @@ method! {
         examples: [
             ({"kind": "input", "title": "New branch", "value": "feature/", "wait_ms": 20000, "origin": {"kind": "action", "name": "new_branch", "title": "New branch"}} => {"status": "answered", "id": 3, "answer": "feature/login"}),
             ({"kind": "pick", "title": "Project", "items": ["api", {"id": "web", "subtitle": "Next.js", "icon": "globe"}]} => {"status": "pending", "id": 4}),
+            ({"kind": "secret", "title": "Password for lab", "private": true} => {"status": "pending", "id": 5}),
         ],
     }
 }
@@ -702,7 +740,7 @@ method! {
 method! {
     Wait {
         name: "prompt.wait",
-        summary: "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown.",
+        summary: "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown, and so does a private prompt of another connection.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -740,7 +778,10 @@ method! {
         reply: Reply::Stream,
         params: FollowParams,
         result: FollowHeader,
-        examples: [({"kinds": ["input", "pick"]} => {"type": "following", "kinds": ["input", "pick"], "pending": 1})],
+        examples: [
+            ({"kinds": ["input", "pick"]} => {"type": "following", "kinds": ["input", "pick"], "pending": 1}),
+            ({"kinds": ["input", "pick", "secret"]} => {"type": "following", "kinds": ["input", "pick", "secret"], "pending": 0}),
+        ],
     }
 }
 

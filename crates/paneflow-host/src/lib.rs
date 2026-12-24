@@ -47,6 +47,7 @@ pub mod runtime_observer;
 pub mod sandbox;
 pub mod server;
 pub mod session_data;
+pub mod ssh;
 pub mod stream;
 mod surface_event;
 pub mod tail;

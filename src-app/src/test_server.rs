@@ -103,6 +103,15 @@ impl Drop for TestServer {
 }
 
 pub(crate) fn call(endpoint: &Path, method: &str, params: Value, patience: Duration) -> Value {
+    try_call(endpoint, method, params, patience).unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+pub(crate) fn try_call(
+    endpoint: &Path,
+    method: &str,
+    params: Value,
+    patience: Duration,
+) -> Result<Value, String> {
     let link = Link::open(
         endpoint,
         LinkHello::new("cli", "paneflow-test", "test"),
@@ -111,7 +120,7 @@ pub(crate) fn call(endpoint: &Path, method: &str, params: Value, patience: Durat
     .unwrap_or_else(|error| panic!("the server answers: {error}"));
     let answered = link.call(method, params, patience);
     link.close();
-    answered.unwrap_or_else(|error| panic!("{method}: {error}"))
+    answered.map_err(|error| error.to_string())
 }
 
 pub(crate) struct Network {
