@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use paneflow_api::history::SharedLayouts;
+use paneflow_api::methods::availability::Availability;
 use paneflow_api::methods::events::{
-    ChangedRevision, EventData, EventIds, NoData, PublishedEvent, ResumeRecord,
-    TerminalResumeRecord,
+    ChangedAvailability, ChangedRevision, EventData, EventIds, NoData, PublishedEvent,
+    ResumeRecord, TerminalResumeRecord,
 };
 use paneflow_api::methods::workspace::{
     ModelWorkspace, ViewBounds, ViewChild, ViewLayer, ViewNode, ViewPane, ViewSurface, ViewTab,
@@ -14,6 +15,7 @@ use paneflow_config::schema::{AgentSessionRef, SessionId};
 use paneflow_layout::{Bounds, Node, Pane, SlotId, State, Tab, Workspace, WorkspaceId};
 use serde_json::{Value, json};
 
+use crate::layout_authority::surface_ids;
 use crate::surface_types::Surfaces;
 
 pub use paneflow_api::methods::events::{WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED};
@@ -30,6 +32,7 @@ pub struct ViewBook {
     held: HashMap<WorkspaceId, Held>,
     listed: Option<Value>,
     resumes: HashMap<u64, Option<ResumeRecord>>,
+    availabilities: HashMap<u64, Availability>,
     owners: HashMap<SessionId, String>,
     layouts: SharedLayouts,
 }
@@ -44,11 +47,15 @@ pub struct Announced {
     pub views: Vec<(WorkspaceId, u64)>,
     pub list: bool,
     pub resumes: Vec<(WorkspaceId, u64, Option<String>, Option<ResumeRecord>)>,
+    pub availabilities: Vec<(EventIds, Option<Availability>)>,
 }
 
 impl Announced {
     pub fn is_empty(&self) -> bool {
-        self.views.is_empty() && !self.list && self.resumes.is_empty()
+        self.views.is_empty()
+            && !self.list
+            && self.resumes.is_empty()
+            && self.availabilities.is_empty()
     }
 
     pub fn events(&self) -> Vec<PublishedEvent> {
@@ -69,6 +76,14 @@ impl Announced {
                 )
             })
             .collect();
+        events.extend(self.availabilities.iter().map(|(ids, availability)| {
+            PublishedEvent::new(
+                ids.clone(),
+                &EventData::SurfaceAvailabilityChanged(ChangedAvailability {
+                    availability: availability.clone(),
+                }),
+            )
+        }));
         events.extend(self.views.iter().map(|(workspace, revision)| {
             PublishedEvent::new(
                 EventIds {
@@ -165,6 +180,7 @@ impl ViewBook {
             held: HashMap::new(),
             listed: None,
             resumes: HashMap::new(),
+            availabilities: HashMap::new(),
             owners: HashMap::new(),
             layouts: SharedLayouts::default(),
         }
@@ -242,11 +258,25 @@ impl ViewBook {
                 .map(|held| Arc::clone(&held.structure))
                 .collect(),
         );
-        let mut surfaces = std::collections::HashSet::new();
+        let mut held = std::collections::HashSet::new();
         let primed = self.listed.is_some();
         for workspace in &state.workspaces {
             for surface in workspace.surfaces() {
-                surfaces.insert(surface.id.get());
+                held.insert(surface.id.get());
+                let availability = surfaces.availability(surface.id.get(), surface.type_name());
+                if self.availabilities.get(&surface.id.get()) != availability.as_ref() {
+                    if primed && let Some(ids) = surface_ids(state, surface.id) {
+                        announced.availabilities.push((ids, availability.clone()));
+                    }
+                    match availability {
+                        Some(availability) => {
+                            self.availabilities.insert(surface.id.get(), availability);
+                        }
+                        None => {
+                            self.availabilities.remove(&surface.id.get());
+                        }
+                    }
+                }
                 let record = surface.definition.agent_session.as_ref().map(resume_record);
                 let changed = self
                     .resumes
@@ -263,7 +293,8 @@ impl ViewBook {
                 self.resumes.insert(surface.id.get(), record);
             }
         }
-        self.resumes.retain(|id, _| surfaces.contains(id));
+        self.resumes.retain(|id, _| held.contains(id));
+        self.availabilities.retain(|id, _| held.contains(id));
         let listed = list_body(state);
         if self.listed.as_ref() != Some(&listed) {
             announced.list = self.listed.is_some();
@@ -358,6 +389,7 @@ fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
         surface: ViewSurface {
             surface_id: surface.id.get(),
             live: (!process).then(|| surfaces.runs(surface.id.get(), &facts.type_name)),
+            availability: surfaces.availability(surface.id.get(), &facts.type_name),
             type_name: facts.type_name,
             variant: facts.variant,
             ui: facts.ui,

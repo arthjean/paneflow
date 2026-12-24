@@ -43,6 +43,7 @@ impl SurfaceDriver for Document {
                 }],
             }],
             api: SurfaceApi::default(),
+            availability: None,
         }
     }
 

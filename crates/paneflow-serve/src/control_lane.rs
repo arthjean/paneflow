@@ -4,6 +4,7 @@ pub use builtin::{runs_on_server, server_actions};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Instant;
 
 use paneflow_api::Principal;
 use paneflow_api::methods::clients::{ClientScriptSource, ScriptSet};
@@ -13,12 +14,15 @@ use paneflow_host::worker_lane::{
     BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, ScriptStopped, TeamSplit,
     Voice, WorkerLane,
 };
+use paneflow_wire::OrderHold;
 use serde_json::Value;
 
 use crate::client_scripts::Script;
 use crate::config_runtime::Shortcuts;
 use crate::layout_authority::ConnectionId;
 use crate::server::Worker;
+use crate::surface_types::Running;
+use crate::surface_types::callers::Asking;
 
 pub struct ControlLane {
     build_id: String,
@@ -164,6 +168,34 @@ fn origin_name(origin: PerformOrigin) -> &'static str {
         PerformOrigin::Palette => "palette",
         PerformOrigin::Api => "api",
         PerformOrigin::Cli => "cli",
+    }
+}
+
+fn type_without_a_process(
+    worker: &Worker,
+    surface: u64,
+    asked: Option<u64>,
+) -> Option<(u64, String)> {
+    worker
+        .layout
+        .type_without_a_session(paneflow_layout::SurfaceId(surface))
+        .filter(|(workspace, type_name)| {
+            asked.is_none_or(|asked| asked == *workspace) && !worker.surfaces.is_process(type_name)
+        })
+}
+
+fn ready_in(
+    worker: &Worker,
+    surface: u64,
+    asked: Option<u64>,
+) -> Result<Option<(u64, Running)>, crate::registry::ServeError> {
+    let Some((workspace, type_name)) = type_without_a_process(worker, surface, asked) else {
+        return Ok(None);
+    };
+    match worker.surfaces.ready(surface, &type_name) {
+        Ok(running) => Ok(Some((workspace, running))),
+        Err(error) if error.code == paneflow_host::protocol::ERR_SESSION_NOT_LIVE => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -475,23 +507,33 @@ impl WorkerLane for ControlLane {
         event: &paneflow_api::methods::surface::SurfaceEvent,
     ) -> Option<Result<bool, LaneError>> {
         let worker = self.worker.upgrade()?;
-        let ids = worker
-            .layout
-            .surface_ids(paneflow_layout::SurfaceId(surface))?;
-        let running = worker
+        let (_, type_name) = type_without_a_process(&worker, surface, Some(workspace))?;
+        let sent = worker
             .surfaces
-            .running(surface)
-            .filter(|_| ids.workspace_id == Some(workspace))?;
-        Some(running.event(event.clone()).map_err(lane_error))
+            .callers
+            .join(surface, Asking::Event)
+            .and_then(|turn| {
+                let until = Instant::now() + worker.surfaces.event_patience(&type_name);
+                if let Some(order) = OrderHold::current() {
+                    order.release();
+                }
+                turn.wait_for_its_turn(until)?;
+                match ready_in(&worker, surface, Some(workspace))? {
+                    Some((_, running)) => running
+                        .event(event.clone(), until, &|running| {
+                            worker.surfaces.still_runs(surface, running)
+                        })
+                        .map(Some),
+                    None => Ok(None),
+                }
+            });
+        sent.transpose().map(|sent| sent.map_err(lane_error))
     }
 
-    fn streaming_workspace(&self, surface: u64) -> Option<u64> {
-        let worker = self.worker.upgrade()?;
-        worker.surfaces.running(surface)?;
-        worker
-            .layout
-            .surface_ids(paneflow_layout::SurfaceId(surface))?
-            .workspace_id
+    fn streaming_workspace(&self, surface: u64) -> Result<Option<u64>, LaneError> {
+        ready_in(&*self.worker()?, surface, None)
+            .map(|ready| ready.map(|(workspace, _)| workspace))
+            .map_err(lane_error)
     }
 
     fn serve_stream(

@@ -1317,3 +1317,36 @@ fn paneflow_server_names_the_server_the_cli_and_do_talk_to() {
     );
     server.stop();
 }
+
+#[test]
+fn a_surface_whose_type_is_gone_gives_its_reason_on_the_command_line() {
+    let home = configured_home(json!({}));
+    std::fs::write(
+        home.path().join("session.json"),
+        json!({
+            "version": paneflow_config::schema::SESSION_SCHEMA_VERSION,
+            "active_workspace": 0,
+            "workspaces": [{"title": "alpha", "cwd": home.path(), "active_tab": 0,
+                "tabs": [{"title": "one", "layout": {"type": "pane", "surfaces": [
+                    {"surface_type": "counter", "variant": "plain", "custom_name": "score"},
+                    {"surface_type": "terminal"},
+                ]}}]}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _server = ServerProcess::start(home.path());
+    let shown = ok(home.path(), &["surface", "describe", "score"]);
+    let availability = &shown["surface"]["availability"];
+    assert_eq!(
+        (&availability["state"], &availability["reason"]),
+        (&json!("unavailable"), &json!("type_missing")),
+        "{shown}"
+    );
+    let (code, _, stderr) = paneflow(home.path(), &["surface", "call", "score", "add"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains(availability["message"].as_str().unwrap()),
+        "{stderr}"
+    );
+}

@@ -85,6 +85,7 @@ macro_rules! method {
     };
 }
 
+pub mod availability;
 pub mod clients;
 pub mod config;
 #[cfg(debug_assertions)]

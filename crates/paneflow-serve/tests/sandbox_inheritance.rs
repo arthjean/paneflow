@@ -422,6 +422,20 @@ struct Shown;
 
 impl RunningSurface for Shown {}
 
+impl Gauge {
+    fn has_started(&self, count: usize) -> Vec<(u64, Option<String>)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let started = self.started.lock().unwrap().clone();
+            if started.len() >= count {
+                return started;
+            }
+            assert!(std::time::Instant::now() < deadline, "only {started:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 impl SurfaceDriver for Gauge {
     fn describe(&self) -> SurfaceType {
         SurfaceType {
@@ -584,7 +598,7 @@ fn a_sandboxed_pane_cannot_bring_back_a_surface_it_may_not_create() {
     assert_eq!(layout_state(&bench), before);
     assert_eq!(*silent.started.lock().unwrap(), [(surface, None)]);
     window(&bench, "layout.apply", json!({"op": undo}));
-    assert_eq!(silent.started.lock().unwrap().len(), 2);
+    assert_eq!(silent.has_started(2).len(), 2);
 }
 
 #[test]
@@ -613,10 +627,7 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
             .call(principal, "layout.apply", json!({"op": op}))
             .unwrap();
     }
-    assert_eq!(
-        *gauge.started.lock().unwrap(),
-        [confined.clone(), confined.clone()]
-    );
+    assert_eq!(gauge.has_started(2), [confined.clone(), confined.clone()]);
 
     for confines in [false, true] {
         bench.close_core();
@@ -629,6 +640,7 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
             ..Gauge::default()
         };
         register(&bench, &later);
+        later.has_started(usize::from(confines));
         let slot = window(&bench, "surface.describe", json!({"surface_id": surface}))["surface"]
             ["slot_id"]
             .clone();
@@ -641,14 +653,22 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
         ] {
             window(&bench, "layout.apply", json!({"op": op}));
         }
-        let shown = window(&bench, "surface.describe", json!({"surface_id": surface}));
-        assert_eq!(shown["surface"]["live"], confines);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while window(&bench, "surface.describe", json!({"surface_id": surface}))["surface"]["live"]
+            != confines
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "live is not {confines}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let expected = if confines {
             vec![confined.clone(); 2]
         } else {
             Vec::new()
         };
-        assert_eq!(*later.started.lock().unwrap(), expected);
+        assert_eq!(later.has_started(expected.len()), expected);
     }
 }
 

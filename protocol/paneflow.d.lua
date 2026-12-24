@@ -983,6 +983,12 @@ function buffer.unpack(b, offset, format) end
 ---@class paneflow.event.slot.created: paneflow.event
 ---@field type "slot.created"
 
+---A surface became unavailable, starts again, or can be used again. The view of its workspace has a new revision too.
+---Example: `{ availability = { message = "The surface could not start again.", reason = "restore_failed", retry_at = "2026-12-24T15:04:05Z", state = "unavailable" }, payload = { availability = { message = "The surface could not start again.", reason = "restore_failed", retry_at = "2026-12-24T15:04:05Z", state = "unavailable" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.availability_changed", workspace_id = 1 }`
+---@class paneflow.event.surface.availability_changed: paneflow.event
+---@field availability? table The availability workspace.view and surface.describe now give; absent once the surface can be used
+---@field type "surface.availability_changed"
+
 ---A surface was removed.
 ---Example: `{ label = "tests", payload = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, reason = "exit", seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal", variant = "terminal.shell", workspace_id = 1 }`
 ---@class paneflow.event.surface.closed: paneflow.event
@@ -1015,7 +1021,7 @@ function buffer.unpack(b, offset, format) end
 ---@class paneflow.event.surface.renamed: paneflow.event
 ---@field type "surface.renamed"
 
----Types of surface were added or replaced: read surface_type.list. Changes close together come as one event.
+---Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event.
 ---Example: `{ generation = 3, payload = { generation = 3, types = { "meter" } }, seq = 42, source = "server", type = "surface_types_changed", types = { "meter" } }`
 ---@class paneflow.event.surface_types_changed: paneflow.event
 ---@field generation integer The generation surface_type.list now returns
@@ -1211,6 +1217,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "pane.focused", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.focused)): boolean
 ---@overload fun(event: "slot.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.closed)): boolean
 ---@overload fun(event: "slot.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.created)): boolean
+---@overload fun(event: "surface.availability_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.availability_changed)): boolean
 ---@overload fun(event: "surface.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.closed)): boolean
 ---@overload fun(event: "surface.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.created)): boolean
 ---@overload fun(event: "surface.emitted", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.emitted)): boolean
@@ -1429,6 +1436,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { drag = {  }, drop = { "file", "directory" }, label = "tests", type = "terminal", ui = { "terminal" }, variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
 ---Example: `{ data = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
 ---Example: `{ data = { name = "crossed", payload = { value = 12 }, type = "meter" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.emitted", workspace_id = 1 }`
+---Example: `{ data = { availability = { message = "The surface could not start again.", reason = "restore_failed", retry_at = "2026-12-24T15:04:05Z", state = "unavailable" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.availability_changed", workspace_id = 1 }`
 ---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
 ---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
@@ -1465,7 +1473,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1563,6 +1571,20 @@ function paneflow.on(event, fn) end
 ---@field type "slot.created"
 ---@field workspace_id? integer
 
+---The payload a connected client receives; a script does not hear it. A surface became unavailable, starts again, or can be used again. The view of its workspace has a new revision too. Sent to the clients attached to its workspace with workspace.attach, or with workspace.attach_all and event_scope all.
+---Example: `{ data = { availability = { message = "The surface could not start again.", reason = "restore_failed", retry_at = "2026-12-24T15:04:05Z", state = "unavailable" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.availability_changed", workspace_id = 1 }`
+---@class paneflow.sent.surface.availability_changed
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field slot_id? integer The place in the split tree that holds the pane; the panes of a group share it
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface.availability_changed"
+---@field workspace_id? integer
+
 ---The payload a connected client receives; a script does not hear it. A surface was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
 ---Example: `{ data = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
 ---@class paneflow.sent.surface.closed
@@ -1650,7 +1672,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer The surface that shows the session, or the id this client asked for it with
 ---@field workspace_id? integer null while no workspace shows the session
 
----The payload a connected client receives; a script does not hear it. Types of surface were added or replaced: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.
+---The payload a connected client receives; a script does not hear it. Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.
 ---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---@class paneflow.sent.surface_types_changed
 ---@field data table

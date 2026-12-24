@@ -151,7 +151,7 @@ pub trait WorkerLane: Send + Sync {
         event: &SurfaceEvent,
     ) -> Option<Result<bool, LaneError>>;
 
-    fn streaming_workspace(&self, surface: u64) -> Option<u64>;
+    fn streaming_workspace(&self, surface: u64) -> Result<Option<u64>, LaneError>;
 
     fn serve_stream(&self, surface: u64, link: StreamLink, stream: SurfaceStream);
 

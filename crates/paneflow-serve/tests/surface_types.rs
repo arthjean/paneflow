@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,9 @@ use paneflow_serve::surface_types::{RunningSurface, Starting, SurfaceDriver, Sur
 use serde_json::{Map, Value, json};
 
 use crate::support::{self, Client};
+
+mod availability;
+mod hung;
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -36,6 +40,20 @@ struct Counting {
     count: Mutex<u64>,
     handle: SurfaceHandle,
     stopped: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Counter {
+    fn has_stopped(&self, wanted: &[u64]) {
+        let deadline = Instant::now() + WAIT;
+        while *self.stopped.lock().unwrap() != wanted {
+            assert!(
+                Instant::now() < deadline,
+                "{:?} instead of {wanted:?}",
+                self.stopped.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl SurfaceDriver for Counter {
@@ -139,10 +157,12 @@ impl RunningSurface for Counting {
 struct Gate {
     open: Mutex<bool>,
     opened: Condvar,
+    waiting: AtomicUsize,
 }
 
 impl Gate {
     fn wait(&self) {
+        self.waiting.fetch_add(1, Ordering::AcqRel);
         let mut open = self.open.lock().unwrap();
         while !*open {
             open = self.opened.wait(open).unwrap();
@@ -331,6 +351,18 @@ fn count(client: &mut Client, surface: u64, by: u64) -> Value {
     )
 }
 
+fn running(client: &mut Client, surface: u64) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let shown = ok(client, "surface.describe", json!({"surface_id": surface}));
+        if shown["surface"]["live"] == true {
+            return shown;
+        }
+        assert!(Instant::now() < deadline, "it never runs: {shown}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn described<'a>(listed: &'a Value, name: &str) -> &'a Value {
     listed["types"]
         .as_array()
@@ -501,7 +533,7 @@ fn a_surface_runs_while_it_is_shown_and_its_end_says_why() {
     close(&mut client, first);
     let closed = next(&mut events, |event| about(event, "surface.closed", first));
     assert_eq!(closed["data"]["reason"], "request");
-    assert_eq!(*bench.counter.stopped.lock().unwrap(), [first]);
+    bench.counter.has_stopped(&[first]);
 
     ok(
         &mut client,
@@ -520,7 +552,7 @@ fn a_surface_runs_while_it_is_shown_and_its_end_says_why() {
     let mut expected = [(terminal, json!("workspace")), (second, json!("workspace"))];
     expected.sort_by_key(|(surface, _)| *surface);
     assert_eq!(reasons, expected);
-    assert_eq!(*bench.counter.stopped.lock().unwrap(), [first, second]);
+    bench.counter.has_stopped(&[first, second]);
 }
 
 #[test]
@@ -686,6 +718,51 @@ fn a_type_that_never_answers_blocks_only_itself() {
 }
 
 #[test]
+fn an_undone_close_of_a_busy_type_starts_the_surface_once_a_place_is_free() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (stuck, _, surface) = stuck_surface(&bench, &mut client, WAIT * 10);
+    let wait = json!({"surface_id": surface, "method": "wait"});
+    let callers: Vec<_> = (0..4)
+        .map(|_| {
+            let mut caller = bench.client();
+            let wait = wait.clone();
+            std::thread::spawn(move || caller.call("surface.call", wait, WAIT * 5))
+        })
+        .collect();
+    let deadline = Instant::now() + WAIT;
+    while stuck.gate.waiting.load(Ordering::Acquire) < 4 {
+        assert!(Instant::now() < deadline, "every place is taken");
+        std::thread::yield_now();
+    }
+    let slot = ok(
+        &mut client,
+        "surface.describe",
+        json!({"surface_id": surface}),
+    )["surface"]["slot_id"]
+        .clone();
+    for op in [
+        json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+        json!({"op": "undo_close", "tab": null}),
+    ] {
+        ok(&mut client, "layout.apply", json!({"op": op}));
+    }
+    assert_eq!(stuck.gate.waiting.load(Ordering::Acquire), 4);
+    stuck.gate.open();
+    for caller in callers {
+        let _ = caller.join().unwrap();
+    }
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match client.call("surface.call", wait.clone(), WAIT) {
+            Ok(answer) => break assert_eq!(answer, "done"),
+            Err(error) => assert!(Instant::now() < deadline, "it stays dead: {error}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn a_request_a_surface_does_not_answer_in_time_ends_with_a_timeout() {
     let bench = Bench::open();
     let mut client = bench.client();
@@ -780,13 +857,8 @@ fn a_saved_document_and_an_unknown_type_come_back_after_a_restart() {
     let kept = surface_of(&view, document).expect("the document came back");
     assert_eq!(kept["definition"]["surface_type"], "document");
     assert_eq!(kept["definition"]["path"], bench.notes());
-    let shown = ok(
-        &mut client,
-        "surface.describe",
-        json!({"surface_id": document}),
-    );
+    let shown = running(&mut client, document);
     assert_eq!(shown["surface"]["label"], "notes");
-    assert_eq!(shown["surface"]["live"], true);
 
     let unknown = ok(
         &mut client,
@@ -796,12 +868,14 @@ fn a_saved_document_and_an_unknown_type_come_back_after_a_restart() {
     assert_eq!(unknown["surface"]["type"], "counter");
     assert_eq!(unknown["surface"]["ui"], json!(["abacus"]));
     assert_eq!(unknown["surface"]["live"], false);
+    assert_eq!(unknown["surface"]["availability"]["reason"], "type_missing");
     let error = refused(
         &mut client,
         "surface.call",
         json!({"surface_id": counter, "method": "add", "args": {"by": 1}}),
     );
-    assert_eq!(error["data"]["reason"], "surface_not_live", "{error}");
+    assert_eq!(error["code"], "surface_unavailable", "{error}");
+    assert_eq!(error["data"]["reason"], "type_missing", "{error}");
 
     let mut events = bench.client();
     ok(&mut events, "events.follow", json!({}));

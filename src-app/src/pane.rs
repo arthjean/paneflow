@@ -10,6 +10,7 @@ use gpui::{
     deferred, div, ease_out_quint, prelude::*, px, rgb, svg,
 };
 
+use paneflow_api::methods::availability::Availability;
 use paneflow_config::schema::PaneButton;
 
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
@@ -915,6 +916,7 @@ pub struct Pane {
     errored: bool,
     search_hits: Option<usize>,
     place: PanePlace,
+    availabilities: std::collections::HashMap<u64, Availability>,
     pub workspace_id: u64,
     header_hover_motion: std::collections::HashMap<SharedString, HeaderHoverMotion>,
     tab_scroll: gpui::ScrollHandle,
@@ -981,6 +983,7 @@ impl Pane {
             errored: false,
             search_hits: None,
             place: PanePlace::default(),
+            availabilities: std::collections::HashMap::new(),
             workspace_id,
             header_hover_motion: std::collections::HashMap::new(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -1028,6 +1031,19 @@ impl Pane {
             self.place = place;
             cx.notify();
         }
+    }
+
+    pub(crate) fn availabilities(&self) -> &std::collections::HashMap<u64, Availability> {
+        &self.availabilities
+    }
+
+    pub(crate) fn set_availabilities(
+        &mut self,
+        availabilities: std::collections::HashMap<u64, Availability>,
+        cx: &mut Context<Self>,
+    ) {
+        self.availabilities = availabilities;
+        cx.notify();
     }
 
     pub fn surfaces(&self) -> &[PaneSurface] {
@@ -2464,7 +2480,15 @@ impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.backdrop = crate::window_chrome::frame_backdrop(&self.cached_config, window);
         let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
+        let availability = self.availabilities.get(&self.surface().entity_id());
         let body = match self.surface() {
+            _ if let Some(availability) = availability => div()
+                .debug_selector(|| "unavailable-surface".into())
+                .track_focus(&self.focus_handle(cx))
+                .size_full()
+                .flex()
+                .child(crate::surface_ui::availability_notice(availability))
+                .into_any_element(),
             PaneSurface::Terminal(t) => {
                 crate::ui_primitives::view_cache::cached_view(t.clone(), cached_surface_style())
                     .into_any_element()

@@ -1211,6 +1211,7 @@ fn api_error(envelope: &Value) -> ApiError {
         | ERR_SURFACE_TAKEN
         | crate::protocol::ERR_IN_USE
         | paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => ErrorCode::Conflict,
+        crate::protocol::ERR_SURFACE_UNAVAILABLE => ErrorCode::SurfaceUnavailable,
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
         crate::worker_lane::ERR_STREAM_ON_CONTROL => ErrorCode::NotSupported,
         crate::worker_lane::ERR_NOT_FOUND | ERR_SURFACE_GONE => ErrorCode::NotFound,
@@ -2068,7 +2069,10 @@ impl HostApi {
         let holder = self
             .host
             .worker_lane()
-            .and_then(|lane| lane.streaming_workspace(surface))
+            .map(|lane| lane.streaming_workspace(surface))
+            .transpose()
+            .map_err(worker_error)?
+            .flatten()
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::NotFound,
@@ -2628,6 +2632,7 @@ fn lane_error(error: ApiError) -> crate::worker_lane::LaneError {
             ErrorCode::Timeout => ERR_DEADLINE,
             ErrorCode::TooLarge => ERR_FRAME_TOO_LARGE,
             ErrorCode::Conflict => ERR_BUSY,
+            ErrorCode::SurfaceUnavailable => crate::protocol::ERR_SURFACE_UNAVAILABLE,
             ErrorCode::NotSupported | ErrorCode::RevisionTooLow | ErrorCode::Internal => {
                 crate::protocol::ERR_INTERNAL
             }

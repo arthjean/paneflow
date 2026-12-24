@@ -855,8 +855,10 @@ const EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT: &[&str] = &[
 ];
 
 const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
+    "events.follow/surface.availability_changed",
     "events.follow/surface.emitted",
     "events.follow/surface_types_changed",
+    "surface.availability_changed/surface.availability_changed",
     "surface.emitted/surface.emitted",
     "surface_types_changed/surface_types_changed",
 ];

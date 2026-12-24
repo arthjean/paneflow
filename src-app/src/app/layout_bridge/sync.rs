@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use gpui::Context;
+use paneflow_api::methods::availability::Availability;
 use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::ports::TerminalPorts;
 use paneflow_api::methods::workspace::{ViewBounds, WorkspaceRow, WorkspaceView};
@@ -678,6 +679,13 @@ impl LayoutSync {
     }
 }
 
+fn view_availabilities(view: &WorkspaceView) -> impl Iterator<Item = (u64, Availability)> + '_ {
+    view.tabs
+        .iter()
+        .flat_map(|tab| tab.panes.iter())
+        .filter_map(|pane| Some((pane.surface.surface_id, pane.surface.availability.clone()?)))
+}
+
 fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
     view.tabs
         .iter()
@@ -998,6 +1006,7 @@ impl PaneFlowApp {
         if unstarted == UnstartedTerminals::LeaveToTheServer && state == *self.layout.model.state()
         {
             self.layout.model.set_revision(revision);
+            self.show_availabilities(cx);
             return;
         }
         self.reconcile_layout_with(
@@ -1009,7 +1018,35 @@ impl PaneFlowApp {
             unstarted,
             cx,
         );
+        self.show_availabilities(cx);
         self.tear_down_closed_worktrees(cx);
+    }
+
+    fn show_availabilities(&self, cx: &mut Context<Self>) {
+        let told: HashMap<u64, Availability> = self
+            .layout
+            .sync
+            .views
+            .values()
+            .flat_map(view_availabilities)
+            .filter_map(|(surface, availability)| {
+                let view = self.layout.surface(SurfaceId(surface))?;
+                crate::surface_ui::hides_the_view(&view, &availability)
+                    .then(|| (view.entity_id(), availability))
+            })
+            .collect();
+        for pane in crate::workspace::panes_across(&self.workspaces) {
+            let of_the_pane: HashMap<u64, Availability> = pane
+                .read(cx)
+                .surfaces()
+                .iter()
+                .filter_map(|surface| told.get_key_value(&surface.entity_id()))
+                .map(|(view, availability)| (*view, availability.clone()))
+                .collect();
+            if *pane.read(cx).availabilities() != of_the_pane {
+                pane.update(cx, |pane, cx| pane.set_availabilities(of_the_pane, cx));
+            }
+        }
     }
 
     fn tear_down_closed_worktrees(&mut self, cx: &mut Context<Self>) {
@@ -1381,6 +1418,7 @@ mod tests {
                         drag: Vec::new(),
                         drop: Vec::new(),
                         live: None,
+                        availability: None,
                     },
                 })
                 .collect(),

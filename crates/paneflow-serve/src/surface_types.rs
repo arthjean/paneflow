@@ -1,4 +1,6 @@
+pub(crate) mod availability;
 mod bounded;
+pub(crate) mod callers;
 mod document;
 mod live;
 pub(crate) mod methods;
@@ -7,9 +9,10 @@ mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::availability::Availability;
 use paneflow_api::methods::events::{ChangedTypes, EventData, EventIds};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
@@ -26,7 +29,11 @@ use crate::authority::Authority;
 use crate::registry::ServeError;
 use crate::server::Worker;
 use crate::structural::inherit_sandbox;
+pub use availability::Outage;
+use bounded::{Present, Slots};
+use callers::Callers;
 use live::Instance;
+pub(crate) use live::Running;
 pub use live::SurfaceHandle;
 pub use paneflow_host::worker_lane::SurfaceStream;
 
@@ -111,10 +118,12 @@ pub trait SurfaceDriver: Send + Sync {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Registered {
     pub(crate) described: Arc<SurfaceType>,
     pub(crate) driver: Arc<dyn SurfaceDriver>,
-    running: Arc<AtomicUsize>,
+    pub(crate) outage: Option<Availability>,
+    slots: Arc<Slots>,
 }
 
 fn sandbox_of(definition: &SurfaceDefinition) -> Result<Option<InheritedSandbox>, ServeError> {
@@ -188,7 +197,10 @@ pub(crate) struct Facts {
 pub struct Surfaces {
     types: Mutex<Types>,
     live: Mutex<HashMap<u64, Instance>>,
+    moved: Condvar,
     settling: Mutex<()>,
+    present: Arc<Present>,
+    pub(crate) callers: Callers,
     streaming: Arc<AtomicUsize>,
 }
 
@@ -255,16 +267,18 @@ impl Surfaces {
         self.types.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn register(&self, driver: Arc<dyn SurfaceDriver>) -> Result<(), String> {
+    fn register(&self, driver: Arc<dyn SurfaceDriver>) -> Result<String, String> {
         let described = Arc::new(driver.describe());
         check(&described)?;
+        let name = described.name.clone();
         let mut types = self.types();
         types.generation += 1;
         types.changed.insert(described.name.clone());
         let entry = Arc::new(Registered {
             described,
             driver,
-            running: Arc::default(),
+            outage: None,
+            slots: Arc::default(),
         });
         match types
             .registered
@@ -274,7 +288,7 @@ impl Surfaces {
             Some(known) => *known = entry,
             None => types.registered.push(entry),
         }
-        Ok(())
+        Ok(name)
     }
 
     pub fn list(&self) -> SurfaceTypeList {
@@ -284,7 +298,10 @@ impl Surfaces {
             types: types
                 .registered
                 .iter()
-                .map(|known| SurfaceType::clone(&known.described))
+                .map(|known| SurfaceType {
+                    availability: known.outage.clone(),
+                    ..SurfaceType::clone(&known.described)
+                })
                 .collect(),
         }
     }
@@ -404,11 +421,12 @@ impl Worker {
         self: &Arc<Self>,
         driver: Arc<dyn SurfaceDriver>,
     ) -> Result<(), String> {
-        self.surfaces.register(driver)?;
+        let name = self.surfaces.register(driver)?;
+        self.surfaces.try_the_failed_ones_again(&name);
         self.announce_surface_types();
-        self.settle_surfaces();
-        self.layout
-            .refresh_views(&|events| self.log_layout_events(events));
+        if !self.settle_surfaces() {
+            self.show_availability();
+        }
         Ok(())
     }
 

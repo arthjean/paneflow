@@ -4,6 +4,7 @@ use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Window, div,
 };
+use paneflow_api::methods::availability::Availability;
 use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition, TERMINAL_SURFACE};
 
 use crate::markdown::MarkdownView;
@@ -54,6 +55,47 @@ pub(crate) fn view_without_terminal<T: 'static>(
             })))
         }
     }
+}
+
+pub(crate) fn hides_the_view(surface: &PaneSurface, availability: &Availability) -> bool {
+    !(availability.is_starting() && matches!(surface, PaneSurface::Markdown(_)))
+}
+
+fn next_try(availability: &Availability) -> Option<String> {
+    let at: jiff::Timestamp = availability.retry_at.as_ref()?.parse().ok()?;
+    let local = jiff::tz::TimeZone::system().to_datetime(at);
+    Some(local.strftime("%H:%M:%S").to_string())
+}
+
+pub(crate) fn availability_text(availability: &Availability) -> (SharedString, SharedString) {
+    let explanation = availability.explanation();
+    if availability.is_starting() {
+        return ("Starting".into(), explanation.to_string().into());
+    }
+    let mut text = explanation.to_string();
+    if explanation != availability.reason {
+        text = format!("{text} Reason: {}.", availability.reason);
+    }
+    if let Some(at) = next_try(availability) {
+        text = format!("{text} Next try at {at}.");
+    }
+    ("Unavailable".into(), text.into())
+}
+
+pub(crate) fn availability_notice(availability: &Availability) -> gpui::Div {
+    let (title, text) = availability_text(availability);
+    let icon = if availability.is_starting() {
+        "icons/clock.svg"
+    } else {
+        "icons/triangle-alert.svg"
+    };
+    crate::ui_primitives::panel_empty_state(
+        crate::theme::active_palette(),
+        Some(icon),
+        Some(title),
+        text,
+        false,
+    )
 }
 
 pub struct UnsupportedView {
@@ -127,6 +169,31 @@ mod tests {
             path: path.map(str::to_owned),
             ..SurfaceDefinition::default()
         }
+    }
+
+    #[test]
+    fn a_pane_gives_the_reason_and_the_local_time_of_the_next_try() {
+        let mut availability = Availability::unavailable("crashed", "It stopped.");
+        assert_eq!(
+            availability_text(&availability).1,
+            "It stopped. Reason: crashed."
+        );
+        availability.retry_at = Some("2026-12-24T15:04:05Z".into());
+        let at = jiff::Timestamp::from_second(1_798_124_645).expect("a time");
+        let local = jiff::tz::TimeZone::system().to_datetime(at);
+        assert_eq!(
+            availability_text(&availability).1,
+            format!(
+                "It stopped. Reason: crashed. Next try at {:02}:{:02}:{:02}.",
+                local.hour(),
+                local.minute(),
+                local.second()
+            )
+        );
+        availability.message = None;
+        availability.retry_at = Some("soon".into());
+        assert_eq!(availability_text(&availability).1, "crashed");
+        assert_eq!(availability_text(&Availability::starting()).0, "Starting");
     }
 
     #[test]

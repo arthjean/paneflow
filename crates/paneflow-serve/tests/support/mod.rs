@@ -160,6 +160,23 @@ impl Client {
             .map_err(|error| error.to_string())
     }
 
+    pub fn send(&mut self, method: &str, params: Value) -> String {
+        self.0.send_request(method, params).unwrap()
+    }
+
+    pub fn answer(&mut self, id: &str, timeout: Duration) -> Result<Value, Value> {
+        self.0.set_timeout(timeout);
+        let mut response = self
+            .0
+            .response(id)
+            .unwrap_or_else(|error| panic!("no answer to {id}: {error}"));
+        if response["error"].is_object() {
+            Err(response["error"].take())
+        } else {
+            Ok(response["payload"].take())
+        }
+    }
+
     pub fn drop_without_close(mut self) {
         self.0.socket().peer().break_off();
     }

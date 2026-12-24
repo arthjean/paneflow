@@ -5,6 +5,7 @@ use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::availability::Availability;
 use super::clients::ConnectionState;
 use super::config::{ConfigProblem, ConfigReloaded, ShortcutProblem};
 use super::facts::{
@@ -218,6 +219,14 @@ logged_events! {
     SurfaceEmitted(EmittedEvent) = "surface.emitted", Surface, Surface,
         "A surface sent one of the events its type declares.",
         EmittedEvent { type_name: "meter".into(), name: "crossed".into(), payload: json!({"value": 12}) };
+    SurfaceAvailabilityChanged(ChangedAvailability) = "surface.availability_changed", Surface, Surface,
+        "A surface became unavailable, starts again, or can be used again. The view of its workspace has a new revision too.",
+        ChangedAvailability {
+            availability: Some(Availability {
+                retry_at: Some("2026-12-24T15:04:05Z".into()),
+                ..Availability::unavailable("restore_failed", "The surface could not start again.")
+            }),
+        };
     SurfaceRenamed(NoData) = "surface.renamed", Layout, Surface,
         "A surface has another name.", NoData {};
     LayoutChanged(ChangedRevision) = "layout.changed", Layout, Tab,
@@ -292,7 +301,7 @@ logged_events! {
         "The plan limits or the activity ledger changed.",
         UsageChange { usage: example_usage() };
     SurfaceTypesChanged(ChangedTypes) = "surface_types_changed", Config, Nothing,
-        "Types of surface were added or replaced: read surface_type.list. Changes close together come as one event.",
+        "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event.",
         ChangedTypes { generation: 3, types: vec!["meter".into()] };
     ConfigReloaded(ConfigReloaded) = "config.reloaded", Config, Nothing,
         "init.lua was loaded again. When ok is false the previous configuration stayed active.",
@@ -469,6 +478,15 @@ pub struct EmittedEvent {
     pub name: String,
     #[schemars(description = "In the shape of the schema the type gives for the event")]
     pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedAvailability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The availability workspace.view and surface.describe now give; absent once the surface can be used"
+    )]
+    pub availability: Option<Availability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

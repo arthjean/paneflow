@@ -230,6 +230,7 @@ fn every_error_code_has_its_protocol_status() {
             ("method_not_found", 404),
             ("session_not_found", 404),
             ("conflict", 409),
+            ("surface_unavailable", 409),
             ("not_supported", 400),
             ("refused", 403),
             ("client_unavailable", 409),

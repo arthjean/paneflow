@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::availability::Availability;
 use super::{
     EnvMap, LayoutDocument, ManagedWorktreeSpec, NO_FALLBACK, NoParams, SpaceRef, SurfaceProfile,
     WINDOW, WorktreeRequestSpec,
@@ -336,9 +337,14 @@ pub struct ViewSurface {
     pub drop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give"
+        description = "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give"
     )]
     pub live: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+    )]
+    pub availability: Option<Availability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

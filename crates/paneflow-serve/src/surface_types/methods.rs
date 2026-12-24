@@ -9,6 +9,7 @@ use paneflow_api::methods::surface_type::{
 };
 use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::SurfaceDefinition;
+use paneflow_host::protocol::ERR_DEADLINE;
 use paneflow_host::worker_lane::ERR_NOT_FOUND;
 use paneflow_layout::{
     Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Op, Place, SlotId, State, Surface,
@@ -16,6 +17,7 @@ use paneflow_layout::{
 };
 use serde_json::{Map, Value};
 
+use super::availability::{not_running, unavailable};
 use super::{Facts, Registered};
 use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
@@ -30,14 +32,6 @@ fn not_found(message: String) -> ServeError {
         code: ERR_NOT_FOUND,
         message,
         data: None,
-    }
-}
-
-fn not_running(surface: u64) -> ServeError {
-    ServeError {
-        code: paneflow_host::protocol::ERR_SESSION_NOT_LIVE,
-        message: format!("surface {surface} is not running"),
-        data: Some(serde_json::json!({"reason": "surface_not_live"})),
     }
 }
 
@@ -69,6 +63,7 @@ fn defined(
     };
     let unknown = || not_found(format!("there is no surface variant {asked}"));
     let known = worker.surfaces.get(type_name).ok_or_else(unknown)?;
+    known.check_available()?;
     let variant = known
         .described
         .variants
@@ -401,6 +396,7 @@ fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surfac
         Some(_) => worker.surfaces.runs(id, &facts.type_name),
         None => false,
     };
+    let availability = worker.surfaces.availability(id, &facts.type_name);
     let shown = facts.clone();
     Shown {
         details: SurfaceDetails {
@@ -422,6 +418,7 @@ fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surfac
             drag: shown.drag,
             drop: shown.drop,
             live,
+            availability,
             owner: held
                 .session()
                 .and_then(|session| worker.layout.owner_of(session)),
@@ -471,6 +468,18 @@ pub(crate) fn actions(
         return to_value(AvailableActions::default());
     };
     let keymap = worker.config.window_shortcuts().bindings;
+    let running = match worker.surfaces.ready(id, &shown.facts.type_name) {
+        Ok(running) => Some(running),
+        Err(error) if error.code == ERR_DEADLINE => return Err(error),
+        Err(_) => None,
+    };
+    let availability = worker.surfaces.availability(id, &shown.facts.type_name);
+    let disabled = match availability {
+        Some(availability) => Some(availability.explanation().to_string()),
+        None => {
+            (!shown.details.live && running.is_none()).then(|| "The surface has ended.".to_string())
+        }
+    };
     let mut declared = Vec::new();
     for (name, method) in &known.described.api.methods {
         let run_by = known.driver.key_action(name);
@@ -488,13 +497,12 @@ pub(crate) fn actions(
                     .map(|bound| bound.key.clone())
                     .collect(),
                 checked: None,
-                disabled_reason: (!shown.details.live)
-                    .then(|| "The surface has ended.".to_string()),
+                disabled_reason: disabled.clone(),
             });
         }
     }
     to_value(AvailableActions {
-        actions: match worker.surfaces.running(id) {
+        actions: match running {
             Some(running) => running.actions(declared)?,
             None => declared,
         },
@@ -511,6 +519,14 @@ fn asked(worker: &Arc<Worker>, params: &CallParams) -> Result<Asked, ServeError>
     let shown = shown(worker, params.surface_id)?;
     let type_name = &shown.facts.type_name;
     let method = &params.method;
+    if let Some(availability) = &shown.details.availability
+        && !availability.is_starting()
+    {
+        return Err(unavailable(
+            &format!("surface {}", params.surface_id),
+            availability,
+        ));
+    }
     let known = shown
         .known
         .clone()
@@ -542,7 +558,6 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
     let asked = asked(worker, &params)?;
     worker
         .surfaces
-        .running(params.surface_id)
-        .ok_or_else(|| not_running(params.surface_id))?
+        .ready(params.surface_id, &asked.shown.facts.type_name)?
         .call(params.method, asked.args)
 }

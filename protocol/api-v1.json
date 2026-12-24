@@ -3690,6 +3690,176 @@
       "stream": false
     },
     {
+      "description": "A surface became unavailable, starts again, or can be used again. The view of its workspace has a new revision too. Sent to the clients attached to its workspace with workspace.attach, or with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "data": {
+            "availability": {
+              "message": "The surface could not start again.",
+              "reason": "restore_failed",
+              "retry_at": "2026-12-24T15:04:05Z",
+              "state": "unavailable"
+            }
+          },
+          "pane_id": 5,
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
+          "surface_id": 7,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "surface.availability_changed",
+          "workspace_id": 1
+        }
+      ],
+      "name": "surface.availability_changed",
+      "payload": {
+        "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
+          "ChangedAvailability": {
+            "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The availability workspace.view and surface.describe now give; absent once the surface can be used"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/ChangedAvailability"
+          },
+          "pane_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The terminal session id the host assigned",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot_id": {
+            "description": "The place in the split tree that holds the pane; the panes of a group share it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "surface.availability_changed"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data",
+          "surface_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 20,
+      "stream": false
+    },
+    {
       "description": "A surface has another name. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
       "examples": [
         {
@@ -4236,7 +4406,7 @@
       "stream": false
     },
     {
-      "description": "Types of surface were added or replaced: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.",
+      "description": "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.",
       "examples": [
         {
           "data": {
@@ -6793,6 +6963,25 @@
           "workspace_id": 1
         },
         {
+          "data": {
+            "availability": {
+              "message": "The surface could not start again.",
+              "reason": "restore_failed",
+              "retry_at": "2026-12-24T15:04:05Z",
+              "state": "unavailable"
+            }
+          },
+          "pane_id": 5,
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "slot_id": 4,
+          "surface_id": 7,
+          "tab_id": 2,
+          "ts": 1763600000000,
+          "type": "surface.availability_changed",
+          "workspace_id": 1
+        },
+        {
           "data": {},
           "pane_id": 5,
           "seq": 42,
@@ -7361,6 +7550,52 @@
             ],
             "type": "object"
           },
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "CellPixels": {
             "properties": {
               "height": {
@@ -7378,6 +7613,22 @@
               "width",
               "height"
             ],
+            "type": "object"
+          },
+          "ChangedAvailability": {
+            "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The availability workspace.view and surface.describe now give; absent once the surface can be used"
+              }
+            },
             "type": "object"
           },
           "ChangedRevision": {
@@ -9836,6 +10087,84 @@
               },
               "type": {
                 "const": "surface.emitted"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "surface_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ChangedAvailability"
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The place in the split tree that holds the pane; the panes of a group share it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "surface.availability_changed"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -13074,6 +13403,52 @@
       "reply": "async",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "ViewBounds": {
             "additionalProperties": false,
             "description": "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed",
@@ -13304,6 +13679,17 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "description": "What can be dragged out of the surface",
                 "items": {
@@ -13319,7 +13705,7 @@
                 "type": "array"
               },
               "live": {
-                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
                   "boolean",
                   "null"
@@ -14217,6 +14603,52 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "ModelWorkspace": {
             "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots",
             "type": "object"
@@ -14451,6 +14883,17 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "description": "What can be dragged out of the surface",
                 "items": {
@@ -14466,7 +14909,7 @@
                 "type": "array"
               },
               "live": {
-                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
                   "boolean",
                   "null"
@@ -14708,6 +15151,52 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "EventScope": {
             "enum": [
               "workspace",
@@ -14949,6 +15438,17 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "description": "What can be dragged out of the surface",
                 "items": {
@@ -14964,7 +15464,7 @@
                 "type": "array"
               },
               "live": {
-                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
                   "boolean",
                   "null"
@@ -15544,6 +16044,52 @@
             ],
             "type": "object"
           },
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "BootstrapTicket": {
             "additionalProperties": false,
             "properties": {
@@ -15846,6 +16392,17 @@
           "ViewSurface": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "description": "What can be dragged out of the surface",
                 "items": {
@@ -15861,7 +16418,7 @@
                 "type": "array"
               },
               "live": {
-                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
                   "boolean",
                   "null"
@@ -28201,6 +28758,52 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "OpenFormat": {
             "additionalProperties": false,
             "properties": {
@@ -28341,6 +28944,17 @@
               "api": {
                 "$ref": "#/$defs/SurfaceApi"
               },
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the type can make no surface now; absent while it can. Its surfaces keep their place and come back with it"
+              },
               "description": {
                 "type": "string"
               },
@@ -28451,7 +29065,7 @@
         "additionalProperties": false,
         "properties": {
           "generation": {
-            "description": "Rises by one each time a type is added or replaced",
+            "description": "Rises by one each time a type is added, replaced or removed, or its availability changes",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -28773,6 +29387,52 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "Placement": {
             "enum": [
               "tiled",
@@ -28855,6 +29515,17 @@
           "SurfaceDetails": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "items": {
                   "type": "string"
@@ -28881,7 +29552,7 @@
                 ]
               },
               "live": {
-                "description": "Whether the surface runs now",
+                "description": "Whether the surface runs or is starting",
                 "type": "boolean"
               },
               "owner": {
@@ -29414,6 +30085,52 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "Placement": {
             "enum": [
               "tiled",
@@ -29425,6 +30142,17 @@
           "SurfaceDetails": {
             "additionalProperties": false,
             "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+              },
               "drag": {
                 "items": {
                   "type": "string"
@@ -29451,7 +30179,7 @@
                 ]
               },
               "live": {
-                "description": "Whether the surface runs now",
+                "description": "Whether the surface runs or is starting",
                 "type": "boolean"
               },
               "owner": {

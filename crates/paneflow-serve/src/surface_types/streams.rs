@@ -65,6 +65,7 @@ impl Surfaces {
         let running = match self.live().get(&surface).map(|instance| &instance.stage) {
             Some(Stage::Running(running)) => Running::clone(running),
             Some(Stage::Starting) => return stream.bytes.end(EndCode::ReconnectRequired),
+            Some(Stage::Unavailable(_)) => return stream.bytes.end(EndCode::ReconnectRequired),
             Some(Stage::Ended) | None => return stream.bytes.end(EndCode::SurfaceClosed),
         };
         let Some(serving) = Serving::take(&self.streaming) else {

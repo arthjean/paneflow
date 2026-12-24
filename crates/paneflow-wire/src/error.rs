@@ -7,6 +7,7 @@ pub enum ErrorCode {
     MethodNotFound,
     SessionNotFound,
     Conflict,
+    SurfaceUnavailable,
     NotSupported,
     Refused,
     ClientUnavailable,
@@ -17,12 +18,13 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::BadRequest,
         Self::NotFound,
         Self::MethodNotFound,
         Self::SessionNotFound,
         Self::Conflict,
+        Self::SurfaceUnavailable,
         Self::NotSupported,
         Self::Refused,
         Self::ClientUnavailable,
@@ -39,6 +41,7 @@ impl ErrorCode {
             Self::MethodNotFound => "method_not_found",
             Self::SessionNotFound => "session_not_found",
             Self::Conflict => "conflict",
+            Self::SurfaceUnavailable => "surface_unavailable",
             Self::NotSupported => "not_supported",
             Self::Refused => "refused",
             Self::ClientUnavailable => "client_unavailable",
@@ -53,7 +56,7 @@ impl ErrorCode {
         match self {
             Self::BadRequest | Self::NotSupported | Self::RevisionTooLow => 400,
             Self::NotFound | Self::MethodNotFound | Self::SessionNotFound => 404,
-            Self::Conflict | Self::ClientUnavailable => 409,
+            Self::Conflict | Self::SurfaceUnavailable | Self::ClientUnavailable => 409,
             Self::Refused => 403,
             Self::TooLarge => 413,
             Self::Timeout => 504,

@@ -1,4 +1,5 @@
 mod arrangement;
+mod availability;
 mod client_scripts;
 mod data_streams;
 mod detached_surfaces;
@@ -20,8 +21,9 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
+pub const API_REVISION: u32 = availability::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
-pub const API_REVISION: u32 = client_scripts::REVISION;
+
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -223,6 +225,7 @@ impl History {
                 pairing::revision(),
                 terminal_reads::revision(),
                 client_scripts::revision(),
+                availability::revision(),
             ],
         }
     }

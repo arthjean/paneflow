@@ -282,7 +282,7 @@ fn launches_of(state: &paneflow_layout::State, spawns: &[SurfaceId]) -> Vec<Laun
         .collect()
 }
 
-fn surface_ids(state: &paneflow_layout::State, surface: SurfaceId) -> Option<EventIds> {
+pub(crate) fn surface_ids(state: &paneflow_layout::State, surface: SurfaceId) -> Option<EventIds> {
     let workspace = state.workspace_of_surface(surface)?;
     let at = state.find_surface(surface);
     Some(EventIds {
@@ -532,9 +532,7 @@ fn try_batch(
         let applied = trial
             .apply(op.clone(), now_ms)
             .map_err(|error| op_refused(kind, error, refusal_cause(trial.state(), op, error)))?;
-        if let Some(cause) = unknown_type(&core.surfaces, trial.state(), op) {
-            return Err(op_refused(kind, OpError::Invalid, Some(cause)));
-        }
+        offers_the_new_types(&core.surfaces, trial.state(), kind, op)?;
         keeps_unsaved(
             core,
             requester.connection,
@@ -780,14 +778,23 @@ const OPS_THAT_CLOSE: &[&str] = &[
     "restore_layout",
 ];
 
-fn unknown_type(surfaces: &Surfaces, state: &paneflow_layout::State, op: &Op) -> Option<String> {
-    op.new_ids().into_iter().find_map(|id| {
-        let name = state.surface(SurfaceId(id))?.type_name();
-        surfaces
-            .get(name)
-            .is_none()
-            .then(|| format!("there is no surface type {name}"))
-    })
+fn offers_the_new_types(
+    surfaces: &Surfaces,
+    state: &paneflow_layout::State,
+    kind: &str,
+    op: &Op,
+) -> Result<(), ServeError> {
+    op.new_ids()
+        .into_iter()
+        .filter_map(|id| Some(state.surface(SurfaceId(id))?.type_name()))
+        .try_for_each(|name| match surfaces.get(name) {
+            Some(known) => known.check_available(),
+            None => Err(op_refused(
+                kind,
+                OpError::Invalid,
+                Some(format!("there is no surface type {name}")),
+            )),
+        })
 }
 
 fn keeps_in_the_sandbox(
@@ -1478,9 +1485,7 @@ impl LayoutAuthority {
             .map_err(|error| {
                 op_refused(kind, error, refusal_cause(core.model.state(), op, error))
             })?;
-        if let Some(cause) = unknown_type(&self.surfaces, trial.state(), op) {
-            return Err(op_refused(kind, OpError::Invalid, Some(cause)));
-        }
+        offers_the_new_types(&self.surfaces, trial.state(), kind, op)?;
         if ids.is_overdrawn() {
             return Err(op_refused(
                 kind,
@@ -2205,6 +2210,16 @@ impl LayoutAuthority {
 
     pub fn surface_ids(&self, surface: SurfaceId) -> Option<EventIds> {
         surface_ids(self.lock().model.state(), surface)
+    }
+
+    pub fn type_without_a_session(&self, surface: SurfaceId) -> Option<(u64, String)> {
+        let core = self.lock();
+        let state = core.model.state();
+        let held = state
+            .surface(surface)
+            .filter(|held| held.session().is_none())?;
+        let workspace = state.workspace_of_surface(surface)?;
+        Some((workspace.id.get(), held.type_name().to_string()))
     }
 
     pub fn surfaces_without_a_process(&self) -> Vec<WantedSurface> {

@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, Role, SharedString, Window,
     div, prelude::*, px,
 };
+use paneflow_api::methods::availability::Availability;
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{
     Bounds, Direction, Edge, NewPane, NewSurface, Node, Op, Slot, SlotId, SurfaceId, Tab,
@@ -50,6 +51,7 @@ pub(super) struct Page {
     opened_from: Option<FocusReturn>,
     back: Option<Return>,
     workspace: Option<(u64, Workspace)>,
+    availabilities: HashMap<u64, Availability>,
     terminals: HashMap<SurfaceId, (SessionId, Entity<TerminalView>)>,
     launched: HashMap<SessionId, LaunchedProgram>,
     focus: Option<SurfaceId>,
@@ -428,6 +430,7 @@ impl RemoteHosts {
                 return Some(body.child("Connection lost.").into_any_element());
             };
             let revision = view.revision;
+            page.availabilities = super::super::view_availabilities(view).collect();
             let back = page.back.take();
             let first_drawing = page.workspace.is_none();
             let used = page.surface_with_the_focus(window, cx);
@@ -827,6 +830,10 @@ impl Route {
                 }));
             }
         }
+        let availability = pane
+            .active_surface()
+            .and_then(|surface| page.availabilities.get(&surface.id.0))
+            .filter(|availability| !availability.is_starting());
         let terminal = pane
             .active_surface()
             .and_then(|s| page.terminals.get(&s.id));
@@ -844,7 +851,12 @@ impl Route {
                     )
                     .map(|body| match terminal {
                         Some((_, entity)) => body.child(entity.clone()),
-                        None => body.child(LOCAL_ONLY),
+                        None => match availability {
+                            Some(availability) => body
+                                .flex()
+                                .child(crate::surface_ui::availability_notice(availability)),
+                            None => body.child(LOCAL_ONLY),
+                        },
                     }),
             )
             .into_any_element()

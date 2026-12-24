@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::availability::Availability;
 use super::surface::SplitDirection;
 use super::{NO_FALLBACK, NoParams};
 use crate::descriptor::{Audience, Owner, Reply};
@@ -119,12 +120,19 @@ pub struct SurfaceType {
     #[schemars(description = "The ways to create the type; the first one is the default")]
     pub variants: Vec<SurfaceVariant>,
     pub api: SurfaceApi,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why the type can make no surface now; absent while it can. Its surfaces keep their place and come back with it"
+    )]
+    pub availability: Option<Availability>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceTypeList {
-    #[schemars(description = "Rises by one each time a type is added or replaced")]
+    #[schemars(
+        description = "Rises by one each time a type is added, replaced or removed, or its availability changes"
+    )]
     pub generation: u64,
     pub types: Vec<SurfaceType>,
 }
@@ -304,8 +312,13 @@ pub struct SurfaceDetails {
     pub ui: Vec<String>,
     pub drag: Vec<String>,
     pub drop: Vec<String>,
-    #[schemars(description = "Whether the surface runs now")]
+    #[schemars(description = "Whether the surface runs or is starting")]
     pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
+    )]
+    pub availability: Option<Availability>,
     #[schemars(description = "The client that owns the surface's size, or null")]
     pub owner: Option<String>,
     #[schemars(description = "The terminal session bound to the surface, or null")]
@@ -394,7 +407,7 @@ method! {
         reply: Reply::Async,
         ordered: true,
         notes: &[
-            "The answer comes once the surface runs. A surface that cannot start is not created.",
+            "The answer comes once the surface runs. A surface that cannot start is not created. A type whose availability says it is unavailable refuses with the code surface_unavailable.",
             "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox.",
         ],
         params: CreateParams,
@@ -491,6 +504,7 @@ method! {
         reply: Reply::Async,
         notes: &[
             "surface.describe lists the methods of a surface. Calls sent without waiting for an answer may run at the same time.",
+            "A call waits for a surface that is starting. One to an unavailable surface fails at once with the code surface_unavailable, and data is its availability.",
             "A type answers a few requests at once. Past that a call is refused with the reason busy, and a call that is not answered in time ends with the code timeout.",
         ],
         params: CallParams,

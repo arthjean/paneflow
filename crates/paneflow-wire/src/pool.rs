@@ -125,6 +125,7 @@ impl Lane {
 
 struct Hold {
     pool: Weak<Pool>,
+    kind: Kind,
     owner: u64,
     released: AtomicBool,
 }
@@ -139,6 +140,7 @@ thread_local! {
 impl OrderHold {
     pub fn current() -> Option<Self> {
         HOLD.with_borrow(Clone::clone)
+            .filter(|hold| hold.0.kind == Kind::Ordered)
     }
 
     pub fn release(&self) {
@@ -147,10 +149,18 @@ impl OrderHold {
         }
         if let Some(pool) = self.0.pool.upgrade() {
             let mut state = pool.lock();
-            state.lanes[Kind::Ordered as usize].finished(self.0.owner);
-            state.start(Kind::Ordered);
+            state.lanes[self.0.kind as usize].finished(self.0.owner);
+            state.start(self.0.kind);
             pool.staff(state);
         }
+    }
+}
+
+pub fn step_aside() {
+    let unordered =
+        HOLD.with_borrow(|hold| hold.clone().filter(|hold| hold.0.kind != Kind::Ordered));
+    if let Some(hold) = unordered {
+        hold.release();
     }
 }
 
@@ -256,19 +266,18 @@ impl Pool {
 
     fn run(self: &Arc<Self>, started: Started) {
         let Started { kind, owner, job } = started;
-        let hold = (kind == Kind::Ordered).then(|| {
-            OrderHold(Arc::new(Hold {
-                pool: Arc::downgrade(self),
-                owner,
-                released: AtomicBool::new(false),
-            }))
-        });
-        HOLD.set(hold.clone());
+        let hold = OrderHold(Arc::new(Hold {
+            pool: Arc::downgrade(self),
+            kind,
+            owner,
+            released: AtomicBool::new(false),
+        }));
+        HOLD.set(Some(hold.clone()));
         if catch_unwind(AssertUnwindSafe(job)).is_err() {
             log::warn!("paneflow-wire: a pool job panicked");
         }
         HOLD.set(None);
-        if hold.is_some_and(|hold| hold.0.released.swap(true, Ordering::AcqRel)) {
+        if hold.0.released.swap(true, Ordering::AcqRel) {
             return;
         }
         let mut state = self.lock();

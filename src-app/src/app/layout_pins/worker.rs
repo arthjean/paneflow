@@ -1538,6 +1538,152 @@ fn pin_a_surface_another_client_renames_shows_its_name_and_keeps_it_through_a_ge
     finish(&mut rig, server);
 }
 
+struct Counter;
+
+impl paneflow_serve::surface_types::SurfaceDriver for Counter {
+    fn describe(&self) -> paneflow_api::methods::surface_type::SurfaceType {
+        serde_json::from_value(json!({
+            "name": "counter", "title": "Counter", "description": "", "process": false,
+            "sandbox": false, "features": [], "api": {"methods": {}, "events": {}},
+            "variants": [{"name": "plain", "variant": "counter.plain", "title": "Plain",
+                "description": "", "options_schema": null, "ui": ["abacus"], "drag": [],
+                "drop": [], "open": []}],
+        }))
+        .expect("a described type")
+    }
+
+    fn start(
+        &self,
+        _: paneflow_serve::surface_types::Starting,
+    ) -> Result<
+        Arc<dyn paneflow_serve::surface_types::RunningSurface>,
+        paneflow_serve::registry::ServeError,
+    > {
+        struct Counting;
+        impl paneflow_serve::surface_types::RunningSurface for Counting {}
+        Ok(Arc::new(Counting))
+    }
+}
+
+fn told_unavailable(app: &PaneFlowApp, cx: &gpui::App) -> Vec<(u64, Value)> {
+    crate::workspace::panes_across(&app.workspaces)
+        .iter()
+        .flat_map(|pane| {
+            let pane = pane.read(cx);
+            pane.availabilities()
+                .iter()
+                .map(|(view, availability)| (*view, availability.to_value()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_again(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_again,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    let worker = Arc::clone(server.worker.as_ref().expect("the worker runs").worker());
+    let offer = || {
+        worker
+            .register_surface_type(Arc::new(Counter))
+            .expect("the type is offered");
+    };
+    offer();
+    let markdown = home.join("notes.md");
+    std::fs::write(&markdown, "# Notes").expect("a file");
+    let beside = server_view(&home).state.workspaces[0]
+        .panes()
+        .next()
+        .expect("a pane")
+        .surface
+        .id
+        .0;
+    let create = |params: Value| {
+        call(&home, "surface.create", params)["surface_id"]
+            .as_u64()
+            .expect("a surface")
+    };
+    let counter = create(json!({"variant": "counter", "surface_id": beside,
+        "direction": "vertical"}));
+    let document = create(json!({"variant": "document.markdown", "surface_id": beside,
+        "direction": "vertical", "options": {"path": markdown}}));
+    attach(&mut rig);
+    assert_eq!(rig.act(|app, _, _| shown_panes(app)), 3);
+
+    for (surface, type_name) in [(counter, "counter"), (document, "document")] {
+        let view = {
+            let app = rig.app.clone();
+            rig.cx.update(|_, cx| {
+                app.read(cx)
+                    .layout
+                    .surface(paneflow_layout::SurfaceId(surface))
+                    .expect("the window holds the surface")
+                    .entity_id()
+            })
+        };
+        let told = |rig: &mut Rig<'_>, wanted: &[(u64, Value)]| {
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                rig.act(|app, _, cx| app.process_layout_client(cx));
+                let app = rig.app.clone();
+                let told = rig.cx.update(|_, cx| told_unavailable(app.read(cx), cx));
+                if told == wanted {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{told:?} is not {wanted:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        told(&mut rig, &[]);
+        worker
+            .withdraw_surface_type(
+                type_name,
+                paneflow_serve::surface_types::Outage {
+                    reason: "crashed".into(),
+                    message: "It stopped.".into(),
+                    retry_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(4_102_444_800)),
+                },
+            )
+            .expect("the type leaves");
+        let described = call(&home, "surface.describe", json!({"surface_id": surface}));
+        let availability = described["surface"]["availability"].clone();
+        assert_eq!(availability["retry_at"], "2100-01-01T00:00:00Z");
+        told(&mut rig, &[(view, availability)]);
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        let drawn = rig
+            .cx
+            .debug_bounds("unavailable-surface")
+            .expect("the pane draws the reason in its place");
+        assert!(drawn.size.width > gpui::px(0.) && drawn.size.height > gpui::px(0.));
+
+        if surface == counter {
+            offer();
+        } else {
+            worker
+                .remove_surface_type(type_name)
+                .expect("the type is gone");
+            let gone = call(&home, "surface.describe", json!({"surface_id": surface}));
+            told(&mut rig, &[(view, gone["surface"]["availability"].clone())]);
+            continue;
+        }
+        told(&mut rig, &[]);
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        assert!(rig.cx.debug_bounds("unavailable-surface").is_none());
+        assert_eq!(rig.act(|app, _, _| shown_panes(app)), 3);
+    }
+    finish(&mut rig, server);
+}
+
 #[gpui::test]
 fn pin_a_restarted_server_is_drawn_again_and_every_surface_state_is_read_once(
     cx: &mut TestAppContext,

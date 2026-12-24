@@ -26,7 +26,7 @@ pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};
 pub use http::{FrontDoor, FrontDoorLimits};
 pub use memory::{MemoryLimits, PayloadLimits};
-pub use pool::{CallLimits, OrderHold};
+pub use pool::{CallLimits, OrderHold, step_aside};
 pub use silence::SilenceLimits;
 pub use transport::{Duplex, Peer};
 

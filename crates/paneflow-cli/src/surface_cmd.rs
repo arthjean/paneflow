@@ -126,18 +126,32 @@ pub(super) enum SurfaceCommand {
     },
 }
 
+fn availability_note(availability: &Value) -> String {
+    let Some(state) = availability["state"].as_str() else {
+        return String::new();
+    };
+    let reason = availability["reason"].as_str().unwrap_or_default();
+    let next_try = availability["retry_at"]
+        .as_str()
+        .map_or_else(String::new, |at| format!(", next try at {at}"));
+    format!(" ({state}: {reason}{next_try})")
+}
+
 fn variant_lines(listed: &Value) -> String {
     listed["types"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|known| known["variants"].as_array().into_iter().flatten())
-        .map(|variant| {
-            format!(
-                "{:<24}  {}\n",
-                variant["variant"].as_str().unwrap_or_default(),
-                variant["description"].as_str().unwrap_or_default()
-            )
+        .flat_map(|known| {
+            let state = availability_note(&known["availability"]);
+            let variants = known["variants"].as_array().into_iter().flatten();
+            variants.map(move |variant| {
+                format!(
+                    "{:<24}  {}{state}\n",
+                    variant["variant"].as_str().unwrap_or_default(),
+                    variant["description"].as_str().unwrap_or_default()
+                )
+            })
         })
         .collect()
 }
@@ -359,10 +373,12 @@ mod tests {
         let listed = json!({"types": [{"variants": [
             {"variant": "terminal.shell", "description": "A shell."},
             {"variant": "terminal.log", "description": "A log."}
-        ]}]});
+        ]}, {"variants": [{"variant": "counter.plain", "description": "Counts."}],
+            "availability": {"state": "unavailable", "reason": "crashed",
+                "retry_at": "2026-12-24T15:04:05Z"}}]});
         assert_eq!(
             variant_lines(&listed),
-            "terminal.shell            A shell.\nterminal.log              A log.\n"
+            "terminal.shell            A shell.\nterminal.log              A log.\ncounter.plain             Counts. (unavailable: crashed, next try at 2026-12-24T15:04:05Z)\n"
         );
     }
 }

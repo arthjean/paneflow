@@ -883,6 +883,7 @@ fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
         "not_found" => crate::worker_lane::ERR_NOT_FOUND,
         "not_supported" => crate::worker_lane::ERR_STREAM_ON_CONTROL,
         "too_large" => protocol::ERR_FRAME_TOO_LARGE,
+        "surface_unavailable" => protocol::ERR_SURFACE_UNAVAILABLE,
         "timeout" => protocol::ERR_DEADLINE,
         _ => protocol::ERR_INTERNAL,
     })
