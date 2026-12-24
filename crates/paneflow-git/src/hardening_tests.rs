@@ -1827,6 +1827,18 @@ fn references_kept_in_another_repository_are_never_written() {
             ),
         )
         .unwrap();
+        let reasons: &[&str] = if fixture::git_succeeds(&repo, &["for-each-ref"]) {
+            &[
+                "a repository format",
+                "extensions.refstorage is",
+                "in Settings, Worktrees",
+            ]
+        } else {
+            &[
+                "its configuration cannot be read",
+                "invalid value for 'extensions.refstorage'",
+            ]
+        };
         bench.give_to_a_sandbox(&repo);
 
         for outcome in [
@@ -1837,9 +1849,9 @@ fn references_kept_in_another_repository_are_never_written() {
             assert_eq!(state_of(&other), before, "{format}: {outcome:?}");
             let refused = outcome.unwrap_err();
             assert!(refused.starts_with(SANDBOX_REACHES_IT), "{refused}");
-            assert!(refused.contains("a repository format"), "{refused}");
-            assert!(refused.contains("extensions.refstorage is"), "{refused}");
-            assert!(refused.contains("in Settings, Worktrees"), "{refused}");
+            for reason in reasons {
+                assert!(refused.contains(reason), "{refused}");
+            }
         }
     }
 }
