@@ -7,8 +7,8 @@ use paneflow_config::schema::{
 
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
-    Bounds, Child, Direction, Group, Layer, MAX_TABS_PER_WORKSPACE, Node, Pane, Slot, Split, State,
-    Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Bounds, Child, Direction, Group, Layer, Node, Pane, Slot, Split, State, Surface, Tab,
+    TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::{Model, UndoHistory};
 
@@ -77,19 +77,7 @@ pub fn load(session: &SessionState) -> Loaded {
 }
 
 fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
-    let mut tabs: Vec<Tab> = ws
-        .tabs
-        .iter()
-        .take(MAX_TABS_PER_WORKSPACE)
-        .map(|tab| load_tab(tab, claims))
-        .collect();
-    if ws.tabs.len() > MAX_TABS_PER_WORKSPACE {
-        tracing::warn!(
-            tabs = ws.tabs.len(),
-            cap = MAX_TABS_PER_WORKSPACE,
-            "session load: workspace holds too many tabs, keeping the first ones"
-        );
-    }
+    let mut tabs: Vec<Tab> = ws.tabs.iter().map(|tab| load_tab(tab, claims)).collect();
     if tabs.is_empty() {
         tabs.push(empty_tab(TabId(0)));
     }

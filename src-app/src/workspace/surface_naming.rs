@@ -173,7 +173,7 @@ pub(crate) fn claim_unique(taken: &mut std::collections::HashSet<String>, name: 
     }
     let mut n = 2;
     loop {
-        let candidate = format!("{name}-{n}");
+        let candidate = paneflow_layout::numbered_label(name, n);
         if taken.insert(candidate.clone()) {
             return candidate;
         }

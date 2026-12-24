@@ -224,6 +224,7 @@ impl RemoteHost {
                 token,
                 not_found,
                 reason,
+                limit,
                 message,
             } => {
                 if let Some(request) = sync.settle(token) {
@@ -233,7 +234,7 @@ impl RemoteHost {
                         sync.wanted.insert(id);
                         return Some((
                             id,
-                            refusal_message(request.kind, &reason).unwrap_or(message),
+                            refusal_message(request.kind, &reason, limit).unwrap_or(message),
                         ));
                     }
                     if not_found && let Some(id) = request.workspace {

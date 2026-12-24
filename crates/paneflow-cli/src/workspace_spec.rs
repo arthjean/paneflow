@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use paneflow_config::schema::MAX_LAYOUT_LEAVES as MAX_PANES;
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceSpec {
@@ -81,12 +79,6 @@ impl WorkspaceSpec {
     fn validate(&self) -> Result<(), String> {
         if self.panes.is_empty() {
             return Err("workspace spec has no [[panes]]".to_string());
-        }
-        if self.panes.len() > MAX_PANES {
-            return Err(format!(
-                "too many panes ({} > {MAX_PANES})",
-                self.panes.len()
-            ));
         }
         for (i, pane) in self.panes.iter().enumerate() {
             validate_pane(i, pane)?;
@@ -273,13 +265,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("auto"), "got: {err}");
-    }
-
-    #[test]
-    fn rejects_too_many_panes() {
-        let src = "[[panes]]\nagent = \"claude\"\n".repeat(MAX_PANES + 1);
-        let err = load(&src).unwrap_err();
-        assert!(err.contains("too many panes"), "got: {err}");
     }
 
     #[test]

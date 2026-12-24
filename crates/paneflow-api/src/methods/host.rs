@@ -36,10 +36,31 @@ pub struct ServerStatusResult {
     #[schemars(description = "Every address the server listens on")]
     pub listeners: Vec<ListenerStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<LayoutLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "The paired devices and the open pairing link. Left out for a caller that may not manage pairing"
     )]
     pub pairing: Option<PairingStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "How many of each the server holds before it refuses a new one, as set when it started; 0 means no limit"
+)]
+pub struct LayoutLimits {
+    pub workspaces: usize,
+    #[schemars(description = "Surfaces in every workspace together, detached ones included")]
+    pub surfaces: usize,
+    pub tabs_per_workspace: usize,
+    #[schemars(description = "Panes on screen in one tab; a group counts for one")]
+    pub panes_per_tab: usize,
+    #[schemars(description = "Panes a group holds before it refuses one more")]
+    pub panes_per_group: usize,
+    #[schemars(
+        description = "Panes a group may be opened with at once. Equal to panes_per_group when --max-group-panes is given"
+    )]
+    pub panes_per_new_group: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -239,7 +260,7 @@ method! {
         reply: Reply::Ready,
         params: super::NoParams,
         result: ServerStatusResult,
-        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}, "instance_id": "123e4567-e89b-42d3-a456-426614174000", "started_at": "2026-12-24T09:30:00Z", "exit_empty": false, "session_count": 2, "config": {"generation": 1, "hash": ""}, "listeners": [{"endpoint": "paneflow.sock", "addresses": ["paneflow.sock"], "transport": "unix", "admission": "peer_credentials", "primary": true}]})],
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}, "instance_id": "123e4567-e89b-42d3-a456-426614174000", "started_at": "2026-12-24T09:30:00Z", "exit_empty": false, "session_count": 2, "config": {"generation": 1, "hash": ""}, "listeners": [{"endpoint": "paneflow.sock", "addresses": ["paneflow.sock"], "transport": "unix", "admission": "peer_credentials", "primary": true}], "limits": {"workspaces": 0, "surfaces": 0, "tabs_per_workspace": 32, "panes_per_tab": 32, "panes_per_group": 8, "panes_per_new_group": 64}})],
     }
 }
 

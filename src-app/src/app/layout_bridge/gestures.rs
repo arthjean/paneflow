@@ -4,7 +4,7 @@ use paneflow_layout::{Direction, Edge, Op, OpError, TabId};
 
 use crate::PaneFlowApp;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::layout::{MAX_PANES, SplitDirection};
+use crate::layout::SplitDirection;
 use crate::pane::{Pane, PaneSurface};
 use crate::terminal::TerminalView;
 
@@ -106,7 +106,7 @@ impl PaneFlowApp {
             return Err(match error {
                 OpError::Zoomed => "Unzoom before splitting panes".to_string(),
                 OpError::PaneLimit | OpError::IdsExhausted => {
-                    format!("Maximum pane count reached ({MAX_PANES})")
+                    crate::layout::pane_limit_message(crate::layout::limits().panes_per_tab)
                 }
                 _ => "That pane no longer exists".to_string(),
             });
@@ -186,7 +186,7 @@ impl PaneFlowApp {
         )
         .map_err(|error| match error {
             OpError::PaneLimit | OpError::IdsExhausted => {
-                format!("Maximum pane count reached ({MAX_PANES})")
+                crate::layout::pane_limit_message(crate::layout::limits().panes_per_tab)
             }
             _ => "The floating pane could not be opened".to_string(),
         })?;
@@ -394,11 +394,14 @@ impl PaneFlowApp {
             cx,
         ) {
             Err(OpError::PaneLimit) => {
-                self.show_toast(format!("Maximum pane count reached ({MAX_PANES})"), cx);
+                self.show_toast(
+                    crate::layout::pane_limit_message(crate::layout::limits().panes_per_tab),
+                    cx,
+                );
             }
             Err(OpError::SurfaceLimit) => {
                 self.show_toast(
-                    format!("Maximum tab count reached ({})", crate::pane::MAX_PANE_TABS),
+                    crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                     cx,
                 );
             }
@@ -572,7 +575,7 @@ impl PaneFlowApp {
             Err(error) => {
                 let message = match (reopening_tab, error) {
                     (None, OpError::PaneLimit) => {
-                        format!("Maximum pane count reached ({MAX_PANES})")
+                        crate::layout::pane_limit_message(crate::layout::limits().panes_per_tab)
                     }
                     (None, _) => "No closed pane to restore".to_string(),
                     (Some(_), OpError::TabLimit) => {

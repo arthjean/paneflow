@@ -87,7 +87,10 @@ pub struct Closed {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RestoreLayoutParams {
-    #[schemars(required, description = "Holds between 1 and 32 panes")]
+    #[schemars(
+        required,
+        description = "Holds at least one pane, and no more than the panes_per_tab limit of server.status"
+    )]
     pub layout: Option<LayoutDocument>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = crate::retry::KEY_DESCRIPTION)]
@@ -378,7 +381,7 @@ pub enum ViewNode {
         rect: ViewBounds,
     },
     #[schemars(
-        description = "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32"
+        description = "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the panes_per_tab limit of server.status"
     )]
     Group {
         slot_id: u64,

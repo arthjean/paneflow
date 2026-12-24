@@ -12,7 +12,7 @@ use gpui::{AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOpti
 use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
-use crate::layout::{MAX_PANES, SplitDirection};
+use crate::layout::SplitDirection;
 use crate::pane::Pane;
 use crate::terminal::TerminalView;
 use crate::workspace::{Workspace, next_workspace_id_in};
@@ -392,7 +392,10 @@ impl PaneFlowApp {
             return;
         }
         if !tab.can_add_pane() {
-            self.show_toast(format!("Maximum pane count reached ({MAX_PANES})"), cx);
+            self.show_toast(
+                crate::layout::pane_limit_message(crate::layout::limits().panes_per_tab),
+                cx,
+            );
             return;
         }
         let Some(focused) = tab.focused_pane(window, cx) else {

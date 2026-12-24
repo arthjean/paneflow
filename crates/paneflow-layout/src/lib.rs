@@ -1,6 +1,7 @@
 mod detached;
 mod events;
 mod ids;
+mod limits;
 mod model;
 mod ops;
 mod outcome;
@@ -18,13 +19,15 @@ pub use events::{Event, EventScope};
 pub use ids::{
     IdBlock, IdSource, LEASE_BLOCK, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId,
 };
+pub use limits::Limits;
 pub use model::{
-    Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
+    Bounds, Child, Direction, Group, Layer, MAX_GROUP_PANES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
     Node, Pane, Slot, Split, State, Surface, SurfaceLocation, Tab, TabExtras, Workspace,
     WorkspaceExtras,
 };
 pub use ops::{
-    Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
+    Edge, MAX_LABEL_CHARS, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset,
+    explicit_name, numbered_label, workspace_title,
 };
 pub use outcome::{Outcome, Zoomed};
 pub use saved::{Resumed, resume};
@@ -41,6 +44,9 @@ pub enum OpError {
     PaneLimit,
     TabLimit,
     SurfaceLimit,
+    NewGroupLimit,
+    WorkspaceLimit,
+    TotalSurfaceLimit,
     IdsExhausted,
     Invalid,
 }
@@ -52,7 +58,9 @@ impl OpError {
             Self::Zoomed => "zoomed",
             Self::PaneLimit => "pane_limit",
             Self::TabLimit => "tab_limit",
-            Self::SurfaceLimit => "surface_limit",
+            Self::SurfaceLimit | Self::NewGroupLimit => "surface_limit",
+            Self::WorkspaceLimit => "workspace_limit",
+            Self::TotalSurfaceLimit => "total_surface_limit",
             Self::IdsExhausted => "ids_exhausted",
             Self::Invalid => "invalid",
         }
@@ -114,6 +122,7 @@ pub struct Model {
     reserved: BTreeSet<u64>,
     revision: u64,
     undo: UndoHistory,
+    limits: Limits,
 }
 
 impl Default for Model {
@@ -144,6 +153,7 @@ impl Model {
             reserved: BTreeSet::new(),
             revision: 0,
             undo,
+            limits: Limits::default(),
         }
     }
 
@@ -167,6 +177,14 @@ impl Model {
         ids.claim(self.counter.next_value().saturating_sub(1));
         self.counter = ids;
         self
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     pub fn undo_history(&self) -> &UndoHistory {
@@ -225,8 +243,7 @@ impl Model {
                     .iter()
                     .position(|surface| surface.focus == Some(true))
                     .unwrap_or(0);
-                let mut definitions: Vec<_> =
-                    surfaces.iter().take(MAX_PANE_SURFACES).cloned().collect();
+                let mut definitions = surfaces.clone();
                 if definitions.is_empty() {
                     definitions.push(paneflow_config::schema::SurfaceDefinition::default());
                 }
@@ -271,8 +288,10 @@ impl Model {
             focus: None,
             zoom: None,
             now_ms,
+            limits: self.limits,
         };
         ops::run(&mut scratch, op)?;
+        self.limits.check_growth(&self.state, &scratch.state)?;
         if !scratch.state.holds_only_sound_places() {
             return Err(OpError::Invalid);
         }

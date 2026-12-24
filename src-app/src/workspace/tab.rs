@@ -186,7 +186,7 @@ impl Tab {
     }
 
     pub fn can_add_pane(&self) -> bool {
-        self.pane_count() < crate::layout::MAX_PANES
+        crate::layout::Limits::allows(crate::layout::limits().panes_per_tab, self.pane_count() + 1)
     }
 
     pub fn contains_pane(&self, pane: &Entity<Pane>) -> bool {

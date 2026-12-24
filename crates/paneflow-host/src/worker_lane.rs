@@ -111,6 +111,8 @@ pub trait WorkerLane: Send + Sync {
 
     fn layout_status(&self) -> Value;
 
+    fn layout_limits(&self) -> Option<paneflow_api::methods::host::LayoutLimits>;
+
     fn note_layout_notices_shown(&self);
 
     fn layouts(&self) -> Layouts;

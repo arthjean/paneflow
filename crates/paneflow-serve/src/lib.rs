@@ -54,6 +54,7 @@ mod worktrees;
 
 pub use bootstrap::{DRAIN_WAIT, ensure_worker_running};
 pub use controller::Bootstrap;
+pub use paneflow_layout::Limits;
 pub use protocol::{RESTART_RECOMMENDED, WORKER_PROTOCOL_VERSION, advertised_capabilities};
 pub use state::ActivitySource;
 pub use worker::{Launching, WorkerError, open_with};

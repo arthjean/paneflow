@@ -15,7 +15,6 @@ use crate::server::Worker;
 use crate::typing::Typed;
 use paneflow_host::host::{CreatedSession, InheritedSandbox};
 
-const MAX_NAME_LEN: usize = 64;
 const DEFAULT_SPACE_NAME: &str = "Default";
 
 fn load_config(worker: &Worker) -> paneflow_config::schema::PaneFlowConfig {
@@ -38,14 +37,7 @@ fn strip_invisible(text: &str) -> String {
 }
 
 pub fn sanitize_pane_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_NAME_LEN)
-        .collect();
-    let cleaned = strip_invisible(&cleaned).trim().to_string();
-    (!cleaned.is_empty()).then_some(cleaned)
+    paneflow_layout::explicit_name(Some(strip_invisible(raw)))
 }
 
 fn label_of(label: Option<&String>, name: Option<&String>) -> Option<String> {
@@ -892,6 +884,19 @@ fn layout_param(
     .transpose()
 }
 
+fn check_pane_count(worker: &Worker, needed: usize) -> Result<(), ServeError> {
+    let limit = worker.layout.limits().panes_per_tab;
+    if needed == 0 {
+        return Err(invalid("layout must hold at least one pane"));
+    }
+    if !paneflow_layout::Limits::allows(limit, needed) {
+        return Err(invalid(format!(
+            "layout must hold between 1 and {limit} panes, the limit that --max-panes sets"
+        )));
+    }
+    Ok(())
+}
+
 pub struct Planted {
     pub node: NewNode,
     pub terminals: Vec<(SurfaceId, Option<String>, Option<String>)>,
@@ -990,13 +995,9 @@ pub(crate) fn workspace_create(
     let mut next = || worker.layout.reserve_id();
     let planted = match &layout {
         Some(layout) => {
-            let needed = layout.leaf_count();
-            if needed == 0 || needed > paneflow_layout::MAX_PANES {
-                return Err(invalid(format!(
-                    "layout could not be applied: layout must hold between 1 and {} panes",
-                    paneflow_layout::MAX_PANES
-                )));
-            }
+            check_pane_count(worker, layout.leaf_count()).map_err(|error| {
+                invalid(format!("layout could not be applied: {}", error.message))
+            })?;
             plant(layout, &mut next)
         }
         None => plant(
@@ -1020,7 +1021,7 @@ pub(crate) fn workspace_create(
         Op::CreateWorkspace {
             workspace: NewWorkspace {
                 id: workspace_id,
-                title: name.clone(),
+                title: name,
                 cwd: workspace_cwd.display().to_string(),
                 space,
                 durable_id: Some(paneflow_config::schema::WorkspaceId::new()),
@@ -1053,7 +1054,7 @@ pub(crate) fn workspace_create(
         crate::server::to_value(workspace::Created {
             workspace_id: workspace_id.get(),
             index,
-            title: name,
+            title: built.state.workspaces[index].title.clone(),
             panes,
             tabs: worker
                 .layout
@@ -1074,13 +1075,7 @@ pub(crate) fn workspace_restore_layout(
     };
     let mut layout = confine_layout(worker, call.authority, layout)?;
     layout.adopt_surface_names();
-    let needed = layout.leaf_count();
-    if needed == 0 || needed > paneflow_layout::MAX_PANES {
-        return Err(invalid(format!(
-            "layout must hold between 1 and {} panes",
-            paneflow_layout::MAX_PANES
-        )));
-    }
+    check_pane_count(worker, layout.leaf_count())?;
     let state = worker.layout.current_state();
     let index = state.active_workspace;
     let tab = state
@@ -1122,7 +1117,7 @@ fn claim_unique(taken: &mut HashSet<String>, label: &str) -> String {
     }
     let mut suffix = 2;
     loop {
-        let candidate = format!("{label}-{suffix}");
+        let candidate = paneflow_layout::numbered_label(label, suffix);
         if taken.insert(candidate.clone()) {
             return candidate;
         }
@@ -1152,12 +1147,8 @@ pub(crate) fn workspace_up(
     if params.panes.is_empty() {
         return Err(invalid("`panes` must be a non-empty array"));
     }
-    if params.panes.len() > paneflow_layout::MAX_PANES {
-        return Err(invalid(format!(
-            "layout exceeds maximum pane count ({})",
-            paneflow_layout::MAX_PANES
-        )));
-    }
+    check_pane_count(worker, params.panes.len())?;
+    worker.layout.room_for_workspace(params.panes.len())?;
     let mut taken = HashSet::new();
     let mut planned = Vec::with_capacity(params.panes.len());
     let mut requests = Vec::with_capacity(params.panes.len());
@@ -1319,7 +1310,7 @@ pub(crate) fn workspace_up(
         Op::CreateWorkspace {
             workspace: NewWorkspace {
                 id: workspace_id,
-                title: name.clone(),
+                title: name,
                 cwd: workspace_cwd.display().to_string(),
                 space,
                 durable_id: Some(paneflow_config::schema::WorkspaceId::new()),
@@ -1363,7 +1354,7 @@ pub(crate) fn workspace_up(
     }
     let mut opened = json!({
         "index": index,
-        "title": name,
+        "title": built.state.workspaces[index].title,
         "panes": workspace_pane_count(&built.state, built.state.active_workspace),
         "surface_ids": surfaces.iter().map(|surface| surface.get()).collect::<Vec<_>>(),
         "labels": labels,
@@ -1413,10 +1404,11 @@ mod tests {
             sanitize_pane_name("build\u{202E}codex\u{200D}").as_deref(),
             Some("buildcodex")
         );
+        assert_eq!(sanitize_pane_name("\u{7} x").as_deref(), Some("x"));
         assert_eq!(sanitize_pane_name("   "), None);
         assert_eq!(
             sanitize_pane_name(&"x".repeat(200)).map(|name| name.len()),
-            Some(64)
+            Some(128)
         );
     }
 

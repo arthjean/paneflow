@@ -9,7 +9,7 @@ use std::time::Instant;
 use paneflow_api::Principal;
 use paneflow_api::methods::clients::{ClientScriptSource, ScriptSet};
 use paneflow_api::methods::config::KeyBindingRow;
-use paneflow_api::methods::host::{ClientActionParams, PerformOrigin};
+use paneflow_api::methods::host::{ClientActionParams, LayoutLimits, PerformOrigin};
 use paneflow_host::worker_lane::{
     BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, ScriptStopped, TeamSplit,
     Voice, WorkerLane,
@@ -370,6 +370,18 @@ impl WorkerLane for ControlLane {
         self.worker
             .upgrade()
             .map_or(Value::Null, |worker| worker.layout.saved_status())
+    }
+
+    fn layout_limits(&self) -> Option<LayoutLimits> {
+        let limits = self.worker.upgrade()?.layout.limits();
+        Some(LayoutLimits {
+            workspaces: limits.workspaces,
+            surfaces: limits.surfaces,
+            tabs_per_workspace: limits.tabs_per_workspace,
+            panes_per_tab: limits.panes_per_tab,
+            panes_per_group: limits.panes_per_group,
+            panes_per_new_group: limits.panes_per_new_group,
+        })
     }
 
     fn note_layout_notices_shown(&self) {

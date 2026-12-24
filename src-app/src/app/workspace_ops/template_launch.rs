@@ -75,8 +75,9 @@ impl PaneFlowApp {
         if workspace.is_zoomed() {
             return Err("unzoom the project before running the template here".to_string());
         }
-        if pane_specs.len() > MAX_PANES {
-            return Err(format!("maximum pane count reached ({MAX_PANES})"));
+        let limit = crate::layout::limits().panes_per_tab;
+        if !crate::layout::Limits::allows(limit, pane_specs.len()) {
+            return Err(crate::layout::pane_limit_message(limit));
         }
 
         let mut planned = pane_specs

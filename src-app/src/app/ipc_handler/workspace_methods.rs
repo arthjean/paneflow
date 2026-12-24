@@ -98,10 +98,11 @@ pub(crate) fn workspace_up_request(
             ));
         }
     };
-    if pane_specs.len() > MAX_PANES {
-        return Err(JsonRpcError::invalid_params(format!(
-            "layout exceeds maximum pane count ({MAX_PANES})"
-        )));
+    let limit = crate::layout::limits().panes_per_tab;
+    if !crate::layout::Limits::allows(limit, pane_specs.len()) {
+        return Err(JsonRpcError::invalid_params(
+            crate::layout::pane_limit_message(limit),
+        ));
     }
     let mut managed_worktrees: Vec<crate::workspace::worktree::ManagedWorktree> = Vec::new();
     let mut pane_worktrees: Vec<Option<String>> = Vec::with_capacity(pane_specs.len());
@@ -401,6 +402,7 @@ impl PaneFlowApp {
             .and_then(|(_, pane_idxs)| pane_idxs.iter().find_map(|i| planned[*i].cwd.clone()))
             .or_else(|| planned.iter().find_map(|p| p.cwd.clone()))
             .unwrap_or_else(crate::launch_cwd::implicit_launch_cwd);
+        let name = paneflow_layout::workspace_title(name, &ws_cwd.display().to_string());
         let mut ws = Workspace::restored_with_id(ws_id, &name, ws_cwd, tabs, active_tab);
         ws.managed_worktrees = self.not_yet_managed(managed_worktrees);
         Self::spawn_initial_git_stats(ws_id, ws.cwd.clone(), cx);

@@ -84,6 +84,7 @@ pub(crate) struct Connected {
     pub(crate) server: Option<HostInstanceToken>,
     pub(crate) rows: Vec<WorkspaceRow>,
     pub(crate) views: Vec<WorkspaceView>,
+    pub(crate) limits: paneflow_layout::Limits,
     pub(crate) notices: Vec<LayoutNotice>,
     pub(crate) write_error: Option<String>,
 }
@@ -134,6 +135,7 @@ pub(crate) enum Incoming {
         token: u64,
         not_found: bool,
         reason: String,
+        limit: Option<usize>,
         message: String,
     },
     UnsavedAnswered {
@@ -466,6 +468,8 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     let write_error = bootstrap.status["layout"]["write_error"]
         .as_str()
         .map(str::to_owned);
+    let limits =
+        serde_json::from_value(bootstrap.status["layout"]["limits"].clone()).unwrap_or_default();
     let mut views = Vec::with_capacity(bootstrap.workspaces.len());
     let first = bootstrap.view.as_ref().map(|view| view.workspace_id);
     if let Some(view) = bootstrap.view {
@@ -486,6 +490,7 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
         server: None,
         rows,
         views,
+        limits,
         notices,
         write_error,
     })
@@ -606,6 +611,7 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                             token,
                             not_found: false,
                             reason: "unreachable".to_string(),
+                            limit: None,
                             message: error.message,
                         });
                         return true;
@@ -613,6 +619,10 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     Err(error) => Incoming::Refused {
                         token,
                         not_found: is_not_found(&error),
+                        limit: error
+                            .data
+                            .as_ref()
+                            .and_then(|data| usize::try_from(data["limit"].as_u64()?).ok()),
                         reason: error.reason().unwrap_or(&error.code).to_string(),
                         message: error.message,
                     },

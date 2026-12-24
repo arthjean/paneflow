@@ -637,7 +637,7 @@ fn test_migrate_v1_preserves_surface_count() {
 }
 
 #[test]
-fn test_migrate_v1_caps_promoted_tabs() {
+fn test_migrate_v1_keeps_every_promoted_tab() {
     let surfaces: Vec<String> = (0..64)
         .map(|i| format!(r#"{{ "surface_type": "terminal", "name": "s{i}" }}"#))
         .collect();
@@ -656,17 +656,10 @@ fn test_migrate_v1_caps_promoted_tabs() {
     migrate_session_v1(&mut state);
 
     let ws = &state.workspaces[0];
-    assert_eq!(ws.tabs.len(), MAX_SESSION_TABS, "capped, not unbounded");
-    assert_eq!(
-        count_workspace_surfaces(ws),
-        MAX_SESSION_TABS,
-        "one surface per surviving tab"
-    );
+    assert_eq!(ws.tabs.len(), 64);
+    assert_eq!(count_workspace_surfaces(ws), 64, "one surface per tab");
     assert_eq!(ws.tabs[1].title, "s1");
-    assert_eq!(
-        ws.tabs[MAX_SESSION_TABS - 1].title,
-        format!("s{}", MAX_SESSION_TABS - 1)
-    );
+    assert_eq!(ws.tabs[63].title, "s63");
 }
 
 #[test]

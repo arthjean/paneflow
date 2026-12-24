@@ -5,7 +5,7 @@ use paneflow_host::SessionHost;
 use paneflow_host::process::{ProcessIdentity, ProcessVerdict};
 use paneflow_serve::launcher::LaunchSupport;
 use paneflow_serve::worker::RunningWorker;
-use paneflow_serve::{Launching, WorkerError};
+use paneflow_serve::{Launching, Limits, WorkerError};
 
 pub fn busy_home(home: &Path, lock_message: &str) -> String {
     match paneflow_host::bootstrap::read_instance_record(home) {
@@ -173,7 +173,11 @@ fn restore_session(
     }
 }
 
-pub fn open_worker(home: &Path, host: &Arc<SessionHost>) -> Result<RunningWorker, String> {
+pub fn open_worker(
+    home: &Path,
+    host: &Arc<SessionHost>,
+    limits: Limits,
+) -> Result<RunningWorker, String> {
     let support = LaunchSupport {
         helper_bin_dir: paneflow_host::helpers::current_hook_dir(home)
             .map_err(|missing| missing.to_string()),
@@ -182,7 +186,8 @@ pub fn open_worker(home: &Path, host: &Arc<SessionHost>) -> Result<RunningWorker
         host,
         Launching {
             support,
-                        ..Default::default()
+            limits,
+            ..Default::default()
         },
     )
     .map_err(|error| match error {

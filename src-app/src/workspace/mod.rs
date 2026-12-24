@@ -11,13 +11,11 @@ pub use git::{
 pub(crate) use ports::{PortEntry, one_per_port};
 pub use tab::{CONFINE_TIMEOUT, FloatingLayer, SpawnCwd, Tab};
 
-pub(crate) const MAX_TABS_PER_WORKSPACE: usize = 32;
-
 use gpui::{App, Entity, Window};
 use paneflow_config::schema::ButtonCommand;
 
 use crate::ai_types::AgentSession;
-use crate::layout::LayoutTree;
+use crate::layout::{LayoutTree, Limits, limits};
 use crate::pane::Pane;
 
 fn next_workspace_id() -> u64 {
@@ -191,14 +189,6 @@ impl Workspace {
         mut tabs: Vec<Tab>,
         active_tab: usize,
     ) -> Self {
-        if tabs.len() > MAX_TABS_PER_WORKSPACE {
-            log::warn!(
-                "session restore: workspace holds {} tabs, keeping the first {}",
-                tabs.len(),
-                MAX_TABS_PER_WORKSPACE
-            );
-            tabs.truncate(MAX_TABS_PER_WORKSPACE);
-        }
         let first = if tabs.is_empty() {
             Tab::empty()
         } else {
@@ -281,7 +271,7 @@ impl Workspace {
     }
 
     pub fn can_open_tab(&self) -> bool {
-        self.tabs.len() < MAX_TABS_PER_WORKSPACE
+        Limits::allows(limits().tabs_per_workspace, self.tabs.len() + 1)
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -417,7 +407,7 @@ mod tests {
 
     use std::collections::HashSet;
 
-    use super::{MAX_TABS_PER_WORKSPACE, Tab, Workspace};
+    use super::{Limits, Tab, Workspace, limits};
     use crate::layout::LayoutTree;
     use crate::terminal::TerminalView;
 
@@ -578,12 +568,27 @@ mod tests {
         let mut ws = test_workspace(cx);
         assert!(ws.can_open_tab());
         let mut tabs = ws.take_tabs();
-        tabs.extend((1..MAX_TABS_PER_WORKSPACE - 1).map(|i| Tab::new(format!("t{i}"), None)));
+        tabs.extend((1..limits().tabs_per_workspace - 1).map(|i| Tab::new(format!("t{i}"), None)));
         ws.project_tabs(tabs, 0);
         assert!(ws.can_open_tab(), "one slot is still free");
         let mut tabs = ws.take_tabs();
         tabs.push(Tab::new("last", None));
         ws.project_tabs(tabs, 0);
+        assert!(!ws.can_open_tab());
+        crate::layout::follow_limits(Limits {
+            tabs_per_workspace: 0,
+            ..Limits::default()
+        });
+        assert!(ws.can_open_tab(), "the server may set no limit");
+    }
+
+    #[gpui::test]
+    fn a_workspace_shows_more_tabs_than_a_new_one_may_open(cx: &mut TestAppContext) {
+        let _ = cx.add_empty_window();
+        let tabs = (0..40).map(|i| Tab::new(format!("t{i}"), None)).collect();
+        let ws = Workspace::restored_with_id(1, "many", Default::default(), tabs, 39);
+        assert_eq!(ws.tab_count(), 40);
+        assert_eq!(ws.active_tab_idx(), 39);
         assert!(!ws.can_open_tab());
     }
 

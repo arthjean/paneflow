@@ -4,7 +4,6 @@ use serde::Deserialize;
 
 use super::up_cmd::{DEFAULT_PORT_BASE, extract_tokens};
 use super::workspace_spec::{LayoutPreset, PaneSpec, validate_pane};
-use paneflow_config::schema::MAX_LAYOUT_LEAVES as MAX_PANES;
 
 pub const MAX_CAPTURE_LINES: u64 = 500;
 
@@ -115,6 +114,15 @@ pub struct FlowPlan {
     pub units: Vec<Unit>,
 }
 
+impl FlowPlan {
+    pub fn panes(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| matches!(unit.action, UnitAction::Spawn(_)))
+            .count()
+    }
+}
+
 pub fn load(src: &str) -> Result<FlowPlan, String> {
     let spec: FlowSpec = toml::from_str(src).map_err(|e| e.to_string())?;
     validate(&spec)?;
@@ -185,7 +193,6 @@ fn validate(spec: &FlowSpec) -> Result<(), String> {
         }
     }
 
-    let mut spawn_units = 0usize;
     let mut has_root_spawn = false;
     for step in &spec.steps {
         match (&step.pane, &step.send) {
@@ -247,7 +254,6 @@ fn validate(spec: &FlowSpec) -> Result<(), String> {
         if let Some(pane) = &step.pane {
             validate_pane(0, pane)
                 .map_err(|e| format!("step '{}': {}", step.id, e.replace("pane 0: ", "")))?;
-            spawn_units += step.foreach.as_ref().map_or(1, Vec::len);
             if step.needs.is_empty() {
                 has_root_spawn = true;
             }
@@ -274,11 +280,6 @@ fn validate(spec: &FlowSpec) -> Result<(), String> {
         validate_tokens(spec, step, &vars)?;
     }
 
-    if spawn_units > MAX_PANES {
-        return Err(format!(
-            "flow spawns {spawn_units} panes, exceeds MAX_PANES ({MAX_PANES})"
-        ));
-    }
     detect_cycles(spec)?;
     if !has_root_spawn {
         return Err(
@@ -737,17 +738,6 @@ mod tests {
         let src = "[defaults]\ntimeout_secs = 60\n\n[[step]]\nid = \"shard\"\nforeach = [\"api\"]\npane = { command = \"true\" }\nready = { pattern = \"ok\" }\ncapture = { var = \"out\", lines = 5 }\n\n[[step]]\nid = \"merge\"\nneeds = [\"shard\"]\nsend = { target = \"shard-api\", text = \"${out.db}\" }\n";
         let err = load(src).unwrap_err();
         assert!(err.contains("'db' is not a foreach item"), "got: {err}");
-    }
-
-    #[test]
-    fn pane_budget_is_enforced_statically() {
-        let items: Vec<String> = (0..MAX_PANES + 1).map(|i| format!("\"i{i}\"")).collect();
-        let src = format!(
-            "[defaults]\ntimeout_secs = 60\n\n[[step]]\nid = \"s\"\nforeach = [{}]\npane = {{ command = \"true\" }}\n",
-            items.join(", ")
-        );
-        let err = load(&src).unwrap_err();
-        assert!(err.contains("MAX_PANES"), "got: {err}");
     }
 
     #[test]

@@ -174,17 +174,9 @@ pub(super) fn surface_read_job(
 }
 
 pub(crate) fn sanitize_pane_name(raw: &str) -> Option<String> {
-    const MAX_NAME_LEN: usize = 64;
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_NAME_LEN)
-        .collect();
-    let cleaned = crate::markdown::strip_bidi_zero_width(cleaned)
-        .trim()
-        .to_string();
-    (!cleaned.is_empty()).then_some(cleaned)
+    paneflow_layout::explicit_name(Some(crate::markdown::strip_bidi_zero_width(
+        raw.to_string(),
+    )))
 }
 
 impl PaneFlowApp {

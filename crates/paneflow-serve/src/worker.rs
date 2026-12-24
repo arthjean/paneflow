@@ -191,6 +191,7 @@ pub(crate) fn assemble(
         launching.support,
         starter,
         Arc::clone(&surfaces),
+        launching.limits,
     )?);
     layout.start();
     let worker = Arc::new(Worker {
@@ -249,6 +250,7 @@ pub struct Launching {
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
     pub surface_types: Vec<Arc<dyn crate::surface_types::SurfaceDriver>>,
+    pub limits: paneflow_layout::Limits,
 }
 
 impl Default for Launching {
@@ -262,6 +264,7 @@ impl Default for Launching {
             usage_import: crate::usage::backfill::ImportLimits::default(),
             core_retry: crate::core_link::CoreRetry::default(),
             surface_types: Vec::new(),
+            limits: paneflow_layout::Limits::default(),
         }
     }
 }

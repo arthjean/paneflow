@@ -20,8 +20,8 @@ use paneflow_config::schema::{
 };
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
-    Bounds, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Model, Op, OpError,
-    Snapshot, SurfaceId,
+    Bounds, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Limits, Model, Op,
+    OpError, Snapshot, SurfaceId,
 };
 use serde_json::{Value, json};
 
@@ -529,9 +529,11 @@ fn try_batch(
     let mut applied_ops = Vec::with_capacity(ops.len());
     let mut spawns = Vec::new();
     for BatchOp { kind, op } in ops {
-        let applied = trial
-            .apply(op.clone(), now_ms)
-            .map_err(|error| op_refused(kind, error, refusal_cause(trial.state(), op, error)))?;
+        let applied = trial.apply(op.clone(), now_ms).map_err(|error| {
+            op_refused_by(trial.limits(), kind, error, || {
+                refusal_cause(trial.state(), op, error)
+            })
+        })?;
         offers_the_new_types(&core.surfaces, trial.state(), kind, op)?;
         keeps_unsaved(
             core,
@@ -632,6 +634,58 @@ fn op_kind(op: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn limit_reached(
+    limits: Limits,
+    error: OpError,
+) -> Option<(&'static str, usize, &'static str, &'static str)> {
+    Some(match error {
+        OpError::WorkspaceLimit => (
+            "the server",
+            limits.workspaces,
+            "workspaces",
+            "--max-workspaces",
+        ),
+        OpError::TotalSurfaceLimit => ("the server", limits.surfaces, "surfaces", "--max-surfaces"),
+        OpError::TabLimit => (
+            "a workspace",
+            limits.tabs_per_workspace,
+            "tabs",
+            "--max-tabs",
+        ),
+        OpError::PaneLimit => ("a tab", limits.panes_per_tab, "panes", "--max-panes"),
+        OpError::SurfaceLimit => (
+            "a group",
+            limits.panes_per_group,
+            "panes",
+            "--max-group-panes",
+        ),
+        OpError::NewGroupLimit => (
+            "a new group",
+            limits.panes_per_new_group,
+            "panes",
+            "--max-group-panes",
+        ),
+        _ => return None,
+    })
+}
+
+fn op_refused_by(
+    limits: Limits,
+    kind: &str,
+    error: OpError,
+    cause: impl FnOnce() -> Option<String>,
+) -> ServeError {
+    let Some((holder, limit, held, option)) = limit_reached(limits, error) else {
+        return op_refused(kind, error, cause());
+    };
+    let cause = format!("{holder} holds {limit} {held} at most, the limit that {option} sets");
+    let mut refused = op_refused(kind, error, Some(cause));
+    if let Some(data) = &mut refused.data {
+        data["limit"] = json!(limit);
+    }
+    refused
 }
 
 fn refusal_cause(state: &paneflow_layout::State, op: &Op, error: OpError) -> Option<String> {
@@ -979,6 +1033,7 @@ impl LayoutAuthority {
             LaunchSupport::default(),
             starter,
             Arc::new(Surfaces::with(Vec::new())),
+            Limits::default(),
         )
     }
 
@@ -989,14 +1044,16 @@ impl LayoutAuthority {
         support: LaunchSupport,
         starter: Arc<dyn SessionStarter>,
         surfaces: Arc<Surfaces>,
+        limits: Limits,
     ) -> Result<Self, StoreError> {
         let OpenedState {
             mut store,
-            model,
+            mut model,
             origin,
             notices,
             set_aside,
         } = crate::state_store::open(home)?;
+        model.set_limits(limits);
         let set_aside = note_the_sessions_of_then(home, &host, &mut store, set_aside);
         let live_sweep_due = !matches!(origin, Origin::Unreadable(_));
         let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
@@ -1244,6 +1301,18 @@ impl LayoutAuthority {
         state.surface(surface)?.definition.session.clone()
     }
 
+    pub fn limits(&self) -> Limits {
+        self.lock().model.limits()
+    }
+
+    pub fn room_for_workspace(&self, surfaces: usize) -> Result<(), ServeError> {
+        let core = self.lock();
+        let limits = core.model.limits();
+        limits
+            .room_for_workspace(core.model.state(), surfaces)
+            .map_err(|error| op_refused_by(limits, "create_workspace", error, || None))
+    }
+
     pub fn current_state(&self) -> paneflow_layout::State {
         let core = self.lock();
         core.model.state().clone()
@@ -1483,7 +1552,9 @@ impl LayoutAuthority {
         let applied = trial
             .apply_with_ids(op.clone(), now_ms, &ids)
             .map_err(|error| {
-                op_refused(kind, error, refusal_cause(core.model.state(), op, error))
+                op_refused_by(core.model.limits(), kind, error, || {
+                    refusal_cause(core.model.state(), op, error)
+                })
             })?;
         offers_the_new_types(&self.surfaces, trial.state(), kind, op)?;
         if ids.is_overdrawn() {
@@ -2581,6 +2652,7 @@ impl LayoutAuthority {
         let core = self.lock();
         json!({
             "notices": core.notices,
+            "limits": core.model.limits(),
             "shown": core.notices_shown,
             "write_error": core.write_failure,
         })
@@ -2841,6 +2913,7 @@ mod tests {
                 LaunchSupport::default(),
                 Arc::new(starter.clone()),
                 Arc::new(Surfaces::with(Vec::new())),
+                Limits::default(),
             )
             .expect("the layout opens"),
         );

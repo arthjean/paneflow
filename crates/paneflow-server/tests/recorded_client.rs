@@ -950,22 +950,22 @@ fn report_a_resume_reorder_workspaces_and_overflow_an_event(
             event_until(&mut control, &mut heard, stream);
         }
     }
-    let renamed = call_filling_a_message(
-        &mut control,
-        "layout.apply",
-        |title| json!({"op": {"op": "rename_workspace", "workspace": last, "title": title}}),
-    );
-    assert_eq!(renamed["error"]["code"], "too_large");
+    let added = call_filling_a_message(&mut control, "layout.apply", |drawn_by| {
+        let page = json!({"surface_type": "document", "path": "a", "ui": [drawn_by]});
+        json!({"ops": [{"op": "create_detached", "workspace": last,
+            "surface": {"id": 1_u64 << 52, "definition": page}}]})
+    });
+    assert_eq!(added["error"]["code"], "too_large", "{}", added["error"]);
     let dropped_types = [(); 2].map(|()| {
         let dropped = event_until(&mut control, &mut heard, "event_dropped");
-        assert_eq!(dropped["payload_type"], "workspace.renamed", "{dropped}");
+        assert_eq!(dropped["payload_type"], "surface.created", "{dropped}");
         assert_eq!(dropped["workspace_id"], last, "{dropped}");
         assert!(dropped["size"].as_u64() > Some(1024 * 1024), "{dropped}");
         dropped["event_type"].as_str().unwrap().to_owned()
     });
     assert_eq!(
         BTreeSet::from(dropped_types),
-        BTreeSet::from(["events.follow", "workspace.renamed"].map(str::to_owned))
+        BTreeSet::from(["events.follow", "surface.created"].map(str::to_owned))
     );
     heard
 }

@@ -141,7 +141,7 @@ impl PaneFlowApp {
                 let ws_id = pane.read(cx).workspace_id;
                 if !pane.read(cx).can_add_surface() {
                     self.show_toast(
-                        format!("Maximum tab count reached ({})", pane::MAX_PANE_TABS),
+                        crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
                     );
                     return;
@@ -160,7 +160,7 @@ impl PaneFlowApp {
                 );
                 if added.is_none() {
                     self.show_toast(
-                        format!("Maximum tab count reached ({})", pane::MAX_PANE_TABS),
+                        crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
                     );
                 }
@@ -182,7 +182,7 @@ impl PaneFlowApp {
                 let ws_id = pane.read(cx).workspace_id;
                 if !pane.read(cx).can_add_surface() {
                     self.show_toast(
-                        format!("Maximum tab count reached ({})", pane::MAX_PANE_TABS),
+                        crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
                     );
                     return;
@@ -216,7 +216,7 @@ impl PaneFlowApp {
                 );
                 let Some(pane::PaneSurface::Terminal(terminal)) = added else {
                     self.show_toast(
-                        format!("Maximum tab count reached ({})", pane::MAX_PANE_TABS),
+                        crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
                     );
                     return;

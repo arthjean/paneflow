@@ -4,12 +4,12 @@ use serde_json::json;
 
 use super::Rig;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::layout::MAX_PANES;
 use crate::pane::PaneEvent;
 use crate::{
     ClosePane, FocusLeft, FocusRight, JumpNextWaiting, NewTab, NextTab, PreviousTab,
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
+use paneflow_layout::MAX_PANES;
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
@@ -85,7 +85,7 @@ fn pin_split_is_refused_while_zoomed_and_at_the_pane_limit(cx: &mut TestAppConte
     assert_eq!(rig.requests(), Vec::<String>::new());
     assert!(
         rig.toasts()
-            .contains(&format!("Maximum pane count reached ({MAX_PANES})"))
+            .contains(&format!("Maximum pane count reached ({})", MAX_PANES))
     );
 }
 

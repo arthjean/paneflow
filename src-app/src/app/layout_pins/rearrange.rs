@@ -217,7 +217,7 @@ fn pin_a_surface_dropped_on_a_full_pane_is_refused_with_the_tab_limit_toast(
     rig.workspace("alpha");
     rig.focus("a");
     split_v(&mut rig);
-    for _ in 1..crate::pane::MAX_PANE_TABS {
+    for _ in 1..paneflow_layout::MAX_GROUP_PANES {
         rig.emit("b", PaneEvent::NewTab);
     }
     let full = rig.shape(0, 0);
@@ -237,7 +237,7 @@ fn pin_a_surface_dropped_on_a_full_pane_is_refused_with_the_tab_limit_toast(
         rig.toasts(),
         [format!(
             "Maximum tab count reached ({})",
-            crate::pane::MAX_PANE_TABS
+            paneflow_layout::MAX_GROUP_PANES
         )]
     );
 }

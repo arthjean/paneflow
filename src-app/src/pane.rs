@@ -327,7 +327,6 @@ const DROP_OVERLAY_BACKGROUND_ALPHA: f32 = 0.10;
 const SWAP_OVERLAY_FILL_ALPHA: f32 = 0.10;
 const SWAP_OVERLAY_BORDER_ALPHA: f32 = 0.22;
 const MAX_SURFACE_TITLE_LEN: usize = 24;
-pub const MAX_PANE_TABS: usize = 8;
 const TAB_BAR_HEIGHT: f32 = 26.0;
 const TAB_BAR_GAP: f32 = 3.0;
 const TAB_BAR_BOTTOM_INSET: f32 = 6.0;
@@ -1055,7 +1054,10 @@ impl Pane {
     }
 
     pub fn can_add_surface(&self) -> bool {
-        self.surfaces.len() < MAX_PANE_TABS
+        crate::layout::Limits::allows(
+            crate::layout::limits().panes_per_group,
+            self.surfaces.len() + 1,
+        )
     }
 
     pub(crate) fn project_surfaces(

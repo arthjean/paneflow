@@ -131,14 +131,14 @@ fn pin_an_imported_pane_of_more_tabs_than_the_limit_opens_whole(cx: &mut TestApp
     let LayoutNode::Pane { surfaces } = &mut children[0] else {
         panic!("the first child is a pane");
     };
-    while surfaces.len() < crate::pane::MAX_PANE_TABS + 4 {
+    while surfaces.len() < paneflow_layout::MAX_GROUP_PANES + 4 {
         let mut more = surfaces[0].clone();
         more.session = Some(SessionId::new());
         more.focus = Some(false);
         surfaces.push(more);
     }
     let expected = saved_tab_bars(&saved);
-    assert_eq!(expected[0][0].0.len(), crate::pane::MAX_PANE_TABS + 4);
+    assert_eq!(expected[0][0].0.len(), paneflow_layout::MAX_GROUP_PANES + 4);
     let mut rig = Rig::mount_restored(cx, &saved, Vec::new());
     assert_eq!(shown_tab_bars(&mut rig), expected);
 }

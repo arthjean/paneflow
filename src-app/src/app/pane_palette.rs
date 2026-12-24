@@ -584,7 +584,9 @@ impl PaneFlowApp {
                     }
                     if !tab.can_add_pane() {
                         self.show_toast(
-                            format!("Maximum pane count reached ({})", crate::layout::MAX_PANES),
+                            crate::layout::pane_limit_message(
+                                crate::layout::limits().panes_per_tab,
+                            ),
                             cx,
                         );
                         return;

@@ -7,7 +7,7 @@ use logging::{LogFormat, LogLevel, LogSize};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::server::{BuildInfo, OriginPattern, ServeOptions};
 use paneflow_host::{HostClient, HostClientError, HostError};
-use paneflow_serve::client_scripts;
+use paneflow_serve::{Limits, client_scripts};
 use serde_json::{Value, json};
 
 mod logging;
@@ -63,6 +63,63 @@ fn socket_mode(text: &str) -> Result<u32, String> {
         return Err("the owner must keep read and write access, as in 0600".into());
     }
     Ok(mode)
+}
+
+#[derive(clap::Args)]
+struct LimitArgs {
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = Limits::default().workspaces,
+        overrides_with = "max_workspaces",
+        help = "Refuse a new workspace once the server holds N (0 for no limit). Lowering a limit closes nothing"
+    )]
+    max_workspaces: usize,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = Limits::default().surfaces,
+        overrides_with = "max_surfaces",
+        help = "Refuse a new surface once all workspaces together hold N, detached surfaces included (0 for no limit)"
+    )]
+    max_surfaces: usize,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = Limits::default().tabs_per_workspace,
+        overrides_with = "max_tabs",
+        help = "Refuse a new tab once its workspace holds N (0 for no limit)"
+    )]
+    max_tabs: usize,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = Limits::default().panes_per_tab,
+        overrides_with = "max_panes",
+        help = "Refuse a new pane once its tab shows N, where a group counts for one (0 for no limit)"
+    )]
+    max_panes: usize,
+    #[arg(
+        long,
+        value_name = "N",
+        overrides_with = "max_group_panes",
+        help = "Refuse a new pane in a group that holds N, and a group opened with more (0 for no limit). By default, 8 and 64"
+    )]
+    max_group_panes: Option<usize>,
+}
+
+impl LimitArgs {
+    fn into_limits(self) -> Limits {
+        let unset = Limits::default();
+        Limits {
+            workspaces: self.max_workspaces,
+            surfaces: self.max_surfaces,
+            tabs_per_workspace: self.max_tabs,
+            panes_per_tab: self.max_panes,
+            panes_per_group: self.max_group_panes.unwrap_or(unset.panes_per_group),
+            panes_per_new_group: self.max_group_panes.unwrap_or(unset.panes_per_new_group),
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -131,6 +188,8 @@ struct ServeArgs {
             help = "Permissions of the Unix socket, owner and group bits only (defaults to 0600, not available on Windows). With 0660, every member of the group can read your panes and run programs as you"
         )]
     socket_mode: Option<u32>,
+    #[command(flatten)]
+    limits: LimitArgs,
     #[arg(
         long,
         help = "Keep the administrator rights of a terminal opened with Run as administrator, and admit only programs that have them (Windows only)"
@@ -416,8 +475,10 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         maintain_integrations,
         ready_stdout,
         restore,
+        limits,
         ..
     } = asked;
+    let limits = limits.into_limits();
     cap_malloc_arenas();
     let startup_deadline = std::time::Instant::now() + paneflow_host::bootstrap::STARTUP_WAIT;
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
@@ -450,7 +511,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         host.retire();
         return EXIT_RUNTIME;
     }
-    let worker = match server::open_worker(home, &host) {
+    let worker = match server::open_worker(home, &host, limits) {
         Ok(worker) => worker,
         Err(message) => {
             eprintln!("paneflow-server: {message}");

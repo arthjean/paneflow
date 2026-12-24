@@ -3044,6 +3044,7 @@ impl HostApi {
                     session_count: host.owned_sessions().len(),
                     config: host.worker_lane().map(|lane| lane.loaded_config()),
                     listeners: self.shared.listeners(host),
+                    limits: host.worker_lane().and_then(|lane| lane.layout_limits()),
                 }
             ));
         }

@@ -8,7 +8,9 @@ use crate::ids::{LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId
 
 pub const MAX_PANES: usize = paneflow_config::schema::MAX_LAYOUT_LEAVES;
 pub const MAX_TABS_PER_WORKSPACE: usize = 32;
-pub const MAX_PANE_SURFACES: usize = 64;
+pub const MAX_GROUP_PANES: usize = 8;
+
+pub const MAX_NEW_GROUP_PANES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

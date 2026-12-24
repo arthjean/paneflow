@@ -8,9 +8,10 @@ use paneflow_config::schema::{
 
 use crate::detached::{self, Place};
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
+use crate::limits::Limits;
 use crate::model::{
-    Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
-    Node, Pane, Slot, Split, State, Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Bounds, Child, Direction, Group, Layer, Node, Pane, Slot, Split, State, Surface, Tab,
+    TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::session::{empty_tab, export_node};
 use crate::tree;
@@ -484,9 +485,18 @@ pub(crate) struct Scratch {
     pub(crate) focus: Option<SlotId>,
     pub(crate) zoom: Option<(SlotId, bool)>,
     pub(crate) now_ms: u64,
+    pub(crate) limits: Limits,
 }
 
 impl Scratch {
+    pub(crate) fn check_group_of(&self, panes: usize) -> Result<(), OpError> {
+        if Limits::allows(self.limits.panes_per_group, panes) {
+            Ok(())
+        } else {
+            Err(OpError::SurfaceLimit)
+        }
+    }
+
     pub(crate) fn focus(&mut self, pane: Option<SlotId>) {
         let Some(pane) = pane else {
             return;
@@ -607,7 +617,7 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
         Op::SelectTab { tab } => select_tab(s, tab),
         Op::SelectWorkspace { workspace, focus } => select_workspace(s, workspace, focus),
         Op::RenameSurface { surface, name } => {
-            surface_mut(s, surface)?.definition.custom_name = name;
+            surface_mut(s, surface)?.definition.custom_name = explicit_name(name);
             Ok(())
         }
         Op::RenameTab { tab, name } => {
@@ -615,7 +625,8 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             Ok(())
         }
         Op::RenameWorkspace { workspace, title } => {
-            workspace_mut(&mut s.state, workspace)?.title = title;
+            let renamed = workspace_mut(&mut s.state, workspace)?;
+            renamed.title = workspace_title(title, &renamed.cwd);
             Ok(())
         }
         Op::SetWorkspaceCwd { workspace, cwd } => {
@@ -813,8 +824,11 @@ fn next_split(counter: &IdSource) -> impl FnMut() -> SplitId + '_ {
 }
 
 fn build_pane(s: &mut Scratch, new: NewPane) -> Result<Group, OpError> {
-    if new.surfaces.is_empty() || new.surfaces.len() > MAX_PANE_SURFACES {
+    if new.surfaces.is_empty() {
         return Err(OpError::Invalid);
+    }
+    if !Limits::allows(s.limits.panes_per_new_group, new.surfaces.len()) {
+        return Err(OpError::NewGroupLimit);
     }
     consume(s, new.id.0)?;
     let mut panes = Vec::with_capacity(new.surfaces.len());
@@ -842,6 +856,7 @@ pub(crate) fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface,
     consume(s, new.id.0)?;
     let mut definition = new.definition;
     definition.focus = None;
+    definition.custom_name = explicit_name(definition.custom_name);
     let surface = Surface {
         id: new.id,
         definition,
@@ -948,9 +963,6 @@ fn split(
     if tab.zoom_covering(target).is_some() {
         return Err(OpError::Zoomed);
     }
-    if tab.slot_count() + new_node_leaves(&new) > MAX_PANES {
-        return Err(OpError::PaneLimit);
-    }
     let added = build_node(s, new)?;
     let first = first_placed(&added);
     let Scratch { state, counter, .. } = s;
@@ -975,9 +987,6 @@ fn share_of_before(ratio: Option<f32>) -> Result<f32, OpError> {
 pub(crate) fn check_split_target(tab: &Tab, target: SlotId) -> Result<(), OpError> {
     if tab.zoom_covering(target).is_some() {
         return Err(OpError::Zoomed);
-    }
-    if tab.slot_count() >= MAX_PANES {
-        return Err(OpError::PaneLimit);
     }
     Ok(())
 }
@@ -1004,16 +1013,12 @@ pub(crate) fn split_with(
 
 fn add_surface(s: &mut Scratch, slot: SlotId, new: NewSurface) -> Result<(), OpError> {
     let count = s.state.slot(slot).ok_or(OpError::NotFound)?.panes.len();
-    if count >= PANE_TAB_CAP {
-        return Err(OpError::SurfaceLimit);
-    }
+    s.check_group_of(count + 1)?;
     let pane = place_surface(s, slot, new)?;
     edit_slot(&mut s.state, slot, |group| group.push(pane))?;
     s.focus(Some(slot));
     Ok(())
 }
-
-pub const PANE_TAB_CAP: usize = 8;
 
 fn select_surface(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError> {
     let location = s.state.find_surface(surface).ok_or(OpError::NotFound)?;
@@ -1024,15 +1029,7 @@ fn select_surface(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError> {
 
 fn build_tab(s: &mut Scratch, new: NewTab) -> Result<Tab, OpError> {
     consume(s, new.id.0)?;
-    let root = match new.root {
-        Some(root) => {
-            if new_node_leaves(&root) > MAX_PANES {
-                return Err(OpError::PaneLimit);
-            }
-            Some(build_node(s, root)?)
-        }
-        None => None,
-    };
+    let root = new.root.map(|root| build_node(s, root)).transpose()?;
     let focused = root.as_ref().and_then(first_placed);
     Ok(Tab {
         id: new.id,
@@ -1066,31 +1063,27 @@ fn open_tab(
     }
     let shown = ws.active_tab;
     let fills_the_workspace = ws.is_empty_shell();
-    place_tab(ws, tab)?;
+    place_tab(ws, tab);
     if !focus && !fills_the_workspace {
         ws.active_tab = shown;
     }
     Ok(())
 }
 
-pub(crate) fn place_tab(ws: &mut Workspace, tab: Tab) -> Result<(), OpError> {
+pub(crate) fn place_tab(ws: &mut Workspace, tab: Tab) {
     if ws.is_empty_shell() {
         ws.tabs[0] = tab;
         ws.active_tab = 0;
-        return Ok(());
-    }
-    if ws.tabs.len() >= MAX_TABS_PER_WORKSPACE {
-        return Err(OpError::TabLimit);
+        return;
     }
     ws.tabs.push(tab);
     ws.active_tab = ws.tabs.len() - 1;
-    Ok(())
 }
 
 fn create_workspace(s: &mut Scratch, new: NewWorkspace, select: bool) -> Result<(), OpError> {
     consume(s, new.id.0)?;
     let mut tabs = Vec::new();
-    for tab in new.tabs.into_iter().take(MAX_TABS_PER_WORKSPACE) {
+    for tab in new.tabs {
         tabs.push(build_tab(s, tab)?);
     }
     if tabs.is_empty() {
@@ -1099,7 +1092,7 @@ fn create_workspace(s: &mut Scratch, new: NewWorkspace, select: bool) -> Result<
     let active_tab = new.active_tab.min(tabs.len() - 1);
     s.state.workspaces.push(Workspace {
         id: new.id,
-        title: new.title,
+        title: workspace_title(new.title, &new.cwd),
         cwd: new.cwd,
         space: new.space,
         tabs,
@@ -1475,8 +1468,35 @@ fn select_workspace(s: &mut Scratch, workspace: WorkspaceId, focus: bool) -> Res
     Ok(())
 }
 
+pub const MAX_LABEL_CHARS: usize = 128;
+
+fn label(typed: &str) -> String {
+    let shown: String = typed.chars().filter(|c| !c.is_control()).collect();
+    first_chars(shown.trim_start(), MAX_LABEL_CHARS)
+}
+
+fn first_chars(text: &str, count: usize) -> String {
+    let cut: String = text.chars().take(count).collect();
+    cut.trim_end().to_string()
+}
+
+pub fn numbered_label(label: &str, number: usize) -> String {
+    let suffix = format!("-{number}");
+    let kept = MAX_LABEL_CHARS.saturating_sub(suffix.len());
+    first_chars(label, kept) + &suffix
+}
+
+pub fn workspace_title(typed: String, cwd: &str) -> String {
+    explicit_name(Some(typed)).unwrap_or_else(|| folder_label(cwd))
+}
+
+fn folder_label(cwd: &str) -> String {
+    let folder = cwd.rsplit(['/', '\\']).find(|part| !part.is_empty());
+    explicit_name(folder.map(str::to_string)).unwrap_or_else(|| "Terminal".to_string())
+}
+
 pub fn explicit_name(name: Option<String>) -> Option<String> {
-    name.map(|name| name.trim().to_string())
+    name.map(|name| label(&name))
         .filter(|name| !name.is_empty())
 }
 
@@ -1499,6 +1519,7 @@ fn update_surface(
 ) -> Result<(), OpError> {
     let target = surface_mut(s, surface)?;
     definition.focus = None;
+    definition.custom_name = explicit_name(definition.custom_name);
     definition.session = target.definition.session.clone();
     definition.surface_type = target.definition.surface_type.clone();
     definition.variant = target.definition.variant.clone();
@@ -1702,7 +1723,7 @@ fn move_pane(
     if held == Named::Place(target) {
         return Err(OpError::Invalid);
     }
-    check_move(&s.state, held, from, target, to, held.is_grouped())?;
+    check_move(&s.state, held, from, target, to)?;
     let follows = in_use(&s.state, from, held);
     if from.0 != to.0 {
         let home = s.state.workspaces[to.0].id;
@@ -1728,7 +1749,6 @@ fn check_move(
     from: (usize, usize),
     target: SlotId,
     to: (usize, usize),
-    adds_a_place: bool,
 ) -> Result<(), OpError> {
     let source = &state.workspaces[from.0].tabs[from.1];
     let dest = &state.workspaces[to.0].tabs[to.1];
@@ -1738,9 +1758,6 @@ fn check_move(
         .is_some()
     {
         return Err(OpError::Zoomed);
-    }
-    if (from != to || adds_a_place) && dest.slot_count() >= MAX_PANES {
-        return Err(OpError::PaneLimit);
     }
     Ok(())
 }
@@ -1828,15 +1845,11 @@ fn move_surface(
             {
                 return Err(OpError::Zoomed);
             }
-            if tab
-                .slot(target)
-                .is_some_and(|slot| slot.panes.len() >= PANE_TAB_CAP)
-            {
-                return Err(OpError::SurfaceLimit);
-            }
+            let held = tab.slot(target).map_or(0, |slot| slot.panes.len());
+            s.check_group_of(held + 1)?;
         }
         Some((_, _, new_slot)) => {
-            check_move(&s.state, held, from, target, to, held.is_grouped())?;
+            check_move(&s.state, held, from, target, to)?;
             consume(s, new_slot.0)?;
         }
     }
@@ -1902,11 +1915,6 @@ fn move_pane_to_new_tab(
     if source_panes <= 1 && src_ws == dest_ws && !held.is_grouped() {
         return Err(OpError::Invalid);
     }
-    if !s.state.workspaces[dest_ws].is_empty_shell()
-        && s.state.workspaces[dest_ws].tabs.len() >= MAX_TABS_PER_WORKSPACE
-    {
-        return Err(OpError::TabLimit);
-    }
     consume(s, tab_id.0)?;
     let Scratch { state, counter, .. } = s;
     let source = &mut state.workspaces[src_ws].tabs[src_tab];
@@ -1934,7 +1942,7 @@ fn move_pane_to_new_tab(
         root: Some(moved.into_node()),
         ..empty_tab(tab_id)
     };
-    place_tab(&mut s.state.workspaces[dest_ws], tab)?;
+    place_tab(&mut s.state.workspaces[dest_ws], tab);
     if let Some(index) = index {
         let dest = &mut s.state.workspaces[dest_ws];
         let last = dest.tabs.len().saturating_sub(1);
@@ -1961,10 +1969,6 @@ fn move_tab(
     if src_ws == dest_ws {
         return Err(OpError::Invalid);
     }
-    let dest = &s.state.workspaces[dest_ws];
-    if !dest.is_empty_shell() && dest.tabs.len() >= MAX_TABS_PER_WORKSPACE {
-        return Err(OpError::TabLimit);
-    }
     let ws = &mut s.state.workspaces[src_ws];
     let moved = ws.tabs.remove(src_tab);
     settle_active_tab(ws, src_tab);
@@ -1972,7 +1976,7 @@ fn move_tab(
     let target = s.state.workspaces[dest_ws].id;
     rehome(s, moved.panes().filter_map(pane_session).collect(), target);
     let dest = &mut s.state.workspaces[dest_ws];
-    place_tab(dest, moved)?;
+    place_tab(dest, moved);
     if let Some(index) = index {
         let last = dest.tabs.len() - 1;
         reorder_in(dest, last, index.min(last));
@@ -2233,9 +2237,6 @@ fn float_pane(s: &mut Scratch, pane: SlotId, bounds: Bounds) -> Result<(), OpErr
     if tab.layer_of(held.slot()).is_some() {
         return Err(OpError::Invalid);
     }
-    if held.is_grouped() && tab.slot_count() >= MAX_PANES {
-        return Err(OpError::PaneLimit);
-    }
     let taken = take_named(tab, held, Reflow::GiveSpaceToNeighbor, || {
         SlotId(counter.allocate())
     })?;
@@ -2263,9 +2264,7 @@ fn open_floating(
     let tab = tab
         .or_else(|| active_tab_id(&s.state))
         .ok_or(OpError::NotFound)?;
-    if tab_mut(&mut s.state, tab)?.slot_count() + new_node_leaves(&new) > MAX_PANES {
-        return Err(OpError::PaneLimit);
-    }
+    tab_mut(&mut s.state, tab)?;
     let root = build_node(s, new)?;
     let opened = first_placed(&root);
     let layer = LayerId(s.counter.allocate());
@@ -2289,9 +2288,6 @@ fn dock_pane(s: &mut Scratch, pane: SlotId) -> Result<(), OpError> {
     let tab = tab_of_slot(state, held.slot())?;
     if tab.root.is_some() || tab.layer_of(held.slot()).is_none() {
         return Err(OpError::Invalid);
-    }
-    if held.is_grouped() && tab.slot_count() >= MAX_PANES {
-        return Err(OpError::PaneLimit);
     }
     let taken = take_named(tab, held, Reflow::GiveSpaceToNeighbor, || {
         SlotId(counter.allocate())
@@ -2397,9 +2393,6 @@ fn restore_layout(s: &mut Scratch, tab: TabId, layout: NewNode) -> Result<(), Op
     if needed == 0 {
         return Err(OpError::Invalid);
     }
-    if needed > MAX_PANES {
-        return Err(OpError::PaneLimit);
-    }
     let current = tab_mut(&mut s.state, tab)?;
     current.zoomed = None;
     let focused = current.focused;
@@ -2473,9 +2466,6 @@ fn launch_template(
     let ws = &s.state.workspaces[idx];
     if ws.active_tab().is_some_and(Tab::is_zoomed) {
         return Err(OpError::Zoomed);
-    }
-    if new_node_leaves(&root) > MAX_PANES {
-        return Err(OpError::PaneLimit);
     }
     let root = build_node(s, root)?;
     let focus = focus
@@ -2608,7 +2598,7 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
         && s.state.workspaces[ws_idx].tabs[home_tab].worktree == record.worktree
         && s.state
             .slot(record.place.id)
-            .is_some_and(|slot| slot.panes.len() < PANE_TAB_CAP)
+            .is_some_and(|slot| s.check_group_of(slot.panes.len() + 1).is_ok())
     {
         return Ok(rejoin_group(s, (home_ws, home_tab), record.place, at));
     }
@@ -2616,11 +2606,6 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
     let place = ws
         .tab_index(record.tab)
         .filter(|idx| ws.tabs[*idx].worktree == record.worktree);
-    if let Some(tab_idx) = place
-        && ws.tabs[tab_idx].slot_count() >= MAX_PANES
-    {
-        return Err(OpError::PaneLimit);
-    }
     let shown = shown_sessions(&s.state);
     let Some(mut reopened) = reopen_place(s, &shown, record.place) else {
         return Ok(false);
@@ -2681,7 +2666,7 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
                 worktree: record.worktree,
                 ..empty_tab(TabId(s.counter.allocate()))
             };
-            place_tab(&mut s.state.workspaces[ws_idx], tab)?;
+            place_tab(&mut s.state.workspaces[ws_idx], tab);
             point_at(&mut s.state, ws_idx);
         }
     }
@@ -2767,9 +2752,6 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
         }
         (None, None) => return Ok(false),
     };
-    if s.state.workspaces[ws_idx].tabs.len() >= MAX_TABS_PER_WORKSPACE {
-        return Err(OpError::TabLimit);
-    }
     places.reverse();
     let root = layout.and_then(|layout| rebuild_from_layout(s, &layout, &mut places));
     let floating = floating
@@ -2795,7 +2777,7 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
     }
     tab.show_a_layer_when_nothing_is_tiled();
     let ws = &mut s.state.workspaces[ws_idx];
-    place_tab(ws, tab)?;
+    place_tab(ws, tab);
     let last = ws.tabs.len() - 1;
     reorder_in(ws, last, index.min(last));
     if shown_index(&s.state) != Some(ws_idx) {

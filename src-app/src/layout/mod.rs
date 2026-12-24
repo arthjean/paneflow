@@ -23,4 +23,24 @@ pub use tree::{LayoutTree, SplitDirection};
 
 pub(crate) const PANE_GUTTER_PX: f32 = tree::DIVIDER_PX;
 
-pub(crate) use paneflow_config::schema::MAX_LAYOUT_LEAVES as MAX_PANES;
+thread_local! {
+    static LIMITS: std::cell::Cell<Limits> = std::cell::Cell::default();
+}
+
+pub(crate) use paneflow_layout::Limits;
+
+pub(crate) fn limits() -> Limits {
+    LIMITS.get()
+}
+
+pub(crate) fn follow_limits(limits: Limits) {
+    LIMITS.set(limits);
+}
+
+pub(crate) fn pane_limit_message(limit: usize) -> String {
+    format!("Maximum pane count reached ({limit})")
+}
+
+pub(crate) fn group_limit_message(limit: usize) -> String {
+    format!("Maximum tab count reached ({limit})")
+}

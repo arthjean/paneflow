@@ -75,6 +75,26 @@ pub fn run(
     )
 }
 
+fn check_pane_limit(client: &impl IpcTransport, panes: usize) -> Result<(), CliError> {
+    const DEFAULT_LIMIT: usize = paneflow_config::schema::MAX_LAYOUT_LEAVES;
+    if panes <= DEFAULT_LIMIT {
+        return Ok(());
+    }
+    let status = client
+        .call("server.status", json!({}))
+        .map_err(CliError::runtime)?;
+    let limit = status["limits"]["panes_per_tab"]
+        .as_u64()
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(DEFAULT_LIMIT);
+    if limit != 0 && panes > limit {
+        return Err(CliError::runtime(format!(
+            "flow spawns {panes} panes, and a tab of this server holds {limit} at most (--max-panes)"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_with_config(
     client: &impl IpcTransport,
     file: &str,
@@ -95,6 +115,7 @@ pub(crate) fn run_with_config(
         super::print_json(&dry_run_plan(&plan, &runs))?;
         return Ok(EXIT_OK);
     }
+    check_pane_limit(client, plan.panes())?;
 
     Engine {
         client,
@@ -1156,6 +1177,7 @@ mod tests {
         reads: RefCell<HashMap<u64, Vec<Option<String>>>>,
         refusals: RefCell<HashMap<&'static str, String>>,
         lost: RefCell<HashSet<&'static str>>,
+        status: RefCell<Value>,
     }
     impl FakeInstance {
         fn new() -> Self {
@@ -1164,6 +1186,7 @@ mod tests {
                 reads: RefCell::new(HashMap::new()),
                 refusals: RefCell::new(HashMap::new()),
                 lost: RefCell::new(HashSet::new()),
+                status: RefCell::new(json!({})),
             }
         }
         fn refuse(&self, method: &'static str, error: &str) {
@@ -1223,6 +1246,7 @@ mod tests {
                     }
                 }
                 "surface.send_text" => Ok(json!({ "sent": true })),
+                "server.status" => Ok(self.status.borrow().clone()),
                 other => Err(format!("unexpected method {other}")),
             }
         }
@@ -1349,6 +1373,22 @@ mod tests {
         let file = dir.path().join("flow.toml");
         std::fs::write(&file, body).unwrap();
         file
+    }
+
+    #[test]
+    fn a_flow_opens_as_many_panes_as_the_server_it_runs_on_allows() {
+        let fake = FakeInstance::new();
+        let refused = |panes: usize| match check_pane_limit(&fake, panes) {
+            Ok(()) => None,
+            Err(CliError { message, .. }) => Some(message),
+        };
+        assert_eq!(refused(32), None);
+        assert!(refused(33).unwrap().contains("holds 32 at most"));
+        *fake.status.borrow_mut() = json!({"limits": {"panes_per_tab": 40}});
+        assert_eq!(refused(40), None);
+        assert!(refused(41).unwrap().contains("holds 40 at most"));
+        *fake.status.borrow_mut() = json!({"limits": {"panes_per_tab": 0}});
+        assert_eq!(refused(1000), None);
     }
 
     fn run_flow(fake: &FakeInstance, file: &std::path::Path) -> i32 {

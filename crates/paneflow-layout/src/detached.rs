@@ -1,13 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{LayerId, PaneId, SlotId, SurfaceId, TabId, WorkspaceId};
-use crate::model::{
-    Bounds, Direction, Group, Layer, MAX_PANES, MAX_TABS_PER_WORKSPACE, Pane, State, Surface, Tab,
-};
+use crate::model::{Bounds, Direction, Group, Layer, Pane, State, Surface, Tab};
 use crate::ops::{
-    Edge, Lifted, NewSurface, PANE_TAB_CAP, Reflow, Scratch, build_surface, check_split_target,
-    consume, edit_slot, lift_slot, place_tab, remove_tab, split_with, tab_mut, tab_of_slot,
-    workspace_mut,
+    Edge, Lifted, NewSurface, Reflow, Scratch, build_surface, check_split_target, consume,
+    edit_slot, lift_slot, place_tab, remove_tab, split_with, tab_mut, tab_of_slot, workspace_mut,
 };
 use crate::session::empty_tab;
 use crate::{Effect, OpError};
@@ -175,9 +172,7 @@ pub(crate) fn place(
         }
         Place::Group { target } => {
             let held = s.state.slot(target).ok_or(OpError::NotFound)?;
-            if held.panes.len() >= PANE_TAB_CAP {
-                return Err(OpError::SurfaceLimit);
-            }
+            s.check_group_of(held.panes.len() + 1)?;
             let active = held.active;
             let added = pane(s, target);
             edit_slot(&mut s.state, target, |group| {
@@ -203,10 +198,7 @@ pub(crate) fn place(
             let ws = workspace_mut(&mut s.state, workspace)?;
             let active = ws.active_tab;
             let alone = ws.is_empty_shell();
-            if !alone && ws.tabs.len() >= MAX_TABS_PER_WORKSPACE {
-                return Err(OpError::TabLimit);
-            }
-            place_tab(ws, added)?;
+            place_tab(ws, added);
             if !focus && !alone {
                 ws.active_tab = active;
             }
@@ -215,9 +207,6 @@ pub(crate) fn place(
         Place::Floating { tab, slot, bounds } => {
             if !bounds.fits_the_tab() {
                 return Err(OpError::Invalid);
-            }
-            if tab_mut(&mut s.state, tab)?.slot_count() >= MAX_PANES {
-                return Err(OpError::PaneLimit);
             }
             consume(s, slot.0)?;
             let layer = Layer {

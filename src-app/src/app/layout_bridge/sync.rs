@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::client::{Connected, Incoming, LayoutLink, LayoutNotice, Request};
 use crate::PaneFlowApp;
-use crate::layout::MAX_PANES;
+use crate::layout::{limits, pane_limit_message};
 use crate::workspace::{PortEntry, one_per_port};
 
 const DRAIN_MAX_PER_TICK: usize = 256;
@@ -701,14 +701,20 @@ fn view_sessions(view: &WorkspaceView) -> impl Iterator<Item = String> + '_ {
         .filter_map(|pane| pane.surface.session.clone())
 }
 
-pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
+pub(crate) fn refusal_message(kind: &str, reason: &str, limit: Option<usize>) -> Option<String> {
+    let reached = |ours: usize| limit.unwrap_or(ours);
     let message = match (kind, reason) {
+        (_, "workspace_limit") => {
+            format!("Workspace limit reached ({})", reached(limits().workspaces))
+        }
+        (_, "total_surface_limit") => format!(
+            "This server holds the most surfaces it can ({})",
+            reached(limits().surfaces)
+        ),
         (
             "split" | "undo_close" | "launch_template" | "open_floating",
             "pane_limit" | "ids_exhausted",
-        ) => {
-            format!("Maximum pane count reached ({MAX_PANES})")
-        }
+        ) => pane_limit_message(reached(limits().panes_per_tab)),
         ("split", "zoomed") => "Unzoom before splitting panes".to_string(),
         ("undo_close" | "open_tab" | "move_pane_to_new_tab", "tab_limit") => {
             "Tab limit reached for this workspace".to_string()
@@ -872,6 +878,7 @@ impl PaneFlowApp {
                 token,
                 not_found: _,
                 reason,
+                limit,
                 message,
             } => {
                 let Some(pending) = self.layout.sync.settle(token) else {
@@ -885,7 +892,7 @@ impl PaneFlowApp {
                 self.layout.sync.reread(pending.workspace);
                 let text = match reason.as_str() {
                     paneflow_api::methods::layout::NOT_SAVED => Some(message),
-                    _ => refusal_message(pending.kind, &reason),
+                    _ => refusal_message(pending.kind, &reason, limit),
                 };
                 if let Some(text) = text {
                     self.show_toast(text, cx);
@@ -957,6 +964,8 @@ impl PaneFlowApp {
 
     fn layout_connected(&mut self, connected: Connected, cx: &mut Context<Self>) {
         self.keep_the_focus_after_a_cut();
+        crate::layout::follow_limits(connected.limits);
+        self.layout.model.set_limits(connected.limits);
         let sync = &mut self.layout.sync;
         sync.phase = Phase::Live;
         sync.pending.clear();
@@ -1478,8 +1487,26 @@ mod tests {
     #[test]
     fn a_refused_split_at_the_pane_limit_names_the_limit() {
         assert_eq!(
-            refusal_message("split", "pane_limit"),
-            Some(format!("Maximum pane count reached ({MAX_PANES})"))
+            refusal_message("split", "pane_limit", None).as_deref(),
+            Some("Maximum pane count reached (32)")
         );
+        for (kind, reason, shown) in [
+            ("split", "pane_limit", "Maximum pane count reached (4)"),
+            (
+                "create_workspace",
+                "workspace_limit",
+                "Workspace limit reached (4)",
+            ),
+            (
+                "undo_close",
+                "total_surface_limit",
+                "This server holds the most surfaces it can (4)",
+            ),
+        ] {
+            assert_eq!(
+                refusal_message(kind, reason, Some(4)).as_deref(),
+                Some(shown)
+            );
+        }
     }
 }

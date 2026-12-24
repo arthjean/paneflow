@@ -10,8 +10,6 @@ pub const SESSION_SCHEMA_VERSION_V2: u32 = 2;
 
 pub const SESSION_SCHEMA_VERSION_V1: u32 = 1;
 
-pub const MAX_SESSION_TABS: usize = 32;
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionState {
     pub version: u32,
@@ -506,16 +504,6 @@ fn migrate_workspace_v1(ws: &mut WorkspaceSession) {
     demote_panes_to_focused_surface(&mut root, &mut promoted);
     ws.tabs.push(TabSession::with_layout(root));
     ws.tabs.append(&mut promoted);
-    if ws.tabs.len() > MAX_SESSION_TABS {
-        let dropped = ws.tabs.len() - MAX_SESSION_TABS;
-        tracing::warn!(
-            workspace = %ws.title,
-            dropped,
-            cap = MAX_SESSION_TABS,
-            "session v1 migration: workspace exceeds the tab cap, surplus tabs dropped"
-        );
-        ws.tabs.truncate(MAX_SESSION_TABS);
-    }
     ws.active_tab = 0;
 }
 

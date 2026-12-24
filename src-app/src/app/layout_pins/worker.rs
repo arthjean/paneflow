@@ -95,6 +95,10 @@ impl Running {
     }
 
     fn open_at(home: &Path, client_home: &Path) -> Self {
+        Self::open_limited(home, client_home, paneflow_layout::Limits::default())
+    }
+
+    fn open_limited(home: &Path, client_home: &Path, limits: paneflow_layout::Limits) -> Self {
         let endpoint = paneflow_home::host_endpoint_path(client_home);
         let host = paneflow_host::SessionHost::open(
             home,
@@ -108,6 +112,7 @@ impl Running {
             paneflow_serve::Launching {
                 support: paneflow_serve::launcher::LaunchSupport::default(),
                 starter: Some(Arc::new(starter.clone())),
+                limits,
                 ..Default::default()
             },
         )
@@ -652,6 +657,7 @@ fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offer
                     views: vec![
                         serde_json::from_value(before_the_start).expect("a view without sessions"),
                     ],
+                    limits: Default::default(),
                     notices: Vec::new(),
                     write_error: None,
                 },
@@ -732,7 +738,7 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
         .map(|surface| surface.id.0)
         .expect("alpha holds a surface");
     let mut anchor = first;
-    for _ in 1..crate::layout::MAX_PANES {
+    for _ in 1..paneflow_layout::MAX_PANES {
         let split = call(
             &home,
             "surface.split",
@@ -743,7 +749,7 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
     attach(&mut rig);
     assert_converged(&mut rig, &home);
     let full = rig.cx.update(|_, cx| shown_panes(rig.app.read(cx)));
-    assert_eq!(full, crate::layout::MAX_PANES);
+    assert_eq!(full, paneflow_layout::MAX_PANES);
     rig.focus("a");
     let shown = gesture(
         &mut rig,
@@ -751,7 +757,10 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
         shown_panes,
     );
     assert_eq!(shown, full);
-    let limit = format!("Maximum pane count reached ({})", crate::layout::MAX_PANES);
+    let limit = format!(
+        "Maximum pane count reached ({})",
+        paneflow_layout::MAX_PANES
+    );
     let deadline = Instant::now() + PATIENCE;
     while !rig.toasts().contains(&limit) {
         rig.act(|app, _, cx| app.process_layout_client(cx));
@@ -765,6 +774,61 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
     }
     assert_converged(&mut rig, &home);
     assert_eq!(rig.cx.update(|_, cx| shown_panes(rig.app.read(cx))), full);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_the_window_follows_the_limits_its_server_was_started_with(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_window_follows_the_limits_its_server_was_started_with) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let limits = paneflow_layout::Limits {
+        tabs_per_workspace: 0,
+        panes_per_tab: 2,
+        panes_per_group: 9,
+        ..Default::default()
+    };
+    let server = Running::open_limited(&home, &home, limits);
+    call(&home, "workspace.create", json!({"name": "alpha"}));
+    let workspace = server_view(&home).state.workspaces[0].id;
+    for index in 0..39 {
+        let tab = json!({"id": PLACEHOLDER_FLOOR, "name": format!("t{index}"), "worktree": null, "root": null});
+        let op = json!({"op": "open_tab", "workspace": workspace, "tab": tab,
+            "fill_empty_active": false, "focus": false});
+        call_as_script(&home, "layout.apply", json!({"ops": [op]})).expect("a tab");
+    }
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.cx.update(|_, cx| shown_tabs(rig.app.read(cx))), 40);
+    assert!(rig.cx.update(|_, cx| {
+        let app = rig.app.read(cx);
+        app.workspaces[0].can_open_tab()
+    }));
+
+    rig.focus("a");
+    let split = |rig: &mut Rig<'_>| {
+        rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
+    };
+    split(&mut rig);
+    pump(&mut rig, "the second pane", |app| shown_panes(app) == 2);
+    assert_converged(&mut rig, &home);
+    rig.toasts();
+    split(&mut rig);
+    let refused = "Maximum pane count reached (2)".to_string();
+    assert_eq!(rig.toasts().last(), Some(&refused));
+    assert_eq!(rig.cx.update(|_, cx| shown_panes(rig.app.read(cx))), 2);
+    for surfaces in 3..=10 {
+        rig.emit("a", crate::pane::PaneEvent::NewTab);
+        pump(&mut rig, "another surface of a", |app| {
+            shown_surfaces(app) == surfaces
+        });
+    }
+    assert_converged(&mut rig, &home);
+    rig.toasts();
+    rig.emit("a", crate::pane::PaneEvent::NewTab);
+    let refused = "Maximum tab count reached (9)".to_string();
+    assert_eq!(rig.toasts().last(), Some(&refused));
     finish(&mut rig, server);
 }
 
@@ -990,7 +1054,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     assert_eq!(rig.shape(0, 0), "V(0.500 a+c*, 0.500 b)");
 
     while rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)))
-        < 1 + crate::pane::MAX_PANE_TABS + 1
+        < 1 + paneflow_layout::MAX_GROUP_PANES + 1
     {
         let before = rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)));
         rig.emit("b", crate::pane::PaneEvent::NewTab);
@@ -2455,6 +2519,7 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
                 server: None,
                 rows: listed.workspaces,
                 views,
+                limits: Default::default(),
                 notices: Vec::new(),
                 write_error: None,
             }))

@@ -6,6 +6,8 @@ mod detached;
 mod groups;
 #[path = "workspace_view/key_sequences.rs"]
 mod key_sequences;
+#[path = "workspace_view/labels_and_limits.rs"]
+mod labels_and_limits;
 #[path = "workspace_view/launch_input.rs"]
 mod launch_input;
 #[path = "workspace_view/owners.rs"]
