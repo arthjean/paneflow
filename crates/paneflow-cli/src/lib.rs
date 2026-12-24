@@ -41,6 +41,7 @@ mod send_cmd;
 mod serve_cmd;
 mod server;
 mod server_logs;
+mod service_cmd;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_cmd;
@@ -260,6 +261,18 @@ enum ServerCommand {
     Logs(server_logs::LogsArgs),
     #[command(about = "Restart the local server and resume programs that report Program Resume")]
     Restart(Confirmation),
+    #[command(
+        about = "Keep the local server running: start it with the machine, and again when it fails",
+        long_about = "Set the local server up as a service of your account, without administrator rights. It starts with the machine, even when nobody is logged in, and starts again when it fails, up to 5 times in 5 minutes. The app and every paneflow command then use this server. Running the command again changes nothing.\n\nAvailable on Linux with systemd. Starting with the machine needs lingering, a systemd setting of your account. Some systems let only an administrator turn it on: the command then prints what to run.\n\nExamples:\n  paneflow server install\n  paneflow server install --user\n  paneflow server install -- --log-level debug"
+    )]
+    Install(service_cmd::InstallArgs),
+    #[command(
+        about = "Undo `paneflow server install`, stop the server and keep your data",
+        long_about = "Remove the service that `paneflow server install` set up. This stops the server and ends everything running in your workspaces. Your workspaces, settings and saved text stay."
+    )]
+    Uninstall(service_cmd::UninstallArgs),
+    #[command(hide = true, about = "Run the server for the service manager")]
+    Run(service_cmd::RunArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -615,7 +628,10 @@ enum Commands {
         about = "Start, inspect or stop the per-home worker that owns agent activity and serves Controllers"
     )]
     Serve(serve_cmd::ServeCommand),
-    #[command(subcommand, about = "Inspect, stop, or restart the Paneflow server")]
+    #[command(
+        subcommand,
+        about = "Inspect, stop, restart, or install the Paneflow server"
+    )]
     Server(ServerCommand),
     #[command(
         about = "Read the worker's session projection as a Controller: a bootstrap carrying its advertised capabilities, then one frame per reduced transition"
@@ -775,7 +791,12 @@ pub fn run() -> i32 {
             command,
             Commands::Host(_)
                 | Commands::Server(
-                    ServerCommand::Stop(_) | ServerCommand::Restart(_) | ServerCommand::Logs(_)
+                    ServerCommand::Stop(_)
+                        | ServerCommand::Restart(_)
+                        | ServerCommand::Logs(_)
+                        | ServerCommand::Install(_)
+                        | ServerCommand::Uninstall(_)
+                        | ServerCommand::Run(_)
                 )
                 | Commands::Serve(_)
                 | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })

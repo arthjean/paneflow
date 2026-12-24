@@ -54,6 +54,7 @@ zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+paneflow-process.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

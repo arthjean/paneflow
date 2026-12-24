@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn prepare(controller: &Path, home: &Path) -> Result<PathBuf, BootstrapError> {
     let executable = paneflow_host::bootstrap::resolve_server_executable(controller)?;
+    crate::home::refresh(home, controller);
     let helpers = crate::extract::ensure_binaries_extracted_uncached()
         .map_err(|error| BootstrapError::Prepare(format!("{}: {error:#}", controller.display())))?;
     paneflow_serve::server_copy::publish(home, &executable, &helpers)

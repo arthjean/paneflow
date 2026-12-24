@@ -21,6 +21,7 @@ mod cli_read_scope;
 mod cli_relay;
 mod server_adoption;
 mod server_options;
+mod server_service;
 mod ssh_questions;
 mod worker_executable_lock;
 

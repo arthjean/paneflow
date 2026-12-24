@@ -51,6 +51,7 @@ pub mod runtime;
 pub mod runtime_observer;
 pub mod sandbox;
 pub mod server;
+pub mod service;
 pub mod session_data;
 pub mod ssh;
 pub mod stream;

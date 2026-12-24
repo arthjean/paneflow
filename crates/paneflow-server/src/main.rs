@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod logging;
 mod memory;
 mod server;
+mod service;
 
 const EXIT_OK: i32 = 0;
 const EXIT_RUNTIME: i32 = 1;
@@ -210,6 +211,10 @@ struct ServeArgs {
     maintain_integrations: bool,
     #[arg(long, hide = true)]
     ready_stdout: bool,
+    #[arg(long, hide = true, value_name = "PANEFLOW")]
+    as_service: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    check_options: bool,
     #[arg(
             long,
             value_name = "BOOL",
@@ -410,7 +415,14 @@ fn unusable(asked: &ServeArgs) -> Option<String> {
             }
         }
     }
+    if asked.as_service.is_some() && (asked.endpoint.is_some() || asked.exit_with.is_some()) {
+        return Some("a service serves the usual endpoint of its state home and follows no other process, so --endpoint and --exit-with are not available".into());
+    }
     match &asked.config {
+        Some(config) if asked.as_service.is_some() && !config.is_absolute() => Some(format!(
+            "--config: a service starts in no particular folder, so give the full path of {}",
+            config.display()
+        )),
         Some(config) if !config.is_file() => {
             Some(format!("--config: no file at {}", config.display()))
         }
@@ -433,6 +445,13 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         eprintln!("paneflow-server: {reason}");
         return EXIT_USAGE;
     }
+    if asked.check_options {
+        return EXIT_OK;
+    }
+    let supervisor = asked
+        .as_service
+        .as_ref()
+        .map(|_| service::Supervisor::take());
     let config = match asked.config {
         Some(config) => Ok(Some(config)),
         None => paneflow_home::requested_config(),
@@ -476,6 +495,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         ready_stdout,
         restore,
         limits,
+        as_service: controller,
         ..
     } = asked;
     let limits = limits.into_limits();
@@ -499,6 +519,16 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         }
     };
     client_scripts::run_scripts_in_this_program(build_name());
+    if let Some(controller) = &controller
+        && !host
+            .genuine_callers()
+            .vouch_for_installed_controller(controller)
+    {
+        log::warn!(
+            "paneflow-server: {} does not belong to this server, so its commands have no more rights than any program",
+            controller.display()
+        );
+    }
     let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     paneflow_home::delete_unfinished_writes(home);
     paneflow_home::delete_unsaved_sessions(home);
@@ -511,6 +541,19 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         host.retire();
         return EXIT_RUNTIME;
     }
+    if supervisor.is_some()
+        && let Err(error) = service::stop_when_asked(&host, &shutdown)
+    {
+        eprintln!("paneflow-server: cannot watch for a request to stop: {error}");
+        host.retire();
+        return EXIT_RUNTIME;
+    }
+    let restore = restore.or_else(|| {
+        supervisor
+            .as_ref()
+            .map(|_| service::begin_restoring(home))
+            .filter(|restore| *restore)
+    });
     let worker = match server::open_worker(home, &host, limits) {
         Ok(worker) => worker,
         Err(message) => {
@@ -522,7 +565,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     let served =
         paneflow_host::server::serve_with(Arc::clone(&host), &endpoint, shutdown, options, || {
             if restore == Some(true) {
-                if std::time::Instant::now() >= startup_deadline {
+                if supervisor.is_none() && std::time::Instant::now() >= startup_deadline {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "server startup timed out before restore",
@@ -539,11 +582,20 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             if maintain_integrations {
                 worker.start_maintenance();
             }
+            if let Some(supervisor) = &supervisor {
+                service::end_restoring(home);
+                supervisor.tell_ready();
+            }
             Ok(())
         });
     worker.stop();
     host.retire();
     paneflow_host::sandbox::close_folders(home);
+    if service::was_asked_to_stop() {
+        service::end_restoring(home);
+        log::info!("paneflow-server: stopped on request");
+        return service::STOPPED_ON_REQUEST;
+    }
     match served {
         Ok(()) => {
             log::info!("paneflow-server: stopped serving {}", endpoint.display());

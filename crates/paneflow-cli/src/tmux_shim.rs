@@ -1,12 +1,6 @@
 use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
 
-#[cfg(unix)]
-use paneflow_host::tmux_compat::compat_dir_in;
-use paneflow_host::tmux_compat::{TEAM_ENV, command};
-
-const SHIM_NAME: &str = "tmux";
+use paneflow_host::tmux_compat::{SHIM_NAME, TEAM_ENV, command};
 
 pub(crate) fn is_shim_invocation(argv0: Option<&std::ffi::OsStr>) -> bool {
     argv0
@@ -64,41 +58,6 @@ fn call_server(argv: &[String]) -> Result<serde_json::Value, String> {
     )
 }
 
-#[cfg(unix)]
-fn ensure_shim_link_in(home: &Path, exe: &Path) -> std::io::Result<PathBuf> {
-    let dir = compat_dir_in(home);
-    std::fs::create_dir_all(&dir)?;
-    let link = dir.join(SHIM_NAME);
-    if std::fs::read_link(&link).is_ok_and(|current| current == exe) {
-        return Ok(link);
-    }
-    let staged = dir.join(format!(".{SHIM_NAME}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&staged);
-    std::os::unix::fs::symlink(exe, &staged)?;
-    std::fs::rename(&staged, &link)?;
-    Ok(link)
-}
-
-#[cfg(unix)]
-pub fn ensure_shim_link() {
-    let Some(home) = paneflow_home::paneflow_home() else {
-        return;
-    };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => {
-            log::warn!("paneflow: tmux-compat link skipped, current exe unknown ({error})");
-            return;
-        }
-    };
-    if let Err(error) = ensure_shim_link_in(&home, &exe) {
-        log::warn!(
-            "paneflow: tmux-compat link in {} failed ({error}); Claude Code teams cannot open panes",
-            compat_dir_in(&home).display()
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,22 +101,6 @@ mod tests {
             command,
             "CLAUDE_CODE_TMUX_TRUECOLOR=1 TMUX=paneflow-tmux-compat,0,0 TMUX_PANE=%2 PATH=\"/h/bin/tmux-compat:$PATH\" sh -c 'cd '\\''/w'\\'' && env A=1 claude'"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_link_points_at_the_running_binary_and_is_idempotent() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let exe = home.path().join("paneflow");
-        std::fs::write(&exe, b"").expect("fake exe");
-        let link = ensure_shim_link_in(home.path(), &exe).expect("link");
-        assert_eq!(link, home.path().join("bin/tmux-compat/tmux"));
-        assert_eq!(std::fs::read_link(&link).expect("read link"), exe);
-        let again = ensure_shim_link_in(home.path(), &exe).expect("relink");
-        assert_eq!(again, link);
-        let other = home.path().join("paneflow-2");
-        ensure_shim_link_in(home.path(), &other).expect("retarget");
-        assert_eq!(std::fs::read_link(&link).expect("read link"), other);
     }
 
     #[cfg(unix)]

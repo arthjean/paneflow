@@ -117,6 +117,7 @@ fn start(home: &Path, asked: StartArgs) -> Result<i32, CliError> {
                 .iter()
                 .map(|(name, value)| (name.into(), value.clone()))
                 .collect(),
+            after_failures: true,
             ..Default::default()
         };
         paneflow_bootstrap::host::start(home, &controller, CLIENT_NAME, &start)

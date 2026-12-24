@@ -231,6 +231,27 @@ pub fn end_with_owner(
         })
 }
 
+pub fn end_once(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    asked: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("paneflow-host-stop-watch".into())
+        .spawn(move || {
+            asked();
+            log::info!("paneflow-host: asked to stop; saving, then ending every session");
+            let stopped = host.shut_down(true, true).or_else(|error| {
+                log::warn!("paneflow-host: stopping without a full save: {error}");
+                host.request_shutdown(true)
+            });
+            if let Err(error) = stopped {
+                log::warn!("paneflow-host: this shutdown is incomplete: {error}");
+            }
+            stop_serving(&host, &shutdown);
+        })
+}
+
 pub(crate) use identity::of_paired_device;
 pub use options::{BuildInfo, OriginPattern, ServeOptions};
 

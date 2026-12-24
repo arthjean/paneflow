@@ -18,10 +18,14 @@ use serde_json::{Value, json};
 
 use super::{
     CLIENT_NAME, CliError, EXIT_OK, EXIT_RUNTIME, EXIT_TARGET, EXIT_TIMEOUT, ServerCommand,
-    StopArgs, headless, server_logs, worker_state,
+    StopArgs, headless, server_logs, service_cmd, worker_state,
 };
 
-fn confirm(action: &str, mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
+pub(super) fn confirm(
+    action: &str,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> io::Result<bool> {
     write!(
         output,
         "{action} the server ends everything running in your workspaces. Only programs that report Program Resume come back when the server restarts. Continue? [y/N] "
@@ -32,7 +36,7 @@ fn confirm(action: &str, mut input: impl BufRead, mut output: impl Write) -> io:
     Ok(accepts(&answer))
 }
 
-fn ask_first(question: impl FnOnce() -> io::Result<bool>) -> Result<(), CliError> {
+pub(super) fn ask_first(question: impl FnOnce() -> io::Result<bool>) -> Result<(), CliError> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(CliError::runtime(
             "confirmation requires a terminal or --yes",
@@ -70,7 +74,7 @@ pub(super) fn home_named(state_dir: Option<PathBuf>) -> Result<PathBuf, CliError
     }
 }
 
-fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
+pub(super) fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
     let server = open(endpoint).map_err(|error| cli_error(&error))?;
     let status = server.call("server.status", json!({}))?;
     if let Err(error) = server.raw(SERVER_STOP, json!({"if_idle": true})) {
@@ -97,7 +101,7 @@ fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
         .map_err(CliError::runtime)
 }
 
-fn no_server_runs(home: &Path) -> bool {
+pub(super) fn no_server_runs(home: &Path) -> bool {
     paneflow_host::bootstrap::OwnerLock::acquire(home, Duration::ZERO).is_ok()
 }
 
@@ -115,7 +119,16 @@ fn stop(asked: StopArgs) -> Result<i32, CliError> {
             ask_first(|| confirm("Stopping", io::stdin().lock(), io::stderr().lock()))?;
         }
     }
-    if (asked.discard || asked.if_idle) && no_server_runs(&home) {
+    let nothing_runs = no_server_runs(&home);
+    let service = nothing_runs
+        .then(|| paneflow_host::service::of(&home))
+        .flatten();
+    if let Some(service) = &service {
+        service
+            .stop(&home)
+            .map_err(|error| CliError::runtime(error.to_string()))?;
+    }
+    if service.is_some() || (asked.discard || asked.if_idle) && nothing_runs {
         eprintln!("paneflow: no server was running.");
     } else if asked.if_idle {
         announcing_a_wait(&home, || stop_idle(&home, &endpoint))?;
@@ -161,6 +174,9 @@ fn summary(status: &Value) -> String {
             text(&listener["admission"])
         ));
     }
+    if let Some(service) = status["service"]["summary"].as_str() {
+        lines.push(format!("service: {service}"));
+    }
     let layout = &status["layout"];
     for notice in layout["notices"].as_array().into_iter().flatten() {
         lines.push(format!("layout: {}", text(&notice["message"])));
@@ -171,7 +187,7 @@ fn summary(status: &Value) -> String {
     lines.join("\n")
 }
 
-fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
+pub(super) fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
     let home = home_named(None)?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
     let inherited_target = std::env::var_os(paneflow_home::SERVER_ENV);
@@ -193,7 +209,10 @@ fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
 pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
     match command {
         ServerCommand::Status { human, .. } => {
-            let client = running_server_or("no running Paneflow server is reachable")?;
+            let client = match running_server_or("no running Paneflow server is reachable") {
+                Ok(client) => client,
+                Err(error) => return service_cmd::status_without_a_server(error, human),
+            };
             let mut status = client.call("server.status", json!({}))?;
             let layout = &client.call("host.status", json!({}))?["layout"];
             let kept_aside = layout["notices"]
@@ -201,6 +220,11 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
                 .is_some_and(|all| !all.is_empty());
             if kept_aside || layout["write_error"].is_string() {
                 status["layout"] = layout.clone();
+            }
+            if is_local(client)
+                && let Some(service) = service_cmd::status_of_this_home()
+            {
+                status["service"] = service;
             }
             if human {
                 println!("{}", summary(&status));
@@ -211,6 +235,9 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
         }
         ServerCommand::Stop(asked) => stop(asked),
         ServerCommand::Logs(asked) => server_logs::run(asked),
+        ServerCommand::Install(asked) => service_cmd::install(asked),
+        ServerCommand::Uninstall(asked) => service_cmd::uninstall(asked),
+        ServerCommand::Run(asked) => service_cmd::run_server(asked),
         ServerCommand::Restart(confirmation) => {
             let (home, _) = only_the_local_server()?;
             if !confirmation.yes {
@@ -224,6 +251,7 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
                 })
             })
             .map_err(|error| CliError::runtime(error.to_string()))?;
+            service_cmd::name_another_program(&home);
             Ok(EXIT_OK)
         }
     }

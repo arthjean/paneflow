@@ -445,6 +445,8 @@ fn socket_file_present(_endpoint: &Path) -> bool {
 pub enum BootstrapError {
     #[error("cannot prepare the Paneflow server: {0}")]
     Prepare(String),
+    #[error("{0}")]
+    Service(String),
     #[error("the host bootstrap lock {0} stayed busy; another controller is still starting a host")]
     BootstrapBusy(PathBuf),
     #[error("cannot take the host bootstrap lock: {0}")]
@@ -874,6 +876,7 @@ pub fn ensure_host_reporting(
 pub struct HostStart {
     pub lifetime: HostLifetime,
     pub restore: bool,
+    pub after_failures: bool,
     pub flags: Vec<OsString>,
     pub variables: Vec<(OsString, OsString)>,
 }
@@ -883,6 +886,7 @@ impl Default for HostStart {
         Self {
             lifetime: HostLifetime::OutlivesCaller,
             restore: false,
+            after_failures: false,
             flags: Vec::new(),
             variables: Vec::new(),
         }
@@ -1073,6 +1077,7 @@ pub fn migrate_legacy_host(
         client_name,
         &HostStart {
             restore: true,
+            after_failures: true,
             ..HostStart::default()
         },
         executable,
@@ -1128,6 +1133,7 @@ pub fn restart_host_with(
         client_name,
         &HostStart {
             restore: true,
+            after_failures: true,
             ..HostStart::default()
         },
         executable,
@@ -1140,6 +1146,13 @@ fn start_host(
     start: &HostStart,
     executable: PathBuf,
 ) -> Result<HostAdoption, BootstrapError> {
+    if start.lifetime == HostLifetime::OutlivesCaller
+        && let Some(service) = crate::service::of(home)
+    {
+        let program = crate::service::executable_to_install()
+            .map_err(|error| BootstrapError::Service(format!("cannot locate paneflow: {error}")))?;
+        return start_through(service.as_ref(), &program, home, client_name, start);
+    }
     let restore = start.restore;
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
@@ -1213,6 +1226,60 @@ fn start_host(
     }
 }
 
+fn start_through(
+    service: &dyn crate::service::ServiceManager,
+    program: &Path,
+    home: &Path,
+    client_name: &str,
+    start: &HostStart,
+) -> Result<HostAdoption, BootstrapError> {
+    if !start.flags.is_empty() || !start.variables.is_empty() {
+        return Err(BootstrapError::Service(
+            "a service runs this server with its own options, so these were not applied and nothing was started. Give the options to `paneflow server install -- OPTIONS` instead"
+                .into(),
+        ));
+    }
+    let log = log_path_in(home);
+    let offset = log.metadata().map_or(0, |info| info.len());
+    let endpoint = host_endpoint_path(home);
+    let hello = ClientHello::local(client_name);
+    let repaired = service
+        .repair(program, home)
+        .map_err(|error| BootstrapError::Service(error.to_string()))?;
+    let deadline = Instant::now() + restored_ready_wait();
+    loop {
+        if let Err(error) = service.start(home, start.after_failures || repaired) {
+            let state = service.state(home).ok().flatten();
+            return Err(BootstrapError::Service(format!(
+                "{}{}",
+                state.map_or_else(|| error.to_string(), |state| state.describe()),
+                log_tail(&log, offset).unwrap_or_default()
+            )));
+        }
+        return match probe(home, &endpoint, &hello) {
+            Probe::Running(identity) => Ok(HostAdoption {
+                identity: *identity,
+                started: true,
+                executable: None,
+            }),
+            Probe::Unreachable(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            Probe::Unreachable(error) => {
+                Err(BootstrapError::EndpointFaulted(endpoint, error.to_string()))
+            }
+            Probe::Incompatible(message) => Err(BootstrapError::Service(format!(
+                "the service runs another version of Paneflow: {message}. To make it run this one, run `paneflow server install` from this one"
+            ))),
+            Probe::Busy(message) => Err(BootstrapError::EndpointBusy(endpoint, message)),
+            Probe::Unanswered(message) | Probe::HungUp(message) | Probe::Faulted(message) => {
+                Err(BootstrapError::EndpointFaulted(endpoint, message))
+            }
+        };
+    }
+}
+
 fn await_ready(
     mut reader: io::PipeReader,
     deadline: Instant,
@@ -1260,6 +1327,22 @@ pub fn release_child(child: DetachedChild) {
 
 pub fn log_path_in(home: &Path) -> PathBuf {
     paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME)
+}
+
+pub const AS_SERVICE_FLAG: &str = "--as-service";
+
+pub fn service_arguments(home: &Path, controller: &Path, options: &[String]) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = vec![
+        "--home".into(),
+        home.into(),
+        "serve".into(),
+        DETACHED_LOG_LIMIT.into(),
+        MAINTAIN_INTEGRATIONS_FLAG.into(),
+        AS_SERVICE_FLAG.into(),
+        controller.into(),
+    ];
+    arguments.extend(options.iter().map(OsString::from));
+    arguments
 }
 
 pub fn detached_log_file(log: &Path) -> io::Result<File> {
@@ -1726,6 +1809,125 @@ fn classify_spawn_error(executable: &Path, source: io::Error) -> BootstrapError 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Service {
+        answers_from_start: usize,
+        starts: std::cell::Cell<usize>,
+    }
+
+    impl crate::service::ServiceManager for Service {
+        fn available(&self) -> Result<(), crate::service::ServiceError> {
+            Ok(())
+        }
+
+        fn install(
+            &self,
+            _: &crate::service::Definition,
+        ) -> Result<crate::service::Installed, crate::service::ServiceError> {
+            unreachable!("a start installs nothing")
+        }
+
+        fn refresh(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: &[String],
+        ) -> Result<(), crate::service::ServiceError> {
+            unreachable!("a start rewrites nothing")
+        }
+
+        fn repair(&self, _: &Path, _: &Path) -> Result<bool, crate::service::ServiceError> {
+            Ok(false)
+        }
+
+        fn remove(
+            &self,
+            _: &Path,
+        ) -> Result<Option<crate::service::Removed>, crate::service::ServiceError> {
+            unreachable!("a start removes nothing")
+        }
+
+        fn has_definition(&self, _: &Path) -> bool {
+            true
+        }
+
+        fn state(
+            &self,
+            _: &Path,
+        ) -> Result<Option<crate::service::ServiceState>, crate::service::ServiceError> {
+            Ok(None)
+        }
+
+        fn start(&self, home: &Path, _: bool) -> Result<(), crate::service::ServiceError> {
+            self.starts.set(self.starts.get() + 1);
+            if self.answers_from_start == 0 {
+                return Err(crate::service::ServiceError::Refused(
+                    "the service gave up".into(),
+                ));
+            }
+            if self.starts.get() == self.answers_from_start {
+                let endpoint = host_endpoint_path(home);
+                let host = crate::SessionHost::open(home, &endpoint, crate::HostTimings::default())
+                    .unwrap();
+                let (listening, listens) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    crate::serve(host, &endpoint, Default::default(), || {
+                        listening.send(()).unwrap();
+                        Ok(())
+                    })
+                });
+                listens.recv().unwrap();
+            }
+            Ok(())
+        }
+
+        fn stop(&self, _: &Path) -> Result<(), crate::service::ServiceError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_service_still_ending_its_last_server_is_started_again() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Service {
+            answers_from_start: 2,
+            starts: Default::default(),
+        };
+        let adopted = start_through(
+            &service,
+            Path::new("paneflow"),
+            home.path(),
+            "test",
+            &HostStart::default(),
+        )
+        .unwrap();
+        assert!(adopted.started);
+        assert_eq!(service.starts.get(), 2);
+        stop_incompatible_host(home.path(), &host_endpoint_path(home.path()), |_| {}).unwrap();
+    }
+
+    #[test]
+    fn a_service_that_cannot_start_is_reported_and_no_server_replaces_it() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Service {
+            answers_from_start: 0,
+            starts: Default::default(),
+        };
+        let start = |start: &HostStart| {
+            start_through(&service, Path::new("paneflow"), home.path(), "test", start)
+                .unwrap_err()
+                .to_string()
+        };
+        let with_options = HostStart {
+            flags: vec!["--log-level=debug".into()],
+            ..HostStart::default()
+        };
+        assert!(start(&with_options).contains("paneflow server install -- OPTIONS"));
+        assert_eq!(service.starts.get(), 0);
+        assert_eq!(start(&HostStart::default()), "the service gave up");
+        assert_eq!(service.starts.get(), 1);
+        assert!(!host_endpoint_path(home.path()).exists());
+    }
 
     #[test]
     fn legacy_migration_requires_the_same_line_only_host_before_and_after_consent() {

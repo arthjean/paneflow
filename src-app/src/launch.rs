@@ -277,7 +277,10 @@ pub(crate) fn run() {
         log::warn!("paneflow: agent shim extraction failed ({error:#})");
     }
     #[cfg(unix)]
-    paneflow_cli::tmux_shim::ensure_shim_link();
+    if let (Some(home), Ok(controller)) = (paneflow_home::paneflow_home(), std::env::current_exe())
+    {
+        paneflow_bootstrap::home::link_tmux_shim(&home, &controller);
+    }
     startup_trace::mark("helpers_extracted");
 
     let legacy = paneflow_home::paneflow_home()

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub const TEAM_ENV: &str = "PANEFLOW_TMUX_TEAM";
 pub const COMPAT_DIR: &str = "tmux-compat";
+pub const SHIM_NAME: &str = "tmux";
 const TMUX_VALUE: &str = "paneflow-tmux-compat,0,0";
 const TRUECOLOR_ENV: &str = "CLAUDE_CODE_TMUX_TRUECOLOR";
 

@@ -147,6 +147,14 @@ impl GenuineCallers {
         self.lock_binaries().clone()
     }
 
+    pub fn vouch_for_installed_controller(&self, controller: &Path) -> bool {
+        let Ok(own) = std::env::current_exe() else {
+            return false;
+        };
+        verified_controller(&own, controller)
+            .is_some_and(|controller| self.vouch_for_executable(&controller).is_ok())
+    }
+
     pub fn vouch_for_executable(&self, executable: &Path) -> io::Result<()> {
         let canonical = std::fs::canonicalize(executable)?;
         if !canonical.is_file() {

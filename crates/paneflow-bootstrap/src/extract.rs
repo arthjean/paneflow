@@ -130,7 +130,7 @@ fn packaged_bin_dir_if_complete() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn remove_retired_bridge_in_home(home: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn remove_retired_bridge_in_home(home: &Path) -> Result<Option<PathBuf>> {
     let path = paths::retired_bridge_path_in(home);
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(Some(path)),
@@ -164,7 +164,7 @@ pub fn ensure_home_helpers_extracted() -> Result<PathBuf> {
     extract_home_helpers_in(&home)
 }
 
-fn extract_home_helpers_in(home: &Path) -> Result<PathBuf> {
+pub(crate) fn extract_home_helpers_in(home: &Path) -> Result<PathBuf> {
     extract_single_helper(&paths::resume_binary_path_in(home))?;
     extract_single_helper(&paths::ai_hook_binary_path_in(home))
 }
