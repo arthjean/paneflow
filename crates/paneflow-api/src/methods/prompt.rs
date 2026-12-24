@@ -685,6 +685,11 @@ method! {
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
+        notes: &[
+            "items, multiple and allow_other are for a pick prompt; an input prompt refuses them.",
+            "Item ids must be unique.",
+            "allow_other cannot be combined with multiple.",
+        ],
         params: RequestParams,
         result: PromptOutcome,
         examples: [

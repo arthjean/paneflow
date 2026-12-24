@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::{Server, TIMEOUT, default_server, serve_api, wait_until};
-use paneflow_api::history::{EventMessage, History, Layouts, Revision};
+use paneflow_api::history::{API_REVISION, ErrorMessage, EventMessage, History, Layouts, Revision};
 use paneflow_wire::client::{Control, Opened, Received, Upgraded, hello, upgrade};
 use paneflow_wire::control::{
     BACKLOG_EXCEEDED, CLOSE_GOING_AWAY, CLOSE_INVALID_DATA, CLOSE_POLICY, CLOSE_PROTOCOL,
@@ -342,7 +342,7 @@ fn a_client_message_over_the_limit_closes_with_1009() {
 #[test]
 fn an_event_larger_than_the_message_limit_arrives_as_event_dropped_with_its_seq() {
     let server = default_server();
-    let mut control = open(&server);
+    let mut control = open_with(&server, &hello(API_REVISION, API_REVISION, None));
     control.call("emit", json!({"count": 1})).unwrap();
     assert_eq!(control.event().unwrap()["seq"], 1);
     control
@@ -351,10 +351,71 @@ fn an_event_larger_than_the_message_limit_arrives_as_event_dropped_with_its_seq(
     let dropped = control.event().unwrap();
     assert_eq!(dropped["seq"], 2);
     assert_eq!(dropped["payload"]["type"], "event_dropped");
-    assert_eq!(dropped["payload"]["payload"]["event_type"], "test.tick");
-    assert_eq!(dropped["payload"]["payload"]["session_id"], "s1");
+    let size = json!({"type": "test.tick", "payload": {
+        "index": 0, "session": "s1", "fill": "x".repeat(1024 * 1024 + 10),
+    }})
+    .to_string()
+    .len();
+    assert_eq!(
+        dropped["payload"]["payload"],
+        json!({"event_type": "test.tick", "session": "s1", "size": size})
+    );
     control.call("emit", json!({"count": 1})).unwrap();
     assert_eq!(control.event().unwrap()["seq"], 3);
+}
+
+#[test]
+fn an_event_that_carries_a_request_is_refused_when_too_large_and_takes_no_seq() {
+    let server = default_server();
+    let mut control = open(&server);
+    let client = control.client_id().to_string();
+    let oversized = json!({"fill": "x".repeat(1024 * 1024)});
+    let message = json!({"type": "test.ask", "payload": oversized});
+    let size = json!({"type": "event", "seq": 1, "payload": message})
+        .to_string()
+        .len();
+    assert_eq!(
+        server.hub().request(&client, "test.ask", oversized),
+        paneflow_wire::Delivery::TooLarge {
+            size,
+            limit: 1024 * 1024
+        }
+    );
+    assert_eq!(
+        server.hub().request(&client, "test.ask", json!({"n": 1})),
+        paneflow_wire::Delivery::Queued { seq: 1 }
+    );
+    let event = control.event().unwrap();
+    assert_eq!(event["seq"], 1);
+    assert_eq!(event["payload"]["payload"], json!({"n": 1}));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_undeclared_event_is_refused_for_one_client_and_for_a_broadcast_with_no_client() {
+    let declared = |event: &str, _: &Value| match event {
+        "demo.known" => Ok(()),
+        other => Err(format!("no event {other} is declared")),
+    };
+    let hub = paneflow_wire::Hub::new(test_history(), declared);
+    assert_eq!(hub.broadcast("demo.known", &json!({})), 0);
+    let refused = |send: &dyn Fn()| {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(send))
+            .expect_err("the event is not declared");
+        panic
+            .downcast_ref::<String>()
+            .expect("a message")
+            .contains("no event demo.invented is declared")
+    };
+    assert!(refused(&|| {
+        hub.broadcast("demo.invented", &json!({}));
+    }));
+    assert!(refused(&|| {
+        hub.publish("nobody", "demo.invented", json!({}));
+    }));
+    assert!(refused(&|| {
+        hub.request("nobody", "demo.invented", json!({}));
+    }));
 }
 
 #[test]
@@ -938,6 +999,18 @@ fn down_event_name_to_label(_: &Layouts, event: EventMessage) -> Option<EventMes
     })
 }
 
+fn down_conflict_to_refused(method: &str, error: ErrorMessage) -> ErrorMessage {
+    if method != "fail" || error.code != "conflict" {
+        return error;
+    }
+    ErrorMessage {
+        code: "refused".into(),
+        message: "refused, as before".into(),
+        status: 403,
+        ..error
+    }
+}
+
 fn test_history() -> History {
     History::new(
         1,
@@ -950,12 +1023,52 @@ fn test_history() -> History {
             Revision {
                 up: up_label_to_name,
                 down_result: down_name_to_label,
+                down_error: down_conflict_to_refused,
                 down_event: down_event_name_to_label,
                 ..Revision::new(3)
             },
         ],
     )
     .unwrap()
+}
+
+fn down_ids_to_the_older_numbers(_: &Layouts, mut event: EventMessage) -> Option<EventMessage> {
+    for id in ["workspace_id", "surface_id"] {
+        if let Some(number) = event.payload[id].as_u64() {
+            event.payload[id] = json!(number + 100);
+        }
+    }
+    Some(event)
+}
+
+#[test]
+fn an_older_client_reads_the_ids_of_a_dropped_event_rewritten_once() {
+    let history = History::new(
+        1,
+        1,
+        vec![Revision {
+            down_event: down_ids_to_the_older_numbers,
+            ..Revision::new(2)
+        }],
+    )
+    .unwrap();
+    let server = serve_api(ControlLimits::default(), history);
+    let ids_read_at = |revision: u32, fill: usize| {
+        let mut control = open_with(&server, &hello(revision, 1, None));
+        let client = control.client_id().to_string();
+        let payload = json!({"workspace_id": 1, "surface_id": 7, "fill": "x".repeat(fill)});
+        server.hub().publish(&client, "test.tick", payload);
+        let event = control.event().unwrap()["payload"].clone();
+        let ids = ["workspace_id", "surface_id"].map(|id| event["payload"][id].as_u64());
+        (event["type"].as_str().unwrap().to_string(), ids)
+    };
+    let too_large = 1024 * 1024;
+    let current = [Some(1), Some(7)];
+    let older = [Some(101), Some(107)];
+    assert_eq!(ids_read_at(2, 0), ("test.tick".into(), current));
+    assert_eq!(ids_read_at(2, too_large), ("event_dropped".into(), current));
+    assert_eq!(ids_read_at(1, 0), ("test.tick".into(), older));
+    assert_eq!(ids_read_at(1, too_large), ("event_dropped".into(), older));
 }
 
 #[test]
@@ -1030,6 +1143,21 @@ fn an_older_client_has_its_arguments_rewritten_up_and_its_result_and_events_down
     assert_eq!(
         current.event().unwrap()["payload"]["payload"],
         json!({"name": "delta"})
+    );
+}
+
+#[test]
+fn an_older_client_reads_the_old_code_and_status_where_a_new_one_replaced_it() {
+    let server = serve_api(ControlLimits::default(), test_history());
+    let mut old = open_with(&server, &hello(2, 1, None));
+    assert_eq!(
+        old.call("fail", json!({})).unwrap()["error"],
+        json!({"code": "refused", "message": "refused, as before", "status": 403})
+    );
+    let mut current = open_with(&server, &hello(3, 1, None));
+    assert_eq!(
+        current.call("fail", json!({})).unwrap()["error"],
+        json!({"code": "conflict", "message": "this call always fails", "status": 409})
     );
 }
 

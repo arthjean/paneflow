@@ -130,12 +130,6 @@ paneflow.ctx = { origin = "cli" }
 ---@return integer? code
 function paneflow.call(method, params) end
 
----Call fn(ctx, ev) for every matching event; at the top level only. A name may be a family such as terminal.*.
----@param event string
----@param fn fun(ctx: paneflow.ctx, ev: paneflow.event)
----@return boolean
-function paneflow.on(event, fn) end
-
 ---Wait for the next matching event since the script started; nil and "timeout" when seconds pass first.
 ---@param event string
 ---@param filter table|fun(ev: paneflow.event, ctx: paneflow.ctx): boolean|nil
@@ -774,6 +768,662 @@ function buffer.pack(b, offset, format, ...) end
 ---@param format string
 ---@return any ...
 function buffer.unpack(b, offset, format) end
+
+---One reduced agent transition, the same frame agent.follow sends.
+---Example: `{ activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, emitted_at_ms = 1763600000000, facts = {}, kind = "ai.stop", outcome = "completed", payload = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, pid = 4242, program_status_capable = false, program_status_reported = false, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", status = "idle", surface_id = 7, tool = "claude", type = "event", updated_at_ms = 1763600000000, workspace_id = 1 }`
+---@class paneflow.event.agent.projection: paneflow.event
+---@field activity_source string declared when the program reports its own status, else none
+---@field agent? table
+---@field declared_status? table
+---@field emitted_at_ms? integer
+---@field event_source? string interrupt when the user stopped the agent
+---@field exit_code? integer
+---@field facts table
+---@field foreground_runtime_id? string
+---@field hook_payload any What the agent's hook sent, as the agent wrote it
+---@field kind? string The agent event behind this change, such as ai.stop; null when the terminal alone changed
+---@field notify? table The notification to show for this change, if any
+---@field outcome? string
+---@field pid? integer
+---@field program_status_capable boolean
+---@field program_status_reported boolean
+---@field runtime_id? string
+---@field session string The terminal session id the host assigned
+---@field status string idle, busy, attention or errored
+---@field title? string
+---@field tool? string
+---@field tool_name? string
+---@field type "event"
+---@field updated_at_ms integer
+
+---The agent in a terminal changed state.
+---Example: `{ payload = { previous = "busy", state = "attention", tool = "claude" }, previous = "busy", seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", state = "attention", surface_id = 7, tool = "claude", type = "agent.state_changed", workspace_id = 1 }`
+---@class paneflow.event.agent.state_changed: paneflow.event
+---@field previous string idle, busy, attention or errored
+---@field state string idle, busy, attention or errored
+---@field tool? string
+---@field type "agent.state_changed"
+
+---init.lua was loaded again. When ok is false the previous configuration stayed active.
+---Example: `{ actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", payload = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, seq = 42, source = "server", type = "config.reloaded", warnings = 0 }`
+---@class paneflow.event.config.reloaded: paneflow.event
+---@field actions integer
+---@field bindings integer
+---@field errors integer How many problems are errors
+---@field found boolean Whether the file existed
+---@field ok boolean
+---@field path string Absolute path of the init.lua the worker reads
+---@field problem? table The first problem; config.status lists them all
+---@field warnings integer How many problems are warnings
+---@field type "config.reloaded"
+
+---A shortcut could not be read, or the action it runs failed.
+---Example: `{ file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", payload = { file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", source = "init.lua:12" }, seq = 42, source = "init.lua:12", type = "config_error" }`
+---@class paneflow.event.config_error: paneflow.event
+---@field file? string Set when the action a shortcut runs failed
+---@field key string
+---@field line? integer
+---@field message string
+---@field source string Where the shortcut is written, such as init.lua:12
+---@field type "config_error"
+
+---The key bindings changed: read client.keymap unless you already hold this revision.
+---Example: `{ payload = { revision = 4 }, revision = 4, seq = 42, source = "server", type = "keymap_changed" }`
+---@class paneflow.event.keymap_changed: paneflow.event
+---@field revision integer
+---@field type "keymap_changed"
+
+---The panes of a tab are arranged another way.
+---Example: `{ payload = { revision = 13 }, revision = 13, seq = 42, source = "session", type = "layout.changed", workspace_id = 1 }`
+---@class paneflow.event.layout.changed: paneflow.event
+---@field revision integer
+---@field type "layout.changed"
+
+---A pane was removed.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "pane.closed", workspace_id = 1 }`
+---@class paneflow.event.pane.closed: paneflow.event
+---@field type "pane.closed"
+
+---A pane was added to a tab.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "pane.created", workspace_id = 1 }`
+---@class paneflow.event.pane.created: paneflow.event
+---@field type "pane.created"
+
+---Another pane of the tab has the focus.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "pane.focused", workspace_id = 1 }`
+---@class paneflow.event.pane.focused: paneflow.event
+---@field type "pane.focused"
+
+---A surface was removed.
+---Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.closed", workspace_id = 1 }`
+---@class paneflow.event.surface.closed: paneflow.event
+---@field type "surface.closed"
+
+---A surface was added to a pane.
+---Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.created", workspace_id = 1 }`
+---@class paneflow.event.surface.created: paneflow.event
+---@field type "surface.created"
+
+---A surface has another name.
+---Example: `{ payload = {}, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "surface.renamed", workspace_id = 1 }`
+---@class paneflow.event.surface.renamed: paneflow.event
+---@field type "surface.renamed"
+
+---A tab was removed.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "tab.closed", workspace_id = 1 }`
+---@class paneflow.event.tab.closed: paneflow.event
+---@field type "tab.closed"
+
+---A tab was added to a workspace.
+---Example: `{ name = "tests", payload = { name = "tests" }, seq = 42, source = "session", type = "tab.created", workspace_id = 1 }`
+---@class paneflow.event.tab.created: paneflow.event
+---@field name? string The name the user gave the tab; absent when it has none and shows a title of its own
+---@field type "tab.created"
+
+---A tab has another name, or none.
+---Example: `{ name = "tests", payload = { name = "tests" }, seq = 42, source = "session", type = "tab.renamed", workspace_id = 1 }`
+---@class paneflow.event.tab.renamed: paneflow.event
+---@field name? string The name the user gave the tab; absent when it has none and shows a title of its own
+---@field type "tab.renamed"
+
+---Another tab became the active one of its workspace.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "tab.selected", workspace_id = 1 }`
+---@class paneflow.event.tab.selected: paneflow.event
+---@field type "tab.selected"
+
+---The program in a terminal rang the bell.
+---Example: `{ bell_at_ms = 1763600000000, payload = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.bell", workspace_id = 1 }`
+---@class paneflow.event.terminal.bell: paneflow.event
+---@field bell_at_ms integer
+---@field type "terminal.bell"
+
+---The program in a terminal works in another directory.
+---Example: `{ cwd = "/home/me/project", payload = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.cwd_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.cwd_changed: paneflow.event
+---@field cwd string
+---@field type "terminal.cwd_changed"
+
+---The program in a terminal ended, or the server lost it.
+---Example: `{ exit_code = 0, lifecycle = "exited", payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.exited", workspace_id = 1 }`
+---@class paneflow.event.terminal.exited: paneflow.event
+---@field exit_code? integer Set when lifecycle is exited
+---@field lifecycle "starting"|"running"|"exited"|"failed"|"lost"|"unverified"
+---@field signal? string The signal that ended the program, on Unix
+---@field type "terminal.exited"
+
+---Another process runs in the foreground of a terminal.
+---Example: `{ foreground = { argv0 = "cargo", name = "cargo", pid = 4242 }, payload = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.foreground_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.foreground_changed: paneflow.event
+---@field foreground? table
+---@field type "terminal.foreground_changed"
+
+---The status a program declares for itself changed.
+---Example: `{ declared_status = { app = "claude", state = "working", turns = 1 }, payload = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, program_status_capable = true, program_status_reported = true, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.program_status_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.program_status_changed: paneflow.event
+---@field declared_status? table What the program last declared; null when it declares nothing
+---@field program_status_capable boolean Whether the program can declare a status
+---@field program_status_reported boolean Whether it declared one since it started
+---@field type "terminal.program_status_changed"
+
+---A session runs again under the same id.
+---Example: `{ generation = 2, lifecycle = "running", payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.restarted", workspace_id = 1 }`
+---@class paneflow.event.terminal.restarted: paneflow.event
+---@field generation integer How many times the session was started, from 1
+---@field lifecycle "starting"|"running"|"exited"|"failed"|"lost"|"unverified"
+---@field type "terminal.restarted"
+
+---The conversation a surface would resume changed, or there is none left.
+---Example: `{ agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" }, payload = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.resume_record_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.resume_record_changed: paneflow.event
+---@field agent_session? table
+---@field type "terminal.resume_record_changed"
+
+---A session runs for the first time. A window can name a session in the layout before it starts it: this event tells when to attach.
+---Example: `{ generation = 1, lifecycle = "running", payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.started", workspace_id = 1 }`
+---@class paneflow.event.terminal.started: paneflow.event
+---@field generation integer How many times the session was started, from 1
+---@field lifecycle "starting"|"running"|"exited"|"failed"|"lost"|"unverified"
+---@field type "terminal.started"
+
+---The program in a terminal set another title.
+---Example: `{ payload = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, title = "cargo build", type = "terminal.title_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.title_changed: paneflow.event
+---@field title string
+---@field type "terminal.title_changed"
+
+---The plan limits or the activity ledger changed.
+---Example: `{ payload = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, source = "server", type = "usage.changed", usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }`
+---@class paneflow.event.usage.changed: paneflow.event
+---@field usage table
+---@field type "usage.changed"
+
+---A workspace was removed.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "workspace.closed", workspace_id = 1 }`
+---@class paneflow.event.workspace.closed: paneflow.event
+---@field type "workspace.closed"
+
+---A workspace was added, at the end of the list unless a workspace.moved follows.
+---Example: `{ payload = { title = "api" }, seq = 42, source = "session", title = "api", type = "workspace.created", workspace_id = 1 }`
+---@class paneflow.event.workspace.created: paneflow.event
+---@field space? string The id of the space it is in; absent outside every space
+---@field title string
+---@field type "workspace.created"
+
+---A workspace has another place in the list. When several moved at once, applying the events in order gives the new list.
+---Example: `{ before_workspace_id = 2, payload = { before_workspace_id = 2 }, seq = 42, source = "session", type = "workspace.moved", workspace_id = 1 }`
+---@class paneflow.event.workspace.moved: paneflow.event
+---@field before_workspace_id? integer The workspace it now comes before; absent when it is the last one
+---@field type "workspace.moved"
+
+---A workspace has another title.
+---Example: `{ payload = { title = "api" }, seq = 42, source = "session", title = "api", type = "workspace.renamed", workspace_id = 1 }`
+---@class paneflow.event.workspace.renamed: paneflow.event
+---@field title string
+---@field type "workspace.renamed"
+
+---A workspace became the active one.
+---Example: `{ payload = {}, seq = 42, source = "session", type = "workspace.selected", workspace_id = 1 }`
+---@class paneflow.event.workspace.selected: paneflow.event
+---@field type "workspace.selected"
+
+---A workspace's view changed. data.revision is its new revision, not the view: a client holding a lower revision reads workspace.view. Titles, program status and agent state never send it.
+---Example: `{ payload = { revision = 1763600000000042 }, revision = 1763600000000042, seq = 42, source = "session", type = "workspace_view_changed", workspace_id = 1 }`
+---@class paneflow.event.workspace_view_changed: paneflow.event
+---@field revision integer
+---@field type "workspace_view_changed"
+
+---A workspace was added, removed, renamed, reordered or made active: read workspace.list.
+---Example: `{ payload = {}, seq = 42, source = "server", type = "workspaces_changed" }`
+---@class paneflow.event.workspaces_changed: paneflow.event
+---@field type "workspaces_changed"
+
+---Call fn(ctx, ev) for every matching event; at the top level only. A name may be a family such as terminal.*.
+---@param event string
+---@param fn fun(ctx: paneflow.ctx, ev: paneflow.event)
+---@return boolean
+---@overload fun(event: "agent.projection", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.agent.projection)): boolean
+---@overload fun(event: "agent.state_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.agent.state_changed)): boolean
+---@overload fun(event: "config.reloaded", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.config.reloaded)): boolean
+---@overload fun(event: "config_error", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.config_error)): boolean
+---@overload fun(event: "keymap_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.keymap_changed)): boolean
+---@overload fun(event: "layout.changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.layout.changed)): boolean
+---@overload fun(event: "pane.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.closed)): boolean
+---@overload fun(event: "pane.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.created)): boolean
+---@overload fun(event: "pane.focused", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.focused)): boolean
+---@overload fun(event: "surface.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.closed)): boolean
+---@overload fun(event: "surface.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.created)): boolean
+---@overload fun(event: "surface.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.renamed)): boolean
+---@overload fun(event: "tab.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.closed)): boolean
+---@overload fun(event: "tab.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.created)): boolean
+---@overload fun(event: "tab.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.renamed)): boolean
+---@overload fun(event: "tab.selected", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.selected)): boolean
+---@overload fun(event: "terminal.bell", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.bell)): boolean
+---@overload fun(event: "terminal.cwd_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.cwd_changed)): boolean
+---@overload fun(event: "terminal.exited", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.exited)): boolean
+---@overload fun(event: "terminal.foreground_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.foreground_changed)): boolean
+---@overload fun(event: "terminal.program_status_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_status_changed)): boolean
+---@overload fun(event: "terminal.restarted", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.restarted)): boolean
+---@overload fun(event: "terminal.resume_record_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.resume_record_changed)): boolean
+---@overload fun(event: "terminal.started", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.started)): boolean
+---@overload fun(event: "terminal.title_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.title_changed)): boolean
+---@overload fun(event: "usage.changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.usage.changed)): boolean
+---@overload fun(event: "workspace.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace.closed)): boolean
+---@overload fun(event: "workspace.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace.created)): boolean
+---@overload fun(event: "workspace.moved", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace.moved)): boolean
+---@overload fun(event: "workspace.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace.renamed)): boolean
+---@overload fun(event: "workspace.selected", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace.selected)): boolean
+---@overload fun(event: "workspace_view_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspace_view_changed)): boolean
+---@overload fun(event: "workspaces_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.workspaces_changed)): boolean
+function paneflow.on(event, fn) end
+
+---The payload a connected client receives; a script does not hear it. Sent after client.follow names the stream of the same name; the payload is one frame of that stream.
+---Example: `{ sessions = {  }, type = "snapshot" }`
+---Example: `{ activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }`
+---Example: `{ type = "usage", usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }`
+---Example: `{ reason = "the worker is stopping", type = "end" }`
+---@class paneflow.sent.agent.follow
+---@field activity_source? string declared when the program reports its own status, else none
+---@field agent? table
+---@field declared_status? table
+---@field emitted_at_ms? integer
+---@field event_source? string interrupt when the user stopped the agent
+---@field exit_code? integer
+---@field facts? table
+---@field foreground_runtime_id? string
+---@field hook_payload? any What the agent's hook sent, as the agent wrote it
+---@field kind? string The agent event behind this change, such as ai.stop; null when the terminal alone changed
+---@field notify? table The notification to show for this change, if any
+---@field outcome? string
+---@field pid? integer
+---@field program_status_capable? boolean
+---@field program_status_reported? boolean
+---@field reason? string
+---@field runtime_id? string
+---@field session? string The terminal session id the host assigned
+---@field sessions? table[] One row per session, as agent.snapshot returns them
+---@field status? string idle, busy, attention or errored
+---@field title? string
+---@field tool? string
+---@field tool_name? string
+---@field type "snapshot"|"event"|"usage"|"end"
+---@field updated_at_ms? integer
+---@field usage? table
+
+---The payload a connected client receives; a script does not hear it. Sent to attached clients when the agent in a terminal changes state. type names the agent.* event.
+---Example: `{ payload = { previous = "busy", state = "attention", tool = "claude" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.state_changed", workspace_id = 1 }`
+---Example: `{ payload = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
+---@class paneflow.sent.agent_changed
+---@field payload table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "agent.state_changed"|"agent.projection"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A client.perform names this client: run the action and answer with client.reply {request_id, result} or {request_id, error}.
+---Example: `{ action = "surface_read", args = { lines = 50, surface_id = 7 }, request_id = "perform-1" }`
+---@class paneflow.sent.client.perform
+---@field action string
+---@field args any The arguments of client.perform, null when it had none
+---@field request_id string Name it in client.reply
+
+---The payload a connected client receives; a script does not hear it. A key this client sent with client.key, client.keys or client.action runs a window action: run it.
+---Example: `{ action = "toggle_zoom", args = nil, ["repeat"] = false, user = true, window_id = 1 }`
+---@class paneflow.sent.client_action
+---@field action string
+---@field args? table
+---@field ["repeat"] boolean Whether the key was held down
+---@field user boolean Whether the user pressed the key, not a program
+---@field window_id? integer The window_id the client gave with the key
+
+---The payload a connected client receives; a script does not hear it. A key this client sent showed another surface: bring it into view.
+---Example: `{ surface_id = 7, user = true, window_id = 1 }`
+---@class paneflow.sent.client_shown
+---@field surface_id integer
+---@field user boolean Whether the user pressed the key, not a program
+---@field window_id? integer The window_id the client gave with the key
+
+---The payload a connected client receives; a script does not hear it. init.lua was loaded again. When ok is false the previous configuration stayed active. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
+---@class paneflow.sent.config.reloaded
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "config.reloaded"
+
+---The payload a connected client receives; a script does not hear it. A shortcut could not be read, or the action it runs failed. Sent to every client attached to a workspace.
+---Example: `{ data = { file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", source = "init.lua:12" }, seq = 42, ts = 1763600000000, type = "config_error" }`
+---@class paneflow.sent.config_error
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "config_error"
+
+---The payload a connected client receives; a script does not hear it. An event was larger than the message limit; this one takes its place and its seq. Read the state it concerned again. An event that carries a request is never dropped: the request fails with too_large.
+---Example: `{ event_type = "surface_event", payload_type = "terminal.title_changed", session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", size = 1100000, surface_id = 7, workspace_id = 1 }`
+---@class paneflow.sent.event_dropped
+---@field event_type string The name of the event that was not delivered
+---@field payload_type? string The type inside its payload, such as terminal.title_changed in a surface_event
+---@field session? string The terminal session id the host assigned
+---@field size integer Bytes of the event's {type, payload} object
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Sent after client.follow names the stream of the same name; the payload is one frame of that stream.
+---Example: `{ data = { title = "api" }, seq = 42, ts = 1763600000000, type = "workspace.created", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspace.closed", workspace_id = 1 }`
+---Example: `{ data = { title = "api" }, seq = 42, ts = 1763600000000, type = "workspace.renamed", workspace_id = 1 }`
+---Example: `{ data = { before_workspace_id = 2 }, seq = 42, ts = 1763600000000, type = "workspace.moved", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspace.selected", workspace_id = 1 }`
+---Example: `{ data = { name = "tests" }, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.created", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.closed", workspace_id = 1 }`
+---Example: `{ data = { name = "tests" }, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.renamed", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.selected", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
+---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
+---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspaces_changed" }`
+---Example: `{ data = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
+---Example: `{ data = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ data = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
+---Example: `{ data = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
+---Example: `{ data = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
+---Example: `{ data = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
+---Example: `{ data = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ data = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
+---Example: `{ data = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
+---Example: `{ data = { previous = "busy", state = "attention", tool = "claude" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.state_changed", workspace_id = 1 }`
+---Example: `{ data = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
+---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
+---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
+---Example: `{ data = { revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
+---Example: `{ data = { file = "init.lua", key = "ctrl-alt-d", line = 12, message = "no action named dev", source = "init.lua:12" }, seq = 42, ts = 1763600000000, type = "config_error" }`
+---Example: `{ reason = "the worker is stopping", type = "end" }`
+---@class paneflow.sent.events.follow
+---@field data? table
+---@field pane_id? integer
+---@field reason? string
+---@field seq? integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.
+---Example: `{ hash = "3f1c0e9a-2b7d-4c3e-8f5a-1b2c3d4e5f60" }`
+---@class paneflow.sent.hosts_changed
+---@field hash string The hash hosts.list now returns
+
+---The payload a connected client receives; a script does not hear it. The key bindings changed: read client.keymap unless you already hold this revision. Sent to every client attached to a workspace.
+---Example: `{ data = { revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
+---@class paneflow.sent.keymap_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "keymap_changed"
+
+---The payload a connected client receives; a script does not hear it. The panes of a tab are arranged another way. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { revision = 13 }, seq = 42, tab_id = 2, ts = 1763600000000, type = "layout.changed", workspace_id = 1 }`
+---@class paneflow.sent.layout.changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "layout.changed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A pane was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
+---@class paneflow.sent.pane.closed
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "pane.closed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A pane was added to a tab. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.created", workspace_id = 1 }`
+---@class paneflow.sent.pane.created
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "pane.created"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Another pane of the tab has the focus. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, tab_id = 2, ts = 1763600000000, type = "pane.focused", workspace_id = 1 }`
+---@class paneflow.sent.pane.focused
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "pane.focused"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Sent after client.follow names the stream of the same name; the payload is one frame of that stream.
+---Example: `{ id = 3, remaining_ms = 300000, requested_at_ms = 1763600000000, spec = { kind = "input", title = "Branch name" }, type = "requested" }`
+---Example: `{ id = 3, reason = "answered", type = "ended" }`
+---Example: `{ reason = "the worker is stopping", type = "end" }`
+---@class paneflow.sent.prompt.follow
+---@field id? integer
+---@field origin? table
+---@field reason? "answered"|"cancelled"|"timeout"|"no_client"|"failed"|string
+---@field remaining_ms? integer Milliseconds left before the prompt ends with timeout
+---@field requested_at_ms? integer
+---@field spec? table
+---@field token? string This client's token for prompt.reply
+---@field type "requested"|"ended"|"end"
+
+---The payload a connected client receives; a script does not hear it. A surface was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.closed", workspace_id = 1 }`
+---@class paneflow.sent.surface.closed
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface.closed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A surface was added to a pane. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.created", workspace_id = 1 }`
+---@class paneflow.sent.surface.created
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface.created"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A surface has another name. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, tab_id = 2, ts = 1763600000000, type = "surface.renamed", workspace_id = 1 }`
+---@class paneflow.sent.surface.renamed
+---@field data table
+---@field pane_id? integer
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "surface.renamed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.
+---Example: `{ payload = { cwd = "/home/me/project" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
+---Example: `{ payload = { title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
+---Example: `{ payload = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
+---Example: `{ payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
+---Example: `{ payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
+---Example: `{ payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
+---Example: `{ payload = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ payload = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
+---Example: `{ payload = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
+---@class paneflow.sent.surface_event
+---@field payload table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field session? string The terminal session id the host assigned
+---@field surface_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
+---Example: `{ owner = "client-2", previous_owner = nil, reason = "claim", session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, workspace_id = 1 }`
+---@class paneflow.sent.surface_owner_changed
+---@field owner? string The client whose size the terminal has; null when nobody owns it
+---@field previous_owner? string
+---@field reason string What moved the ownership, such as claim, detach, lost, disconnect or restore
+---@field session string The terminal session id the host assigned
+---@field surface_id? integer The surface that shows the session, or the id this client asked for it with
+---@field workspace_id? integer null while no workspace shows the session
+
+---The payload a connected client receives; a script does not hear it. A tab was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.closed", workspace_id = 1 }`
+---@class paneflow.sent.tab.closed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "tab.closed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A tab was added to a workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { name = "tests" }, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.created", workspace_id = 1 }`
+---@class paneflow.sent.tab.created
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "tab.created"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A tab has another name, or none. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { name = "tests" }, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.renamed", workspace_id = 1 }`
+---@class paneflow.sent.tab.renamed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "tab.renamed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Another tab became the active one of its workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, tab_id = 2, ts = 1763600000000, type = "tab.selected", workspace_id = 1 }`
+---@class paneflow.sent.tab.selected
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field tab_id? integer
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "tab.selected"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. The plan limits or the activity ledger changed. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
+---@class paneflow.sent.usage.changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "usage.changed"
+
+---The payload a connected client receives; a script does not hear it. A workspace was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspace.closed", workspace_id = 1 }`
+---@class paneflow.sent.workspace.closed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.closed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace was added, at the end of the list unless a workspace.moved follows. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { title = "api" }, seq = 42, ts = 1763600000000, type = "workspace.created", workspace_id = 1 }`
+---@class paneflow.sent.workspace.created
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.created"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace has another place in the list. When several moved at once, applying the events in order gives the new list. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { before_workspace_id = 2 }, seq = 42, ts = 1763600000000, type = "workspace.moved", workspace_id = 1 }`
+---@class paneflow.sent.workspace.moved
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.moved"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace has another title. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { title = "api" }, seq = 42, ts = 1763600000000, type = "workspace.renamed", workspace_id = 1 }`
+---@class paneflow.sent.workspace.renamed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.renamed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace became the active one. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspace.selected", workspace_id = 1 }`
+---@class paneflow.sent.workspace.selected
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace.selected"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace's view changed. data.revision is its new revision, not the view: a client holding a lower revision reads workspace.view. Titles, program status and agent state never send it. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ data = { revision = 1763600000000042 }, seq = 42, ts = 1763600000000, type = "workspace_view_changed", workspace_id = 1 }`
+---@class paneflow.sent.workspace_view_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspace_view_changed"
+---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. A workspace was added, removed, renamed, reordered or made active: read workspace.list. Sent to every client attached to a workspace.
+---Example: `{ data = {}, seq = 42, ts = 1763600000000, type = "workspaces_changed" }`
+---@class paneflow.sent.workspaces_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "workspaces_changed"
 
 ---@class paneflow.action.invoke.params
 ---@field args? table The action's arguments, checked against its declared schema

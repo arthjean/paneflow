@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use paneflow_api::history::{Layouts, SharedLayouts};
-use paneflow_api::methods::events::{Event, EventIds, is_logged_event_type};
-use serde_json::{Map, Value};
+use paneflow_api::methods::events::{
+    EVENTS_FOLLOW, Event, EventData, EventIds, PublishedEvent, check_event,
+};
 
 pub const RING_CAPACITY: usize = 1024;
 
@@ -191,19 +192,19 @@ impl EventLog {
         self.lock().followers.len()
     }
 
-    pub fn append(&self, kind: &str, ids: EventIds, data: Map<String, Value>) -> u64 {
-        let mut inner = self.lock();
-        append_locked(&mut inner, kind, ids, data)
+    pub fn append(&self, ids: EventIds, data: &EventData) -> u64 {
+        let event = PublishedEvent::new(ids, data);
+        assert_declared(&event);
+        append_locked(&mut self.lock(), event)
     }
 
-    pub fn append_all(
-        &self,
-        events: impl IntoIterator<Item = (String, EventIds, Map<String, Value>)>,
-    ) -> Vec<u64> {
+    pub fn append_all(&self, events: impl IntoIterator<Item = PublishedEvent>) -> Vec<u64> {
+        let events: Vec<PublishedEvent> = events.into_iter().collect();
+        events.iter().for_each(assert_declared);
         let mut inner = self.lock();
         events
             .into_iter()
-            .map(|(kind, ids, data)| append_locked(&mut inner, &kind, ids, data))
+            .map(|event| append_locked(&mut inner, event))
             .collect()
     }
 
@@ -275,18 +276,32 @@ impl EventLog {
     }
 }
 
-fn append_locked(inner: &mut Inner, kind: &str, ids: EventIds, data: Map<String, Value>) -> u64 {
-    debug_assert!(
-        is_logged_event_type(kind),
-        "paneflow_api::methods::events does not list {kind}"
+fn assert_declared(event: &PublishedEvent) {
+    debug_assert_eq!(
+        check_event(
+            EVENTS_FOLLOW,
+            &serde_json::json!(Event {
+                seq: 0,
+                ts: 0,
+                kind: event.kind.clone(),
+                ids: event.ids.clone(),
+                data: event.data.clone(),
+            })
+        ),
+        Ok(()),
+        "the worker logged an event its help does not describe"
     );
+}
+
+fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
+    let PublishedEvent { kind, ids, data } = published;
     inner.last_seq += 1;
     let seq = inner.last_seq;
     let workspace_id = ids.workspace_id;
     let event = Event {
         seq,
         ts: crate::state::now_ms(),
-        kind: kind.to_string(),
+        kind: kind.clone(),
         ids,
         data,
     };
@@ -299,7 +314,7 @@ fn append_locked(inner: &mut Inner, kind: &str, ids: EventIds, data: Map<String,
     });
     let logged = Arc::new(Logged {
         seq,
-        kind: kind.to_string(),
+        kind,
         workspace_id,
         line,
         layouts: inner.layouts.current(),
@@ -327,7 +342,8 @@ fn append_locked(inner: &mut Inner, kind: &str, ids: EventIds, data: Map<String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use paneflow_api::methods::events::{ChangedRevision, NoData, TerminalBellRung, TerminalTitle};
+    use serde_json::{Value, json};
 
     fn session(id: &str) -> EventIds {
         EventIds {
@@ -336,8 +352,17 @@ mod tests {
         }
     }
 
-    fn data(value: Value) -> Map<String, Value> {
-        value.as_object().cloned().unwrap_or_default()
+    fn bell() -> EventData {
+        EventData::TerminalBell(TerminalBellRung { bell_at_ms: 1 })
+    }
+
+    fn pane(workspace: u64) -> EventIds {
+        EventIds {
+            workspace_id: Some(workspace),
+            tab_id: Some(2),
+            pane_id: Some(3),
+            ..EventIds::default()
+        }
     }
 
     fn drain(subscription: &Subscription) -> Vec<u64> {
@@ -351,35 +376,32 @@ mod tests {
     #[test]
     fn an_appended_event_carries_the_next_seq_a_ts_its_type_ids_and_data() {
         let log = EventLog::new("e", SharedLayouts::default());
-        assert_eq!(log.append("terminal.bell", session("s"), Map::new()), 1);
+        assert_eq!(log.append(session("s"), &bell()), 1);
         let seq = log.append(
-            "pane.created",
             EventIds {
                 workspace_id: Some(1),
                 tab_id: Some(2),
-                pane_id: Some(3),
                 ..EventIds::default()
             },
-            data(json!({"origin": "split"})),
+            &EventData::LayoutChanged(ChangedRevision { revision: 9 }),
         );
         assert_eq!(seq, 2);
         let subscription = log.follow(Some(1), Some("e"), Filter::default()).unwrap();
         let event: Value = serde_json::from_str(&subscription.replay[0].line).unwrap();
         assert_eq!(event["seq"], 2);
         assert!(event["ts"].as_u64().is_some_and(|ts| ts > 0));
-        assert_eq!(event["type"], "pane.created");
+        assert_eq!(event["type"], "layout.changed");
         assert_eq!(event["workspace_id"], 1);
         assert_eq!(event["tab_id"], 2);
-        assert_eq!(event["pane_id"], 3);
-        assert!(event.get("surface_id").is_none());
-        assert_eq!(event["data"]["origin"], "split");
+        assert!(event.get("pane_id").is_none());
+        assert_eq!(event["data"], json!({"revision": 9}));
     }
 
     #[test]
     fn a_follower_with_since_replays_exactly_the_missed_events_then_receives_live_ones() {
         let log = EventLog::new("e", SharedLayouts::default());
         for _ in 0..5 {
-            log.append("terminal.bell", session("s"), Map::new());
+            log.append(session("s"), &bell());
         }
         let subscription = log.follow(Some(2), Some("e"), Filter::default()).unwrap();
         assert_eq!(subscription.seq, 5);
@@ -389,7 +411,7 @@ mod tests {
             .map(|logged| logged.seq)
             .collect();
         assert_eq!(replayed, vec![3, 4, 5]);
-        log.append("terminal.bell", session("s"), Map::new());
+        log.append(session("s"), &bell());
         assert_eq!(drain(&subscription), vec![6]);
     }
 
@@ -397,7 +419,7 @@ mod tests {
     fn a_since_older_than_the_ring_or_another_epoch_is_evicted_with_the_current_position() {
         let log = EventLog::new("e", SharedLayouts::default());
         for _ in 0..(RING_CAPACITY + 10) {
-            log.append("terminal.bell", session("s"), Map::new());
+            log.append(session("s"), &bell());
         }
         assert_eq!(log.ring_len(), RING_CAPACITY);
         assert_eq!(log.last_seq(), (RING_CAPACITY + 10) as u64);
@@ -441,23 +463,9 @@ mod tests {
         let in_workspace = log
             .follow(None, None, Filter::new(None, Some(7)).unwrap())
             .unwrap();
-        log.append("terminal.bell", session("s"), Map::new());
-        log.append(
-            "pane.created",
-            EventIds {
-                workspace_id: Some(7),
-                ..EventIds::default()
-            },
-            Map::new(),
-        );
-        log.append(
-            "pane.closed",
-            EventIds {
-                workspace_id: Some(8),
-                ..EventIds::default()
-            },
-            Map::new(),
-        );
+        log.append(session("s"), &bell());
+        log.append(pane(7), &EventData::PaneCreated(NoData {}));
+        log.append(pane(8), &EventData::PaneClosed(NoData {}));
         assert_eq!(drain(&typed), vec![1, 3]);
         assert_eq!(drain(&in_workspace), vec![2]);
         assert!(Filter::new(Some(&["*".to_string()]), None).is_err());
@@ -474,9 +482,10 @@ mod tests {
         let total = MAX_FOLLOWER_BACKLOG_BYTES / payload.len() + 8;
         for _ in 0..total {
             log.append(
-                "layout.changed",
-                EventIds::default(),
-                data(json!({"pad": payload})),
+                session("s"),
+                &EventData::TerminalTitleChanged(TerminalTitle {
+                    title: payload.clone(),
+                }),
             );
             received += drain(&reading).len();
         }
@@ -486,6 +495,14 @@ mod tests {
             stalled.next(Duration::from_millis(1)),
             Delivery::Overflowed
         ));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "the worker logged an event its help does not describe")]
+    fn an_event_without_the_id_its_schema_requires_is_refused() {
+        let log = EventLog::new("e", SharedLayouts::default());
+        log.append(EventIds::default(), &bell());
     }
 
     #[test]

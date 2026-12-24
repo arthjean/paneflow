@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use paneflow_api::methods::facts::RestartRecommendation;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use paneflow_host::protocol::{
@@ -99,15 +100,15 @@ pub fn advertised_capabilities() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn restart_recommendation(core_protocol: u32) -> Option<Value> {
+pub fn restart_recommendation(core_protocol: u32) -> Option<RestartRecommendation> {
     if core_protocol >= REQUIRED_CORE_PROTOCOL {
         return None;
     }
-    Some(json!({
-        "token": RESTART_RECOMMENDED,
-        "required_protocol": REQUIRED_CORE_PROTOCOL,
-        "core_protocol": core_protocol,
-    }))
+    Some(RestartRecommendation {
+        token: RESTART_RECOMMENDED.to_string(),
+        required_protocol: REQUIRED_CORE_PROTOCOL,
+        core_protocol,
+    })
 }
 
 #[cfg(test)]
@@ -146,14 +147,11 @@ mod tests {
         assert_eq!(restart_recommendation(REQUIRED_CORE_PROTOCOL + 1), None);
         let recommendation =
             restart_recommendation(REQUIRED_CORE_PROTOCOL - 1).expect("an older core is flagged");
-        assert_eq!(recommendation["token"], RESTART_RECOMMENDED);
+        assert_eq!(recommendation.token, RESTART_RECOMMENDED);
+        assert_eq!(recommendation.required_protocol, REQUIRED_CORE_PROTOCOL);
         assert_eq!(
-            recommendation["required_protocol"].as_u64(),
-            Some(u64::from(REQUIRED_CORE_PROTOCOL))
-        );
-        assert_eq!(
-            restart_recommendation(REQUIRED_CORE_PROTOCOL - 1).map(|value| value["token"].clone()),
-            Some(Value::from(RESTART_RECOMMENDED)),
+            restart_recommendation(REQUIRED_CORE_PROTOCOL - 1).map(|value| value.token),
+            Some(RESTART_RECOMMENDED.to_string()),
             "the token changes only when the required version changes"
         );
     }

@@ -137,6 +137,14 @@ fn call(link: &Link, method: &str, params: Value) -> Value {
         .unwrap_or_else(|error| panic!("{method} failed: {error}"))
 }
 
+fn wait_for_init_lua(link: &Link) {
+    let deadline = Instant::now() + PATIENCE;
+    while !call(link, "config.status", json!({}))["loaded_at_ms"].is_u64() {
+        assert!(Instant::now() < deadline, "init.lua never loaded");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn refusal(link: &Link, method: &str, params: Value) -> LinkError {
     link.call(method, params, PATIENCE)
         .expect_err(&format!("{method} should fail"))
@@ -2050,11 +2058,7 @@ end }"#;
     let window = link.client_id();
     let stale = gone.client_id();
     gone.close();
-    let deadline = Instant::now() + PATIENCE;
-    while !call(&link, "config.status", json!({}))["loaded_at_ms"].is_u64() {
-        assert!(Instant::now() < deadline, "init.lua never loaded");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_init_lua(&link);
 
     let palette = std::thread::spawn({
         let link = link.clone();
@@ -2100,6 +2104,33 @@ end }"#;
         "another client dispatched into the window"
     );
     cli.close();
+    link.close();
+}
+
+#[test]
+fn a_window_action_whose_event_is_too_large_fails_and_its_sender_never_hears_it() {
+    let home = configured_home();
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.bind('x','open_settings',{section=string.rep('x', 1024 * 1024)})",
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    wait_for_init_lua(&link);
+    let refused = refusal(
+        &link,
+        "client.action",
+        json!({"action":"open_settings","key":"x"}),
+    );
+    assert_eq!(refused.code, "too_large", "{refused:?}");
+    let action = json!({"action":"font_size_increase"});
+    assert_eq!(
+        call(&link, "client.action", action),
+        json!({"handled":true})
+    );
+    let heard = next_event(&events, |kind, _| kind == "client_action");
+    assert_eq!(heard["action"], "font_size_increase", "{heard}");
     link.close();
 }
 

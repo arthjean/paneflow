@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use paneflow_api::methods::facts::AgentNotice;
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde_json::{Value, json};
 
@@ -26,12 +27,12 @@ pub struct Notification {
 }
 
 impl Notification {
-    pub fn to_value(&self) -> Value {
-        json!({
-            "kind": self.kind,
-            "runtime_label": self.runtime_label,
-            "body": self.body,
-        })
+    pub fn notice(&self) -> AgentNotice {
+        AgentNotice {
+            kind: self.kind.to_string(),
+            runtime_label: self.runtime_label.clone(),
+            body: self.body.clone(),
+        }
     }
 }
 

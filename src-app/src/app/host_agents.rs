@@ -338,7 +338,7 @@ impl PaneFlowApp {
         else {
             return;
         };
-        if kind != Some(paneflow_serve::state::TERMINAL_PROGRAM_STATUS_CHANGED) {
+        if kind != Some(paneflow_api::methods::events::TERMINAL_PROGRAM_STATUS_CHANGED) {
             return;
         }
         let declared = event["payload"]
@@ -869,7 +869,7 @@ mod tests {
         });
         worker.apply_core_snapshot(&[host_row]);
 
-        let follow_header = worker.snapshot();
+        let follow_header = json!(worker.snapshot());
         let row = row_from_snapshot(&follow_header[0]).expect("row");
 
         assert_eq!(

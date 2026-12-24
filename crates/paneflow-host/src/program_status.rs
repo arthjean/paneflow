@@ -1,32 +1,7 @@
 use paneflow_terminal_ghostty::{ProgramStatusKind, ProgramStatusReport, ProgramStatusState};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeclaredStatus {
-    #[serde(default)]
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<u8>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub app: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub message: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub turns: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub finished: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub errors: u64,
-}
-
-fn is_zero(count: &u64) -> bool {
-    *count == 0
-}
+pub use paneflow_api::methods::facts::DeclaredStatus;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReportCounts {
@@ -35,32 +10,17 @@ pub struct ReportCounts {
     pub errors: u64,
 }
 
-impl DeclaredStatus {
-    pub fn of(report: &ProgramStatusReport) -> Self {
-        Self {
-            state: state_wire(report.state).to_string(),
-            kind: report.kind.map(|kind| kind_wire(kind).to_string()),
-            progress: report.progress,
-            app: report.app.clone(),
-            title: report.title.clone(),
-            message: report.message.clone(),
-            ..Self::default()
-        }
-    }
-
-    pub fn with_counts(mut self, counts: ReportCounts) -> Self {
-        self.turns = counts.turns;
-        self.finished = counts.finished;
-        self.errors = counts.errors;
-        self
-    }
-
-    pub fn is(&self, state: ProgramStatusState) -> bool {
-        self.state == state_wire(state)
-    }
-
-    pub fn is_in_progress(&self) -> bool {
-        self.is(ProgramStatusState::Working) || self.is(ProgramStatusState::Blocked)
+pub fn declared_by(report: &ProgramStatusReport, counts: ReportCounts) -> DeclaredStatus {
+    DeclaredStatus {
+        state: state_wire(report.state).to_string(),
+        kind: report.kind.map(|kind| kind_wire(kind).to_string()),
+        progress: report.progress,
+        app: report.app.clone(),
+        title: report.title.clone(),
+        message: report.message.clone(),
+        turns: counts.turns,
+        finished: counts.finished,
+        errors: counts.errors,
     }
 }
 
@@ -177,11 +137,14 @@ mod tests {
         blocked.title = "t".repeat(192);
         blocked.app = "a".repeat(32);
 
-        let declared = DeclaredStatus::of(&blocked).with_counts(ReportCounts {
-            turns: 3,
-            finished: 2,
-            errors: 1,
-        });
+        let declared = declared_by(
+            &blocked,
+            ReportCounts {
+                turns: 3,
+                finished: 2,
+                errors: 1,
+            },
+        );
 
         assert_eq!(declared.state, "blocked");
         assert_eq!(declared.kind.as_deref(), Some("question"));

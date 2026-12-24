@@ -10,7 +10,7 @@ use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::{Map, Value, json};
 
-use crate::public_api::{Server, start_server_with};
+use crate::public_api::{Server, call_filling_a_message, start_server_with};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const RECORDING: &str = include_str!("fixtures/client_revision_2.json");
@@ -76,8 +76,6 @@ const EVENTS_NEVER_HEARD: &[(&str, &str)] = &[
         "events.follow/end",
         "ends the stream of a client that fell too far behind or of a worker that stops, when the connection closes too",
     ),
-    ("events.follow/layout.resync", "the server never logs it"),
-    ("layout.resync/layout.resync", "the server never logs it"),
     (
         "prompt.follow/end",
         "ends the stream of a client that fell too far behind or of a worker that stops, when the connection closes too",
@@ -227,6 +225,8 @@ struct Replay<'a> {
     device: Option<paneflow_host::pairing::Pending>,
     changes: BTreeSet<String>,
     fields: Fields,
+    speaks: Option<u32>,
+    heard: Vec<Value>,
 }
 
 impl Replay<'_> {
@@ -248,6 +248,8 @@ impl Replay<'_> {
             names: HashMap::new(),
             device: None,
             changes: BTreeSet::new(),
+            speaks: None,
+            heard: Vec::new(),
         }
     }
 
@@ -285,8 +287,10 @@ impl Replay<'_> {
     }
 
     fn open(&mut self, client: &str, recorded: &Value) {
+        let recorded_revision = recorded["api_revision"].as_u64().unwrap();
         let mut hello = paneflow_wire::client::hello(
-            u32::try_from(recorded["api_revision"].as_u64().unwrap()).unwrap(),
+            self.speaks
+                .unwrap_or_else(|| u32::try_from(recorded_revision).unwrap()),
             u32::try_from(recorded["api_min_revision"].as_u64().unwrap()).unwrap(),
             None,
         );
@@ -305,6 +309,7 @@ impl Replay<'_> {
         let recorded = self.clients.get_mut(client).unwrap();
         let mut event = recorded.control.event()?;
         let payload = event["payload"].take();
+        self.heard.push(payload.clone());
         let name = event_name(&payload);
         recorded
             .unheard
@@ -399,13 +404,17 @@ impl Replay<'_> {
         }
     }
 
-    fn finish(mut self) -> BTreeSet<String> {
+    fn drain(&mut self) {
         for client in self.clients.keys().cloned().collect::<Vec<_>>() {
             let control = &mut self.clients.get_mut(&client).unwrap().control;
             control.call("system.ping", json!({})).unwrap();
             control.set_timeout(Duration::from_millis(1));
             while self.receive(&client).is_ok() {}
         }
+    }
+
+    fn finish(mut self) -> BTreeSet<String> {
+        self.drain();
         let mut recorded = self.fields.varies.clone();
         let events = self.recording["events"].as_object().unwrap();
         for (name, shape) in events.iter().chain(&self.fields.records) {
@@ -489,8 +498,14 @@ fn write_codex_limits(codex: &Path) {
     std::fs::write(rollout, format!("{used}\n")).unwrap();
 }
 
-#[test]
-fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_knows() {
+struct Stage {
+    server: Server,
+    project: tempfile::TempDir,
+    _agents: tempfile::TempDir,
+    _home: tempfile::TempDir,
+}
+
+fn recorded_stage() -> Stage {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
@@ -510,7 +525,18 @@ fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_kn
         &[("CODEX_HOME", &codex), ("CLAUDE_CONFIG_DIR", &claude)],
     );
     wait_for_the_configuration(&server);
-    let mut replay = Replay::new(&server, project.path());
+    Stage {
+        server,
+        project,
+        _agents: agents,
+        _home: home,
+    }
+}
+
+#[test]
+fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_knows() {
+    let stage = recorded_stage();
+    let mut replay = Replay::new(&stage.server, stage.project.path());
     let steps = replay.recording["steps"].as_array().unwrap().clone();
     for step in &steps {
         replay.step(step);
@@ -521,6 +547,134 @@ fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_kn
         "the revision 2 client no longer understands the server; translate these changes in \
          crates/paneflow-api/src/history: {changes:#?}"
     );
+}
+
+const EVENTS_OF_A_LOST_STREAM: &[&str] =
+    &["agent.follow/end", "events.follow/end", "prompt.follow/end"];
+
+fn event_until(control: &mut Control, heard: &mut Vec<Value>, wanted: &str) -> Value {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        assert!(Instant::now() < deadline, "no {wanted} event arrived");
+        let Ok(mut event) = control.event() else {
+            continue;
+        };
+        let payload = event["payload"].take();
+        heard.push(payload.clone());
+        if payload["type"] == wanted {
+            return payload["payload"].clone();
+        }
+    }
+}
+
+fn reorder_workspaces_and_overflow_an_event(server: &Server, project: &Path) -> Vec<Value> {
+    let hello = paneflow_wire::client::hello(paneflow_api::history::API_REVISION, 1, None);
+    let Opened::Welcome(mut control) = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap()
+    else {
+        panic!("the server refused a client of the newest revision");
+    };
+    let call = |control: &mut Control, method: &str, params: Value| {
+        let answer = control.call(method, params).unwrap();
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+        answer["payload"].clone()
+    };
+    let everything = json!({"event_scope": "all"});
+    call(&mut control, "workspace.attach_all", everything);
+    let log = json!({"method": "events.follow", "params": {}});
+    call(&mut control, "client.follow", log);
+    let mut heard = Vec::new();
+    let [_, last] = ["first", "last"].map(|name| {
+        let new = json!({"name": name, "cwd": project});
+        call(&mut control, "workspace.create", new);
+        let created = event_until(&mut control, &mut heard, "workspace.created");
+        assert_eq!(created["data"]["title"], name, "{created}");
+        created["workspace_id"].as_u64().unwrap()
+    });
+    let applied = call(
+        &mut control,
+        "layout.apply",
+        json!({"op": {"op": "reorder_workspace", "workspace": last, "to": 0}}),
+    );
+    let listed = applied["events"].as_array().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|event| event["type"] == "workspace.moved"),
+        "{applied}"
+    );
+    let moved = event_until(&mut control, &mut heard, "workspace.moved");
+    assert_eq!(moved["workspace_id"], last);
+    let renamed = call_filling_a_message(
+        &mut control,
+        "layout.apply",
+        |title| json!({"op": {"op": "rename_workspace", "workspace": last, "title": title}}),
+    );
+    assert_eq!(renamed["error"]["code"], "too_large");
+    let dropped_types = [(); 2].map(|()| {
+        let dropped = event_until(&mut control, &mut heard, "event_dropped");
+        assert_eq!(dropped["payload_type"], "workspace.renamed", "{dropped}");
+        assert_eq!(dropped["workspace_id"], last, "{dropped}");
+        assert!(dropped["size"].as_u64() > Some(1024 * 1024), "{dropped}");
+        dropped["event_type"].as_str().unwrap().to_owned()
+    });
+    assert_eq!(
+        BTreeSet::from(dropped_types),
+        BTreeSet::from(["events.follow", "workspace.renamed"].map(str::to_owned))
+    );
+    heard
+}
+
+#[test]
+fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
+    let stage = recorded_stage();
+    let help = paneflow_wire::client::get(&stage.server.endpoint(), "/api/help", PATIENCE).unwrap();
+    let help = help.json().unwrap();
+    let schemas: BTreeMap<String, Value> = help["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            let name = event["name"].as_str().unwrap().to_owned();
+            (name, paneflow_api::schema::closed(&event["payload"]))
+        })
+        .collect();
+    let mut replay = Replay::new(&stage.server, stage.project.path());
+    replay.speaks = Some(paneflow_api::history::API_REVISION);
+    let steps = replay.recording["steps"].as_array().unwrap().clone();
+    for step in &steps {
+        replay.step(step);
+    }
+    replay.drain();
+    let mut received = std::mem::take(&mut replay.heard);
+    received.extend(reorder_workspaces_and_overflow_an_event(
+        &stage.server,
+        stage.project.path(),
+    ));
+    let mut wrong = BTreeSet::new();
+    for event in &received {
+        let kind = event["type"].as_str().unwrap();
+        match schemas.get(kind) {
+            None => {
+                wrong.insert(format!("{kind}: absent from /api/help"));
+            }
+            Some(schema) => {
+                if let Err(violation) = paneflow_api::schema::validate(schema, &event["payload"]) {
+                    let name = event_name(event);
+                    wrong.insert(format!("{name}: {} in {event}", violation.message));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let heard: BTreeSet<String> = received.iter().map(event_name).collect();
+    let declared: BTreeSet<String> = client_events()
+        .map(|(kind, inner)| {
+            let inner = inner.map_or(json!({}), |inner| json!({"type": inner}));
+            event_name(&json!({"type": kind, "payload": inner}))
+        })
+        .collect();
+    let silent: Vec<&str> = declared.difference(&heard).map(String::as_str).collect();
+    assert_eq!(silent, EVENTS_OF_A_LOST_STREAM);
 }
 
 fn revision_2_methods() -> BTreeSet<String> {
@@ -539,7 +693,6 @@ fn revision_2_events() -> BTreeSet<String> {
     let history = History::shipped();
     let layouts = Layouts::default();
     client_events()
-        .into_iter()
         .filter_map(|(kind, inner)| {
             let kind = kind.to_owned();
             let payload = inner.map_or(json!({}), |inner| json!({"type": inner}));

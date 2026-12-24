@@ -5,21 +5,63 @@ use crate::model::{Node, State, Tab};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    WorkspaceCreated { workspace: WorkspaceId },
-    WorkspaceClosed { workspace: WorkspaceId },
-    WorkspaceRenamed { workspace: WorkspaceId },
-    WorkspaceSelected { workspace: WorkspaceId },
-    TabCreated { workspace: WorkspaceId, tab: TabId },
-    TabClosed { workspace: WorkspaceId, tab: TabId },
-    TabRenamed { tab: TabId },
-    TabSelected { workspace: WorkspaceId, tab: TabId },
-    PaneCreated { tab: TabId, pane: PaneId },
-    PaneClosed { tab: TabId, pane: PaneId },
-    PaneFocused { tab: TabId, pane: PaneId },
-    SurfaceCreated { pane: PaneId, surface: SurfaceId },
-    SurfaceClosed { pane: PaneId, surface: SurfaceId },
-    SurfaceRenamed { surface: SurfaceId },
-    LayoutChanged { tab: TabId },
+    WorkspaceCreated {
+        workspace: WorkspaceId,
+    },
+    WorkspaceClosed {
+        workspace: WorkspaceId,
+    },
+    WorkspaceRenamed {
+        workspace: WorkspaceId,
+    },
+    WorkspaceMoved {
+        workspace: WorkspaceId,
+        before: Option<WorkspaceId>,
+    },
+    WorkspaceSelected {
+        workspace: WorkspaceId,
+    },
+    TabCreated {
+        workspace: WorkspaceId,
+        tab: TabId,
+    },
+    TabClosed {
+        workspace: WorkspaceId,
+        tab: TabId,
+    },
+    TabRenamed {
+        tab: TabId,
+    },
+    TabSelected {
+        workspace: WorkspaceId,
+        tab: TabId,
+    },
+    PaneCreated {
+        tab: TabId,
+        pane: PaneId,
+    },
+    PaneClosed {
+        tab: TabId,
+        pane: PaneId,
+    },
+    PaneFocused {
+        tab: TabId,
+        pane: PaneId,
+    },
+    SurfaceCreated {
+        pane: PaneId,
+        surface: SurfaceId,
+    },
+    SurfaceClosed {
+        pane: PaneId,
+        surface: SurfaceId,
+    },
+    SurfaceRenamed {
+        surface: SurfaceId,
+    },
+    LayoutChanged {
+        tab: TabId,
+    },
 }
 
 impl Event {
@@ -28,6 +70,7 @@ impl Event {
             Self::WorkspaceCreated { .. } => "workspace.created",
             Self::WorkspaceClosed { .. } => "workspace.closed",
             Self::WorkspaceRenamed { .. } => "workspace.renamed",
+            Self::WorkspaceMoved { .. } => "workspace.moved",
             Self::WorkspaceSelected { .. } => "workspace.selected",
             Self::TabCreated { .. } => "tab.created",
             Self::TabClosed { .. } => "tab.closed",
@@ -51,11 +94,18 @@ pub struct EventScope {
     pub pane: Option<PaneId>,
     pub surface: Option<SurfaceId>,
     pub session: Option<paneflow_config::schema::SessionId>,
+    pub name: Option<String>,
+    pub space: Option<paneflow_config::schema::SpaceId>,
 }
 
 fn tab_workspace(state: &State, tab: TabId) -> Option<WorkspaceId> {
     let (ws, _) = state.find_tab(tab)?;
     Some(state.workspaces.get(ws)?.id)
+}
+
+fn tab_name(state: &State, tab: TabId) -> Option<String> {
+    let (ws, index) = state.find_tab(tab)?;
+    state.workspaces.get(ws)?.tabs.get(index)?.name.clone()
 }
 
 fn pane_owner(state: &State, pane: PaneId) -> Option<(WorkspaceId, TabId)> {
@@ -69,21 +119,41 @@ impl Event {
         let either =
             |find: &dyn Fn(&State) -> Option<WorkspaceId>| find(after).or_else(|| find(before));
         match *self {
-            Self::WorkspaceCreated { workspace }
-            | Self::WorkspaceClosed { workspace }
-            | Self::WorkspaceRenamed { workspace }
+            Self::WorkspaceCreated { workspace } | Self::WorkspaceRenamed { workspace } => {
+                let named = after.workspace(workspace);
+                EventScope {
+                    workspace: Some(workspace),
+                    name: named.map(|named| named.title.clone()),
+                    space: named.and_then(|named| named.space.clone()),
+                    ..EventScope::default()
+                }
+            }
+            Self::WorkspaceClosed { workspace }
+            | Self::WorkspaceMoved { workspace, .. }
             | Self::WorkspaceSelected { workspace } => EventScope {
                 workspace: Some(workspace),
                 ..EventScope::default()
             },
-            Self::TabCreated { workspace, tab }
-            | Self::TabClosed { workspace, tab }
-            | Self::TabSelected { workspace, tab } => EventScope {
+            Self::TabCreated { workspace, tab } => EventScope {
                 workspace: Some(workspace),
                 tab: Some(tab),
+                name: tab_name(after, tab),
                 ..EventScope::default()
             },
-            Self::TabRenamed { tab } | Self::LayoutChanged { tab } => EventScope {
+            Self::TabRenamed { tab } => EventScope {
+                workspace: either(&|state| tab_workspace(state, tab)),
+                tab: Some(tab),
+                name: tab_name(after, tab),
+                ..EventScope::default()
+            },
+            Self::TabClosed { workspace, tab } | Self::TabSelected { workspace, tab } => {
+                EventScope {
+                    workspace: Some(workspace),
+                    tab: Some(tab),
+                    ..EventScope::default()
+                }
+            }
+            Self::LayoutChanged { tab } => EventScope {
                 workspace: either(&|state| tab_workspace(state, tab)),
                 tab: Some(tab),
                 ..EventScope::default()
@@ -128,6 +198,7 @@ fn surface_scope(
         session: located
             .and_then(|(state, _)| state.surface(surface))
             .and_then(|known| known.session().cloned()),
+        ..EventScope::default()
     }
 }
 
@@ -169,6 +240,55 @@ fn shown(state: &State) -> Option<WorkspaceId> {
         .get(state.active_workspace)
         .filter(|ws| ws.space == state.active_space)
         .map(|ws| ws.id)
+}
+
+fn kept_in_place(places: &[usize]) -> Vec<bool> {
+    let mut lengths = vec![1usize; places.len()];
+    for at in 0..places.len() {
+        for earlier in 0..at {
+            if places[earlier] < places[at] {
+                lengths[at] = lengths[at].max(lengths[earlier] + 1);
+            }
+        }
+    }
+    let mut wanted = lengths.iter().copied().max().unwrap_or_default();
+    let mut limit = usize::MAX;
+    let mut kept = vec![false; places.len()];
+    for at in (0..places.len()).rev() {
+        if wanted > 0 && lengths[at] == wanted && places[at] < limit {
+            kept[at] = true;
+            limit = places[at];
+            wanted -= 1;
+        }
+    }
+    kept
+}
+
+fn moves(before: &State, after: &State, created: &[WorkspaceId]) -> Vec<Event> {
+    let mut known: BTreeMap<WorkspaceId, usize> = BTreeMap::new();
+    for id in before
+        .workspaces
+        .iter()
+        .map(|ws| ws.id)
+        .chain(created.iter().copied())
+    {
+        let place = known.len();
+        known.entry(id).or_insert(place);
+    }
+    let order: Vec<WorkspaceId> = after.workspaces.iter().map(|ws| ws.id).collect();
+    let places: Vec<usize> = order
+        .iter()
+        .map(|id| known.get(id).copied().unwrap_or(usize::MAX))
+        .collect();
+    let kept = kept_in_place(&places);
+    (0..order.len())
+        .rev()
+        .filter(|at| !kept[*at])
+        .map(|at| Event::WorkspaceMoved {
+            workspace: order[at],
+            before: order.get(at + 1).copied(),
+        })
+        .collect()
 }
 
 fn same_shape(before: &Node, after: &Node) -> bool {
@@ -292,6 +412,13 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             events.push(Event::WorkspaceClosed { workspace: *id });
         }
     }
+    let created: Vec<WorkspaceId> = new
+        .workspaces
+        .keys()
+        .filter(|id| !old.workspaces.contains_key(id))
+        .copied()
+        .collect();
+    events.extend(moves(before, after, &created));
     for (id, (_, tab)) in &new.tabs {
         let Some((_, previous)) = old.tabs.get(id) else {
             continue;

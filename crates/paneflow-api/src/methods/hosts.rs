@@ -173,6 +173,10 @@ method! {
         audience: Audience::NotPane,
         reply: Reply::Inline,
         ordered: true,
+        notes: &[
+            "host.endpoints needs at least one address, and host.label must be unique ignoring case.",
+            "An id that starts with paired: is accepted only over the local socket or pipe, with the TLS addresses saved during pairing.",
+        ],
         params: PutParams,
         result: Stored,
         examples: [({"host":{"id":"host:1","label":"studio","endpoints":["ssh://studio"]}} => {"host":{"id":"host:1","label":"studio","endpoints":["ssh://studio"]},"hash":"v1"})],
@@ -188,6 +192,9 @@ method! {
         audience: Audience::NotPane,
         reply: Reply::Inline,
         ordered: true,
+        notes: &[
+            "An id that starts with paired: is accepted only over the local socket or pipe.",
+        ],
         params: RemoveParams,
         result: Removed,
         examples: [({"id":"host:1"} => {"removed":true,"hash":"v2"})],

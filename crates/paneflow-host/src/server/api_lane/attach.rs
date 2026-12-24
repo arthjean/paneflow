@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use paneflow_api::methods::events::{
-    WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, attached_event_name, is_structural_event_type,
+    AttachedEvent, Event, WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, attached_event_name,
+    is_structural_event_type,
 };
 use paneflow_api::methods::workspace::{EventScope, WorkspaceAttached};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 pub(super) const ATTACH_FOLLOW: &str = "workspace.attach";
@@ -69,18 +71,14 @@ pub(super) fn delivered(frame: Value) -> (String, Value) {
     if renamed == kind {
         return (kind, frame);
     }
-    let mut payload = serde_json::Map::new();
-    for field in ["seq", "ts", "workspace_id", "surface_id", "session"] {
-        if let Some(value) = frame.get(field) {
-            payload.insert(field.to_string(), value.clone());
+    let payload = match Event::deserialize(&frame) {
+        Ok(event) => serde_json::json!(AttachedEvent::from(event)),
+        Err(error) => {
+            log::error!("paneflow-host: a logged {kind} event is malformed: {error}");
+            return (kind, frame);
         }
-    }
-    payload.insert("type".to_string(), Value::String(kind));
-    payload.insert(
-        "payload".to_string(),
-        frame.get("data").cloned().unwrap_or(Value::Null),
-    );
-    (renamed, Value::Object(payload))
+    };
+    (renamed, payload)
 }
 
 #[cfg(test)]
@@ -103,7 +101,7 @@ mod tests {
     #[test]
     fn a_terminal_event_becomes_a_surface_event_and_an_agent_state_an_agent_change() {
         let (kind, payload) = delivered(json!({
-            "seq": 4, "type": "terminal.title_changed", "workspace_id": 1,
+            "seq": 4, "ts": 1, "type": "terminal.title_changed", "workspace_id": 1,
             "surface_id": 9, "session": "s", "data": {"title": "build"},
         }));
         assert_eq!(kind, "surface_event");
@@ -112,7 +110,7 @@ mod tests {
         assert_eq!(payload["payload"]["title"], "build");
 
         let (kind, payload) = delivered(json!({
-            "seq": 5, "type": "agent.state_changed", "surface_id": 9,
+            "seq": 5, "ts": 1, "type": "agent.state_changed", "surface_id": 9,
             "data": {"state": "busy"},
         }));
         assert_eq!(kind, "agent_changed");

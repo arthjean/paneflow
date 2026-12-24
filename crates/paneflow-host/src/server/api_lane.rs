@@ -14,7 +14,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use paneflow_api::history::{History, Layouts};
+use paneflow_api::history::History;
 use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
@@ -86,18 +86,22 @@ const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
 pub(crate) const PERFORM_EVENT: &str = events::CLIENT_PERFORM;
 
-fn publish(
-    hub: &Hub,
-    client_id: &str,
-    event: &str,
-    payload: Value,
-    layouts: Option<Layouts>,
-) -> Delivery {
-    debug_assert!(
-        events::is_client_event(event, &payload),
-        "paneflow_api::methods::events does not list {event} {payload}"
-    );
-    hub.publish_at(client_id, event, payload, layouts)
+fn unsent_request(event: &str, delivery: Delivery, unavailable: String) -> Option<ApiError> {
+    match delivery {
+        Delivery::Queued { .. } => None,
+        Delivery::TooLarge { size, limit } => Some(
+            ApiError::new(
+                ErrorCode::TooLarge,
+                format!("the {event} event is {size} bytes and one message holds at most {limit}"),
+            )
+            .with_data(Some(serde_json::json!({
+                "event_type": event,
+                "size": size,
+                "limit": limit,
+            }))),
+        ),
+        _ => Some(ApiError::new(ErrorCode::ClientUnavailable, unavailable)),
+    }
 }
 const APP_KIND: &str = "app";
 const CONTROL_CLAIM: &str = "paneflow-control";
@@ -229,7 +233,7 @@ impl ControlShared {
     pub(crate) fn speaking(history: History) -> Self {
         Self {
             owners: Mutex::default(),
-            hub: Hub::new(history),
+            hub: Hub::new(history, events::check_event),
             started: Instant::now(),
             pairing: Default::default(),
             hosts: Mutex::new(()),
@@ -316,7 +320,7 @@ impl ControlShared {
                 .passes(&frame);
             if passes {
                 let (kind, payload) = attach::delivered(frame);
-                publish(&shared.hub, &client, &kind, payload, layouts);
+                shared.hub.publish_at(&client, &kind, payload, layouts);
             }
             alive.load(Ordering::Acquire)
         })
@@ -348,7 +352,7 @@ impl ControlShared {
             if frame.get("type").and_then(Value::as_str) == Some("keepalive") {
                 return true;
             }
-            publish(&hub, &client, &event, frame, layouts);
+            hub.publish_at(&client, &event, frame, layouts);
             alive.load(Ordering::Acquire)
         })
     }
@@ -479,23 +483,19 @@ impl ControlShared {
                 answer,
             },
         );
-        let delivery = publish(
-            &self.hub,
+        let delivery = self.hub.request(
             &asked.client_id,
             PERFORM_EVENT,
-            serde_json::json!({
-                "request_id": request,
-                "action": asked.action,
-                "args": asked.args.unwrap_or(Value::Null),
+            serde_json::json!(events::PerformRequest {
+                request_id: request.clone(),
+                action: asked.action.clone(),
+                args: asked.args.unwrap_or(Value::Null),
             }),
-            None,
         );
-        if !matches!(delivery, Delivery::Queued { .. }) {
+        let unavailable = format!("client {} cannot receive the action now", asked.client_id);
+        if let Some(refused) = unsent_request(PERFORM_EVENT, delivery, unavailable) {
             self.performs().remove(&request);
-            return Err(ApiError::new(
-                ErrorCode::ClientUnavailable,
-                format!("client {} cannot receive the action now", asked.client_id),
-            ));
+            return Err(refused);
         }
         let outcome = answered.recv_timeout(wait);
         self.performs().remove(&request);
@@ -650,6 +650,14 @@ fn door(api: HostApi) -> FrontDoor {
                 status: 200,
                 content_type: "text/plain; charset=utf-8",
                 body: LLMS.as_bytes().to_vec(),
+            }),
+        )
+        .get(
+            paneflow_api::help::LLMS_HTML_PATH,
+            Arc::new(|_, _| paneflow_wire::http::Page {
+                status: 200,
+                content_type: "text/html; charset=utf-8",
+                body: LLMS_HTML.as_bytes().to_vec(),
             }),
         )
         .websocket_any_subprotocol(
@@ -955,6 +963,13 @@ fn protocol_value() -> Value {
             "path": paneflow_wire::CALL_PATH,
             "body_bytes": control.max_message_bytes,
         },
+        "help_path": paneflow_api::help::HELP_PATH,
+        "llms_txt_path": paneflow_api::help::LLMS_PATH,
+        "llms_html_path": paneflow_api::help::LLMS_HTML_PATH,
+        "errors": ErrorCode::ALL
+            .iter()
+            .map(|code| (code.as_str().to_string(), Value::from(code.status())))
+            .collect::<serde_json::Map<_, _>>(),
     })
 }
 
@@ -982,6 +997,7 @@ pub(crate) fn help_document() -> Value {
         }),
         protocol_value(),
         methods,
+        paneflow_api::published_events(),
     )
 }
 
@@ -989,6 +1005,9 @@ static HELP: std::sync::LazyLock<Value> = std::sync::LazyLock::new(help_document
 
 static LLMS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| paneflow_api::help::llms_txt(&HELP));
+
+static LLMS_HTML: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| paneflow_api::help::llms_html(&HELP));
 
 fn served_on_control(descriptor: &paneflow_api::Descriptor) -> bool {
     let name = descriptor.name();
@@ -1356,18 +1375,7 @@ impl HostApi {
         repeat: bool,
     ) -> Result<(), ApiError> {
         let user = *desk.caller.principal == Principal::Window;
-        let notify = |event: &str, mut payload: Value| {
-            if let Some(window) = window_id {
-                payload["window_id"] = window.into();
-            }
-            publish(
-                &self.shared.hub,
-                desk.caller.client_id,
-                event,
-                payload,
-                None,
-            )
-        };
+        let client = desk.caller.client_id;
         match outcome {
             BindingOutcome::Unbound => {
                 return Err(ApiError::new(
@@ -1387,27 +1395,32 @@ impl HostApi {
                 .map_err(action_failed)?;
             }
             BindingOutcome::Client { action, args } => {
-                let payload = serde_json::json!({
-                    "action": action,
-                    "args": args,
-                    "user": user,
-                    "repeat": repeat,
+                let payload = serde_json::json!(events::ClientAction {
+                    action,
+                    args,
+                    user,
+                    repeat,
+                    window_id,
                 });
-                if !matches!(
-                    notify(events::CLIENT_ACTION, payload),
-                    Delivery::Queued { .. }
-                ) {
-                    return Err(action_failed(ApiError::new(
-                        ErrorCode::ClientUnavailable,
-                        "the caller cannot receive this action",
-                    )));
+                let delivery = self
+                    .shared
+                    .hub
+                    .request(client, events::CLIENT_ACTION, payload);
+                let unavailable = "the caller cannot receive this action".to_string();
+                if let Some(refused) = unsent_request(events::CLIENT_ACTION, delivery, unavailable)
+                {
+                    return Err(action_failed(refused));
                 }
             }
             BindingOutcome::Shown { surface } => {
-                let _ = notify(
-                    events::CLIENT_SHOWN,
-                    serde_json::json!({"surface_id": surface, "user": user}),
-                );
+                let shown = events::ClientShown {
+                    surface_id: surface,
+                    user,
+                    window_id,
+                };
+                self.shared
+                    .hub
+                    .publish(client, events::CLIENT_SHOWN, serde_json::json!(shown));
             }
             BindingOutcome::Handled => {}
         }

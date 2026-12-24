@@ -46,12 +46,21 @@ pub fn published_descriptions(catalog: &Catalog) -> Vec<serde_json::Value> {
         .collect()
 }
 
+pub fn published_events() -> Vec<serde_json::Value> {
+    let history = history::History::shipped();
+    methods::events::CLIENT_EVENTS
+        .iter()
+        .map(|event| help::event_entry(event, history.event_since(event.name)))
+        .collect()
+}
+
 pub fn snapshot() -> Result<serde_json::Value, DuplicateMethod> {
     let catalog = catalog()?;
     Ok(with_sorted_keys(serde_json::json!({
         "api": SNAPSHOT_VERSION,
-        "description": "Every Paneflow method, generated from crates/paneflow-api. A test fails when this file and the declarations differ; regenerate it with PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-api snapshot.",
+        "description": "Every Paneflow method and event, generated from crates/paneflow-api. A test fails when this file and the declarations differ; regenerate it with PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-api snapshot.",
         "methods": published_descriptions(&catalog),
+        "events": published_events(),
     })))
 }
 
@@ -153,7 +162,7 @@ mod snapshot_tests {
         let checked_in = std::fs::read_to_string(SNAPSHOT_PATH).unwrap_or_default();
         assert!(
             checked_in == rendered,
-            "protocol/api-v1.json differs from the method declarations in crates/paneflow-api. \
+            "protocol/api-v1.json differs from the method and event declarations in crates/paneflow-api. \
              If the API change is intended, regenerate the file with \
              `PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-api snapshot` and review its diff."
         );

@@ -703,7 +703,7 @@ fn case_filters_keep_the_log_seq(log: &Log, endpoint: &Path) -> String {
             {"type": "pane.created", "workspace_id": 8, "pane_id": 1},
             {"type": "surface.created", "workspace_id": 7, "surface_id": 2},
             {"type": "pane.closed", "workspace_id": 8, "pane_id": 1},
-            {"type": "layout.changed", "workspace_id": 7, "tab_id": 3},
+            {"type": "layout.changed", "workspace_id": 7, "tab_id": 3, "data": {"revision": 1}},
         ]),
     )
     .unwrap();
@@ -736,7 +736,9 @@ fn case_evicted_when_since_left_the_ring_or_the_epoch_differs(
 ) -> String {
     let log = server.worker();
     let batch: Vec<Value> = (0..256)
-        .map(|index| json!({"type": "layout.changed", "tab_id": index}))
+        .map(
+            |index| json!({"type": "layout.changed", "tab_id": index, "data": {"revision": index}}),
+        )
         .collect();
     let mut last = 0;
     for _ in 0..5 {
@@ -799,10 +801,10 @@ fn case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
         let mut count = 0usize;
         loop {
             let event = reading.next_event();
-            if event["type"] == "layout.resync" {
+            if event["type"] == "surface.renamed" {
                 return count;
             }
-            if event["data"]["pad"].is_string() {
+            if event["type"] == "terminal.title_changed" {
                 count += 1;
             }
         }
@@ -812,11 +814,11 @@ fn case_a_follower_over_eight_mebibytes_behind_is_closed_alone(
     for _ in 0..total {
         publish(
             log,
-            json!([{"type": "layout.changed", "data": {"pad": pad}}]),
+            json!([{"type": "terminal.title_changed", "session": "s", "data": {"title": pad}}]),
         )
         .unwrap();
     }
-    publish(log, json!([{"type": "layout.resync"}])).unwrap();
+    publish(log, json!([{"type": "surface.renamed", "surface_id": 1}])).unwrap();
     assert_eq!(
         reader.join().unwrap(),
         total,

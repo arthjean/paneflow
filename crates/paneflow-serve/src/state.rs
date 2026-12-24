@@ -4,6 +4,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use paneflow_agent_config::runtime_catalog::Runtime;
 use paneflow_agent_config::usage::accounts::{UsageAgent, session_account_dir};
+use paneflow_api::methods::events::{
+    self, EventData, TerminalBellRung, TerminalCwd, TerminalEnd, TerminalForeground,
+    TerminalProgramStatus, TerminalStart, TerminalTitle,
+};
+use paneflow_api::methods::facts::{AgentRow, ProjectionFrame, ProjectionTag};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::agent::{AgentEvent, AgentEventKind};
 use paneflow_host::manifest::{SessionLifecycle, SessionManifest};
@@ -13,7 +18,9 @@ use paneflow_host::{ProcessIdentity, ProcessVerdict};
 use paneflow_ipc_client::agent::{AgentState, next_waiting_since};
 use serde_json::{Value, json};
 
-use crate::activity::{AgentDecision, AgentSummary, apply_event, reconcile_adopted};
+use crate::activity::{
+    AgentDecision, AgentSummary, apply_event, declared as declared_agent, reconcile_adopted,
+};
 use crate::notifications::{ActivityLog, Notice, Notification, notification_for};
 use crate::protocol::restart_recommendation;
 use crate::usage::ledger::{LedgerAccount, TurnInput, TurnSignal};
@@ -143,30 +150,22 @@ impl TerminalFacts {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StateEvent {
-    pub kind: &'static str,
     pub session: SessionId,
-    pub data: serde_json::Map<String, Value>,
+    pub data: EventData,
 }
 
 impl StateEvent {
-    fn new(kind: &'static str, session: &SessionId, data: Value) -> Self {
+    fn new(session: &SessionId, data: EventData) -> Self {
         Self {
-            kind,
             session: session.clone(),
-            data: data.as_object().cloned().unwrap_or_default(),
+            data,
         }
     }
-}
 
-pub const TERMINAL_CWD_CHANGED: &str = "terminal.cwd_changed";
-pub const TERMINAL_TITLE_CHANGED: &str = "terminal.title_changed";
-pub const TERMINAL_BELL: &str = "terminal.bell";
-pub const TERMINAL_EXITED: &str = "terminal.exited";
-pub const TERMINAL_STARTED: &str = "terminal.started";
-pub const TERMINAL_RESTARTED: &str = "terminal.restarted";
-pub const TERMINAL_FOREGROUND_CHANGED: &str = "terminal.foreground_changed";
-pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
-pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
+    pub const fn kind(&self) -> &'static str {
+        self.data.kind()
+    }
+}
 
 fn terminal_events(
     session: &SessionId,
@@ -176,47 +175,39 @@ fn terminal_events(
 ) -> Vec<StateEvent> {
     let mut events = Vec::new();
     if after.cwd != before.cwd
-        && let Some(cwd) = &after.cwd
+        && let Some(cwd) = after.cwd.clone()
     {
-        events.push(StateEvent::new(
-            TERMINAL_CWD_CHANGED,
-            session,
-            json!({"cwd": cwd}),
-        ));
+        events.push(EventData::TerminalCwdChanged(TerminalCwd { cwd }));
     }
     if after.title != before.title
-        && let Some(title) = &after.title
+        && let Some(title) = after.title.clone()
     {
-        events.push(StateEvent::new(
-            TERMINAL_TITLE_CHANGED,
-            session,
-            json!({"title": title}),
-        ));
+        events.push(EventData::TerminalTitleChanged(TerminalTitle { title }));
     }
     if before.bell_known
         && after.bell_at_ms != before.bell_at_ms
         && let Some(bell_at_ms) = after.bell_at_ms
     {
-        events.push(StateEvent::new(
-            TERMINAL_BELL,
-            session,
-            json!({"bell_at_ms": bell_at_ms}),
-        ));
+        events.push(EventData::TerminalBell(TerminalBellRung { bell_at_ms }));
     }
     if before.running
         && !after.running
         && let Some(lifecycle) = lifecycle
     {
-        let mut data = json!({"lifecycle": lifecycle.label()});
-        if let SessionLifecycle::Exited { code, signal } = lifecycle {
-            data["exit_code"] = json!(code);
-            if let Some(signal) = signal {
-                data["signal"] = json!(signal);
-            }
-        }
-        events.push(StateEvent::new(TERMINAL_EXITED, session, data));
+        let (exit_code, signal) = match lifecycle {
+            SessionLifecycle::Exited { code, signal } => (Some(*code), signal.clone()),
+            _ => (None, None),
+        };
+        events.push(EventData::TerminalExited(TerminalEnd {
+            lifecycle: lifecycle.stage(),
+            exit_code,
+            signal,
+        }));
     }
     events
+        .into_iter()
+        .map(|data| StateEvent::new(session, data))
+        .collect()
 }
 
 fn unsettled_launch(lifecycle: &SessionLifecycle) -> Option<&'static str> {
@@ -242,27 +233,30 @@ fn launch_event(
                 .is_some_and(|state| state != lifecycle.label());
         generation > held.generation || moved_on
     });
-    let kind = if held.is_none() || generation == SessionGeneration::FIRST {
-        TERMINAL_STARTED
-    } else {
-        TERMINAL_RESTARTED
-    };
-    let unsure =
-        kind == TERMINAL_STARTED && matches!(lifecycle, SessionLifecycle::Unverified { .. });
+    let starts = held.is_none() || generation == SessionGeneration::FIRST;
+    let unsure = starts && matches!(lifecycle, SessionLifecycle::Unverified { .. });
     (launched && !unsure).then(|| {
-        StateEvent::new(
-            kind,
-            session,
-            json!({"generation": generation, "lifecycle": lifecycle.label()}),
-        )
+        let start = TerminalStart {
+            generation: generation.get(),
+            lifecycle: lifecycle.stage(),
+        };
+        let data = if starts {
+            EventData::TerminalStarted(start)
+        } else {
+            EventData::TerminalRestarted(start)
+        };
+        StateEvent::new(session, data)
     })
 }
 
 pub fn newest_of_each_kind(events: Vec<StateEvent>) -> Vec<StateEvent> {
     let mut kept: Vec<StateEvent> = Vec::with_capacity(events.len());
     for event in events {
-        if event.kind != TERMINAL_EXITED && event.kind != TERMINAL_BELL {
-            kept.retain(|held| held.kind != event.kind || held.session != event.session);
+        if !matches!(
+            event.data,
+            EventData::TerminalExited(_) | EventData::TerminalBell(_)
+        ) {
+            kept.retain(|held| held.kind() != event.kind() || held.session != event.session);
         }
         kept.push(event);
     }
@@ -341,7 +335,7 @@ impl SessionEntry {
             activity: manifest
                 .last_hook
                 .as_ref()
-                .map(|hook| AgentSummary::declared(&hook.tool, manifest.updated_at_ms)),
+                .map(|hook| declared_agent(&hook.tool, manifest.updated_at_ms)),
             declared_activity: false,
             activity_source: ActivitySource::None,
             status: Status::Idle,
@@ -419,12 +413,11 @@ impl SessionEntry {
             .map(|summary| summary.tool.clone())
             .or_else(|| self.foreground_runtime.map(str::to_owned));
         StateEvent::new(
-            AGENT_STATE_CHANGED,
             &self.session,
-            json!({
-                "tool": tool,
-                "previous": self.status.wire_str(),
-                "state": next.wire_str(),
+            EventData::AgentStateChanged(events::AgentState {
+                tool,
+                previous: self.status.wire_str().to_string(),
+                state: next.wire_str().to_string(),
             }),
         )
     }
@@ -478,7 +471,7 @@ impl SessionEntry {
             else {
                 return false;
             };
-            let mut summary = AgentSummary::declared(tool, now_ms);
+            let mut summary = declared_agent(tool, now_ms);
             summary.pid = Some(observation.pid);
             self.activity = Some(summary);
             self.declared_activity = true;
@@ -571,38 +564,37 @@ impl SessionEntry {
             .filter(|message| !message.is_empty())
     }
 
-    pub fn to_value(&self) -> Value {
-        let mut value = json!({
-            "session": self.session,
-            "generation": self.generation,
-            "hook_revision": self.hook_revision,
-            "workspace": self.workspace,
-            "title": self.title,
-            "cwd": self.cwd,
-            "lifecycle": self.lifecycle,
-            "live": self.live(),
-            "health": self.health.wire_str(),
-            "status": self.status(),
-            "state_seq": self.state_seq,
-            "activity": self.activity,
-            "activity_source": self.activity_source.wire_str(),
-            "outcome": self.outcome,
-            "runtime_id": self.runtime().map(|runtime| runtime.id),
-            "foreground_runtime_id": self.foreground_runtime,
-            "declared_status": self.declared_status,
-            "program_status_capable": self.program_status_capable,
-            "program_status_reported": self.program_status_reported,
-            "facts": self.pane_facts,
-            "core_protocol": self.core_protocol,
-            "core_build_id": self.core_build_id,
-            "updated_at_ms": self.updated_at_ms,
-        });
-        if let Some(recommendation) = restart_recommendation(self.core_protocol)
-            && let Some(map) = value.as_object_mut()
-        {
-            map.insert("restart_recommended".to_string(), recommendation);
+    pub fn row(&self) -> AgentRow {
+        AgentRow {
+            session: self.session.to_string(),
+            generation: self.generation.get(),
+            hook_revision: self.hook_revision,
+            workspace: self.workspace.as_ref().map(ToString::to_string),
+            title: self.title.clone(),
+            cwd: self.cwd.clone(),
+            lifecycle: Some(self.lifecycle.clone()),
+            live: self.live(),
+            health: self.health.wire_str().to_string(),
+            status: self.status().to_string(),
+            state_seq: self.state_seq,
+            activity: self.activity.clone(),
+            activity_source: self.activity_source.wire_str().to_string(),
+            outcome: self.outcome.clone(),
+            runtime_id: self.runtime().map(|runtime| runtime.id.to_string()),
+            foreground_runtime_id: self.foreground_runtime.map(str::to_owned),
+            declared_status: self.declared_status.clone(),
+            program_status_capable: self.program_status_capable,
+            program_status_reported: self.program_status_reported,
+            facts: self.pane_facts.clone(),
+            core_protocol: self.core_protocol,
+            core_build_id: self.core_build_id.clone(),
+            updated_at_ms: self.updated_at_ms,
+            restart_recommended: restart_recommendation(self.core_protocol),
         }
-        value
+    }
+
+    pub fn to_value(&self) -> Value {
+        json!(self.row())
     }
 }
 
@@ -634,7 +626,7 @@ fn notice_between(previous: Status, current: Status) -> Option<Notice> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
-    pub session: Value,
+    pub session: AgentRow,
     pub hook_event: Option<Value>,
     pub notification: Option<Notification>,
     pub changed: bool,
@@ -675,38 +667,39 @@ impl Projection {
         vec![notifying, self]
     }
 
-    pub fn to_frame(&self) -> Value {
-        let session = &self.session;
+    pub fn to_frame(&self) -> ProjectionFrame {
+        let row = self.session.clone();
         let source = self.hook_event.as_ref().unwrap_or(&Value::Null);
-        json!({
-            "type": "event",
-            "session": session["session"],
-            "title": session["title"],
-            "kind": source["kind"],
-            "tool": source["tool"],
-            "pid": source["pid"],
-            "tool_name": source["tool_name"],
-            "exit_code": source["exit_code"],
-            "emitted_at_ms": source["emitted_at_ms"],
-            "event_source": source["event_source"],
-            "hook_payload": source["hook_payload"],
-            "agent": session["activity"],
-            "activity_source": session["activity_source"],
-            "status": session["status"],
-            "outcome": session["outcome"],
-            "runtime_id": session["runtime_id"],
-            "foreground_runtime_id": session["foreground_runtime_id"],
-            "declared_status": session["declared_status"],
-            "program_status_capable": session["program_status_capable"],
-            "program_status_reported": session["program_status_reported"],
-            "facts": session["facts"],
-            "updated_at_ms": session["updated_at_ms"],
-            "notify": self
-                .notification
-                .as_ref()
-                .map(crate::notifications::Notification::to_value),
-        })
+        ProjectionFrame {
+            frame: ProjectionTag::Event,
+            session: row.session,
+            title: row.title,
+            kind: hook_field(source, "kind"),
+            tool: hook_field(source, "tool"),
+            pid: hook_field(source, "pid"),
+            tool_name: hook_field(source, "tool_name"),
+            exit_code: hook_field(source, "exit_code"),
+            emitted_at_ms: hook_field(source, "emitted_at_ms"),
+            event_source: hook_field(source, "event_source"),
+            hook_payload: source["hook_payload"].clone(),
+            agent: row.activity,
+            activity_source: row.activity_source,
+            status: row.status,
+            outcome: row.outcome,
+            runtime_id: row.runtime_id,
+            foreground_runtime_id: row.foreground_runtime_id,
+            declared_status: row.declared_status,
+            program_status_capable: row.program_status_capable,
+            program_status_reported: row.program_status_reported,
+            facts: row.facts,
+            updated_at_ms: row.updated_at_ms,
+            notify: self.notification.as_ref().map(Notification::notice),
+        }
     }
+}
+
+fn hook_field<T: serde::de::DeserializeOwned>(source: &Value, name: &str) -> Option<T> {
+    serde_json::from_value(source[name].clone()).ok()
 }
 
 #[derive(Debug)]
@@ -810,8 +803,8 @@ impl WorkerState {
         &self.log
     }
 
-    pub fn snapshot(&self) -> Vec<Value> {
-        self.sessions.values().map(SessionEntry::to_value).collect()
+    pub fn snapshot(&self) -> Vec<AgentRow> {
+        self.sessions.values().map(SessionEntry::row).collect()
     }
 
     pub fn rebuild_from_home(&mut self, home: &Path) -> usize {
@@ -969,9 +962,10 @@ impl WorkerState {
             if facts_before.is_some() {
                 if entry.pane_facts.foreground != pane_facts_before.foreground {
                     self.events.push(StateEvent::new(
-                        TERMINAL_FOREGROUND_CHANGED,
                         &session,
-                        json!({"foreground": entry.pane_facts.foreground}),
+                        EventData::TerminalForegroundChanged(TerminalForeground {
+                            foreground: entry.pane_facts.foreground.clone(),
+                        }),
                     ));
                 }
                 if entry.declared_status != declared_before
@@ -979,12 +973,11 @@ impl WorkerState {
                     || entry.program_status_reported != reported_before
                 {
                     self.events.push(StateEvent::new(
-                        TERMINAL_PROGRAM_STATUS_CHANGED,
                         &session,
-                        json!({
-                            "declared_status": entry.declared_status,
-                            "program_status_capable": entry.program_status_capable,
-                            "program_status_reported": entry.program_status_reported,
+                        EventData::TerminalProgramStatusChanged(TerminalProgramStatus {
+                            declared_status: entry.declared_status.clone(),
+                            program_status_capable: entry.program_status_capable,
+                            program_status_reported: entry.program_status_reported,
                         }),
                     ));
                 }
@@ -1188,7 +1181,7 @@ impl WorkerState {
             self.log.record(session, entry.generation, outcome, now_ms);
         }
         let projection = Projection {
-            session: entry.to_value(),
+            session: entry.row(),
             hook_event: None,
             notification,
             changed: !settled,
@@ -1260,7 +1253,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         .or_else(|| held.as_ref().and_then(|entry| entry.process));
     let declared = raw["last_hook"]["tool"]
         .as_str()
-        .map(|tool| AgentSummary::declared(tool, now_ms()));
+        .map(|tool| declared_agent(tool, now_ms()));
     let current_observation: Option<RuntimeObservation> =
         serde_json::from_value(raw["observed_runtime"].clone())
             .ok()
@@ -1345,6 +1338,30 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TERMINAL_CWD_CHANGED: &str = "terminal.cwd_changed";
+    const TERMINAL_TITLE_CHANGED: &str = "terminal.title_changed";
+    const TERMINAL_BELL: &str = "terminal.bell";
+    const TERMINAL_EXITED: &str = "terminal.exited";
+    const TERMINAL_STARTED: &str = "terminal.started";
+    const TERMINAL_RESTARTED: &str = "terminal.restarted";
+    const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
+    const AGENT_STATE_CHANGED: &str = "agent.state_changed";
+
+    fn title(session: &SessionId, title: &str) -> StateEvent {
+        let title = title.to_string();
+        StateEvent::new(
+            session,
+            EventData::TerminalTitleChanged(TerminalTitle { title }),
+        )
+    }
+
+    fn bell(session: &SessionId, bell_at_ms: u64) -> StateEvent {
+        StateEvent::new(
+            session,
+            EventData::TerminalBell(TerminalBellRung { bell_at_ms }),
+        )
+    }
     use crate::notifications::{KIND_ERRORED, KIND_FINISHED, KIND_NEEDS_INPUT};
     use paneflow_config::schema::HostInstanceToken;
     use paneflow_host::manifest::{
@@ -1511,7 +1528,7 @@ mod tests {
         write_manifest(home.path(), &record).unwrap();
         let mut state = WorkerState::new(home.path());
         state.rebuild_from_home(home.path());
-        assert_eq!(state.snapshot()[0]["program_status_capable"], true);
+        assert_eq!(json!(state.snapshot())[0]["program_status_capable"], true);
 
         let older_core = json!({
             "session": session,
@@ -1520,14 +1537,14 @@ mod tests {
         });
         let announced = state.apply_core_snapshot(std::slice::from_ref(&older_core));
         assert_eq!(
-            state.snapshot()[0]["program_status_capable"],
+            json!(state.snapshot())[0]["program_status_capable"],
             false,
             "a host row without the field reads as not capable"
         );
         assert_eq!(
             announced
                 .iter()
-                .map(|projection| projection.session["program_status_capable"].clone())
+                .map(|projection| json!(projection.session)["program_status_capable"].clone())
                 .collect::<Vec<_>>(),
             [json!(false)],
             "losing the capability alone reaches the desktop"
@@ -1536,11 +1553,11 @@ mod tests {
         let mut capable_core = older_core;
         capable_core["program_status_capable"] = json!(true);
         let announced = state.apply_core_snapshot(std::slice::from_ref(&capable_core));
-        assert_eq!(state.snapshot()[0]["program_status_capable"], true);
+        assert_eq!(json!(state.snapshot())[0]["program_status_capable"], true);
         assert_eq!(
             announced
                 .iter()
-                .map(|projection| projection.session["program_status_capable"].clone())
+                .map(|projection| json!(projection.session)["program_status_capable"].clone())
                 .collect::<Vec<_>>(),
             [json!(true)],
             "an answered query without any record reaches the desktop"
@@ -1557,24 +1574,24 @@ mod tests {
         let first = SessionId::new();
         let other = SessionId::new();
         let kept = newest_of_each_kind(vec![
-            StateEvent::new(TERMINAL_TITLE_CHANGED, &first, json!({"title": "old"})),
-            StateEvent::new(TERMINAL_BELL, &first, json!({"bell_at_ms": 1})),
-            StateEvent::new(TERMINAL_TITLE_CHANGED, &other, json!({"title": "other"})),
-            StateEvent::new(TERMINAL_TITLE_CHANGED, &first, json!({"title": "new"})),
-            StateEvent::new(TERMINAL_BELL, &first, json!({"bell_at_ms": 2})),
+            title(&first, "old"),
+            bell(&first, 1),
+            title(&other, "other"),
+            title(&first, "new"),
+            bell(&first, 2),
         ]);
-        let titles: Vec<(&SessionId, &Value)> = kept
+        let titles: Vec<(&SessionId, Value)> = kept
             .iter()
-            .filter(|event| event.kind == TERMINAL_TITLE_CHANGED)
-            .map(|event| (&event.session, &event.data["title"]))
+            .filter(|event| event.kind() == TERMINAL_TITLE_CHANGED)
+            .map(|event| (&event.session, event.data.fields()["title"].clone()))
             .collect();
         assert_eq!(
             titles,
-            vec![(&other, &json!("other")), (&first, &json!("new"))]
+            vec![(&other, json!("other")), (&first, json!("new"))]
         );
         assert_eq!(
             kept.iter()
-                .filter(|event| event.kind == TERMINAL_BELL)
+                .filter(|event| event.kind() == TERMINAL_BELL)
                 .count(),
             2
         );
@@ -1780,10 +1797,10 @@ mod tests {
             assert_eq!(entry.to_value()["activity"], Value::Null);
             assert_eq!(entry.to_value()["declared_status"]["state"], declared_state);
             assert!(
-                projections
-                    .iter()
-                    .any(|projection| projection.session["declared_status"]["state"]
-                        == declared_state),
+                projections.iter().any(
+                    |projection| json!(projection.session)["declared_status"]["state"]
+                        == declared_state
+                ),
                 "a declared change is announced even when the status does not move"
             );
             assert!(
@@ -1823,7 +1840,7 @@ mod tests {
         assert_eq!(
             announced
                 .iter()
-                .map(|projection| projection.session["facts"].clone())
+                .map(|projection| json!(projection.session)["facts"].clone())
                 .collect::<Vec<_>>(),
             vec![facts.clone()],
             "new facts reach the desktop without any agent"
@@ -1854,9 +1871,9 @@ mod tests {
                 json!({"session_id": "provider-1", "transcript_path": "/tmp/t.jsonl"}),
             ))
             .expect("the hook projects");
-        assert_eq!(projection.session["status"], "idle");
-        assert_eq!(projection.session["activity_source"], "none");
-        assert_eq!(projection.session["runtime_id"], CLAUDE);
+        assert_eq!(json!(projection.session)["status"], "idle");
+        assert_eq!(json!(projection.session)["activity_source"], "none");
+        assert_eq!(json!(projection.session)["runtime_id"], CLAUDE);
         let activity = state.get(&session).unwrap().activity.clone().unwrap();
         assert_eq!(activity.provider_session_id.as_deref(), Some("provider-1"));
         assert_eq!(activity.transcript_path.as_deref(), Some("/tmp/t.jsonl"));
@@ -1877,7 +1894,7 @@ mod tests {
                 json!({"last_result": "2 files changed"}),
             ))
             .expect("the stop projects");
-        assert_eq!(projection.session["status"], "busy");
+        assert_eq!(json!(projection.session)["status"], "busy");
         assert!(projection.notification.is_none());
 
         let projections = state.apply_core_session(&with_declared(core_row(&session), "done", ""));
@@ -2035,7 +2052,7 @@ mod tests {
         assert!(
             snapshot
                 .iter()
-                .any(|row| row["declared_status"]["state"] == "blocked"),
+                .any(|row| json!(row)["declared_status"]["state"] == "blocked"),
             "a worker rebuilt from the manifests serves the held status"
         );
         let projections = restarted.apply_core_snapshot(&[with_declared(
@@ -2102,7 +2119,7 @@ mod tests {
         assert!(
             projections
                 .iter()
-                .any(|projection| projection.session["activity"]["pid"] == 20),
+                .any(|projection| json!(projection.session)["activity"]["pid"] == 20),
             "the new pid is announced to followers"
         );
     }
@@ -2332,7 +2349,7 @@ mod tests {
     }
 
     fn adopted_row(session: &SessionId, lifecycle: SessionLifecycle, stale: bool) -> Value {
-        let mut agent = AgentSummary::declared("claude", 1);
+        let mut agent = declared_agent("claude", 1);
         agent.state = AgentState::Thinking.wire_str().to_string();
         agent.stale = stale;
         json!({
@@ -2433,13 +2450,13 @@ mod tests {
         let observed = state.apply_core_session(&observed_row(Some("com.sourcegraph.amp")));
         let projection = observed
             .iter()
-            .find(|projection| projection.session["session"] == json!(session))
+            .find(|projection| json!(projection.session)["session"] == json!(session))
             .expect("the observed runtime reaches the desktop");
         assert_eq!(
-            projection.session["foreground_runtime_id"],
+            json!(projection.session)["foreground_runtime_id"],
             "com.sourcegraph.amp"
         );
-        assert_eq!(projection.session["activity"], Value::Null);
+        assert_eq!(json!(projection.session)["activity"], Value::Null);
 
         assert!(
             state
@@ -2451,11 +2468,15 @@ mod tests {
         let left = state.apply_core_session(&observed_row(None));
         let projection = left
             .iter()
-            .find(|projection| projection.session["session"] == json!(session))
+            .find(|projection| json!(projection.session)["session"] == json!(session))
             .expect("the agent leaving reaches the desktop");
-        assert_eq!(projection.session["foreground_runtime_id"], Value::Null);
         assert_eq!(
-            projection.session["runtime_id"], "com.sourcegraph.amp",
+            json!(projection.session)["foreground_runtime_id"],
+            Value::Null
+        );
+        assert_eq!(
+            json!(projection.session)["runtime_id"],
+            "com.sourcegraph.amp",
             "the last observed runtime stays named while only the foreground leaves"
         );
     }
@@ -2479,21 +2500,24 @@ mod tests {
         let projections = state.apply_core_session(&with_declared(agent_row(&session), "done", ""));
         let projection = projections
             .iter()
-            .find(|projection| projection.session["session"] == json!(session))
+            .find(|projection| json!(projection.session)["session"] == json!(session))
             .expect("the completion projects");
-        assert_eq!(projection.session["state_seq"], start + 2);
-        assert_eq!(projection.session["status"], "idle");
+        assert_eq!(json!(projection.session)["state_seq"], start + 2);
+        assert_eq!(json!(projection.session)["status"], "idle");
     }
 
     fn state_moves(state: &mut WorkerState) -> Vec<(String, String)> {
         state
             .drain_events()
             .into_iter()
-            .filter(|event| event.kind == AGENT_STATE_CHANGED)
+            .filter(|event| event.kind() == AGENT_STATE_CHANGED)
             .map(|event| {
                 (
-                    event.data["previous"].as_str().unwrap().to_string(),
-                    event.data["state"].as_str().unwrap().to_string(),
+                    event.data.fields()["previous"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                    event.data.fields()["state"].as_str().unwrap().to_string(),
                 )
             })
             .collect()
@@ -2652,7 +2676,7 @@ mod tests {
     }
 
     fn kinds(events: &[StateEvent]) -> Vec<&'static str> {
-        events.iter().map(|event| event.kind).collect()
+        events.iter().map(|event| event.kind()).collect()
     }
 
     fn shell_row(session: &SessionId, cwd: &str, title: &str, bell: Option<u64>) -> Value {
@@ -2680,17 +2704,17 @@ mod tests {
         let events = state.drain_events();
         assert_eq!(kinds(&events), [TERMINAL_CWD_CHANGED]);
         assert_eq!(events[0].session, session);
-        assert_eq!(events[0].data["cwd"], "/b");
+        assert_eq!(events[0].data.fields()["cwd"], "/b");
 
         state.apply_core_session(&shell_row(&session, "/b", "vim", None));
         let events = state.drain_events();
         assert_eq!(kinds(&events), [TERMINAL_TITLE_CHANGED]);
-        assert_eq!(events[0].data["title"], "vim");
+        assert_eq!(events[0].data.fields()["title"], "vim");
 
         state.apply_core_session(&shell_row(&session, "/b", "vim", Some(42)));
         let events = state.drain_events();
         assert_eq!(kinds(&events), [TERMINAL_BELL]);
-        assert_eq!(events[0].data["bell_at_ms"], 42);
+        assert_eq!(events[0].data.fields()["bell_at_ms"], 42);
 
         state.apply_core_session(&shell_row(&session, "/b", "vim", Some(42)));
         assert!(
@@ -2706,8 +2730,8 @@ mod tests {
         state.apply_core_session(&gone);
         let events = state.drain_events();
         assert_eq!(kinds(&events), [TERMINAL_EXITED]);
-        assert_eq!(events[0].data["exit_code"], 3);
-        assert_eq!(events[0].data["lifecycle"], "exited");
+        assert_eq!(events[0].data.fields()["exit_code"], 3);
+        assert_eq!(events[0].data.fields()["lifecycle"], "exited");
 
         state.apply_core_session(&gone);
         assert!(state.drain_events().is_empty(), "an exit is announced once");
@@ -2730,8 +2754,14 @@ mod tests {
             let events = state.drain_events();
             events
                 .into_iter()
-                .filter(|event| [TERMINAL_STARTED, TERMINAL_RESTARTED].contains(&event.kind))
-                .map(|event| (event.kind, event.session, Value::Object(event.data)))
+                .filter(|event| [TERMINAL_STARTED, TERMINAL_RESTARTED].contains(&event.kind()))
+                .map(|event| {
+                    (
+                        event.kind(),
+                        event.session,
+                        Value::Object(event.data.fields()),
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let running = json!({"generation": 1, "lifecycle": "running"});
@@ -2796,8 +2826,8 @@ mod tests {
             state
                 .drain_events()
                 .into_iter()
-                .filter(|event| event.kind == TERMINAL_RESTARTED)
-                .map(|event| Value::Object(event.data))
+                .filter(|event| event.kind() == TERMINAL_RESTARTED)
+                .map(|event| Value::Object(event.data.fields()))
                 .collect::<Vec<_>>()
         };
         let none = Vec::<Value>::new();
@@ -2849,8 +2879,8 @@ mod tests {
             assert_eq!(
                 events
                     .first()
-                    .map(|event| event.data["lifecycle"].as_str().unwrap()),
-                announced
+                    .map(|event| event.data.fields()["lifecycle"].clone()),
+                announced.map(Value::from)
             );
         }
     }
@@ -2916,10 +2946,13 @@ mod tests {
             kinds(&events),
             [TERMINAL_PROGRAM_STATUS_CHANGED, AGENT_STATE_CHANGED]
         );
-        assert_eq!(events[0].data["declared_status"]["state"], "working");
-        assert_eq!(events[1].data["tool"], "claude");
-        assert_eq!(events[1].data["previous"], "idle");
-        assert_eq!(events[1].data["state"], "busy");
+        assert_eq!(
+            events[0].data.fields()["declared_status"]["state"],
+            "working"
+        );
+        assert_eq!(events[1].data.fields()["tool"], "claude");
+        assert_eq!(events[1].data.fields()["previous"], "idle");
+        assert_eq!(events[1].data.fields()["state"], "busy");
 
         state.apply_core_session(&with_declared(agent_row(&session), "done", "All set"));
         let events = state.drain_events();
@@ -2927,7 +2960,7 @@ mod tests {
             kinds(&events),
             [TERMINAL_PROGRAM_STATUS_CHANGED, AGENT_STATE_CHANGED]
         );
-        assert_eq!(events[1].data["previous"], "busy");
-        assert_eq!(events[1].data["state"], "idle");
+        assert_eq!(events[1].data.fields()["previous"], "busy");
+        assert_eq!(events[1].data.fields()["state"], "idle");
     }
 }

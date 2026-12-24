@@ -10,16 +10,16 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::config::{
-    ActionList, ActionSummary, CONFIG_RELOADED, ClientKeymap, ConfigProblem, ConfigStatus,
-    InvokeParams, Invoked, KEYMAP_CHANGED, KeyBindingRow, Keymap, Severity,
+    ActionList, ActionSummary, ClientKeymap, ConfigProblem, ConfigReloaded, ConfigStatus,
+    InvokeParams, Invoked, KeyBindingRow, Keymap, Severity,
 };
-use paneflow_api::methods::events::EventIds;
+use paneflow_api::methods::events::{ChangedRevision, EventData, EventIds};
 use paneflow_script::config::problem_from_message;
 use paneflow_script::settings::{declared_at, resume_rules};
 use paneflow_script::{
     ActionFailure, Interrupter, Level, LoadReport, Mailbox, Options, Runtime, Sink, Stats,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::registry::ServeError;
 use crate::server::Worker;
@@ -74,9 +74,8 @@ impl Active {
         self.shortcuts = Shortcuts::build(revision, &self.keymap, settings);
         self.shortcuts.report(worker);
         worker.events.append(
-            KEYMAP_CHANGED,
             EventIds::default(),
-            Map::from_iter([("revision".into(), json!(revision))]),
+            &EventData::KeymapChanged(ChangedRevision { revision }),
         );
     }
 }
@@ -513,23 +512,19 @@ impl ConfigRuntime {
             .filter(|problem| problem.severity == Severity::Error)
             .count();
         let warnings = status.problems.len() - errors;
-        let mut data = Map::new();
-        data.insert("ok".into(), json!(status.ok));
-        data.insert("found".into(), json!(status.found));
-        data.insert("path".into(), json!(status.path));
-        data.insert("actions".into(), json!(status.actions));
-        data.insert("bindings".into(), json!(status.bindings));
-        data.insert("errors".into(), json!(errors));
-        data.insert("warnings".into(), json!(warnings));
-        if let Some(first) = status.problems.first() {
-            data.insert(
-                "problem".into(),
-                serde_json::to_value(first).unwrap_or(Value::Null),
-            );
-        }
-        worker
-            .events
-            .append(CONFIG_RELOADED, EventIds::default(), data);
+        worker.events.append(
+            EventIds::default(),
+            &EventData::ConfigReloaded(ConfigReloaded {
+                ok: status.ok,
+                found: status.found,
+                path: status.path,
+                actions: status.actions,
+                bindings: status.bindings,
+                errors,
+                warnings,
+                problem: status.problems.into_iter().next(),
+            }),
+        );
     }
 
     pub fn agent_may_run(&self, name: &str) -> bool {

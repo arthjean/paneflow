@@ -117,11 +117,8 @@ impl Delivered {
         }
     }
 
-    pub fn event_table(&self, lua: &Lua) -> mlua::Result<Table> {
-        let table = lua.create_table()?;
-        for (key, value) in &self.data {
-            table.set(key.as_str(), to_lua(lua, value)?)?;
-        }
+    pub fn heard(&self) -> Map<String, Value> {
+        let mut heard = self.data.clone();
         for key in [
             "type",
             "seq",
@@ -130,12 +127,21 @@ impl Delivered {
             "surface_id",
             "workspace_id",
         ] {
-            if !self.data.contains_key(key) {
-                table.set(key, to_lua(lua, &self.field(key))?)?;
+            if !heard.contains_key(key) {
+                heard.insert(key.to_string(), self.field(key));
             }
         }
-        if !self.data.contains_key("payload") {
-            table.set("payload", to_lua(lua, &Value::Object(self.data.clone()))?)?;
+        if !heard.contains_key("payload") {
+            heard.insert("payload".to_string(), Value::Object(self.data.clone()));
+        }
+        heard.retain(|_, value| !value.is_null());
+        heard
+    }
+
+    pub fn event_table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let table = lua.create_table()?;
+        for (key, value) in self.heard() {
+            table.set(key, to_lua(lua, &value)?)?;
         }
         Ok(table)
     }

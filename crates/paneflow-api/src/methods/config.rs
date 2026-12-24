@@ -11,7 +11,6 @@ pub const CONFIG_RELOADED: &str = "config.reloaded";
 
 pub const KEYMAP_CHANGED: &str = "keymap_changed";
 pub const CONFIG_ERROR: &str = "config_error";
-pub const CONFIG_EVENT_TYPES: &[&str] = &[CONFIG_RELOADED, KEYMAP_CHANGED, CONFIG_ERROR];
 
 pub const SLOW_REPLY_METHODS: &[&str] = &[
     "config.reload",
@@ -83,6 +82,37 @@ pub struct ConfigProblem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
     pub severity: Severity,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigReloaded {
+    pub ok: bool,
+    #[schemars(description = "Whether the file existed")]
+    pub found: bool,
+    #[schemars(description = "Absolute path of the init.lua the worker reads")]
+    pub path: String,
+    pub actions: usize,
+    pub bindings: usize,
+    #[schemars(description = "How many problems are errors")]
+    pub errors: usize,
+    #[schemars(description = "How many problems are warnings")]
+    pub warnings: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The first problem; config.status lists them all")]
+    pub problem: Option<ConfigProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShortcutProblem {
+    #[schemars(description = "Where the shortcut is written, such as init.lua:12")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Set when the action a shortcut runs failed")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub key: String,
     pub message: String,
 }
 

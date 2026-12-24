@@ -98,6 +98,8 @@ pub struct Spec {
     pub reply: Reply,
     pub capabilities: bool,
     pub ordered: bool,
+    pub local: bool,
+    pub notes: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -428,6 +428,11 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[
+            "mode is take or request, take when absent.",
+            "With workspace_id, surface_id is required too. Without it, give session or a surface_id from surface.list.",
+            "The caller must already show the terminal, through workspace.attach or an open data connection.",
+        ],
         params: OwnParams,
         result: Fields,
         examples: [({"surface_id": 1, "mode": "request"} => {"owner": "client:1"})],
@@ -454,6 +459,9 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[
+            "With workspace_id, surface_id is required too. Without it, give session or a surface_id from surface.list.",
+        ],
         params: TerminalResizeParams,
         result: Fields,
         examples: [({"surface_id": 1, "cols": 120, "rows": 40} => {"cols": 120, "rows": 40, "owner": "client:1"})],
@@ -585,6 +593,10 @@ method! {
         fallback: NO_FALLBACK,
         audience: Audience::WindowOnly,
         reply: Reply::Ready,
+        local: true,
+        notes: &[
+            "Only the Paneflow window may call it.",
+        ],
         params: TrustFolderParams,
         result: Fields,
         examples: [({"folder": "/home/me/project"} => {"trusted": true})],

@@ -187,7 +187,7 @@ impl Service for TestService {
                     let delivery = self.hub.publish(
                         call.client_id,
                         "test.tick",
-                        json!({"index": index, "session_id": "s1", "fill": "x".repeat(size)}),
+                        json!({"index": index, "session": "s1", "fill": "x".repeat(size)}),
                     );
                     seqs.push(format!("{delivery:?}"));
                 }
@@ -278,7 +278,7 @@ pub fn serve_api(limits: ControlLimits, history: History) -> Server {
 
 pub fn serve_api_with(limits: ControlLimits, history: History, door: FrontDoorLimits) -> Server {
     let endpoint = endpoint();
-    let hub = Hub::new(history);
+    let hub = Hub::new(history, |_, _| Ok(()));
     let probe = Arc::new(Probe::default());
     let service = Arc::new(TestService {
         hub: Arc::clone(&hub),

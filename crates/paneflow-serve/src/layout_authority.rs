@@ -4,7 +4,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::SharedLayouts;
-use paneflow_api::methods::events::{EventIds, PublishedEvent};
+use paneflow_api::methods::events::{
+    ChangedRevision, CreatedWorkspace, EventData, EventIds, NoData, PublishedEvent, TabName,
+    WorkspacePlace, WorkspaceTitle,
+};
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
     HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
@@ -19,7 +22,7 @@ use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
     SurfaceId, SurfaceKind,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
 use crate::registry::ServeError;
@@ -509,6 +512,38 @@ fn spawned_surfaces(effects: &[Effect]) -> Vec<SurfaceId> {
         .collect()
 }
 
+fn event_data(event: &Event, scope: &EventScope, revision: u64) -> EventData {
+    let title = || scope.name.clone().unwrap_or_default();
+    let tab_name = || TabName {
+        name: scope.name.clone(),
+    };
+    match event {
+        Event::WorkspaceCreated { .. } => EventData::WorkspaceCreated(CreatedWorkspace {
+            title: title(),
+            space: scope.space.as_ref().map(ToString::to_string),
+        }),
+        Event::WorkspaceClosed { .. } => EventData::WorkspaceClosed(NoData {}),
+        Event::WorkspaceRenamed { .. } => {
+            EventData::WorkspaceRenamed(WorkspaceTitle { title: title() })
+        }
+        Event::WorkspaceMoved { before, .. } => EventData::WorkspaceMoved(WorkspacePlace {
+            before_workspace_id: before.map(|id| id.get()),
+        }),
+        Event::WorkspaceSelected { .. } => EventData::WorkspaceSelected(NoData {}),
+        Event::TabCreated { .. } => EventData::TabCreated(tab_name()),
+        Event::TabClosed { .. } => EventData::TabClosed(NoData {}),
+        Event::TabRenamed { .. } => EventData::TabRenamed(tab_name()),
+        Event::TabSelected { .. } => EventData::TabSelected(NoData {}),
+        Event::PaneCreated { .. } => EventData::PaneCreated(NoData {}),
+        Event::PaneClosed { .. } => EventData::PaneClosed(NoData {}),
+        Event::PaneFocused { .. } => EventData::PaneFocused(NoData {}),
+        Event::SurfaceCreated { .. } => EventData::SurfaceCreated(NoData {}),
+        Event::SurfaceClosed { .. } => EventData::SurfaceClosed(NoData {}),
+        Event::SurfaceRenamed { .. } => EventData::SurfaceRenamed(NoData {}),
+        Event::LayoutChanged { .. } => EventData::LayoutChanged(ChangedRevision { revision }),
+    }
+}
+
 pub fn published_events(
     events: &[Event],
     scopes: &[EventScope],
@@ -518,21 +553,16 @@ pub fn published_events(
         .iter()
         .zip(scopes)
         .map(|(event, scope)| {
-            let mut data = Map::new();
-            if matches!(event, Event::LayoutChanged { .. }) {
-                data.insert("revision".to_string(), json!(revision));
-            }
-            PublishedEvent {
-                kind: event.kind().to_string(),
-                ids: EventIds {
+            PublishedEvent::new(
+                EventIds {
                     workspace_id: scope.workspace.map(|id| id.get()),
                     tab_id: scope.tab.map(|id| id.get()),
                     pane_id: scope.pane.map(|id| id.get()),
                     surface_id: scope.surface.map(|id| id.get()),
                     session: scope.session.as_ref().map(ToString::to_string),
                 },
-                data,
-            }
+                &event_data(event, scope, revision),
+            )
         })
         .collect()
 }

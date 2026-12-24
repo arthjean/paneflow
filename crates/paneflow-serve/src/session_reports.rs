@@ -1,15 +1,14 @@
 use std::collections::VecDeque;
 
-use serde_json::{Map, Value};
+use paneflow_api::methods::events::EventData;
 
 use crate::event_log::{MAX_FOLLOWER_BACKLOG_BYTES, RING_CAPACITY};
 use crate::layout_authority::SessionPlaces;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SessionReport {
-    pub kind: String,
     pub session: String,
-    pub data: Map<String, Value>,
+    pub data: EventData,
 }
 
 pub(crate) struct PlacedReport {
@@ -62,26 +61,24 @@ impl HeldReports {
     }
 }
 
-fn encoded_len(data: &Map<String, Value>) -> usize {
-    serde_json::to_string(data).map_or(0, |encoded| encoded.len())
+fn encoded_len(data: &EventData) -> usize {
+    serde_json::to_string(&data.fields()).map_or(0, |encoded| encoded.len())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
 
-    use serde_json::json;
+    use paneflow_api::methods::events::TerminalTitle;
 
     use super::*;
 
     fn report(order: usize, text: &str) -> SessionReport {
         SessionReport {
-            kind: "agent.projection".to_string(),
             session: "starting".to_string(),
-            data: json!({"order": order, "text": text})
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
+            data: EventData::TerminalTitleChanged(TerminalTitle {
+                title: format!("{order} {text}"),
+            }),
         }
     }
 
@@ -103,10 +100,12 @@ mod tests {
         reports
             .iter()
             .map(|placed| {
-                (
-                    placed.report.data["order"].as_u64().unwrap_or_default(),
-                    placed.place,
-                )
+                let EventData::TerminalTitleChanged(TerminalTitle { title }) = &placed.report.data
+                else {
+                    panic!("only titles were reported");
+                };
+                let (order, _) = title.split_once(' ').unwrap();
+                (order.parse().unwrap(), placed.place)
             })
             .collect()
     }

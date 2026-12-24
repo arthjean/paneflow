@@ -303,6 +303,9 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[
+            "Give op or ops, never both; ids_from goes with op only.",
+        ],
         params: ApplyParams,
         result: AppliedOp,
         examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "pane_id": 5, "data": {}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}})],

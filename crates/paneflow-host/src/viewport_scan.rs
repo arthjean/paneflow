@@ -7,9 +7,9 @@ use paneflow_terminal_ghostty::ProgramStatusReport;
 
 use crate::host::{ScanTarget, SessionHost};
 use crate::manifest::HostedSessionRuntime;
-use crate::pane_facts::{ForegroundProcess, PaneFacts};
+use crate::pane_facts::{PaneFacts, described};
 use crate::process::ProcessIdentity;
-use crate::program_status::{DeclaredStatus, ReportCounts};
+use crate::program_status::{DeclaredStatus, ReportCounts, declared_by};
 use crate::runtime::ViewportScan;
 use crate::runtime_observer::{
     ForegroundCache, ForegroundCommand, ForegroundRuntime, RuntimeObservation,
@@ -209,7 +209,7 @@ impl ViewportTracker {
         });
         let declared_status = view
             .program_status
-            .map(|report| DeclaredStatus::of(report).with_counts(view.program_counts));
+            .map(|report| declared_by(report, view.program_counts));
 
         let write_due = declared_status != self.declared_status
             || view.program_status_capable != self.program_status_capable
@@ -391,7 +391,7 @@ fn publish_scan(
     let edges = tracker.observe(ScreenView::of(&scan), observation);
     let facts = PaneFacts {
         title_owner: scan.title_owner.clone(),
-        foreground: scan.foreground.as_ref().map(ForegroundProcess::read),
+        foreground: scan.foreground.as_ref().map(described),
         program_records: scan.program_records.clone(),
     };
     let facts_moved = tracker.record_facts(&facts);
@@ -628,7 +628,7 @@ mod tests {
 
     fn foreground(pid: u32, name: &str, cwd: &str) -> PaneFacts {
         PaneFacts {
-            foreground: Some(ForegroundProcess {
+            foreground: Some(crate::pane_facts::ForegroundProcess {
                 pid,
                 name: name.to_string(),
                 argv0: Some(name.to_string()),
@@ -783,7 +783,7 @@ mod tests {
             name: "harness".to_string(),
         };
 
-        let described = ForegroundProcess::read(&owner);
+        let described = described(&owner);
 
         assert_eq!(described.pid, owner.pid);
         assert_eq!(described.name, "harness");
@@ -806,7 +806,7 @@ mod tests {
             name: "system".to_string(),
         };
 
-        let described = ForegroundProcess::read(&owner);
+        let described = described(&owner);
 
         assert_eq!(described.name, "system");
         assert_eq!(described.argv0, None);

@@ -954,9 +954,13 @@ mod tests {
         }
 
         fn announced(&self, worker: &Worker) -> Vec<Value> {
-            let closing = json!("the last frame of this test");
+            let closing = "the last frame of this test";
             worker.publish(&crate::state::Projection {
-                session: json!({"title": closing}),
+                session: paneflow_api::methods::facts::AgentRow {
+                    session: "closing".into(),
+                    title: Some(closing.into()),
+                    ..Default::default()
+                },
                 hook_event: None,
                 notification: None,
                 changed: true,

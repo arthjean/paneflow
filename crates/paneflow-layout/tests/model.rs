@@ -1967,3 +1967,62 @@ fn every_event_of_an_op_is_scoped_with_the_ids_it_concerns_even_once_closed() {
         "a closed surface is resolved in the state before the op"
     );
 }
+
+fn replayed(mut order: Vec<WorkspaceId>, events: &[Event]) -> Vec<WorkspaceId> {
+    for event in events {
+        match event {
+            Event::WorkspaceCreated { workspace, .. } => order.push(*workspace),
+            Event::WorkspaceClosed { workspace, .. } => order.retain(|id| id != workspace),
+            Event::WorkspaceMoved { workspace, before } => {
+                order.retain(|id| id != workspace);
+                let at = before.map_or(order.len(), |before| {
+                    order.iter().position(|id| *id == before).unwrap()
+                });
+                order.insert(at, *workspace);
+            }
+            _ => {}
+        }
+    }
+    order
+}
+
+#[test]
+fn the_events_of_every_workspace_change_rebuild_its_order() {
+    let mut fx = Fixture::new();
+    let ids = ["a", "b", "c", "d"].map(|name| fx.workspace(name, name));
+    let order = |fx: &Fixture| -> Vec<WorkspaceId> {
+        fx.model.state().workspaces.iter().map(|ws| ws.id).collect()
+    };
+    let moved = |events: &[Event]| -> Vec<Event> {
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::WorkspaceMoved { .. }))
+            .cloned()
+            .collect()
+    };
+    for (workspace, to, before) in [
+        (ids[3], 0, Some(ids[0])),
+        (ids[3], 3, None),
+        (ids[0], 2, Some(ids[3])),
+        (ids[0], 0, Some(ids[1])),
+    ] {
+        let held = order(&fx);
+        let applied = fx.apply(Op::ReorderWorkspace { workspace, to });
+        assert_eq!(
+            moved(&applied.events),
+            [Event::WorkspaceMoved { workspace, before }]
+        );
+        assert_eq!(replayed(held, &applied.events), order(&fx));
+    }
+    let held = order(&fx);
+    let closed = fx.apply(Op::CloseTab {
+        tab: fx.tab_id(1, 0),
+        keep_sessions: true,
+    });
+    assert_eq!(moved(&closed.events), []);
+    assert_eq!(replayed(held, &closed.events), order(&fx));
+    let held = order(&fx);
+    let restored = fx.apply(Op::UndoClose { tab: None });
+    assert_eq!(moved(&restored.events).len(), 1);
+    assert_eq!(replayed(held, &restored.events), order(&fx));
+}

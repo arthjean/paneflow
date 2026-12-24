@@ -17,6 +17,10 @@ use crate::usage::Usage;
 use crate::usage::probe::{self, ProbeSlots};
 use paneflow_agent_config::usage::accounts::UsageAgent;
 use paneflow_api::Principal;
+use paneflow_api::methods::events::{
+    EventData, EventIds, PublishedEvent, SnapshotNotice, UsageChange, UsageNotice,
+};
+use paneflow_api::methods::facts::AgentRow;
 
 use crate::session_reports::{HeldReports, SessionReport};
 
@@ -161,15 +165,12 @@ impl Worker {
 
     pub fn publish_usage(&self) {
         let frame = self.lock_usage().take_changed_frame();
-        if let Some(frame) = frame {
-            self.bus.broadcast(&frame);
-            let mut data = serde_json::Map::new();
-            data.insert("usage".to_string(), frame["usage"].clone());
-            self.events.append_all([(
-                paneflow_api::methods::events::USAGE_CHANGED.to_string(),
-                paneflow_api::methods::events::EventIds::default(),
-                data,
-            )]);
+        if let Some(usage) = frame {
+            self.bus.broadcast(&json!(UsageNotice::new(usage.clone())));
+            self.events.append(
+                EventIds::default(),
+                &EventData::UsageChanged(UsageChange { usage }),
+            );
         }
     }
 
@@ -412,7 +413,7 @@ impl Worker {
         let mut state = self.lock_state();
         let events = state.drain_events();
         for event in &events {
-            if event.kind == crate::state::TERMINAL_EXITED {
+            if matches!(event.data, EventData::TerminalExited(_)) {
                 self.prompts.cancel_naming(&event.session.to_string());
             }
         }
@@ -420,7 +421,6 @@ impl Worker {
             crate::state::newest_of_each_kind(events)
                 .into_iter()
                 .map(|event| SessionReport {
-                    kind: event.kind.to_string(),
                     session: event.session.to_string(),
                     data: event.data,
                 })
@@ -439,15 +439,14 @@ impl Worker {
         }
         let ready = held.settle(reports, &self.layout.session_places());
         self.events.append_all(ready.into_iter().map(|placed| {
-            (
-                placed.report.kind,
-                paneflow_api::methods::events::EventIds {
+            PublishedEvent::new(
+                EventIds {
                     workspace_id: placed.place.map(|(workspace, _)| workspace),
                     surface_id: placed.place.map(|(_, surface)| surface),
                     session: Some(placed.report.session),
-                    ..Default::default()
+                    ..EventIds::default()
                 },
-                placed.report.data,
+                &placed.report.data,
             )
         }));
     }
@@ -498,7 +497,7 @@ impl Worker {
         outcome
     }
 
-    fn log_layout_events(&self, events: &[paneflow_api::methods::events::PublishedEvent]) {
+    fn log_layout_events(&self, events: &[PublishedEvent]) {
         self.append_layout_events(events.to_vec());
     }
 
@@ -506,18 +505,11 @@ impl Worker {
         serde_json::to_value(&self.identity).unwrap_or_else(|_| json!({}))
     }
 
-    pub fn append_layout_events(
-        &self,
-        events: Vec<paneflow_api::methods::events::PublishedEvent>,
-    ) -> Vec<u64> {
+    pub fn append_layout_events(&self, events: Vec<PublishedEvent>) -> Vec<u64> {
         if events.is_empty() {
             return Vec::new();
         }
-        self.events.append_all(
-            events
-                .into_iter()
-                .map(|event| (event.kind, event.ids, event.data)),
-        )
+        self.events.append_all(events)
     }
 
     pub fn wait_for_shutdown(&self) {
@@ -539,8 +531,8 @@ impl Worker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn broadcast_snapshot_if_changed(&self, sessions: Vec<Value>) -> bool {
-        let digest = SnapshotDigest::of(&sessions);
+    pub fn broadcast_snapshot_if_changed(&self, sessions: Vec<AgentRow>) -> bool {
+        let digest = SnapshotDigest::of(&sessions.iter().map(|row| json!(row)).collect::<Vec<_>>());
         {
             let mut held = self
                 .broadcast_snapshot
@@ -551,8 +543,7 @@ impl Worker {
             }
             *held = Some(digest);
         }
-        self.bus
-            .broadcast(&json!({"type": "snapshot", "sessions": sessions}));
+        self.bus.broadcast(&json!(SnapshotNotice::new(sessions)));
         true
     }
 
@@ -600,11 +591,10 @@ impl Worker {
 
     pub fn publish(&self, projection: &crate::state::Projection) {
         let frame = projection.to_frame();
-        self.bus.broadcast(&frame);
+        self.bus.broadcast(&json!(frame));
         self.report(vec![SessionReport {
-            kind: paneflow_api::methods::events::AGENT_PROJECTION.to_string(),
-            session: frame["session"].as_str().unwrap_or_default().to_string(),
-            data: frame.as_object().cloned().unwrap_or_default(),
+            session: frame.session.clone(),
+            data: EventData::AgentProjection(Box::new(frame)),
         }]);
     }
 }

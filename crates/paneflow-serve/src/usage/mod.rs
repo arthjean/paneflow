@@ -15,6 +15,7 @@ use paneflow_agent_config::usage::accounts::{
     AccountOrigin, OriginKind, UsageAgent, account_dir_key, canonical_account_dir, inventory,
 };
 use paneflow_agent_config::usage::model::plausible_claude_rate_limits;
+use paneflow_api::methods::facts::UsageFrame;
 use paneflow_config::schema::PaneFlowConfig;
 use serde_json::{Value, json};
 
@@ -78,7 +79,7 @@ pub struct Usage {
     codex_reads: BTreeMap<String, Instant>,
     probes: BTreeMap<(UsageAgent, String), Instant>,
     importing: Option<u64>,
-    published: Option<Value>,
+    published: Option<UsageFrame>,
 }
 
 impl Usage {
@@ -359,12 +360,12 @@ impl Usage {
         self.ledger.flush(now, force);
     }
 
-    pub fn frame(&self) -> Value {
-        json!({
-            "plans": self.plans.to_value(),
-            "ledger_revision": self.ledger.book().revision(),
-            "import": self.import_status(),
-        })
+    pub fn frame(&self) -> UsageFrame {
+        UsageFrame {
+            plans: self.plans.listed(),
+            ledger_revision: self.ledger.book().revision(),
+            import: self.import_status(),
+        }
     }
 
     pub fn snapshot(&self) -> Value {
@@ -375,13 +376,13 @@ impl Usage {
         })
     }
 
-    pub fn take_changed_frame(&mut self) -> Option<Value> {
+    pub fn take_changed_frame(&mut self) -> Option<UsageFrame> {
         let frame = self.frame();
         if self.published.as_ref() == Some(&frame) {
             return None;
         }
         self.published = Some(frame.clone());
-        Some(json!({"type": FRAME_TYPE, "usage": frame}))
+        Some(frame)
     }
 }
 
@@ -503,7 +504,7 @@ mod tests {
         assert!(!usage.begin_import(true), "one import at a time");
         usage.import_progress(12);
         assert_eq!(
-            usage.frame()["import"],
+            json!(usage.frame())["import"],
             json!({"running": true, "files": 12}),
             "the frame carries the progress the page shows"
         );

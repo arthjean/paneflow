@@ -2,11 +2,10 @@ use std::collections::HashMap;
 
 use paneflow_api::default_bindings::{DEFAULTS, PLATFORM_DEFAULTS, context_for};
 use paneflow_api::methods::config::{
-    BindingTarget, CONFIG_ERROR, ClientBinding, ClientKeymap, KeyBindingRow, Keymap,
+    BindingTarget, ClientBinding, ClientKeymap, KeyBindingRow, Keymap, ShortcutProblem,
 };
-use paneflow_api::methods::events::EventIds;
+use paneflow_api::methods::events::{EventData, EventIds};
 use paneflow_host::client_key::Chord;
-use serde_json::{Map, json};
 
 use crate::server::Worker;
 
@@ -120,16 +119,14 @@ impl Shortcuts {
     pub fn report(&self, worker: &Worker) {
         for (source, key, reason) in &self.errors {
             worker.events.append(
-                CONFIG_ERROR,
                 EventIds::default(),
-                Map::from_iter([
-                    ("source".into(), json!(source)),
-                    ("key".into(), json!(key)),
-                    (
-                        "message".into(),
-                        json!(format!("{source}: {reason} for {key}")),
-                    ),
-                ]),
+                &EventData::ConfigError(ShortcutProblem {
+                    source: source.clone(),
+                    file: None,
+                    line: None,
+                    key: key.clone(),
+                    message: format!("{source}: {reason} for {key}"),
+                }),
             );
         }
     }
@@ -138,6 +135,7 @@ impl Shortcuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Map, json};
 
     #[test]
     fn client_key_matches_only_terminal_contexts_and_preserves_lua_arguments() {

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use paneflow_api::methods::events::{CLIENT_EVENTS, LOGGED_EVENTS, logged_descriptions};
 use serde_json::Value;
 
 const STUBS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../protocol/paneflow.d.lua");
@@ -19,7 +20,11 @@ fn published() -> Vec<paneflow_api::Descriptor> {
 
 #[test]
 fn the_checked_in_lua_stubs_match_the_registry() {
-    let generated = paneflow_script::stubs::lua_stubs(&descriptions());
+    let generated = paneflow_script::stubs::lua_stubs(
+        &descriptions(),
+        &logged_descriptions(),
+        &paneflow_api::published_events(),
+    );
     if std::env::var("PANEFLOW_API_SNAPSHOT").as_deref() == Ok("write") {
         std::fs::write(STUBS_PATH, &generated).expect("protocol/paneflow.d.lua is writable");
     }
@@ -33,7 +38,11 @@ fn the_checked_in_lua_stubs_match_the_registry() {
 
 #[test]
 fn the_stub_file_is_valid_lua_that_loads() {
-    let stubs = paneflow_script::stubs::lua_stubs(&descriptions());
+    let stubs = paneflow_script::stubs::lua_stubs(
+        &descriptions(),
+        &logged_descriptions(),
+        &paneflow_api::published_events(),
+    );
     let lua = paneflow_script::stdlib::new_state().unwrap();
     lua.load(stubs.as_str())
         .set_name("@paneflow.d.lua")
@@ -48,7 +57,11 @@ fn the_stub_file_is_valid_lua_that_loads() {
 
 #[test]
 fn the_markdown_reference_has_a_section_per_method() {
-    let reference = paneflow_script::stubs::markdown_reference(&descriptions());
+    let reference = paneflow_script::stubs::markdown_reference(
+        &descriptions(),
+        &logged_descriptions(),
+        &paneflow_api::published_events(),
+    );
     for descriptor in &published() {
         assert!(
             reference.contains(&format!("\n## `{}`\n", descriptor.name())),
@@ -62,4 +75,33 @@ fn the_markdown_reference_has_a_section_per_method() {
         reference.contains("local result = paneflow.surface.read{"),
         "{reference}"
     );
+}
+
+#[test]
+fn every_event_has_a_class_with_an_example_and_a_script_hears_the_logged_ones_typed() {
+    let stubs = paneflow_script::stubs::lua_stubs(
+        &descriptions(),
+        &logged_descriptions(),
+        &paneflow_api::published_events(),
+    );
+    let documented = |class: &str| {
+        let at = stubs
+            .find(&format!("---@class {class}\n"))
+            .unwrap_or_else(|| panic!("no class {class}"));
+        assert!(
+            stubs[..at]
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.starts_with("---Example: `{ ")),
+            "{class} has no example"
+        );
+    };
+    for event in LOGGED_EVENTS {
+        documented(&format!("paneflow.event.{}: paneflow.event", event.kind));
+        assert!(stubs.contains(&format!("---@overload fun(event: \"{}\", ", event.kind)));
+    }
+    for event in CLIENT_EVENTS.iter() {
+        documented(&format!("paneflow.sent.{}", event.name));
+    }
+    assert!(stubs.contains("---@field cwd string\n---@field type \"terminal.cwd_changed\"\n"));
 }

@@ -5,9 +5,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use paneflow_api::history::{EventMessage, History, Layouts};
+use paneflow_api::history::{ErrorMessage, EventMessage, History, Layouts};
+use paneflow_api::methods::events::EventDropped;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::error::{ApiError, ErrorCode};
 use crate::http::{FrontDoor, FrontDoorLimits, Post, Reply, Upgrade, error_body};
@@ -169,6 +170,7 @@ pub trait Service: Send + Sync + 'static {
 pub enum Delivery {
     Queued { seq: u64 },
     Dropped { seq: u64 },
+    TooLarge { size: usize, limit: usize },
     Hidden,
     Closed,
     NoClient,
@@ -212,13 +214,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn dropped_event(event_type: &str, payload: &Value) -> Value {
-    let mut fields = Map::new();
-    fields.insert("event_type".into(), Value::from(event_type));
-    if let Some(session) = payload.get("session_id").and_then(Value::as_str) {
-        fields.insert("session_id".into(), Value::from(session));
-    }
-    json!({"type": EVENT_DROPPED, "payload": Value::Object(fields)})
+fn body_of(event: &EventMessage) -> String {
+    json!({"type": event.kind, "payload": event.payload}).to_string()
+}
+
+fn message_of(seq: u64, body: &str) -> String {
+    format!(r#"{{"type":"event","seq":{seq},"payload":{body}}}"#)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carries {
+    News,
+    Request,
 }
 
 impl Outbox {
@@ -304,33 +311,43 @@ impl Outbox {
         }
     }
 
-    fn publish(&self, history: &History, layouts: &Layouts, event: EventMessage) -> Delivery {
-        let Some(EventMessage {
-            kind: event_type,
-            payload,
-        }) = history.down_event(layouts, self.revision, event)
-        else {
+    fn publish(
+        &self,
+        history: &History,
+        layouts: &Layouts,
+        event: EventMessage,
+        carries: Carries,
+    ) -> Delivery {
+        let untranslated = EventDropped::of(&event.kind, &event.payload);
+        let Some(event) = history.down_event(layouts, self.revision, event) else {
             return Delivery::Hidden;
         };
+        let body = body_of(&event);
         let mut state = lock(&self.state);
         if state.closing {
             return Delivery::Closed;
         }
         let seq = state.last_seq + 1;
-        let mut text = json!({
-            "type": "event",
-            "seq": seq,
-            "payload": {"type": event_type, "payload": payload},
-        })
-        .to_string();
+        let mut text = message_of(seq, &body);
         let dropped = text.len() > self.max_message;
+        if dropped && carries == Carries::Request {
+            return Delivery::TooLarge {
+                size: text.len(),
+                limit: self.max_message,
+            };
+        }
         if dropped {
-            text = json!({
-                "type": "event",
-                "seq": seq,
-                "payload": dropped_event(&event_type, &payload),
-            })
-            .to_string();
+            let notice = EventMessage {
+                kind: EVENT_DROPPED.to_string(),
+                payload: json!(EventDropped {
+                    size: body.len() as u64,
+                    ..untranslated
+                }),
+            };
+            let Some(notice) = history.down_event(layouts, self.revision, notice) else {
+                return Delivery::Hidden;
+            };
+            text = message_of(seq, &body_of(&notice));
         }
         if state.queued_bytes + text.len() > self.backlog {
             self.close_backlogged(&mut state);
@@ -368,17 +385,21 @@ struct Connected {
 
 pub type LayoutSource = Box<dyn Fn() -> Layouts + Send + Sync>;
 
+pub type EventCheck = fn(&str, &Value) -> Result<(), String>;
+
 pub struct Hub {
     history: History,
+    check: EventCheck,
     layouts: OnceLock<LayoutSource>,
     outboxes: Mutex<HashMap<String, Connected>>,
     openings: AtomicU64,
 }
 
 impl Hub {
-    pub fn new(history: History) -> Arc<Self> {
+    pub fn new(history: History, check: EventCheck) -> Arc<Self> {
         Arc::new(Self {
             history,
+            check,
             layouts: OnceLock::new(),
             outboxes: Mutex::new(HashMap::new()),
             openings: AtomicU64::new(0),
@@ -401,8 +422,20 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    fn assert_declared(&self, event_type: &str, payload: &Value) {
+        debug_assert_eq!(
+            (self.check)(event_type, payload),
+            Ok(()),
+            "the server sent an event its help does not describe"
+        );
+    }
+
     pub fn publish(&self, client_id: &str, event_type: &str, payload: Value) -> Delivery {
         self.publish_at(client_id, event_type, payload, None)
+    }
+
+    pub fn request(&self, client_id: &str, event_type: &str, payload: Value) -> Delivery {
+        self.send(client_id, event_type, payload, None, Carries::Request)
     }
 
     pub fn publish_at(
@@ -412,6 +445,18 @@ impl Hub {
         payload: Value,
         layouts: Option<Layouts>,
     ) -> Delivery {
+        self.send(client_id, event_type, payload, layouts, Carries::News)
+    }
+
+    fn send(
+        &self,
+        client_id: &str,
+        event_type: &str,
+        payload: Value,
+        layouts: Option<Layouts>,
+        carries: Carries,
+    ) -> Delivery {
+        self.assert_declared(event_type, &payload);
         let outbox = lock(&self.outboxes)
             .get(client_id)
             .map(|connected| Arc::clone(&connected.outbox));
@@ -423,12 +468,14 @@ impl Hub {
                     kind: event_type.to_string(),
                     payload,
                 },
+                carries,
             ),
             None => Delivery::NoClient,
         }
     }
 
     pub fn broadcast(&self, event_type: &str, payload: &Value) -> usize {
+        self.assert_declared(event_type, payload);
         let outboxes: Vec<Arc<Outbox>> = lock(&self.outboxes)
             .values()
             .map(|connected| Arc::clone(&connected.outbox))
@@ -444,6 +491,7 @@ impl Hub {
                             kind: event_type.to_string(),
                             payload: payload.clone(),
                         },
+                        Carries::News,
                     ),
                     Delivery::Queued { .. } | Delivery::Dropped { .. }
                 )
@@ -753,11 +801,25 @@ impl<S: Service> Api<S> {
         };
         match answer {
             Ok(result) => Ok(history.down_result(&layouts, revision, method, result)),
-            Err(mut error) => {
-                error.data = error
-                    .data
-                    .map(|data| history.down_error_data(&layouts, revision, method, data));
-                Err(error)
+            Err(error) => {
+                let code = error.code;
+                let older = history.down_error(
+                    &layouts,
+                    revision,
+                    method,
+                    ErrorMessage {
+                        code: code.as_str().to_string(),
+                        message: error.message,
+                        status: error.status,
+                        data: error.data,
+                    },
+                );
+                Err(ApiError {
+                    code: ErrorCode::named(&older.code).unwrap_or(code),
+                    message: older.message,
+                    status: older.status,
+                    data: older.data,
+                })
             }
         }
     }

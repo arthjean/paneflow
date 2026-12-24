@@ -39,48 +39,7 @@ pub struct SessionLaunch {
     pub sandbox_folder: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum SessionLifecycle {
-    Starting,
-    Running,
-    Exited {
-        code: i64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signal: Option<String>,
-    },
-    Failed {
-        reason: String,
-    },
-    Lost,
-    Unverified {
-        reason: String,
-    },
-}
-
-impl SessionLifecycle {
-    pub fn is_running(&self) -> bool {
-        matches!(self, Self::Starting | Self::Running)
-    }
-
-    pub fn holds_ownership(&self) -> bool {
-        matches!(
-            self,
-            Self::Starting | Self::Running | Self::Unverified { .. }
-        )
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::Exited { .. } => "exited",
-            Self::Failed { .. } => "failed",
-            Self::Lost => "lost",
-            Self::Unverified { .. } => "unverified",
-        }
-    }
-}
+pub use paneflow_api::methods::facts::SessionLifecycle;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinalOutput {

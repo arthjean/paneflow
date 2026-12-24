@@ -549,6 +549,7 @@ fn api_stubs_and_docs_print_from_the_linked_registry_with_nothing_running() {
         .unwrap();
     assert!(docs.status.success(), "{}", stderr(&docs));
     assert!(stdout(&docs).contains("## `surface.read`"));
+    assert!(stdout(&docs).contains("## `surface_owner_changed`"));
 }
 
 #[test]

@@ -5,7 +5,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::civil::Date;
 use paneflow_agent_config::usage::accounts::{UsageAgent, account_dir_key, canonical_account_dir};
-use serde::{Deserialize, Serialize};
 
 use super::ledger::{Calendar, ImportedDays, LedgerAccount};
 use super::tokens::{TokenCursor, TranscriptKind, read_tokens};
@@ -31,15 +30,7 @@ impl Default for ImportLimits {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportStatus {
-    #[serde(default)]
-    pub running: bool,
-    #[serde(default)]
-    pub files: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limited_days: Option<u64>,
-}
+pub use paneflow_api::methods::facts::ImportStatus;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportFile {

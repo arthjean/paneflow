@@ -1,10 +1,11 @@
+mod event_schemas;
 mod layouts;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = 2;
+pub const API_REVISION: u32 = event_schemas::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const FLOATING_OPS: &[&str] = &[
@@ -24,6 +25,15 @@ pub struct EventMessage {
     pub payload: Value,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorMessage {
+    pub code: String,
+    pub message: String,
+    pub status: u16,
+    pub data: Option<Value>,
+}
+
+pub type ErrorRewrite = fn(&str, ErrorMessage) -> ErrorMessage;
 pub type Rewrite = fn(&Layouts, &str, Value) -> Value;
 pub type EventRewrite = fn(&Layouts, EventMessage) -> Option<EventMessage>;
 pub type Requires = fn(&str, &Value) -> bool;
@@ -37,6 +47,7 @@ pub struct Revision {
     pub up: Rewrite,
     pub down_result: Rewrite,
     pub down_error_data: Rewrite,
+    pub down_error: ErrorRewrite,
     pub down_event: EventRewrite,
 }
 
@@ -50,6 +61,7 @@ impl Revision {
             up: unchanged,
             down_result: unchanged,
             down_error_data: unchanged,
+            down_error: |_, error| error,
             down_event: |_, event| Some(event),
         }
     }
@@ -138,11 +150,14 @@ impl History {
         Self {
             min: API_MIN_REVISION,
             base: 1,
-            revisions: vec![Revision {
-                added_methods: &["sandbox.trust_folder", "client.keys"],
-                requires: uses_floating_panes,
-                ..Revision::new(FLOATING_PANES_REVISION)
-            }],
+            revisions: vec![
+                Revision {
+                    added_methods: &["sandbox.trust_folder", "client.keys"],
+                    requires: uses_floating_panes,
+                    ..Revision::new(FLOATING_PANES_REVISION)
+                },
+                event_schemas::revision(),
+            ],
         }
     }
 
@@ -190,6 +205,13 @@ impl History {
         Ok(chosen)
     }
 
+    pub fn event_since(&self, event: &str) -> u32 {
+        self.revisions
+            .iter()
+            .find(|revision| revision.added_events.contains(&event))
+            .map_or(self.min, |revision| revision.number)
+    }
+
     pub fn method_since(&self, method: &str) -> u32 {
         self.revisions
             .iter()
@@ -231,9 +253,18 @@ impl History {
         })
     }
 
-    pub fn down_error_data(&self, layouts: &Layouts, to: u32, method: &str, data: Value) -> Value {
-        self.above(to).rev().fold(data, |data, revision| {
-            (revision.down_error_data)(layouts, method, data)
+    pub fn down_error(
+        &self,
+        layouts: &Layouts,
+        to: u32,
+        method: &str,
+        error: ErrorMessage,
+    ) -> ErrorMessage {
+        self.above(to).rev().fold(error, |mut error, revision| {
+            error.data = error
+                .data
+                .map(|data| (revision.down_error_data)(layouts, method, data));
+            (revision.down_error)(method, error)
         })
     }
 
@@ -310,6 +341,17 @@ mod tests {
         ))
     }
 
+    fn calls_the_error_by_its_old_code(_: &str, error: ErrorMessage) -> ErrorMessage {
+        if error.code != "name_taken" {
+            return error;
+        }
+        ErrorMessage {
+            code: "conflict".into(),
+            status: 400,
+            ..error
+        }
+    }
+
     fn two_shape_changes() -> History {
         History::new(
             1,
@@ -321,6 +363,7 @@ mod tests {
                     up: renames_label_to_title,
                     down_result: renames_title_to_label,
                     down_error_data: renames_title_to_label,
+                    down_error: calls_the_error_by_its_old_code,
                     down_event: calls_the_event_by_its_old_name,
                     ..Revision::new(2)
                 },
@@ -338,7 +381,7 @@ mod tests {
         let history = History::shipped();
         assert_eq!((history.min(), history.newest()), (1, API_REVISION));
         assert_eq!(history.negotiate(1, 1), Ok(1));
-        assert_eq!(history.negotiate(1, 7), Ok(2));
+        assert_eq!(history.negotiate(1, API_REVISION + 5), Ok(API_REVISION));
         assert_eq!(history.method_since("session.list"), 1);
         assert_eq!(history.method_since("client.keys"), 2);
         assert_eq!(
@@ -386,9 +429,20 @@ mod tests {
             history.down_result(&layouts, 1, "demo.rename", json!({"title": "x"})),
             json!({"label": "x"})
         );
+        let refused = |code: &str, status, data| ErrorMessage {
+            code: code.into(),
+            message: "the name is taken".into(),
+            status,
+            data: Some(data),
+        };
+        let taken = refused("name_taken", 409, json!({"title": "x"}));
         assert_eq!(
-            history.down_error_data(&layouts, 1, "demo.rename", json!({"title": "x"})),
-            json!({"label": "x"})
+            history.down_error(&layouts, 1, "demo.rename", taken.clone()),
+            refused("conflict", 400, json!({"label": "x"}))
+        );
+        assert_eq!(
+            history.down_error(&layouts, 2, "demo.rename", taken.clone()),
+            taken
         );
         let titled = event("demo.titled", json!({"title": "x"}));
         assert_eq!(

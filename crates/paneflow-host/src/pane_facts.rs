@@ -1,105 +1,45 @@
 use std::time::{Duration, Instant};
 
 use paneflow_terminal_ghostty::program_status::ProgramStatusRecord;
-use serde::{Deserialize, Serialize};
+
+pub use paneflow_api::methods::facts::{ForegroundProcess, PaneFacts, ProcessRef, ProgramRecord};
 
 pub const OWNER_READ_REUSE: Duration = Duration::from_millis(100);
 pub const LEADER_REREAD_FLOOR: Duration = Duration::from_millis(20);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessRef {
-    pub pid: u32,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForegroundProcess {
-    pub pid: u32,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argv0: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-}
-
-impl ForegroundProcess {
-    pub fn read(owner: &ProcessRef) -> Self {
-        Self {
-            pid: owner.pid,
-            name: owner.name.clone(),
-            argv0: crate::process::process_argv(owner.pid)
-                .and_then(|argv| argv.into_iter().next())
-                .filter(|argv0| !argv0.is_empty()),
-            cwd: crate::owner_facts::cwd(owner.pid),
-        }
+pub fn described(owner: &ProcessRef) -> ForegroundProcess {
+    ForegroundProcess {
+        pid: owner.pid,
+        name: owner.name.clone(),
+        argv0: crate::process::process_argv(owner.pid)
+            .and_then(|argv| argv.into_iter().next())
+            .filter(|argv0| !argv0.is_empty()),
+        cwd: crate::owner_facts::cwd(owner.pid),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProgramRecord {
-    pub id: String,
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<u8>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub app: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
-    #[serde(default, rename = "msg", skip_serializing_if = "String::is_empty")]
-    pub message: String,
-    pub updated_at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_pid: Option<u32>,
-}
-
-impl ProgramRecord {
-    pub fn of(record: &ProgramStatusRecord) -> Self {
-        let declared = crate::program_status::DeclaredStatus::of(record.report());
-        Self {
-            id: record.report().id.clone(),
-            state: declared.state,
-            kind: declared.kind,
-            progress: declared.progress,
-            app: declared.app,
-            title: declared.title,
-            message: declared.message,
-            updated_at_ms: record.updated_at_ms(),
-            owner_pid: record.owner_pid(),
-        }
-    }
-
-    pub fn is_in_progress(&self) -> bool {
-        matches!(self.state.as_str(), "working" | "blocked")
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneFacts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title_owner: Option<ProcessRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub foreground: Option<ForegroundProcess>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub program_records: Vec<ProgramRecord>,
-}
-
-impl PaneFacts {
-    pub fn is_empty(&self) -> bool {
-        self.title_owner.is_none() && self.foreground.is_none() && self.program_records.is_empty()
-    }
-
-    pub fn release_in_progress(&mut self) {
-        self.program_records
-            .retain(|record| !record.is_in_progress());
+fn record_of(record: &ProgramStatusRecord) -> ProgramRecord {
+    let declared = crate::program_status::declared_by(
+        record.report(),
+        crate::program_status::ReportCounts::default(),
+    );
+    ProgramRecord {
+        id: record.report().id.clone(),
+        state: declared.state,
+        kind: declared.kind,
+        progress: declared.progress,
+        app: declared.app,
+        title: declared.title,
+        message: declared.message,
+        updated_at_ms: record.updated_at_ms(),
+        owner_pid: record.owner_pid(),
     }
 }
 
 pub fn records_of<'a>(
     records: impl IntoIterator<Item = &'a ProgramStatusRecord>,
 ) -> Vec<ProgramRecord> {
-    let mut records: Vec<ProgramRecord> = records.into_iter().map(ProgramRecord::of).collect();
+    let mut records: Vec<ProgramRecord> = records.into_iter().map(record_of).collect();
     records.sort_by(|left, right| left.id.cmp(&right.id));
     records
 }

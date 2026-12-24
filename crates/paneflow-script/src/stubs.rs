@@ -92,6 +92,15 @@ fn shape(root: &Value, schema: &Value, depth: usize) -> Shape {
             nullable,
         };
     }
+    if let Some(value) = schema.get("const") {
+        return Shape {
+            lua: match value {
+                Value::String(text) => quoted(text),
+                other => other.to_string(),
+            },
+            nullable: false,
+        };
+    }
     if let Some(values) = schema.get("enum").and_then(Value::as_array) {
         let literals: Vec<String> = values
             .iter()
@@ -188,6 +197,113 @@ fn fields(schema: &Value) -> Vec<Field> {
         }
     }
     collected.into_values().collect()
+}
+
+fn event_fields(schema: &Value) -> Vec<Field> {
+    let forms: Vec<Value> = match schema.get("oneOf").and_then(Value::as_array) {
+        Some(forms) => forms
+            .iter()
+            .map(|form| {
+                let mut form = form.clone();
+                form["$defs"] = schema["$defs"].clone();
+                form
+            })
+            .collect(),
+        None => vec![schema.clone()],
+    };
+    let mut merged: BTreeMap<String, (Field, usize)> = BTreeMap::new();
+    for field in forms.iter().flat_map(fields) {
+        match merged.get_mut(&field.name) {
+            None => {
+                merged.insert(field.name.clone(), (field, 1));
+            }
+            Some((held, seen)) => {
+                *seen += 1;
+                held.optional |= field.optional;
+                if held.about != field.about {
+                    held.about.clear();
+                }
+                if !held.lua.split('|').any(|known| known == field.lua) {
+                    held.lua = format!("{}|{}", held.lua, field.lua);
+                }
+            }
+        }
+    }
+    merged
+        .into_values()
+        .map(|(mut field, seen)| {
+            field.optional |= seen < forms.len();
+            field
+        })
+        .collect()
+}
+
+fn write_fields(out: &mut String, fields: &[Field]) {
+    for field in fields {
+        let _ = writeln!(
+            out,
+            "---@field {}{} {}{}",
+            field_name(&field.name),
+            if field.optional { "?" } else { "" },
+            field.lua,
+            if field.about.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", field.about)
+            }
+        );
+    }
+}
+
+fn heard_table(example: &Value) -> Value {
+    crate::events::Delivered::parse(example).map_or(Value::Null, |event| event.heard().into())
+}
+
+fn logged_event_stubs(logged: &[Value], out: &mut String) {
+    let mut overloads = String::new();
+    for (name, event) in method_names(logged) {
+        let class = format!("paneflow.event.{name}");
+        let mut fields = event_fields(&event["payload"]);
+        if !fields.iter().any(|field| field.name == "type") {
+            fields.push(Field {
+                name: "type".to_string(),
+                lua: quoted(name),
+                optional: false,
+                about: String::new(),
+            });
+        }
+        let _ = write!(
+            out,
+            "\n---{}\n---Example: `{}`\n---@class {class}: paneflow.event\n",
+            one_line(event["description"].as_str().unwrap_or_default()),
+            lua_literal(&heard_table(&event["examples"][0]))
+        );
+        write_fields(out, &fields);
+        let _ = writeln!(
+            overloads,
+            "---@overload fun(event: {}, fn: fun(ctx: paneflow.ctx, ev: {class})): boolean",
+            quoted(name)
+        );
+    }
+    let _ = write!(
+        out,
+        "\n---Call fn(ctx, ev) for every matching event; at the top level only. A name may be a family such as terminal.*.\n---@param event string\n---@param fn fun(ctx: paneflow.ctx, ev: paneflow.event)\n---@return boolean\n{overloads}function paneflow.on(event, fn) end\n"
+    );
+}
+
+fn sent_event_stubs(sent: &[Value], out: &mut String) {
+    for (name, event) in method_names(sent) {
+        let _ = write!(
+            out,
+            "\n---The payload a connected client receives; a script does not hear it. {}\n",
+            one_line(event["description"].as_str().unwrap_or_default()),
+        );
+        for example in event["examples"].as_array().into_iter().flatten() {
+            let _ = writeln!(out, "---Example: `{}`", lua_literal(example));
+        }
+        let _ = writeln!(out, "---@class paneflow.sent.{name}");
+        write_fields(out, &event_fields(&event["payload"]));
+    }
 }
 
 fn method_names(descriptions: &[Value]) -> Vec<(&str, &Value)> {
@@ -325,12 +441,6 @@ paneflow.ctx = { origin = "cli" }
 ---@return string? message
 ---@return integer? code
 function paneflow.call(method, params) end
-
----Call fn(ctx, ev) for every matching event; at the top level only. A name may be a family such as terminal.*.
----@param event string
----@param fn fun(ctx: paneflow.ctx, ev: paneflow.event)
----@return boolean
-function paneflow.on(event, fn) end
 
 ---Wait for the next matching event since the script started; nil and "timeout" when seconds pass first.
 ---@param event string
@@ -471,12 +581,14 @@ const RUNTIME_NAMESPACES: &[&str] = &[
     "json", "layout", "exec", "args", "ctx", "action", "client", "ui",
 ];
 
-pub fn lua_stubs(descriptions: &[Value]) -> String {
+pub fn lua_stubs(descriptions: &[Value], logged: &[Value], sent: &[Value]) -> String {
     let mut out = String::new();
     out.push_str("---@meta paneflow\n\n");
     out.push_str("---@class paneflow\npaneflow = {}\n\n");
     out.push_str(RUNTIME_STUBS);
     out.push_str(library::STUBS);
+    logged_event_stubs(logged, &mut out);
+    sent_event_stubs(sent, &mut out);
     let methods = method_names(descriptions);
     let mut declared: Vec<String> = RUNTIME_NAMESPACES
         .iter()
@@ -504,20 +616,7 @@ pub fn lua_stubs(descriptions: &[Value]) -> String {
         let params = fields(&description["params"]);
         let results = fields(&description["result"]);
         let _ = write!(out, "\n---@class {class}.params\n");
-        for field in &params {
-            let _ = writeln!(
-                out,
-                "---@field {}{} {}{}",
-                field_name(&field.name),
-                if field.optional { "?" } else { "" },
-                field.lua,
-                if field.about.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", field.about)
-                }
-            );
-        }
+        write_fields(&mut out, &params);
         let _ = write!(out, "\n---@class {class}.result\n");
         for field in &results {
             let _ = writeln!(
@@ -565,10 +664,11 @@ fn lua_literal(value: &Value) -> String {
             if fields.is_empty() {
                 return "{}".to_string();
             }
+            let sorted: BTreeMap<&String, &Value> = fields.iter().collect();
             format!(
                 "{{ {} }}",
-                fields
-                    .iter()
+                sorted
+                    .into_iter()
                     .map(|(key, value)| format!("{} = {}", field_name(key), lua_literal(value)))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -577,7 +677,39 @@ fn lua_literal(value: &Value) -> String {
     }
 }
 
-pub fn markdown_reference(descriptions: &[Value]) -> String {
+fn markdown_events(title: &str, about: &str, events: &[Value], out: &mut String) {
+    let _ = write!(out, "\n# {title}\n\n{about}\n");
+    for (name, event) in method_names(events) {
+        let _ = write!(
+            out,
+            "\n## `{name}`\n\n{}\n\n",
+            one_line(event["description"].as_str().unwrap_or_default())
+        );
+        let fields = event_fields(&event["payload"]);
+        if fields.is_empty() {
+            out.push_str("No fields.\n");
+        } else {
+            out.push_str("| Field | Type | Description |\n|---|---|---|\n");
+        }
+        for field in fields {
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}{}` | {} |",
+                field.name,
+                markdown_cell(&field.lua),
+                if field.optional { "?" } else { "" },
+                markdown_cell(&field.about)
+            );
+        }
+        let _ = write!(
+            out,
+            "\n```json\n{}\n```\n",
+            serde_json::to_string_pretty(&event["examples"][0]).unwrap_or_default()
+        );
+    }
+}
+
+pub fn markdown_reference(descriptions: &[Value], logged: &[Value], sent: &[Value]) -> String {
     let mut out = String::from(
         "# Paneflow API reference\n\nGenerated from the method registry linked into `paneflow` (`paneflow api docs`). Each method is reachable from Lua as `paneflow.<namespace>.<method>{...}` and from the shell as `paneflow api call <method>`.\n",
     );
@@ -650,6 +782,18 @@ pub fn markdown_reference(descriptions: &[Value]) -> String {
             );
         }
     }
+    markdown_events(
+        "Logged events",
+        "Lua hears them with `paneflow.on` and `paneflow.wait`, and `paneflow events` prints them. The table lists the fields of `data`; Lua finds them on the event itself.",
+        logged,
+        &mut out,
+    );
+    markdown_events(
+        "Client events",
+        "The server sends them on a control connection. The table lists the fields of the payload.",
+        sent,
+        &mut out,
+    );
     out
 }
 
@@ -673,21 +817,25 @@ mod tests {
 
     #[test]
     fn an_optional_parameter_is_marked_optional() {
-        let stubs = lua_stubs(&[json!({
-            "name": "demo.end",
-            "summary": "A method named with a keyword",
-            "params": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "integer"},
-                    "label": {"type": ["string", "null"]},
-                    "end": {"type": "boolean"},
-                    "mode": {"enum": ["a", "b"]}
+        let stubs = lua_stubs(
+            &[json!({
+                "name": "demo.end",
+                "summary": "A method named with a keyword",
+                "params": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "label": {"type": ["string", "null"]},
+                        "end": {"type": "boolean"},
+                        "mode": {"enum": ["a", "b"]}
+                    },
+                    "required": ["id"]
                 },
-                "required": ["id"]
-            },
-            "result": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
-        })]);
+                "result": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+            })],
+            &[],
+            &[],
+        );
         assert!(stubs.contains("---@field id integer\n"), "{stubs}");
         assert!(stubs.contains("---@field label? string\n"), "{stubs}");
         assert!(stubs.contains("---@field [\"end\"]? boolean\n"), "{stubs}");

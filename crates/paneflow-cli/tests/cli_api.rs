@@ -187,6 +187,46 @@ fn api_describe_prints_the_argument_and_result_schemas_of_api_help() {
 }
 
 #[test]
+fn api_describe_prints_the_payload_and_examples_of_every_event_of_api_help() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let server = InProcessServer::start(home.path());
+    let described = help(&server);
+    let events = described["events"].as_array().unwrap();
+    let listed = paneflow(home.path(), &["api", "list", "--events", "--json"]);
+    let printed: Value = serde_json::from_slice(&listed.stdout).expect("JSON events");
+    assert_eq!(&printed, &described["events"]);
+
+    let owner = events
+        .iter()
+        .find(|event| event["name"] == "surface_owner_changed")
+        .expect("the event is described");
+    let as_json = paneflow(
+        home.path(),
+        &["api", "describe", "surface_owner_changed", "--json"],
+    );
+    let printed: Value = serde_json::from_slice(&as_json.stdout).expect("JSON description");
+    assert_eq!(&printed, owner);
+    let output = paneflow(home.path(), &["api", "describe", "surface_owner_changed"]);
+    let text = stdout(&output);
+    for field in owner["payload"]["properties"].as_object().unwrap().keys() {
+        assert!(
+            text.contains(field.as_str()),
+            "{field} missing from\n{text}"
+        );
+    }
+    assert!(text.contains(&owner["examples"][0].to_string()), "{text}");
+
+    let both = paneflow(home.path(), &["api", "describe", "client.perform"]);
+    let text = stdout(&both);
+    assert!(text.contains("Result fields:"), "{text}");
+    assert!(text.contains("client.perform (event)"), "{text}");
+    assert!(text.contains("  rule: "), "{text}");
+    let local = paneflow(home.path(), &["api", "describe", "server.pairing.list"]);
+    assert!(stdout(&local).contains("  local: "), "{}", stdout(&local));
+    server.stop();
+}
+
+#[test]
 fn api_call_prints_the_result_and_reports_refusals_with_their_code() {
     let home = tempfile::tempdir().expect("a temporary home");
     let server = InProcessServer::start(home.path());

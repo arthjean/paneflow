@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use paneflow_api::Principal;
+use paneflow_api::methods::events::StreamEnd;
 use paneflow_host::worker_lane::{Frame, FrameSink};
 use serde_json::{Value, json};
 
@@ -19,7 +20,7 @@ fn keepalive() -> Value {
 }
 
 fn end(reason: &str) -> Value {
-    json!({"type": "end", "reason": reason})
+    json!(StreamEnd::because(reason))
 }
 
 fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), ServeError> {

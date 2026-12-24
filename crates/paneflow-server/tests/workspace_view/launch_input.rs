@@ -307,11 +307,7 @@ end }"#;
     std::fs::write(home.path().join("init.lua"), source).unwrap();
     let server = start_server(home.path());
     let (link, _events) = open_link(&server, "cli");
-    let deadline = Instant::now() + PATIENCE;
-    while !call(&link, "config.status", json!({}))["loaded_at_ms"].is_u64() {
-        assert!(Instant::now() < deadline, "init.lua never loaded");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_init_lua(&link);
     let workspace = create_workspace(&link, "lua", None);
     let pane = first_pane(&view(&link, workspace));
     let ran = call(

@@ -13,13 +13,8 @@ pub const MAX_PLANS_BYTES: u64 = 256 * 1024;
 pub const MAX_PLAN_ACCOUNTS: usize = 64;
 const PLANS_VERSION: u32 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanState {
-    Reported,
-    NoLimitsReported,
-    NoCodexData,
-}
+pub use paneflow_api::methods::facts::PlanState;
+use paneflow_api::methods::facts::{PlanUsage, PlanWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredWindow {
@@ -63,6 +58,52 @@ pub struct AccountPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub updated_at_ms: u64,
+}
+
+impl From<StoredWindow> for PlanWindow {
+    fn from(window: StoredWindow) -> Self {
+        let StoredWindow {
+            used_percent,
+            window_secs,
+            resets_at,
+        } = window;
+        Self {
+            used_percent,
+            window_secs,
+            resets_at,
+        }
+    }
+}
+
+impl From<AccountPlan> for PlanUsage {
+    fn from(account: AccountPlan) -> Self {
+        let AccountPlan {
+            agent,
+            config_dir,
+            label,
+            state,
+            primary,
+            secondary,
+            received_at_ms,
+            agent_version,
+            email,
+            plan,
+            updated_at_ms,
+        } = account;
+        Self {
+            agent,
+            config_dir,
+            label,
+            state,
+            primary: primary.map(PlanWindow::from),
+            secondary: secondary.map(PlanWindow::from),
+            received_at_ms,
+            agent_version,
+            email,
+            plan,
+            updated_at_ms,
+        }
+    }
 }
 
 impl AccountPlan {
@@ -289,6 +330,10 @@ impl PlanStore {
         let changed = self.accounts.get(index) != Some(before);
         self.dirty |= changed;
         changed
+    }
+
+    pub fn listed(&self) -> Vec<PlanUsage> {
+        self.accounts.iter().cloned().map(PlanUsage::from).collect()
     }
 
     pub fn to_value(&self) -> Value {

@@ -12,14 +12,17 @@ pub(super) enum ApiCommand {
     List {
         #[arg(long, help = "Print the full method entries of /api/help as JSON")]
         json: bool,
+        #[arg(long, help = "List the events the server sends instead of the methods")]
+        events: bool,
     },
     #[command(
-        about = "Show a method's arguments, result fields and an example invocation, from /api/help"
+        about = "Show a method's arguments, result fields and an example invocation, or an event's payload and examples, from /api/help",
+        long_about = "Show a method's arguments, result fields and an example invocation, or an event's payload and examples, from /api/help.\n\nA name such as client.perform that is both a method and an event shows both; with --json the event is the method entry's `event` field."
     )]
     Describe {
-        #[arg(help = "Method name, such as surface.read")]
+        #[arg(help = "Method or event name, such as surface.read or keymap_changed")]
         method: String,
-        #[arg(long, help = "Print the method entry as JSON")]
+        #[arg(long, help = "Print the entry as JSON")]
         json: bool,
     },
     #[command(
@@ -40,11 +43,11 @@ pub(super) enum ApiCommand {
     },
     #[command(
         about = "Print a Lua language server definition file for paneflow do scripts, from the registry linked into this binary",
-        long_about = "Print a Lua language server definition file (---@meta) with one typed function per method and the runtime functions of paneflow do, generated from the registry linked into this binary; no running instance is needed.\n\nExample:\n  paneflow api stubs > ~/.paneflow/lua/paneflow.d.lua"
+        long_about = "Print a Lua language server definition file (---@meta) with one typed function per method, one class per event and the runtime functions of paneflow do, generated from the registry linked into this binary; no running instance is needed.\n\nExample:\n  paneflow api stubs > ~/.paneflow/lua/paneflow.d.lua"
     )]
     Stubs,
     #[command(
-        about = "Print a Markdown reference of every method, from the registry linked into this binary"
+        about = "Print a Markdown reference of every method and event, from the registry linked into this binary"
     )]
     Docs,
 }
@@ -82,6 +85,10 @@ fn methods_of(help: &Value) -> Vec<Value> {
     help["methods"].as_array().cloned().unwrap_or_default()
 }
 
+fn events_of(help: &Value) -> Vec<Value> {
+    help["events"].as_array().cloned().unwrap_or_default()
+}
+
 pub(crate) fn list_rows() -> Result<Vec<Value>, CliError> {
     Ok(methods_of(&help_document()?))
 }
@@ -92,8 +99,13 @@ pub(crate) fn running_list_rows() -> Result<Vec<Value>, CliError> {
     Ok(methods_of(&help_document_of(server)?))
 }
 
-fn list(json_output: bool) -> Result<i32, CliError> {
-    let rows = list_rows()?;
+fn list(json_output: bool, events: bool) -> Result<i32, CliError> {
+    let help = help_document()?;
+    let rows = if events {
+        events_of(&help)
+    } else {
+        methods_of(&help)
+    };
     if json_output {
         println!(
             "{}",
@@ -141,6 +153,9 @@ fn type_label(root: &Value, schema: &Value) -> String {
     let forms: Vec<String> = branches(root, schema)
         .into_iter()
         .map(|form| {
+            if let Some(value) = form.get("const") {
+                return value.to_string();
+            }
             if let Some(values) = form.get("enum").and_then(Value::as_array) {
                 return values
                     .iter()
@@ -236,19 +251,8 @@ fn example_invocation(name: &str, params: &Value) -> String {
         .join(" ")
 }
 
-fn render_description(description: &Value) -> String {
-    let name = description["name"].as_str().unwrap_or_default();
-    let summary = description["description"]
-        .as_str()
-        .or_else(|| description["summary"].as_str())
-        .unwrap_or_default();
-    let mut out = format!(
-        "{name}\n  {summary}\n\n  reply: {}\n",
-        description["reply"].as_str().unwrap_or_default(),
-    );
-    let params = &description["params"];
+fn render_fields(params: &Value, out: &mut String) {
     let (fields, required) = properties(params);
-    out.push_str("\nParameters:\n");
     if fields.is_empty() {
         out.push_str("  none\n");
     }
@@ -274,6 +278,31 @@ fn render_description(description: &Value) -> String {
             type_label(params, schema)
         ));
     }
+}
+
+fn render_description(description: &Value) -> String {
+    let name = description["name"].as_str().unwrap_or_default();
+    let summary = description["description"]
+        .as_str()
+        .or_else(|| description["summary"].as_str())
+        .unwrap_or_default();
+    let mut out = format!(
+        "{name}\n  {summary}\n\n  reply: {}\n",
+        description["reply"].as_str().unwrap_or_default(),
+    );
+    if description["local"] == true {
+        out.push_str("  local: only over this computer's own socket or pipe\n");
+    }
+    for note in description["validation_notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        out.push_str(&format!("  rule: {note}\n"));
+    }
+    out.push_str("\nParameters:\n");
+    render_fields(&description["params"], &mut out);
     let result = &description["result"];
     let (fields, _) = properties(result);
     out.push_str("\nResult fields:\n");
@@ -296,11 +325,49 @@ fn render_description(description: &Value) -> String {
     out
 }
 
-pub(crate) fn describe_value(method: &str) -> Result<Value, CliError> {
-    list_rows()?
-        .into_iter()
-        .find(|row| row["name"] == method)
-        .ok_or_else(|| super::router::unknown_method(method))
+fn render_event(event: &Value) -> String {
+    let mut out = format!(
+        "{} (event)\n  {}\n",
+        event["name"].as_str().unwrap_or_default(),
+        event["description"].as_str().unwrap_or_default(),
+    );
+    let payload = &event["payload"];
+    let examples = event["examples"].as_array().cloned().unwrap_or_default();
+    match payload["oneOf"].as_array() {
+        None => {
+            out.push_str("\nPayload:\n");
+            render_fields(payload, &mut out);
+        }
+        Some(forms) => {
+            for (form, example) in forms.iter().zip(&examples) {
+                let mut form = form.clone();
+                form["$defs"] = payload["$defs"].clone();
+                out.push_str(&format!(
+                    "\nPayload of type {}:\n",
+                    example["type"].as_str().unwrap_or("any")
+                ));
+                render_fields(&form, &mut out);
+            }
+        }
+    }
+    out.push_str("\nExamples:\n");
+    for example in examples {
+        out.push_str(&format!("  {example}\n"));
+    }
+    out
+}
+
+pub(crate) fn describe_value(name: &str) -> Result<Value, CliError> {
+    let help = help_document()?;
+    let named = |rows: Vec<Value>| rows.into_iter().find(|row| row["name"] == name);
+    match (named(methods_of(&help)), named(events_of(&help))) {
+        (Some(mut method), Some(event)) => {
+            method["event"] = event;
+            Ok(method)
+        }
+        (Some(only), None) | (None, Some(only)) => Ok(only),
+        (None, None) => Err(super::router::unknown_method(name)),
+    }
 }
 
 fn describe(method: &str, json_output: bool) -> Result<i32, CliError> {
@@ -311,7 +378,14 @@ fn describe(method: &str, json_output: bool) -> Result<i32, CliError> {
             serde_json::to_string_pretty(&description).unwrap_or_default()
         );
     } else {
-        print!("{}", render_description(&description));
+        if description.get("payload").is_some() {
+            print!("{}", render_event(&description));
+        } else {
+            print!("{}", render_description(&description));
+        }
+        if let Some(event) = description.get("event") {
+            print!("\n{}", render_event(event));
+        }
     }
     Ok(EXIT_OK)
 }
@@ -450,7 +524,7 @@ fn linked_catalog() -> Result<Catalog, CliError> {
 
 pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
     match command {
-        ApiCommand::List { json } => list(json),
+        ApiCommand::List { json, events } => list(json, events),
         ApiCommand::Describe { method, json } => describe(&method, json),
         ApiCommand::Call {
             method,
@@ -461,7 +535,11 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
             let catalog = linked_catalog()?;
             print!(
                 "{}",
-                paneflow_script::stubs::lua_stubs(&paneflow_api::published_descriptions(&catalog))
+                paneflow_script::stubs::lua_stubs(
+                    &paneflow_api::published_descriptions(&catalog),
+                    &paneflow_api::methods::events::logged_descriptions(),
+                    &paneflow_api::published_events(),
+                )
             );
             Ok(EXIT_OK)
         }
@@ -469,9 +547,11 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
             let catalog = linked_catalog()?;
             print!(
                 "{}",
-                paneflow_script::stubs::markdown_reference(&paneflow_api::published_descriptions(
-                    &catalog
-                ))
+                paneflow_script::stubs::markdown_reference(
+                    &paneflow_api::published_descriptions(&catalog),
+                    &paneflow_api::methods::events::logged_descriptions(),
+                    &paneflow_api::published_events(),
+                )
             );
             Ok(EXIT_OK)
         }

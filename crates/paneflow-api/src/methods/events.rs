@@ -1,53 +1,30 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
-use super::NO_FALLBACK;
+use super::config::{ConfigProblem, ConfigReloaded, ShortcutProblem};
+use super::facts::{
+    AgentRow, AgentSummary, DeclaredStatus, ForegroundProcess, LifecycleStage, PaneFacts,
+    PlanState, PlanUsage, PlanWindow, ProjectionFrame, UsageFrame,
+};
+use super::prompt::{EndReason, EndedFrame, FrameKind, PromptKind, PromptSpec, RequestedFrame};
+use super::{NO_FALLBACK, config::Severity};
 use crate::descriptor::{Audience, Owner, Reply};
-
-pub const LAYOUT_EVENT_TYPES: &[&str] = &[
-    "workspace.created",
-    "workspace.closed",
-    "workspace.renamed",
-    "workspace.selected",
-    "tab.created",
-    "tab.closed",
-    "tab.renamed",
-    "tab.selected",
-    "pane.created",
-    "pane.closed",
-    "pane.focused",
-    "surface.created",
-    "surface.closed",
-    "surface.renamed",
-    "layout.changed",
-    "layout.resync",
-];
+use crate::schema::{closed, validate};
 
 pub const WORKSPACE_VIEW_CHANGED: &str = "workspace_view_changed";
 pub const WORKSPACES_CHANGED: &str = "workspaces_changed";
-
-pub fn is_structural_event_type(kind: &str) -> bool {
-    is_layout_event_type(kind) || matches!(kind, WORKSPACE_VIEW_CHANGED | WORKSPACES_CHANGED)
-}
-
-pub const TERMINAL_EVENT_TYPES: &[&str] = &[
-    "terminal.cwd_changed",
-    "terminal.title_changed",
-    "terminal.bell",
-    "terminal.exited",
-    "terminal.started",
-    "terminal.restarted",
-    "terminal.foreground_changed",
-    "terminal.program_status_changed",
-    "terminal.resume_record_changed",
-];
-
+pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
 pub const AGENT_PROJECTION: &str = "agent.projection";
+pub const TERMINAL_EXITED: &str = "terminal.exited";
+pub const TERMINAL_BELL: &str = "terminal.bell";
+pub const TERMINAL_STARTED: &str = "terminal.started";
+pub const TERMINAL_RESTARTED: &str = "terminal.restarted";
+pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
 pub const USAGE_CHANGED: &str = "usage.changed";
-pub const AGENT_EVENT_TYPES: &[&str] = &["agent.state_changed", AGENT_PROJECTION];
 
 pub const CLIENT_PERFORM: &str = "client.perform";
 pub const CLIENT_ACTION: &str = "client_action";
@@ -58,72 +35,931 @@ pub const EVENT_DROPPED: &str = "event_dropped";
 pub const SURFACE_EVENT: &str = "surface_event";
 pub const AGENT_CHANGED: &str = "agent_changed";
 
-const SERVER_EVENT_TYPES: &[&str] = &[
-    CLIENT_PERFORM,
-    CLIENT_ACTION,
-    CLIENT_SHOWN,
-    HOSTS_CHANGED,
-    SURFACE_OWNER_CHANGED,
-    EVENT_DROPPED,
-];
-const FOLLOW_END: &str = "end";
-const AGENT_FOLLOW_FRAMES: &[&str] = &["snapshot", "event", "usage", FOLLOW_END];
-const PROMPT_FOLLOW_FRAMES: &[&str] = &["requested", "ended", FOLLOW_END];
+pub const EVENTS_FOLLOW: &str = "events.follow";
+const AGENT_FOLLOW: &str = "agent.follow";
+const PROMPT_FOLLOW: &str = "prompt.follow";
+const EXAMPLE_SESSION: &str = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6";
+const EXAMPLE_TS: u64 = 1_763_600_000_000;
 
-fn logged_event_types() -> impl Iterator<Item = &'static str> {
-    [
-        LAYOUT_EVENT_TYPES,
-        &[WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, USAGE_CHANGED],
-        TERMINAL_EVENT_TYPES,
-        AGENT_EVENT_TYPES,
-        super::config::CONFIG_EVENT_TYPES,
-    ]
-    .into_iter()
-    .flatten()
-    .copied()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Layout,
+    Terminal,
+    Agent,
+    Usage,
+    Config,
 }
 
-pub fn is_logged_event_type(kind: &str) -> bool {
-    logged_event_types().any(|logged| logged == kind)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Nothing,
+    Workspace,
+    Tab,
+    Pane,
+    Surface,
+    Session,
 }
 
-pub fn attached_event_name(logged: &str) -> &str {
-    if logged.starts_with("terminal.") {
-        SURFACE_EVENT
-    } else if AGENT_EVENT_TYPES.contains(&logged) {
-        AGENT_CHANGED
-    } else {
-        logged
+impl Subject {
+    const fn id(self) -> Option<&'static str> {
+        match self {
+            Self::Nothing => None,
+            Self::Workspace => Some("workspace_id"),
+            Self::Tab => Some("tab_id"),
+            Self::Pane => Some("pane_id"),
+            Self::Surface => Some("surface_id"),
+            Self::Session => Some("session"),
+        }
+    }
+
+    const fn ids(self) -> &'static [&'static str] {
+        match self {
+            Self::Nothing => &[],
+            Self::Workspace => &["workspace_id"],
+            Self::Tab => &["workspace_id", "tab_id"],
+            Self::Pane => &["workspace_id", "tab_id", "pane_id"],
+            Self::Surface => &["workspace_id", "tab_id", "pane_id", "surface_id", "session"],
+            Self::Session => &["workspace_id", "surface_id", "session"],
+        }
     }
 }
 
-pub fn client_events() -> BTreeSet<(&'static str, Option<&'static str>)> {
-    let attached = logged_event_types().map(|logged| (attached_event_name(logged), Some(logged)));
-    let followed = [
-        ("agent.follow", AGENT_FOLLOW_FRAMES),
-        ("prompt.follow", PROMPT_FOLLOW_FRAMES),
-    ]
-    .into_iter()
-    .flat_map(|(stream, frames)| frames.iter().map(move |frame| (stream, Some(*frame))));
-    let logged = logged_event_types()
-        .chain([FOLLOW_END])
-        .map(|logged| ("events.follow", Some(logged)));
-    SERVER_EVENT_TYPES
+pub struct LoggedEvent {
+    pub kind: &'static str,
+    pub summary: &'static str,
+    pub family: Family,
+    subject: Subject,
+    data: fn(&mut SchemaGenerator) -> Value,
+    example: fn() -> EventData,
+}
+
+macro_rules! logged_events {
+    ($($variant:ident($data:ty) = $kind:literal, $family:ident, $subject:ident, $summary:literal, $example:expr;)+) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum EventData {
+            $($variant($data),)+
+        }
+
+        impl EventData {
+            pub const fn kind(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => $kind,)+
+                }
+            }
+
+            pub fn fields(&self) -> Map<String, Value> {
+                match self {
+                    $(Self::$variant(data) => fields_of(data),)+
+                }
+            }
+        }
+
+        pub const LOGGED_EVENTS: &[LoggedEvent] = &[
+            $(LoggedEvent {
+                kind: $kind,
+                summary: $summary,
+                family: Family::$family,
+                subject: Subject::$subject,
+                data: |generator| generator.subschema_for::<$data>().to_value(),
+                example: || EventData::$variant($example),
+            },)+
+        ];
+    };
+}
+
+fn fields_of(data: &impl Serialize) -> Map<String, Value> {
+    match json!(data) {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+logged_events! {
+    WorkspaceCreated(CreatedWorkspace) = "workspace.created", Layout, Workspace,
+        "A workspace was added, at the end of the list unless a workspace.moved follows.",
+        CreatedWorkspace { title: "api".into(), space: None };
+    WorkspaceClosed(NoData) = "workspace.closed", Layout, Workspace,
+        "A workspace was removed.", NoData {};
+    WorkspaceRenamed(WorkspaceTitle) = "workspace.renamed", Layout, Workspace,
+        "A workspace has another title.", WorkspaceTitle { title: "api".into() };
+    WorkspaceMoved(WorkspacePlace) = "workspace.moved", Layout, Workspace,
+        "A workspace has another place in the list. When several moved at once, applying the events in order gives the new list.",
+        WorkspacePlace { before_workspace_id: Some(2) };
+    WorkspaceSelected(NoData) = "workspace.selected", Layout, Workspace,
+        "A workspace became the active one.", NoData {};
+    TabCreated(TabName) = "tab.created", Layout, Tab,
+        "A tab was added to a workspace.", TabName { name: Some("tests".into()) };
+    TabClosed(NoData) = "tab.closed", Layout, Tab, "A tab was removed.", NoData {};
+    TabRenamed(TabName) = "tab.renamed", Layout, Tab,
+        "A tab has another name, or none.", TabName { name: Some("tests".into()) };
+    TabSelected(NoData) = "tab.selected", Layout, Tab,
+        "Another tab became the active one of its workspace.", NoData {};
+    PaneCreated(NoData) = "pane.created", Layout, Pane, "A pane was added to a tab.", NoData {};
+    PaneClosed(NoData) = "pane.closed", Layout, Pane, "A pane was removed.", NoData {};
+    PaneFocused(NoData) = "pane.focused", Layout, Pane,
+        "Another pane of the tab has the focus.", NoData {};
+    SurfaceCreated(NoData) = "surface.created", Layout, Surface,
+        "A surface was added to a pane.", NoData {};
+    SurfaceClosed(NoData) = "surface.closed", Layout, Surface, "A surface was removed.", NoData {};
+    SurfaceRenamed(NoData) = "surface.renamed", Layout, Surface,
+        "A surface has another name.", NoData {};
+    LayoutChanged(ChangedRevision) = "layout.changed", Layout, Tab,
+        "The panes of a tab are arranged another way.", ChangedRevision { revision: 13 };
+    WorkspaceViewChanged(ChangedRevision) = "workspace_view_changed", Layout, Workspace,
+        "A workspace's view changed. data.revision is its new revision, not the view: a client holding a lower revision reads workspace.view. Titles, program status and agent state never send it.",
+        ChangedRevision { revision: 1_763_600_000_000_042 };
+    WorkspacesChanged(NoData) = "workspaces_changed", Layout, Nothing,
+        "A workspace was added, removed, renamed, reordered or made active: read workspace.list.",
+        NoData {};
+    TerminalCwdChanged(TerminalCwd) = "terminal.cwd_changed", Terminal, Session,
+        "The program in a terminal works in another directory.",
+        TerminalCwd { cwd: "/home/me/project".into() };
+    TerminalTitleChanged(TerminalTitle) = "terminal.title_changed", Terminal, Session,
+        "The program in a terminal set another title.",
+        TerminalTitle { title: "cargo build".into() };
+    TerminalBell(TerminalBellRung) = "terminal.bell", Terminal, Session,
+        "The program in a terminal rang the bell.",
+        TerminalBellRung { bell_at_ms: EXAMPLE_TS };
+    TerminalExited(TerminalEnd) = "terminal.exited", Terminal, Session,
+        "The program in a terminal ended, or the server lost it.",
+        TerminalEnd { lifecycle: LifecycleStage::Exited, exit_code: Some(0), signal: None };
+    TerminalStarted(TerminalStart) = "terminal.started", Terminal, Session,
+        "A session runs for the first time. A window can name a session in the layout before it starts it: this event tells when to attach.",
+        TerminalStart { generation: 1, lifecycle: LifecycleStage::Running };
+    TerminalRestarted(TerminalStart) = "terminal.restarted", Terminal, Session,
+        "A session runs again under the same id.",
+        TerminalStart { generation: 2, lifecycle: LifecycleStage::Running };
+    TerminalForegroundChanged(TerminalForeground) = "terminal.foreground_changed", Terminal, Session,
+        "Another process runs in the foreground of a terminal.",
+        TerminalForeground { foreground: Some(ForegroundProcess { pid: 4242, name: "cargo".into(), argv0: Some("cargo".into()), cwd: None }) };
+    TerminalProgramStatusChanged(TerminalProgramStatus) = "terminal.program_status_changed", Terminal, Session,
+        "The status a program declares for itself changed.",
+        TerminalProgramStatus {
+            declared_status: Some(DeclaredStatus { state: "working".into(), app: "claude".into(), turns: 1, ..DeclaredStatus::default() }),
+            program_status_capable: true,
+            program_status_reported: true,
+        };
+    TerminalResumeRecordChanged(TerminalResumeRecord) = "terminal.resume_record_changed", Terminal, Surface,
+        "The conversation a surface would resume changed, or there is none left.",
+        TerminalResumeRecord { agent_session: Some(ResumeRecord { runtime: "claude".into(), id: "7d0c".into(), cwd: Some("/home/me/project".into()) }) };
+    AgentStateChanged(AgentState) = "agent.state_changed", Agent, Session,
+        "The agent in a terminal changed state.",
+        AgentState { tool: Some("claude".into()), previous: "busy".into(), state: "attention".into() };
+    AgentProjection(Box<ProjectionFrame>) = "agent.projection", Agent, Session,
+        "One reduced agent transition, the same frame agent.follow sends.",
+        Box::new(example_projection());
+    UsageChanged(UsageChange) = "usage.changed", Usage, Nothing,
+        "The plan limits or the activity ledger changed.",
+        UsageChange { usage: example_usage() };
+    ConfigReloaded(ConfigReloaded) = "config.reloaded", Config, Nothing,
+        "init.lua was loaded again. When ok is false the previous configuration stayed active.",
+        ConfigReloaded {
+            ok: false,
+            found: true,
+            path: "/home/me/.paneflow/init.lua".into(),
+            actions: 2,
+            bindings: 1,
+            errors: 1,
+            warnings: 0,
+            problem: Some(ConfigProblem { file: Some("init.lua".into()), line: Some(7), severity: Severity::Error, message: "unexpected symbol near 'end'".into() }),
+        };
+    KeymapChanged(ChangedRevision) = "keymap_changed", Config, Nothing,
+        "The key bindings changed: read client.keymap unless you already hold this revision.",
+        ChangedRevision { revision: 4 };
+    ConfigError(ShortcutProblem) = "config_error", Config, Nothing,
+        "A shortcut could not be read, or the action it runs failed.",
+        ShortcutProblem { source: "init.lua:12".into(), file: Some("init.lua".into()), line: Some(12), key: "ctrl-alt-d".into(), message: "no action named dev".into() };
+}
+
+fn example_projection() -> ProjectionFrame {
+    ProjectionFrame {
+        session: EXAMPLE_SESSION.into(),
+        kind: Some("ai.stop".into()),
+        tool: Some("claude".into()),
+        pid: Some(4242),
+        emitted_at_ms: Some(EXAMPLE_TS),
+        agent: Some(AgentSummary {
+            tool: "claude".into(),
+            state: "finished".into(),
+            source: "terminal".into(),
+            active_tool_name: None,
+            message: None,
+            last_result: Some("Tests pass".into()),
+            provider_session_id: Some("7d0c".into()),
+            transcript_path: None,
+            pid: Some(4242),
+            waiting_since_ms: None,
+            last_event_at_ms: Some(EXAMPLE_TS),
+            errored: false,
+            stale: false,
+            updated_at_ms: EXAMPLE_TS,
+        }),
+        activity_source: "declared".into(),
+        status: "idle".into(),
+        outcome: Some("completed".into()),
+        facts: PaneFacts::default(),
+        updated_at_ms: EXAMPLE_TS,
+        ..ProjectionFrame::default()
+    }
+}
+
+fn example_usage() -> UsageFrame {
+    UsageFrame {
+        plans: vec![PlanUsage {
+            agent: "codex".into(),
+            config_dir: "/home/me/.codex".into(),
+            label: "Default".into(),
+            state: PlanState::Reported,
+            primary: Some(PlanWindow {
+                used_percent: 12.5,
+                window_secs: 18_000,
+                resets_at: 1_763_610_000,
+            }),
+            secondary: None,
+            received_at_ms: Some(EXAMPLE_TS),
+            agent_version: None,
+            email: None,
+            plan: None,
+            updated_at_ms: EXAMPLE_TS,
+        }],
+        ledger_revision: 3,
+        ..UsageFrame::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoData {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CreatedWorkspace {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The id of the space it is in; absent outside every space")]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceTitle {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspacePlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The workspace it now comes before; absent when it is the last one")]
+    pub before_workspace_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TabName {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The name the user gave the tab; absent when it has none and shows a title of its own"
+    )]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedRevision {
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalCwd {
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalTitle {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalBellRung {
+    pub bell_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalEnd {
+    pub lifecycle: LifecycleStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Set when lifecycle is exited")]
+    pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The signal that ended the program, on Unix")]
+    pub signal: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalStart {
+    #[schemars(description = "How many times the session was started, from 1")]
+    pub generation: u64,
+    pub lifecycle: LifecycleStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalForeground {
+    pub foreground: Option<ForegroundProcess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalProgramStatus {
+    #[schemars(description = "What the program last declared; null when it declares nothing")]
+    pub declared_status: Option<DeclaredStatus>,
+    #[schemars(description = "Whether the program can declare a status")]
+    pub program_status_capable: bool,
+    #[schemars(description = "Whether it declared one since it started")]
+    pub program_status_reported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResumeRecord {
+    #[schemars(description = "The agent runtime, such as claude or codex")]
+    pub runtime: String,
+    #[schemars(description = "The agent's own conversation id; empty means its latest one")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalResumeRecord {
+    pub agent_session: Option<ResumeRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentState {
+    pub tool: Option<String>,
+    #[schemars(description = "idle, busy, attention or errored")]
+    pub previous: String,
+    #[schemars(description = "idle, busy, attention or errored")]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageChange {
+    pub usage: UsageFrame,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HostsChanged {
+    #[schemars(description = "The hash hosts.list now returns")]
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PerformRequest {
+    #[schemars(description = "Name it in client.reply")]
+    pub request_id: String,
+    pub action: String,
+    #[schemars(description = "The arguments of client.perform, null when it had none")]
+    pub args: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientAction {
+    pub action: String,
+    pub args: Option<Map<String, Value>>,
+    #[schemars(description = "Whether the user pressed the key, not a program")]
+    pub user: bool,
+    #[schemars(description = "Whether the key was held down")]
+    pub repeat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The window_id the client gave with the key")]
+    pub window_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientShown {
+    pub surface_id: u64,
+    #[schemars(description = "Whether the user pressed the key, not a program")]
+    pub user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The window_id the client gave with the key")]
+    pub window_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SurfaceOwnerChanged {
+    #[schemars(description = "The terminal session id the host assigned")]
+    pub session: String,
+    #[schemars(description = "null while no workspace shows the session")]
+    pub workspace_id: Option<u64>,
+    #[schemars(
+        description = "The surface that shows the session, or the id this client asked for it with"
+    )]
+    pub surface_id: Option<u64>,
+    #[schemars(description = "The client whose size the terminal has; null when nobody owns it")]
+    pub owner: Option<String>,
+    pub previous_owner: Option<String>,
+    #[schemars(
+        description = "What moved the ownership, such as claim, detach, lost, disconnect or restore"
+    )]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventDropped {
+    #[schemars(description = "The name of the event that was not delivered")]
+    pub event_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The type inside its payload, such as terminal.title_changed in a surface_event"
+    )]
+    pub payload_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The terminal session id the host assigned")]
+    pub session: Option<String>,
+    #[schemars(description = "Bytes of the event's {type, payload} object")]
+    pub size: u64,
+}
+
+impl EventDropped {
+    pub fn of(event_type: &str, payload: &Value) -> Self {
+        Self {
+            event_type: event_type.to_string(),
+            payload_type: payload["type"].as_str().map(str::to_owned),
+            workspace_id: payload["workspace_id"].as_u64(),
+            surface_id: payload["surface_id"].as_u64(),
+            session: payload["session"].as_str().map(str::to_owned),
+            size: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndTag {
+    End,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamEnd {
+    #[serde(rename = "type")]
+    pub kind: EndTag,
+    pub reason: String,
+}
+
+impl StreamEnd {
+    pub fn because(reason: impl Into<String>) -> Self {
+        Self {
+            kind: EndTag::End,
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageTag {
+    Usage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageNotice {
+    #[serde(rename = "type")]
+    pub kind: UsageTag,
+    pub usage: UsageFrame,
+}
+
+impl UsageNotice {
+    pub const fn new(usage: UsageFrame) -> Self {
+        Self {
+            kind: UsageTag::Usage,
+            usage,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotTag {
+    Snapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotNotice {
+    #[serde(rename = "type")]
+    pub kind: SnapshotTag,
+    #[schemars(description = "One row per session, as agent.snapshot returns them")]
+    pub sessions: Vec<AgentRow>,
+}
+
+impl SnapshotNotice {
+    pub const fn new(sessions: Vec<AgentRow>) -> Self {
+        Self {
+            kind: SnapshotTag::Snapshot,
+            sessions,
+        }
+    }
+}
+
+pub fn logged_event(kind: &str) -> Option<&'static LoggedEvent> {
+    LOGGED_EVENTS.iter().find(|event| event.kind == kind)
+}
+
+pub fn is_logged_event_type(kind: &str) -> bool {
+    logged_event(kind).is_some()
+}
+
+pub fn is_structural_event_type(kind: &str) -> bool {
+    logged_event(kind).is_some_and(|event| event.family == Family::Layout)
+}
+
+pub fn attached_event_name(logged: &str) -> &str {
+    match logged_event(logged).map(|event| event.family) {
+        Some(Family::Terminal) => SURFACE_EVENT,
+        Some(Family::Agent) => AGENT_CHANGED,
+        _ => logged,
+    }
+}
+
+struct Variant {
+    kind: Option<&'static str>,
+    schema: Box<dyn Fn(&mut SchemaGenerator) -> Value + Send + Sync>,
+    example: Value,
+}
+
+impl Variant {
+    fn typed<T: JsonSchema + Serialize>(kind: Option<&'static str>, example: &T) -> Self {
+        Self {
+            kind,
+            schema: Box::new(move |generator| {
+                let mut schema = inline_schema::<T>(generator);
+                if let Some(kind) = kind {
+                    schema["properties"]["type"] = json!({"const": kind});
+                }
+                schema
+            }),
+            example: json!(example),
+        }
+    }
+
+    fn logged(event: &'static LoggedEvent) -> Self {
+        Self {
+            kind: Some(event.kind),
+            schema: Box::new(|generator| {
+                let mut schema = inline_schema::<Event>(generator);
+                event.narrow(&mut schema, "data", generator);
+                schema
+            }),
+            example: json!(event.example()),
+        }
+    }
+
+    fn attached(event: &'static LoggedEvent) -> Self {
+        Self {
+            kind: Some(event.kind),
+            schema: Box::new(|generator| {
+                let mut schema = inline_schema::<AttachedEvent>(generator);
+                event.narrow(&mut schema, "payload", generator);
+                schema
+            }),
+            example: json!(AttachedEvent::from(event.example())),
+        }
+    }
+}
+
+fn inline_schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Value {
+    T::json_schema(generator).to_value()
+}
+
+impl LoggedEvent {
+    fn example(&self) -> Event {
+        let ids = self.subject.ids();
+        let id = |name: &str, value: u64| ids.contains(&name).then_some(value);
+        let data = (self.example)();
+        Event {
+            seq: 42,
+            ts: EXAMPLE_TS,
+            kind: self.kind.to_string(),
+            ids: EventIds {
+                workspace_id: id("workspace_id", 1),
+                tab_id: id("tab_id", 2),
+                pane_id: id("pane_id", 5),
+                surface_id: id("surface_id", 7),
+                session: ids
+                    .contains(&"session")
+                    .then(|| EXAMPLE_SESSION.to_string()),
+            },
+            data: data.fields(),
+        }
+    }
+
+    fn narrow(&self, envelope: &mut Value, body: &str, generator: &mut SchemaGenerator) {
+        if let Some(fields) = envelope["properties"].as_object_mut() {
+            fields.retain(|name, _| !EVENT_ID_NAMES.contains(&name.as_str()) || self.names(name));
+            fields.insert("type".into(), json!({"const": self.kind}));
+            fields.insert(body.into(), (self.data)(generator));
+        }
+        if let (Some(id), Some(required)) = (self.subject.id(), envelope["required"].as_array_mut())
+        {
+            required.push(json!(id));
+        }
+    }
+
+    fn names(&self, id: &str) -> bool {
+        self.subject.ids().contains(&id)
+    }
+}
+
+pub fn logged_descriptions() -> Vec<Value> {
+    LOGGED_EVENTS
         .iter()
-        .map(|name| (*name, None))
-        .chain(attached)
-        .chain(followed)
-        .chain(logged)
+        .map(|event| {
+            let generator = &mut generator();
+            let data = (event.data)(generator);
+            json!({
+                "name": event.kind,
+                "description": event.summary,
+                "ids": event.subject.ids(),
+                "payload": rooted(data, generator),
+                "examples": [event.example()],
+            })
+        })
         .collect()
 }
 
-pub fn is_client_event(name: &str, payload: &serde_json::Value) -> bool {
-    static EVENTS: LazyLock<BTreeSet<(&str, Option<&str>)>> = LazyLock::new(client_events);
-    EVENTS.contains(&(name, payload["type"].as_str())) || EVENTS.contains(&(name, None))
+const EVENT_ID_NAMES: &[&str] = &["workspace_id", "tab_id", "pane_id", "surface_id", "session"];
+
+pub struct ClientEvent {
+    pub name: &'static str,
+    pub summary: String,
+    variants: Vec<Variant>,
 }
 
-pub fn is_layout_event_type(kind: &str) -> bool {
-    LAYOUT_EVENT_TYPES.contains(&kind)
+fn generator() -> SchemaGenerator {
+    SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+}
+
+fn rooted(mut schema: Value, generator: &mut SchemaGenerator) -> Value {
+    schema["$schema"] = json!(crate::schema::META_SCHEMA);
+    let definitions = generator.take_definitions(true);
+    if !definitions.is_empty() {
+        schema["$defs"] = Value::Object(definitions);
+    }
+    schema
+}
+
+impl ClientEvent {
+    fn new(name: &'static str, summary: impl Into<String>, variants: Vec<Variant>) -> Self {
+        Self {
+            name,
+            summary: summary.into(),
+            variants,
+        }
+    }
+
+    fn sent<T: JsonSchema + Serialize>(name: &'static str, summary: &str, example: &T) -> Self {
+        Self::new(name, summary, vec![Variant::typed(None, example)])
+    }
+
+    pub fn payload_schema(&self) -> Value {
+        let generator = &mut generator();
+        let mut forms: Vec<Value> = self
+            .variants
+            .iter()
+            .map(|variant| (variant.schema)(generator))
+            .collect();
+        let schema = match forms.len() {
+            1 => forms.remove(0),
+            _ => json!({"oneOf": forms}),
+        };
+        rooted(schema, generator)
+    }
+
+    pub fn examples(&self) -> Vec<Value> {
+        self.variants
+            .iter()
+            .map(|variant| variant.example.clone())
+            .collect()
+    }
+
+    pub fn types(&self) -> impl Iterator<Item = &'static str> {
+        self.variants.iter().filter_map(|variant| variant.kind)
+    }
+
+    pub fn is_stream(&self) -> bool {
+        [EVENTS_FOLLOW, AGENT_FOLLOW, PROMPT_FOLLOW].contains(&self.name)
+    }
+}
+
+const FOLLOWED: &str = "Sent after client.follow names the stream of the same name; the payload is one frame of that stream.";
+const TO_ITS_WORKSPACE: &str =
+    "Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.";
+const TO_EVERY_ATTACHED: &str = "Sent to every client attached to a workspace.";
+const TO_THE_WHOLE_SCOPE: &str =
+    "Sent to the clients attached with workspace.attach_all and event_scope all.";
+
+fn audience(event: &LoggedEvent) -> &'static str {
+    match event.kind {
+        WORKSPACES_CHANGED | super::config::KEYMAP_CHANGED | super::config::CONFIG_ERROR => {
+            TO_EVERY_ATTACHED
+        }
+        _ if event.family == Family::Layout => TO_ITS_WORKSPACE,
+        _ => TO_THE_WHOLE_SCOPE,
+    }
+}
+
+fn server_events() -> Vec<ClientEvent> {
+    vec![
+        ClientEvent::sent(
+            HOSTS_CHANGED,
+            "The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.",
+            &HostsChanged {
+                hash: "3f1c0e9a-2b7d-4c3e-8f5a-1b2c3d4e5f60".into(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_PERFORM,
+            "A client.perform names this client: run the action and answer with client.reply {request_id, result} or {request_id, error}.",
+            &PerformRequest {
+                request_id: "perform-1".into(),
+                action: "surface_read".into(),
+                args: json!({"surface_id": 7, "lines": 50}),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_ACTION,
+            "A key this client sent with client.key, client.keys or client.action runs a window action: run it.",
+            &ClientAction {
+                action: "toggle_zoom".into(),
+                args: None,
+                user: true,
+                repeat: false,
+                window_id: Some(1),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_SHOWN,
+            "A key this client sent showed another surface: bring it into view.",
+            &ClientShown {
+                surface_id: 7,
+                user: true,
+                window_id: Some(1),
+            },
+        ),
+        ClientEvent::sent(
+            SURFACE_OWNER_CHANGED,
+            "Another client, or none, now sets a terminal's size. Sent to the clients that show it.",
+            &SurfaceOwnerChanged {
+                session: EXAMPLE_SESSION.into(),
+                workspace_id: Some(1),
+                surface_id: Some(7),
+                owner: Some("client-2".into()),
+                previous_owner: None,
+                reason: "claim".into(),
+            },
+        ),
+        ClientEvent::sent(
+            EVENT_DROPPED,
+            "An event was larger than the message limit; this one takes its place and its seq. Read the state it concerned again. An event that carries a request is never dropped: the request fails with too_large.",
+            &EventDropped {
+                event_type: SURFACE_EVENT.into(),
+                payload_type: Some("terminal.title_changed".into()),
+                workspace_id: Some(1),
+                surface_id: Some(7),
+                session: Some(EXAMPLE_SESSION.into()),
+                size: 1_100_000,
+            },
+        ),
+    ]
+}
+
+fn attached_events() -> Vec<ClientEvent> {
+    let own_name = LOGGED_EVENTS
+        .iter()
+        .filter(|event| attached_event_name(event.kind) == event.kind)
+        .map(|event| {
+            ClientEvent::new(
+                event.kind,
+                format!("{} {}", event.summary, audience(event)),
+                vec![Variant::logged(event)],
+            )
+        });
+    let grouped = [
+        (
+            SURFACE_EVENT,
+            "Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.",
+        ),
+        (
+            AGENT_CHANGED,
+            "Sent to attached clients when the agent in a terminal changes state. type names the agent.* event.",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, summary)| {
+        let variants = LOGGED_EVENTS
+            .iter()
+            .filter(|event| attached_event_name(event.kind) == name)
+            .map(Variant::attached)
+            .collect();
+        ClientEvent::new(name, summary, variants)
+    });
+    own_name.chain(grouped).collect()
+}
+
+fn followed_events() -> Vec<ClientEvent> {
+    let end = || Variant::typed(Some("end"), &StreamEnd::because("the worker is stopping"));
+    let logged = LOGGED_EVENTS.iter().map(Variant::logged);
+    vec![
+        ClientEvent::new(EVENTS_FOLLOW, FOLLOWED, logged.chain([end()]).collect()),
+        ClientEvent::new(
+            AGENT_FOLLOW,
+            FOLLOWED,
+            vec![
+                Variant::typed(Some("snapshot"), &SnapshotNotice::new(Vec::new())),
+                Variant::typed(Some("event"), &example_projection()),
+                Variant::typed(Some("usage"), &UsageNotice::new(example_usage())),
+                end(),
+            ],
+        ),
+        ClientEvent::new(
+            PROMPT_FOLLOW,
+            FOLLOWED,
+            vec![
+                Variant::typed(
+                    Some("requested"),
+                    &RequestedFrame {
+                        kind: FrameKind::Requested,
+                        id: 3,
+                        spec: PromptSpec {
+                            kind: PromptKind::Input,
+                            title: "Branch name".into(),
+                            body: None,
+                            placeholder: None,
+                            value: None,
+                            confirm: None,
+                            timeout: None,
+                            items: None,
+                            multiple: None,
+                            allow_other: None,
+                        },
+                        origin: None,
+                        requested_at_ms: EXAMPLE_TS,
+                        remaining_ms: 300_000,
+                        token: None,
+                    },
+                ),
+                Variant::typed(
+                    Some("ended"),
+                    &EndedFrame {
+                        kind: FrameKind::Ended,
+                        id: 3,
+                        reason: EndReason::Answered,
+                    },
+                ),
+                end(),
+            ],
+        ),
+    ]
+}
+
+pub static CLIENT_EVENTS: LazyLock<Vec<ClientEvent>> = LazyLock::new(|| {
+    let mut events = server_events();
+    events.extend(attached_events());
+    events.extend(followed_events());
+    events
+});
+
+pub fn client_events() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    CLIENT_EVENTS.iter().flat_map(|event| {
+        event
+            .variants
+            .iter()
+            .map(|variant| (event.name, variant.kind))
+    })
+}
+
+type Contract = BTreeMap<(&'static str, Option<&'static str>), Value>;
+
+pub fn check_event(name: &str, payload: &Value) -> Result<(), String> {
+    static CONTRACT: LazyLock<Contract> = LazyLock::new(|| {
+        CLIENT_EVENTS
+            .iter()
+            .flat_map(|event| event.variants.iter().map(move |variant| (event, variant)))
+            .map(|(event, variant)| {
+                let generator = &mut generator();
+                let schema = (variant.schema)(generator);
+                let named = variant.kind.filter(|_| event.variants.len() > 1);
+                ((event.name, named), closed(&rooted(schema, generator)))
+            })
+            .collect()
+    });
+    let schema = CONTRACT
+        .get(&(name, None))
+        .or_else(|| CONTRACT.get(&(name, payload["type"].as_str())))
+        .ok_or_else(|| match payload["type"].as_str() {
+            Some(kind) => format!("no event {name} of type {kind} is declared"),
+            None => format!("no event {name} is declared"),
+        })?;
+    validate(schema, payload).map_err(|violation| format!("{name}: {violation}"))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -154,7 +990,43 @@ pub struct Event {
     pub kind: String,
     #[serde(flatten)]
     pub ids: EventIds,
-    pub data: serde_json::Map<String, serde_json::Value>,
+    pub data: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AttachedEvent {
+    #[schemars(
+        description = "Position in the worker's log: consecutive from 1 for a worker start"
+    )]
+    pub seq: u64,
+    #[schemars(description = "Milliseconds since the Unix epoch when the worker appended it")]
+    pub ts: u64,
+    #[serde(rename = "type")]
+    #[schemars(description = "The logged event, such as terminal.exited")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The terminal session id the host assigned")]
+    pub session: Option<String>,
+    #[schemars(description = "The data of the logged event")]
+    pub payload: Map<String, Value>,
+}
+
+impl From<Event> for AttachedEvent {
+    fn from(event: Event) -> Self {
+        Self {
+            seq: event.seq,
+            ts: event.ts,
+            kind: event.kind,
+            workspace_id: event.ids.workspace_id,
+            surface_id: event.ids.surface_id,
+            session: event.ids.session,
+            payload: event.data,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -217,5 +1089,96 @@ pub struct PublishedEvent {
     #[serde(flatten)]
     pub ids: EventIds,
     #[serde(default)]
-    pub data: serde_json::Map<String, serde_json::Value>,
+    pub data: Map<String, Value>,
+}
+
+impl PublishedEvent {
+    pub fn new(ids: EventIds, data: &EventData) -> Self {
+        Self {
+            kind: data.kind().to_string(),
+            ids,
+            data: data.fields(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{META_SCHEMA, unsupported_keywords};
+
+    #[test]
+    fn every_named_kind_is_a_logged_event() {
+        for kind in [
+            WORKSPACE_VIEW_CHANGED,
+            WORKSPACES_CHANGED,
+            AGENT_STATE_CHANGED,
+            AGENT_PROJECTION,
+            TERMINAL_EXITED,
+            TERMINAL_BELL,
+            TERMINAL_STARTED,
+            TERMINAL_RESTARTED,
+            TERMINAL_PROGRAM_STATUS_CHANGED,
+            USAGE_CHANGED,
+        ] {
+            assert!(is_logged_event_type(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn every_event_has_a_description_a_schema_the_validator_reads_and_examples_that_pass_it() {
+        for event in CLIENT_EVENTS.iter() {
+            assert!(!event.summary.trim().is_empty(), "{}", event.name);
+            let schema = event.payload_schema();
+            assert_eq!(schema["$schema"], META_SCHEMA, "{}", event.name);
+            assert_eq!(
+                unsupported_keywords(&schema),
+                Vec::<String>::new(),
+                "{}",
+                event.name
+            );
+            assert!(!event.examples().is_empty(), "{}", event.name);
+            for example in event.examples() {
+                assert_eq!(
+                    validate(&closed(&schema), &example),
+                    Ok(()),
+                    "{} {example}",
+                    event.name
+                );
+                assert_eq!(check_event(event.name, &example), Ok(()), "{}", event.name);
+            }
+        }
+    }
+
+    #[test]
+    fn each_event_name_is_declared_once() {
+        let mut names: Vec<&str> = CLIENT_EVENTS.iter().map(|event| event.name).collect();
+        names.sort_unstable();
+        let declared = names.len();
+        names.dedup();
+        assert_eq!(names.len(), declared);
+    }
+
+    #[test]
+    fn an_undeclared_event_a_missing_field_a_wrong_type_and_an_extra_field_are_refused() {
+        let created = json!({
+            "seq": 1, "ts": 2, "type": "tab.created", "workspace_id": 1, "tab_id": 2, "data": {"name": "tests"},
+        });
+        assert_eq!(check_event("tab.created", &created), Ok(()));
+        assert_eq!(check_event("events.follow", &created), Ok(()));
+        let refused = |name: &str, payload: &Value| {
+            check_event(name, payload).expect_err("the payload breaks the contract")
+        };
+        assert!(refused("tab.invented", &created).contains("no event tab.invented"));
+        assert!(refused("surface_event", &created).contains("of type tab.created"));
+        let mut broken = created.clone();
+        broken["data"]["name"] = json!(5);
+        assert!(refused("tab.created", &broken).contains("data.name"));
+        let mut broken = created.clone();
+        broken["data"]["color"] = json!("red");
+        assert!(refused("events.follow", &broken).contains("data.color"));
+        let mut broken = created;
+        broken.as_object_mut().expect("an object").remove("tab_id");
+        assert!(refused("tab.created", &broken).contains("tab_id"));
+    }
 }

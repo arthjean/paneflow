@@ -146,12 +146,61 @@ mod tests {
     use crate::server::tests::{shell_in, test_endpoint};
     use crate::server::{METHOD_WHOAMI, bind_owner_only, remote_front_door};
     use interprocess::local_socket::traits::Listener;
+    use paneflow_api::history::API_REVISION;
     use paneflow_wire::client::{Control, Opened, call_once, hello};
     use paneflow_wire::data::{
         DataStream, OpenError, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_method_the_help_marks_local_is_refused_to_a_paired_window() {
+        let home = tempfile::tempdir().unwrap();
+        let host = crate::SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let door = remote_front_door(
+            host.clone(),
+            Arc::new(AtomicBool::new(false)),
+            RemoteAccess::authenticated_app("device-a".into()),
+        );
+        let catalog = paneflow_api::host_catalog().unwrap();
+        let local: Vec<_> = catalog
+            .iter()
+            .filter(|descriptor| descriptor.spec.local)
+            .collect();
+        assert!(!local.is_empty());
+        for descriptor in local {
+            let path = test_endpoint(home.path());
+            let listener = bind_owner_only(&path, "paneflow-host").unwrap();
+            let door = door.clone();
+            std::thread::spawn(move || {
+                let stream = listener.accept().unwrap();
+                door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
+            });
+            let example = descriptor.describe()["examples"][0]["params"].clone();
+            let answer = call_once(
+                &path,
+                &json!({"api_revision": API_REVISION, "method": descriptor.name(), "payload": example}),
+                Duration::from_secs(10),
+            )
+            .unwrap()
+            .json()
+            .unwrap();
+            assert_eq!(answer["error"]["code"], "refused", "{}", descriptor.name());
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("Local control") || message.contains("on this computer"),
+                "{}: {message}",
+                descriptor.name()
+            );
+        }
+        let _ = host.request_shutdown(true);
+    }
 
     #[test]
     fn public_routes_bind_reconnects_tickets_and_reads_to_the_authenticated_grant() {

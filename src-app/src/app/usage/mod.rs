@@ -683,8 +683,9 @@ mod tests {
         let frame = worker
             .take_changed_frame()
             .expect("a changed store publishes a frame");
-        assert_eq!(frame["type"], paneflow_serve::usage::FRAME_TYPE);
-        let plans = worker_plans(&frame[paneflow_serve::usage::FRAME_TYPE])
+        let sent = serde_json::json!(paneflow_api::methods::events::UsageNotice::new(frame));
+        assert_eq!(sent["type"], paneflow_serve::usage::FRAME_TYPE);
+        let plans = worker_plans(&sent[paneflow_serve::usage::FRAME_TYPE])
             .expect("the app reads the plans the worker publishes");
 
         let mut origins = vec![AccountOrigin::process_default(DEFAULT_ORIGIN_NAME)];

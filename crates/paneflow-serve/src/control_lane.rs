@@ -170,9 +170,9 @@ impl ControlLane {
         binding: paneflow_api::methods::config::KeyBindingRow,
     ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
-            BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
+            BindingTarget, InvokeContext, InvokeParams, RunStatus, ShortcutProblem,
         };
-        use paneflow_api::methods::events::EventIds;
+        use paneflow_api::methods::events::{EventData, EventIds};
         use serde_json::json;
 
         if surface == 0
@@ -215,15 +215,14 @@ impl ControlLane {
             Err(error) => {
                 let (file, line) = paneflow_script::config::split_location(&binding.source);
                 worker.events.append(
-                    CONFIG_ERROR,
                     EventIds::default(),
-                    serde_json::Map::from_iter([
-                        ("source".into(), json!(binding.source)),
-                        ("file".into(), json!(file)),
-                        ("line".into(), json!(line)),
-                        ("key".into(), json!(binding.key)),
-                        ("message".into(), json!(error.message)),
-                    ]),
+                    &EventData::ConfigError(ShortcutProblem {
+                        source: binding.source,
+                        file,
+                        line,
+                        key: binding.key,
+                        message: error.message.clone(),
+                    }),
                 );
                 let mut error = lane_error(error);
                 if error.code == crate::config_runtime::ERR_ACTION_TIMEOUT {

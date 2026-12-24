@@ -344,8 +344,102 @@ fn llms_txt_renders_the_protocol_the_limits_every_method_and_every_event() {
         );
     }
     for event in names(&help["events"]) {
-        assert!(guide.contains(&format!("`{event}`")), "{event} missing");
+        assert!(guide.contains(&format!("### {event}\n")), "{event} missing");
     }
+}
+
+const MESSAGE_LIMIT: usize = 1024 * 1024;
+
+pub(crate) fn call_filling_a_message(
+    control: &mut Control,
+    method: &str,
+    params: impl Fn(String) -> Value,
+) -> Value {
+    let id = "1";
+    let empty = json!({
+        "type": "request", "id": id, "method": method, "payload": params(String::new()),
+    });
+    let padding = "x".repeat(MESSAGE_LIMIT - empty.to_string().len());
+    control
+        .send_request_with_id(id, method, params(padding))
+        .expect("the request fits in a message");
+    control.response(id).expect("the server answers")
+}
+
+fn sections(page: &str, kind: &str) -> Vec<String> {
+    page.split(&format!("<section id=\"{kind}-"))
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_web_page_holds_the_methods_and_events_of_api_help_and_every_error_has_its_status() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    let help = get(&server, "/api/help").json().expect("the help is JSON");
+    let page = help["protocol"]["llms_html_path"].as_str().expect("a path");
+    let response = get(&server, page);
+    assert_eq!(response.status, 200);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|kind| kind.starts_with("text/html")),
+        "{:?}",
+        response.headers
+    );
+    let page = String::from_utf8(response.body).expect("the page is UTF-8");
+    assert_eq!(sections(&page, "method"), names(&help["methods"]));
+    assert_eq!(sections(&page, "event"), names(&help["events"]));
+    let errors = help["protocol"]["errors"].as_object().expect("errors");
+    assert_eq!(errors.len(), paneflow_wire::ErrorCode::ALL.len());
+    for code in paneflow_wire::ErrorCode::ALL {
+        assert_eq!(errors[code.as_str()], code.status(), "{}", code.as_str());
+        assert!((400..600).contains(&code.status()), "{}", code.as_str());
+    }
+    let refused = control(&server)
+        .call("no.such.method", json!({}))
+        .expect("the server answers");
+    assert_eq!(refused["error"]["code"], "method_not_found");
+    assert_eq!(refused["error"]["status"], errors["method_not_found"]);
+}
+
+#[test]
+fn a_request_whose_event_is_too_large_fails_at_once_and_revision_2_keeps_its_code() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    let mut window = control(&server);
+    let numbers_longer_once_written_again = vec!["1e5"; 150_000].join(",");
+    let perform = |revision: u32| {
+        let client = window.client_id();
+        let body = format!(
+            r#"{{"api_revision":{revision},"method":"client.perform","payload":{{"client_id":"{client}","action":"counters","args":{{"numbers":[{numbers_longer_once_written_again}]}}}}}}"#
+        );
+        paneflow_wire::client::post_json(
+            &server.endpoint(),
+            paneflow_wire::CALL_PATH,
+            body.as_bytes(),
+            PATIENCE,
+        )
+        .expect("the server answers")
+        .json()
+        .expect("the answer is JSON")["error"]
+            .clone()
+    };
+    let refused = perform(paneflow_api::history::API_REVISION);
+    assert_eq!(refused["code"], "too_large", "{refused}");
+    assert_eq!(refused["status"], 413);
+    assert_eq!(refused["data"]["event_type"], "client.perform");
+    assert_eq!(refused["data"]["limit"], MESSAGE_LIMIT);
+    assert!(refused["data"]["size"].as_u64() > Some(MESSAGE_LIMIT as u64));
+    let before = perform(2);
+    assert_eq!(before["code"], "client_unavailable", "{before}");
+    assert_eq!(before["status"], 409);
+    assert!(before["data"].is_null(), "{before}");
+    window.set_timeout(Duration::from_millis(100));
+    window.call("system.ping", json!({})).expect("a ping");
+    assert!(window.event().is_err(), "the window never sees the request");
 }
 
 fn link(

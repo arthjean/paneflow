@@ -183,7 +183,7 @@ impl LaunchedProgram {
     }
 
     pub(crate) fn from_event(event: &serde_json::Value) -> Option<(SessionId, Self)> {
-        use paneflow_serve::state::{TERMINAL_RESTARTED, TERMINAL_STARTED};
+        use paneflow_api::methods::events::{TERMINAL_RESTARTED, TERMINAL_STARTED};
         if !matches!(
             event["type"].as_str(),
             Some(TERMINAL_STARTED | TERMINAL_RESTARTED)

@@ -2,13 +2,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use paneflow_api::history::SharedLayouts;
-use paneflow_api::methods::events::{EventIds, PublishedEvent};
+use paneflow_api::methods::events::{
+    ChangedRevision, EventData, EventIds, NoData, PublishedEvent, ResumeRecord,
+    TerminalResumeRecord,
+};
 use paneflow_api::methods::workspace::{
     ModelWorkspace, ViewBounds, ViewChild, ViewLayer, ViewNode, ViewPane, ViewSurface, ViewTab,
     WorkspaceView,
 };
+use paneflow_config::schema::AgentSessionRef;
 use paneflow_layout::{Node, Pane, State, SurfaceKind, Workspace, WorkspaceId};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 pub use paneflow_api::methods::events::{WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED};
 const REVISIONS_PER_MILLISECOND: u64 = 1_000;
@@ -23,17 +27,15 @@ pub struct ViewBook {
     next: u64,
     held: HashMap<WorkspaceId, Held>,
     listed: Option<Value>,
-    resumes: HashMap<u64, Value>,
+    resumes: HashMap<u64, Option<ResumeRecord>>,
     layouts: SharedLayouts,
 }
-
-pub const TERMINAL_RESUME_RECORD_CHANGED: &str = "terminal.resume_record_changed";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Announced {
     pub views: Vec<(WorkspaceId, u64)>,
     pub list: bool,
-    pub resumes: Vec<(WorkspaceId, u64, Option<String>, Value)>,
+    pub resumes: Vec<(WorkspaceId, u64, Option<String>, Option<ResumeRecord>)>,
 }
 
 impl Announced {
@@ -46,47 +48,47 @@ impl Announced {
             .resumes
             .iter()
             .map(|(workspace, surface, session, record)| {
-                let mut data = Map::new();
-                data.insert("agent_session".to_string(), record.clone());
-                PublishedEvent {
-                    kind: TERMINAL_RESUME_RECORD_CHANGED.to_string(),
-                    ids: EventIds {
+                PublishedEvent::new(
+                    EventIds {
                         workspace_id: Some(workspace.get()),
                         surface_id: Some(*surface),
                         session: session.clone(),
                         ..EventIds::default()
                     },
-                    data,
-                }
+                    &EventData::TerminalResumeRecordChanged(TerminalResumeRecord {
+                        agent_session: record.clone(),
+                    }),
+                )
             })
             .collect();
-        events.extend(
-            self.views
-                .iter()
-                .map(|(workspace, revision)| PublishedEvent {
-                    kind: WORKSPACE_VIEW_CHANGED.to_string(),
-                    ids: EventIds {
-                        workspace_id: Some(workspace.get()),
-                        ..EventIds::default()
-                    },
-                    data: revision_data(*revision),
+        events.extend(self.views.iter().map(|(workspace, revision)| {
+            PublishedEvent::new(
+                EventIds {
+                    workspace_id: Some(workspace.get()),
+                    ..EventIds::default()
+                },
+                &EventData::WorkspaceViewChanged(ChangedRevision {
+                    revision: *revision,
                 }),
-        );
+            )
+        }));
         if self.list {
-            events.push(PublishedEvent {
-                kind: WORKSPACES_CHANGED.to_string(),
-                ids: EventIds::default(),
-                data: Map::new(),
-            });
+            events.push(PublishedEvent::new(
+                EventIds::default(),
+                &EventData::WorkspacesChanged(NoData {}),
+            ));
         }
         events
     }
 }
 
-fn revision_data(revision: u64) -> Map<String, Value> {
-    let mut data = Map::new();
-    data.insert("revision".to_string(), json!(revision));
-    data
+fn resume_record(session: &AgentSessionRef) -> ResumeRecord {
+    let AgentSessionRef { runtime, id, cwd } = session;
+    ResumeRecord {
+        runtime: runtime.clone(),
+        id: id.clone(),
+        cwd: cwd.clone(),
+    }
 }
 
 fn first_revision(now_ms: u64) -> u64 {
@@ -207,12 +209,11 @@ impl ViewBook {
         for workspace in &state.workspaces {
             for surface in workspace_surfaces(workspace) {
                 surfaces.insert(surface.id.get());
-                let record =
-                    serde_json::to_value(&surface.definition.agent_session).unwrap_or(Value::Null);
+                let record = surface.definition.agent_session.as_ref().map(resume_record);
                 let changed = self
                     .resumes
                     .get(&surface.id.get())
-                    .map_or(!record.is_null(), |held| *held != record);
+                    .map_or(record.is_some(), |held| *held != record);
                 if changed && primed {
                     announced.resumes.push((
                         workspace.id,
@@ -431,7 +432,7 @@ mod tests {
         assert_eq!(announced.resumes.len(), 1, "the resume record is announced");
         assert_eq!(
             announced.events()[0].kind,
-            TERMINAL_RESUME_RECORD_CHANGED,
+            "terminal.resume_record_changed",
             "as a surface event"
         );
         assert_eq!(book.revision(workspace), Some(before));

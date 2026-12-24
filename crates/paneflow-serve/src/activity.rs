@@ -5,55 +5,26 @@ use paneflow_host::manifest::SessionLifecycle;
 use paneflow_ipc_client::agent::{
     AgentState, SOURCE_TAKEOVER_SILENCE, accepts_event, state_for_exit,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSummary {
-    pub tool: String,
-    pub state: String,
-    pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_result: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_since_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_event_at_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub errored: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stale: bool,
-    pub updated_at_ms: u64,
-}
+pub use paneflow_api::methods::facts::AgentSummary;
 
-impl AgentSummary {
-    pub fn declared(tool: &str, now_ms: u64) -> Self {
-        Self {
-            tool: tool.to_owned(),
-            state: AgentState::Finished.wire_str().to_string(),
-            source: "hook".to_string(),
-            active_tool_name: None,
-            message: None,
-            last_result: None,
-            provider_session_id: None,
-            transcript_path: None,
-            pid: None,
-            waiting_since_ms: None,
-            last_event_at_ms: None,
-            errored: false,
-            stale: false,
-            updated_at_ms: now_ms,
-        }
+pub fn declared(tool: &str, now_ms: u64) -> AgentSummary {
+    AgentSummary {
+        tool: tool.to_owned(),
+        state: AgentState::Finished.wire_str().to_string(),
+        source: "hook".to_string(),
+        active_tool_name: None,
+        message: None,
+        last_result: None,
+        provider_session_id: None,
+        transcript_path: None,
+        pid: None,
+        waiting_since_ms: None,
+        last_event_at_ms: None,
+        errored: false,
+        stale: false,
+        updated_at_ms: now_ms,
     }
 }
 
@@ -114,7 +85,7 @@ pub fn apply_event(
 
     let mut summary = existing
         .cloned()
-        .unwrap_or_else(|| AgentSummary::declared(&event.tool, now_ms));
+        .unwrap_or_else(|| declared(&event.tool, now_ms));
     summary.tool = event.tool.clone();
     summary.pid = event.pid.or(summary.pid);
     summary.stale = false;

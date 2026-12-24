@@ -443,9 +443,10 @@ mod tests {
             .into_iter()
             .next()
             .expect("the declaration is announced");
-        assert_eq!(projection.session["status"], "attention");
-        assert_eq!(projection.session["activity_source"], "declared");
-        let host_row = row_from_snapshot(&projection.session).expect("row");
+        let sent = json!(projection.session);
+        assert_eq!(sent["status"], "attention");
+        assert_eq!(sent["activity_source"], "declared");
+        let host_row = row_from_snapshot(&sent).expect("row");
         let session = projected_session(&host_row, 9, None).expect("agent session");
         assert_eq!(session.state, AgentState::WaitingForInput);
         assert_eq!(
@@ -478,7 +479,7 @@ mod tests {
         });
         let mut worker = paneflow_serve::state::WorkerState::new(home.path());
         worker.apply_core_snapshot(&[core_row]);
-        let follow_header = worker.snapshot();
+        let follow_header = json!(worker.snapshot());
         assert_eq!(follow_header[0]["program_status_capable"], true);
 
         let row = row_from_snapshot(&follow_header[0]).expect("row");

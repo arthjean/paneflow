@@ -60,6 +60,10 @@ impl ErrorCode {
             Self::Internal => 500,
         }
     }
+
+    pub fn named(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.as_str() == code)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

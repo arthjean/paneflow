@@ -392,6 +392,41 @@ pub fn validate(schema: &Value, value: &Value) -> Result<(), Violation> {
     check(schema, schema, value, &mut Vec::new())
 }
 
+pub fn closed(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let mut fields: Map<String, Value> = map
+                .iter()
+                .map(|(key, child)| {
+                    let child = match key.as_str() {
+                        "properties" | "$defs" => match child {
+                            Value::Object(named) => Value::Object(
+                                named
+                                    .iter()
+                                    .map(|(name, nested)| (name.clone(), closed(nested)))
+                                    .collect(),
+                            ),
+                            other => other.clone(),
+                        },
+                        "anyOf" | "oneOf" => match child {
+                            Value::Array(forms) => forms.iter().map(closed).collect(),
+                            other => other.clone(),
+                        },
+                        "items" => closed(child),
+                        _ => child.clone(),
+                    };
+                    (key.clone(), child)
+                })
+                .collect();
+            if fields.contains_key("properties") && !fields.contains_key("additionalProperties") {
+                fields.insert("additionalProperties".into(), Value::Bool(false));
+            }
+            Value::Object(fields)
+        }
+        other => other.clone(),
+    }
+}
+
 pub fn unsupported_keywords(schema: &Value) -> Vec<String> {
     let mut found = Vec::new();
     collect_unsupported(schema, "", &mut found);
@@ -510,6 +545,17 @@ mod tests {
         let closed = json!({"type": "object", "properties": {}, "additionalProperties": false});
         let error = validate(&closed, &json!({"extra": 1})).expect_err("closed");
         assert_eq!(error.message, "'extra' is not a known field");
+    }
+
+    #[test]
+    fn a_closed_schema_refuses_the_fields_the_open_one_lets_pass_at_every_depth() {
+        let schema = integer_field();
+        let extra_deep = json!({"panes": [{"cwd": "/", "title": "x"}]});
+        assert_eq!(validate(&schema, &extra_deep), Ok(()));
+        let error = validate(&closed(&schema), &extra_deep).expect_err("an undeclared field");
+        assert_eq!(error.message, "'panes[0].title' is not a known field");
+        let mapped = json!({"panes": [{}], "env": {"PORT": "1"}});
+        assert_eq!(validate(&closed(&schema), &mapped), Ok(()));
     }
 
     #[test]

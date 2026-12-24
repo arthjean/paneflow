@@ -122,6 +122,33 @@ fn named_shell() -> (SessionId, CreateSession) {
     (session, request)
 }
 
+#[test]
+fn a_window_is_told_that_a_pane_is_still_launching_until_its_program_runs() {
+    let served = Served::start();
+    let (session, request) = named_shell();
+    let held = served.hold_at(Barrier::ChildNotStarted, served.create(request));
+    let mut window = served.client(&ClientHello::local("paneflow-window"));
+    let inspect = |window: &mut HostClient| {
+        window
+            .call("session.inspect", json!({"session": session}))
+            .unwrap()
+    };
+    let sent = inspect(&mut window);
+    assert_eq!(sent["pending_launch"], true, "{sent}");
+    let summary: SessionSummary = serde_json::from_value(sent).unwrap();
+    assert!(!summary.live);
+    assert!(
+        summary.owns_process(),
+        "the window must not take a launching pane for an ended one"
+    );
+    let listed = window.list(None).unwrap();
+    assert_eq!(listed[0].reconnection, SessionReconnection::Starting);
+    served.release(held, &session);
+    let sent = inspect(&mut window);
+    assert!(sent.get("pending_launch").is_none(), "{sent}");
+    assert_eq!(sent["live"], true, "{sent}");
+}
+
 fn whoami(client: &mut HostClient) -> Value {
     client.call("system.whoami", json!({})).unwrap()
 }

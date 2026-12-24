@@ -432,7 +432,7 @@ fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut 
     let frames: Vec<Value> = worker
         .apply_core_snapshot(&[failed])
         .iter()
-        .map(paneflow_serve::state::Projection::to_frame)
+        .map(|projection| json!(projection.to_frame()))
         .collect();
     rig.act(|app, _, cx| {
         for frame in &frames {

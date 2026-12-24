@@ -1,6 +1,6 @@
 use super::*;
 use crate::host::{CellSize, HostError, validate_dimensions};
-use paneflow_api::methods::events::SURFACE_OWNER_CHANGED;
+use paneflow_api::methods::events::{SURFACE_OWNER_CHANGED, SurfaceOwnerChanged};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde_json::json;
 
@@ -337,7 +337,7 @@ impl Surface {
             if attachment
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .passes(&payload)
+                .passes(&json!(payload))
             {
                 recipients.insert(client.clone());
             }
@@ -357,21 +357,26 @@ impl Surface {
         }
     }
 
-    fn owner_payload(&self, session: &SessionId, previous: Option<String>, reason: &str) -> Value {
-        json!({
-            "session": session,
-            "workspace_id": self.address.map(|a| a.0),
-            "surface_id": self.address.map(|a| a.1),
-            "owner": self.owner,
-            "previous_owner": previous,
-            "reason": reason
-        })
+    fn owner_payload(
+        &self,
+        session: &SessionId,
+        previous: Option<String>,
+        reason: &str,
+    ) -> SurfaceOwnerChanged {
+        SurfaceOwnerChanged {
+            session: session.to_string(),
+            workspace_id: self.address.map(|a| a.0),
+            surface_id: self.address.map(|a| a.1),
+            owner: self.owner.clone(),
+            previous_owner: previous,
+            reason: reason.to_string(),
+        }
     }
 
     fn send_owner(
         &self,
         host: &SessionHost,
-        payload: &Value,
+        payload: &SurfaceOwnerChanged,
         recipients: impl IntoIterator<Item = String>,
     ) {
         let shared = host.control_shared();
@@ -384,9 +389,11 @@ impl Surface {
                     .chain(self.sizes.iter().map(|r| &r.by))
                     .find(|c| c.client == client)
                     .and_then(|c| c.alias);
-                event["surface_id"] = json!(alias);
+                event.surface_id = alias;
             }
-            super::publish(&shared.hub, &client, SURFACE_OWNER_CHANGED, event, None);
+            shared
+                .hub
+                .publish(&client, SURFACE_OWNER_CHANGED, json!(event));
         }
     }
 }

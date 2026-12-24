@@ -19,6 +19,8 @@ macro_rules! method {
             reply: $reply:expr,
             $(capabilities: $capabilities:expr,)?
             $(ordered: $ordered:expr,)?
+            $(local: $local:expr,)?
+            $(notes: $notes:expr,)?
             params: $params:ty,
             result: $result:ty,
             examples: [$(($example_params:tt => $example_result:tt)),+ $(,)?] $(,)?
@@ -39,6 +41,8 @@ macro_rules! method {
                 reply: $reply,
                 capabilities: method!(@capabilities $($capabilities)?),
                 ordered: method!(@ordered $($ordered)?),
+                local: method!(@local $($local)?),
+                notes: method!(@notes $($notes)?),
             };
 
             fn examples() -> Vec<$crate::descriptor::Example> {
@@ -67,12 +71,25 @@ macro_rules! method {
     (@ordered $ordered:expr) => {
         $ordered
     };
+    (@local) => {
+        false
+    };
+    (@local $local:expr) => {
+        $local
+    };
+    (@notes) => {
+        &[]
+    };
+    (@notes $notes:expr) => {
+        $notes
+    };
 }
 
 pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug;
 pub mod events;
+pub mod facts;
 pub mod host;
 pub mod hosts;
 pub mod layout;
