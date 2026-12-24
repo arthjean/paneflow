@@ -1860,7 +1860,10 @@ mod tests {
             hang_up_on_the_next_client(&listener);
             drop(listener);
             #[cfg(unix)]
-            std::fs::remove_file(&endpoint).unwrap();
+            assert!(
+                !endpoint.exists(),
+                "a closed listener takes its endpoint away"
+            );
             std::thread::sleep(REPLACEMENT_RECHECK * 2);
             drop(ending);
         });
