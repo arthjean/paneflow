@@ -51,11 +51,15 @@ impl Surface {
         self.definition.is_terminal()
     }
 
+    pub fn has_session(&self) -> bool {
+        self.definition.has_session()
+    }
+
     pub fn session(&self) -> Option<&SessionId> {
         self.definition
             .session
             .as_ref()
-            .filter(|_| self.is_terminal())
+            .filter(|_| self.has_session())
     }
 
     pub fn display_name(&self) -> Option<&str> {

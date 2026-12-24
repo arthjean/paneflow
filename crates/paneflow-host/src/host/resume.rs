@@ -1494,7 +1494,7 @@ pub(super) fn pane_origin(
     spawn_cwd: String,
     helper_dir: Option<String>,
 ) -> Option<crate::program_resume::PaneOrigin> {
-    let process = runtime.process();
+    let process = runtime.process()?;
     Some(crate::program_resume::PaneOrigin {
         leader: ProcessStamp {
             pid: process.pid,

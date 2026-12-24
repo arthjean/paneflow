@@ -87,6 +87,14 @@ impl TryFrom<SurfaceEvent> for Event {
                     MouseButton::Left => Some(ghostty::MouseButton::Left),
                     MouseButton::Middle => Some(ghostty::MouseButton::Middle),
                     MouseButton::Right => Some(ghostty::MouseButton::Right),
+                    MouseButton::Four => Some(ghostty::MouseButton::Four),
+                    MouseButton::Five => Some(ghostty::MouseButton::Five),
+                    MouseButton::Six => Some(ghostty::MouseButton::Six),
+                    MouseButton::Seven => Some(ghostty::MouseButton::Seven),
+                    MouseButton::Eight => Some(ghostty::MouseButton::Eight),
+                    MouseButton::Nine => Some(ghostty::MouseButton::Nine),
+                    MouseButton::Ten => Some(ghostty::MouseButton::Ten),
+                    MouseButton::Eleven => Some(ghostty::MouseButton::Eleven),
                     MouseButton::None => None,
                 };
                 input.any_button_pressed = input.button.is_some() && action != MouseAction::Release;
@@ -157,16 +165,18 @@ impl Event {
                     return encode(input);
                 };
                 let mut bytes = Vec::new();
-                for (delta, size, positive, negative) in [
+                for (delta, size, page, positive, negative) in [
                     (
                         dy,
                         cell.height,
+                        rows,
                         ghostty::MouseButton::Four,
                         ghostty::MouseButton::Five,
                     ),
                     (
                         dx,
                         cell.width,
+                        cols,
                         ghostty::MouseButton::Six,
                         ghostty::MouseButton::Seven,
                     ),
@@ -177,6 +187,7 @@ impl Event {
                     let lines = match unit {
                         WheelUnit::Lines => delta,
                         WheelUnit::Pixels => delta / f32::from(size),
+                        WheelUnit::Pages => delta * f32::from(page),
                     };
                     input.button = Some(if delta > 0.0 { positive } else { negative });
                     let report = encode(input)?;
@@ -267,6 +278,10 @@ mod tests {
             [scroll(256), scroll(44)].concat(),
             b"\x1b[<64;2;2M".repeat(300)
         );
+        let page = json!({"delta_x":0,"delta_y":-1,"unit":"pages","x_px":20,"y_px":37,"mods":""});
+        assert_eq!(send(&mut term, "wheel", page), b"\x1b[<65;2;2M".repeat(24));
+        let back = json!({"action":"press","button":"eight","x_px":20,"y_px":37,"mods":""});
+        assert_eq!(send(&mut term, "mouse", back), b"\x1b[<128;2;2M");
         term.feed(b"\x1b[?1016h").unwrap();
         assert_eq!(send(&mut term, "mouse", click), b"\x1b[<0;20;37M");
         assert_eq!(

@@ -933,7 +933,7 @@ pub(crate) fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface,
     {
         return Err(OpError::NotFound);
     }
-    if surface.is_terminal() {
+    if surface.has_session() {
         s.effects.push(Effect::Spawn {
             surface: surface.id,
         });
@@ -1542,7 +1542,7 @@ fn bind_session(s: &mut Scratch, surface: SurfaceId, session: SessionId) -> Resu
         return Err(OpError::NotFound);
     }
     let target = surface_mut(s, surface)?;
-    if !target.is_terminal() || target.definition.session.is_some() {
+    if !target.has_session() || target.definition.session.is_some() {
         return Err(OpError::Invalid);
     }
     target.definition.session = Some(session);

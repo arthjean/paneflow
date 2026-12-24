@@ -32,6 +32,7 @@ use crate::registry::ServeError;
 use crate::state_store::{Notice, OpenedState, Origin, SetAside, StateStore, StoreError};
 use crate::surface_types::Surfaces;
 use crate::typing::Typed;
+use paneflow_host::drawn::DrawnProgram;
 use paneflow_host::host::{CreatedSession, InheritedSandbox};
 
 const _: () = assert!(
@@ -383,7 +384,7 @@ fn session_in(
 ) -> Result<Option<SessionId>, HostError> {
     state
         .surface(surface)
-        .filter(|known| known.is_terminal())
+        .filter(|known| known.has_session())
         .map(|known| known.session().cloned())
         .ok_or(HostError::SurfaceGone(surface.get()))
 }
@@ -2096,6 +2097,9 @@ impl LayoutAuthority {
                 Some(format!("surface {} is not a terminal", surface.get())),
             )
         })?;
+        let drawn = state
+            .surface(surface)
+            .and_then(|known| self.surfaces.drawing(known));
         self.lock()
             .launching
             .insert(session.clone(), Instant::now());
@@ -2105,7 +2109,7 @@ impl LayoutAuthority {
                 if known {
                     Ok(None)
                 } else {
-                    link.create(&prepared.request)
+                    link.create(&prepared.request, drawn)
                 }
             })
             .map_err(|error| launch_refused(&error));
@@ -2136,7 +2140,7 @@ impl LayoutAuthority {
         let surface = SurfaceId(params.surface_id);
         let state = self.lock().model.state().clone();
         let startable = state.surface(surface).is_some_and(|known| {
-            known.is_terminal()
+            known.has_session()
                 && known
                     .definition
                     .session
@@ -2469,6 +2473,13 @@ impl LayoutAuthority {
                 held,
             })
             .collect()
+    }
+
+    pub(crate) fn drawing_of(&self, session: &SessionId) -> Option<DrawnProgram> {
+        let core = self.lock();
+        let (surface, _) =
+            shown_terminals(core.model.state()).find(|(_, shown)| *shown == session)?;
+        self.surfaces.drawing(surface)
     }
 
     fn ended_before<'a>(&self, ops: impl IntoIterator<Item = &'a str>) -> HashSet<SessionId> {
@@ -3076,6 +3087,7 @@ mod tests {
         fn create(
             &mut self,
             request: &CreateSession,
+            _: Option<DrawnProgram>,
         ) -> Result<Option<CreatedSession>, LaunchError> {
             let authority = self.authority.get().and_then(Weak::upgrade);
             let authority = authority.expect("the authority is up");

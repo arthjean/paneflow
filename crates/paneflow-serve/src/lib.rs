@@ -15,6 +15,7 @@ pub mod agent_caller;
 pub mod agent_prompts;
 mod authority;
 pub mod bootstrap;
+pub mod canvas;
 pub mod client_scripts;
 mod closed_worktrees;
 pub mod config_runtime;

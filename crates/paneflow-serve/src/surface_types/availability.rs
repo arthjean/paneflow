@@ -206,7 +206,7 @@ impl Surfaces {
             }
             keep
         });
-        self.moved.notify_all();
+        self.tell_change();
         stopped
     }
 
@@ -216,7 +216,7 @@ impl Surfaces {
         });
     }
 
-    fn try_again(&self, surface: u64, attempt: &Arc<()>) -> bool {
+    pub(super) fn try_again(&self, surface: u64, attempt: &Arc<()>) -> bool {
         let mut live = self.live();
         let due = live
             .get_mut(&surface)

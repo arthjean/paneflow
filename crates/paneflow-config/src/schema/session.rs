@@ -474,7 +474,7 @@ fn assign_pane_sessions(
     assigned: &mut DurableIdentityAssignment,
 ) {
     for surface in surfaces {
-        if !surface.is_terminal() {
+        if !surface.has_session() {
             surface.session = None;
             continue;
         }

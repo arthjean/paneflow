@@ -57,6 +57,7 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
     fn create(
         &mut self,
         request: &paneflow_host::CreateSession,
+        _: Option<paneflow_host::drawn::DrawnProgram>,
     ) -> Result<Option<paneflow_host::host::CreatedSession>, paneflow_serve::launcher::LaunchError>
     {
         if self.0.refuses.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1768,6 +1769,18 @@ fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_agai
         "direction": "vertical", "options": {"path": markdown}}));
     attach(&mut rig);
     assert_eq!(rig.act(|app, _, _| shown_panes(app)), 3);
+    let app = rig.app.clone();
+    let terminal = rig.cx.update(|_, cx| {
+        app.read(cx)
+            .layout
+            .surface(paneflow_layout::SurfaceId(beside))
+            .expect("the window holds the terminal")
+    });
+    let away = paneflow_api::methods::availability::Availability::unavailable("crashed", "");
+    assert!(
+        !crate::surface_ui::hides_the_view(&terminal, &away),
+        "a surface drawn as a terminal says why itself and takes the key that tries again"
+    );
 
     for (surface, type_name) in [(counter, "counter"), (document, "document")] {
         let view = {
@@ -2911,4 +2924,77 @@ fn pin_a_quit_that_could_not_stop_everything_lets_panes_start_a_server_again(
     );
     server.shut();
     assert!(a_reconnecting_pane_starts_a_server());
+}
+
+struct Drawn;
+
+impl paneflow_serve::surface_types::SurfaceDriver for Drawn {
+    fn describe(&self) -> paneflow_api::methods::surface_type::SurfaceType {
+        use paneflow_api::methods::surface_type::{SurfaceType, SurfaceVariant};
+        SurfaceType {
+            name: "roster".into(),
+            variants: vec![SurfaceVariant {
+                name: "plain".into(),
+                variant: "roster.plain".into(),
+                ui: vec!["terminal".into()],
+                ..SurfaceVariant::default()
+            }],
+            ..SurfaceType::default()
+        }
+    }
+}
+
+#[gpui::test]
+fn pin_a_window_shows_a_surface_the_server_draws_as_a_terminal_and_keeps_its_type(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_window_shows_a_surface_the_server_draws_as_a_terminal_and_keeps_its_type,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    server
+        .worker
+        .as_ref()
+        .expect("the worker runs")
+        .worker()
+        .register_surface_type(Arc::new(Drawn))
+        .expect("a drawn type");
+    attach(&mut rig);
+    let made = call(&home, "surface.create", json!({"variant": "roster"}));
+    let surface = paneflow_layout::SurfaceId(made["surface_id"].as_u64().expect("a surface"));
+    let made = server_view(&home);
+    let session = made
+        .state
+        .surface(surface)
+        .and_then(|drawn| drawn.session().cloned())
+        .expect("a session");
+    let title = rig.act(|app, _, cx| {
+        assert!(app.layout.surface(surface).is_none());
+        let titled = json!({"session": session.to_string(), "title": "Roster of 3", "facts": {}});
+        app.apply_host_agent_event(&titled, cx);
+        app.reconcile_layout(made, cx);
+        let Some(crate::pane::PaneSurface::Terminal(view)) = app.layout.surface(surface) else {
+            panic!("the drawn surface does not show as a terminal");
+        };
+        crate::pane::Pane::terminal_surface_title(&view, cx)
+    });
+    assert_eq!(
+        title, "Roster of 3",
+        "a title told before the pane shows is not lost"
+    );
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    let kept = server_view(&home)
+        .state
+        .surface(surface)
+        .expect("the surface stays")
+        .definition
+        .clone();
+    assert_eq!(kept.type_name(), "roster");
+    assert_eq!(kept.ui, ["terminal"]);
+    assert!(kept.session.is_some());
+    finish(&mut rig, server);
 }

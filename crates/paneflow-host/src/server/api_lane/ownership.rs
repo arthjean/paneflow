@@ -1,5 +1,5 @@
 use super::*;
-use crate::host::{CellSize, HostError, SizeCause, validate_dimensions};
+use crate::host::{CellSize, HostError, SessionAppearance, SizeCause, validate_dimensions};
 use paneflow_api::Method as _;
 use paneflow_api::methods::events::{SURFACE_OWNER_CHANGED, SurfaceOwnerChanged};
 use paneflow_api::methods::session::{DisownParams, SurfaceDisown, SurfaceOwner, SurfaceOwners};
@@ -138,10 +138,37 @@ pub(super) struct Claim {
     pub(super) connected: bool,
 }
 
-pub(super) struct Remembered {
+pub(super) struct Remembered<T> {
     pub(super) by: Claim,
-    pub(super) size: Size,
+    pub(super) value: T,
     pub(super) updated_at_ms: u64,
+}
+
+fn remember_for<T>(held: &mut Vec<Remembered<T>>, by: Claim, value: impl FnOnce(Option<T>) -> T) {
+    let previous = held
+        .iter()
+        .position(|r| r.by.client == by.client)
+        .map(|index| held.remove(index).value);
+    held.push(Remembered {
+        by: Claim {
+            take: false,
+            connected: true,
+            ..by
+        },
+        value: value(previous),
+        updated_at_ms: crate::manifest::now_ms(),
+    });
+}
+
+fn remembered_follow<T>(held: &mut Vec<Remembered<T>>, client: &str, reason: &str) {
+    match reason {
+        "lost" | "restore" => {
+            for remembered in held.iter_mut().filter(|r| r.by.client == client) {
+                remembered.by.connected = reason == "restore";
+            }
+        }
+        _ => held.retain(|r| r.by.client != client),
+    }
 }
 
 impl Claim {
@@ -197,7 +224,8 @@ pub(super) struct Surface {
     pub(super) owner: Option<String>,
     restore: Option<String>,
     claims: Vec<Claim>,
-    pub(super) sizes: Vec<Remembered>,
+    pub(super) sizes: Vec<Remembered<Size>>,
+    looks: Vec<Remembered<SessionAppearance>>,
     applied: Option<Size>,
 }
 
@@ -210,12 +238,13 @@ impl Surface {
             restore: None,
             claims: Vec::new(),
             sizes: Vec::new(),
+            looks: Vec::new(),
             applied: None,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.claims.is_empty() && self.sizes.is_empty()
+        self.claims.is_empty() && self.sizes.is_empty() && self.looks.is_empty()
     }
 
     fn claim(&mut self, claim: Claim, size: Option<Size>) {
@@ -234,19 +263,8 @@ impl Surface {
     }
 
     fn remember(&mut self, by: Claim, size: Size) {
-        let previous = self
-            .sizes
-            .iter()
-            .position(|r| r.by.client == by.client)
-            .map(|i| self.sizes.remove(i).size);
-        self.sizes.push(Remembered {
-            by: Claim {
-                take: false,
-                connected: true,
-                ..by
-            },
-            size: size.keeping_cell_of(previous),
-            updated_at_ms: crate::manifest::now_ms(),
+        remember_for(&mut self.sizes, by, |previous| {
+            size.keeping_cell_of(previous)
         });
     }
 
@@ -254,7 +272,22 @@ impl Surface {
         self.sizes
             .iter()
             .find(|r| r.by.client == client)
-            .map(|r| r.size)
+            .map(|r| r.value)
+    }
+
+    fn take_look_of_owner(&self, host: &SessionHost, session: &SessionId) {
+        let Some(look) = self.owner.as_ref().and_then(|owner| {
+            let held = self.looks.iter().find(|r| &r.by.client == owner)?;
+            Some(&held.value)
+        }) else {
+            return;
+        };
+        if host.appearance_of(session).as_ref() == Some(look) {
+            return;
+        }
+        if let Err(error) = host.set_appearance(session, Some(self.generation), look.clone()) {
+            log::warn!("Could not give {session} the colors of its owner: {error}");
+        }
     }
 
     fn unowned_size(&self, eligible: impl Fn(&Claim) -> bool) -> Option<Size> {
@@ -262,18 +295,7 @@ impl Surface {
             .iter()
             .rev()
             .find(|r| r.by.connected && eligible(&r.by))
-            .map(|r| r.size)
-    }
-
-    fn sizes_follow(&mut self, client: &str, reason: &str) {
-        match reason {
-            "lost" | "restore" => {
-                for remembered in self.sizes.iter_mut().filter(|r| r.by.client == client) {
-                    remembered.by.connected = reason == "restore";
-                }
-            }
-            _ => self.sizes.retain(|r| r.by.client != client),
-        }
+            .map(|r| r.value)
     }
 
     fn next_owner(&self, eligible: impl Fn(&Claim) -> bool) -> Option<String> {
@@ -286,7 +308,8 @@ impl Surface {
 
     fn transition(&mut self, client: &str, reason: &str, eligible: impl Fn(&Claim) -> bool) {
         if reason != DISOWN {
-            self.sizes_follow(client, reason);
+            remembered_follow(&mut self.sizes, client, reason);
+            remembered_follow(&mut self.looks, client, reason);
         }
         let Some(index) = self.claims.iter().position(|c| c.client == client) else {
             return;
@@ -348,6 +371,7 @@ impl Surface {
         self.claims
             .iter()
             .chain(self.sizes.iter().map(|r| &r.by))
+            .chain(self.looks.iter().map(|r| &r.by))
             .filter(|claim| claim.connected)
             .cloned()
             .collect()
@@ -377,6 +401,7 @@ impl Surface {
     ) {
         self.claims.retain(&retain);
         self.sizes.retain(|r| retain(&r.by));
+        self.looks.retain(|r| retain(&r.by));
         if self
             .restore
             .as_ref()
@@ -436,6 +461,7 @@ impl Surface {
                 }
             }
         }
+        self.take_look_of_owner(host, session);
         let payload = self.owner_payload(session, previous, reason);
         let mut recipients = told
             .iter()
@@ -645,6 +671,22 @@ impl ControlShared {
         }
         host.resize(session, generation, cols, rows, cell)
     }
+
+    pub(in crate::server) fn recolor_unowned(
+        &self,
+        host: &SessionHost,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        appearance: SessionAppearance,
+    ) -> Result<(), HostError> {
+        let owners = self.owners(host);
+        if owners.get(session).is_some_and(|s| s.owner.is_some()) {
+            return Err(HostError::InvalidRequest(
+                "only the surface owner can set the colors of this terminal".into(),
+            ));
+        }
+        host.set_appearance(session, generation, appearance)
+    }
 }
 
 impl HostApi {
@@ -670,7 +712,7 @@ impl HostApi {
             .sizes
             .iter()
             .find(|r| r.by.connected && r.by.client == client)?
-            .size;
+            .value;
         Some((size.cols, size.rows, size.cell?))
     }
 
@@ -959,6 +1001,58 @@ impl HostApi {
         if let Some(surface) = owners.get_mut(session) {
             surface.reconcile_address(&self.host, session, address);
         }
+    }
+
+    pub(super) fn look_control(
+        &self,
+        call: &Call<'_, Caller>,
+        mut params: Value,
+    ) -> Result<Value, ApiError> {
+        let client = call.client_id;
+        authorize_request(
+            &self.host,
+            &call.principal.principal,
+            &Value::Null,
+            call.method,
+            &mut params,
+        )
+        .map_err(|e| api_error(&e))?;
+        let refused = |error| api_error(&error_to_envelope(&Value::Null, error));
+        let session = super::super::param_session(&params).map_err(refused)?;
+        let requested = super::super::param_generation(&params).map_err(refused)?;
+        let look = super::super::param_appearance(&params).map_err(refused)?;
+        look.validate().map_err(host_error)?;
+        let mut owners = self.shared.owners(&self.host);
+        let address = terminal_address(&self.host, &session);
+        let (generation, _, _) = self
+            .host
+            .data_source(&session, requested)
+            .map_err(host_error)?;
+        self.follow_terminal(&mut owners, &session, generation, address);
+        let owner = owners.get(&session).and_then(|s| s.owner.clone());
+        let attached = self
+            .shared
+            .surface_attached(client, &session, generation, address);
+        let applies = owner.as_deref().is_none_or(|owner| owner == client);
+        if !applies && !attached {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "attach this terminal before giving it your colors",
+            ));
+        }
+        if applies {
+            self.host
+                .set_appearance(&session, Some(generation), look.clone())
+                .map_err(host_error)?;
+        }
+        if attached {
+            let claim = self.claim_of(call, &session, false)?;
+            let surface = owners
+                .entry(session)
+                .or_insert_with(|| Surface::new(generation, address));
+            remember_for(&mut surface.looks, claim, |_| look);
+        }
+        Ok(json!({}))
     }
 
     pub(super) fn named_terminal(

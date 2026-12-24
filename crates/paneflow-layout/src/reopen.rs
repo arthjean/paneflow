@@ -287,7 +287,7 @@ impl<'a> Reopening<'a> {
     }
 
     fn takes(&mut self, surface: &Surface) -> bool {
-        if !surface.is_terminal() {
+        if !surface.has_session() {
             return true;
         }
         let Some(session) = surface.session() else {

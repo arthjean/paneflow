@@ -1297,7 +1297,11 @@ fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
         })
         .filter_map(|pane| {
             let surface = &pane["surface"];
-            if surface["type"].as_str() != Some(TERMINAL_TYPE) {
+            let shows_a_terminal = surface["type"] == TERMINAL_TYPE
+                || surface["ui"]
+                    .as_array()
+                    .is_some_and(|known| known.iter().any(|ui| ui == TERMINAL_TYPE));
+            if !shows_a_terminal {
                 return None;
             }
             Some((
@@ -2875,6 +2879,9 @@ impl HostApi {
         if terminal_reads::METHODS.contains(&method) {
             return self.read_terminal(&call, params);
         }
+        if method == "session.appearance" {
+            return self.look_control(&call, params);
+        }
         if method == METHOD_RESUME_ATTEMPT
             && let Some(report) = resume_start_from_unplaced_caller(
                 host,
@@ -3311,6 +3318,9 @@ mod tests {
                 ],
             }],
         });
+        let drawn = &mut view["tabs"][0]["panes"][2]["surface"];
+        drawn["type"] = serde_json::json!("roster");
+        drawn["ui"] = serde_json::json!(["terminal"]);
         let shown = |surface: u64, session: &str| (surface, session.to_string());
         assert_eq!(
             visible_terminals(&view),

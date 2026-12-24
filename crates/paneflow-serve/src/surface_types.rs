@@ -9,7 +9,7 @@ mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::availability::Availability;
@@ -21,6 +21,7 @@ use paneflow_api::methods::surface_type::{
 use paneflow_config::schema::{
     ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SurfaceDefinition, TERMINAL_SURFACE,
 };
+use paneflow_host::drawn::Screen;
 use paneflow_host::host::InheritedSandbox;
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
@@ -63,6 +64,10 @@ pub trait RunningSurface: Send + Sync {
 
     fn stream(&self, stream: SurfaceStream) {
         stream.bytes.end(EndCode::RefNotFound);
+    }
+
+    fn draw(&self, _screen: Screen) -> Result<(), String> {
+        Err("this surface draws nothing".into())
     }
 
     fn stop(&self) {}
@@ -198,6 +203,8 @@ pub struct Surfaces {
     types: Mutex<Types>,
     live: Mutex<HashMap<u64, Instance>>,
     moved: Condvar,
+    panels: Mutex<Vec<(Arc<()>, paneflow_host::drawn::ScreenHandle)>>,
+    worker: OnceLock<Weak<Worker>>,
     settling: Mutex<()>,
     present: Arc<Present>,
     pub(crate) callers: Callers,
@@ -289,6 +296,10 @@ impl Surfaces {
             None => types.registered.push(entry),
         }
         Ok(name)
+    }
+
+    pub(crate) fn serve_for(&self, worker: &Arc<Worker>) {
+        let _ = self.worker.set(Arc::downgrade(worker));
     }
 
     pub fn list(&self) -> SurfaceTypeList {

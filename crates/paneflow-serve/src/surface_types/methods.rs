@@ -389,7 +389,7 @@ fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surfac
     let facts = worker.surfaces.facts(&held.definition);
     let known = worker.surfaces.get(&facts.type_name);
     let live = match &known {
-        Some(known) if known.described.process => held
+        Some(_) if held.has_session() => held
             .session()
             .and_then(|session| worker.core.host().inspect(session).ok())
             .is_some_and(|session| session.live),

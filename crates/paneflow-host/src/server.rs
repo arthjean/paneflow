@@ -1231,6 +1231,15 @@ fn param_session(params: &Value) -> Result<SessionId, DispatchError> {
     SessionId::parse(raw).map_err(|e| DispatchError::Params(e.to_string()))
 }
 
+fn param_appearance(params: &Value) -> Result<SessionAppearance, DispatchError> {
+    let raw = params
+        .get("appearance")
+        .cloned()
+        .ok_or_else(|| DispatchError::Params("missing appearance".to_string()))?;
+    serde_json::from_value(raw)
+        .map_err(|e| DispatchError::Params(format!("invalid appearance: {e}")))
+}
+
 fn param_generation(params: &Value) -> Result<Option<SessionGeneration>, DispatchError> {
     match params.get("generation") {
         None | Some(Value::Null) => Ok(None),
@@ -1476,15 +1485,9 @@ fn dispatch(
         "session.appearance" => {
             let session = param_session(params)?;
             let generation = param_generation(params)?;
-            let appearance: SessionAppearance = params
-                .get("appearance")
-                .cloned()
-                .ok_or_else(|| DispatchError::Params("missing appearance".to_string()))
-                .and_then(|raw| {
-                    serde_json::from_value(raw)
-                        .map_err(|e| DispatchError::Params(format!("invalid appearance: {e}")))
-                })?;
-            host.set_appearance(&session, generation, appearance)?;
+            let appearance = param_appearance(params)?;
+            host.control_shared()
+                .recolor_unowned(host, &session, generation, appearance)?;
             Ok(json!({}))
         }
         "session.workspace" => {

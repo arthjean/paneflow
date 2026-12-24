@@ -186,7 +186,7 @@ impl ClosedRecord {
         held_nothing
             || surfaces
                 .iter()
-                .any(|surface| !surface.is_terminal() || surface.session().is_some())
+                .any(|surface| !surface.has_session() || surface.session().is_some())
     }
 
     pub fn workspace(&self) -> WorkspaceId {

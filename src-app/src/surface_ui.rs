@@ -29,7 +29,7 @@ fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
 
 pub(crate) fn known_ui(definition: &SurfaceDefinition) -> Option<KnownUi> {
     interfaces(definition).into_iter().find_map(|ui| match ui {
-        "terminal" if definition.is_terminal() => Some(KnownUi::Terminal),
+        "terminal" => Some(KnownUi::Terminal),
         "document" => definition
             .path
             .as_ref()
@@ -43,11 +43,11 @@ pub(crate) fn view_without_terminal<T: 'static>(
     cx: &mut Context<T>,
 ) -> Option<PaneSurface> {
     match known_ui(definition) {
-        Some(KnownUi::Terminal) => None,
+        Some(KnownUi::Terminal) if definition.is_terminal() || definition.session.is_some() => None,
         Some(KnownUi::Document(path)) => Some(PaneSurface::Markdown(
             cx.new(|cx| MarkdownView::open(path, cx)),
         )),
-        None => {
+        Some(KnownUi::Terminal) | None => {
             let definition = definition.clone();
             Some(PaneSurface::Unsupported(cx.new(|cx| UnsupportedView {
                 definition,
@@ -58,7 +58,11 @@ pub(crate) fn view_without_terminal<T: 'static>(
 }
 
 pub(crate) fn hides_the_view(surface: &PaneSurface, availability: &Availability) -> bool {
-    !(availability.is_starting() && matches!(surface, PaneSurface::Markdown(_)))
+    match surface {
+        PaneSurface::Terminal(_) => false,
+        PaneSurface::Markdown(_) => !availability.is_starting(),
+        PaneSurface::Unsupported(_) => true,
+    }
 }
 
 fn next_try(availability: &Availability) -> Option<String> {
@@ -123,6 +127,10 @@ impl UnsupportedView {
 
     pub(crate) fn explanation(&self) -> SharedString {
         let name = self.definition.type_name();
+        if known_ui(&self.definition).is_some() {
+            return format!("The server draws the type {name}, and it has not started this pane.")
+                .into();
+        }
         let interfaces = interfaces(&self.definition);
         if interfaces.is_empty() {
             return format!("This window has no view for the type {name}.").into();
@@ -207,7 +215,10 @@ mod tests {
                 document,
             ),
             (definition("report", &["canvas"], Some("a.md")), None),
-            (definition("report", &["terminal"], None), None),
+            (
+                definition("report", &["terminal"], None),
+                Some(KnownUi::Terminal),
+            ),
             (definition("document", &[], None), None),
             (definition("report", &[], None), None),
         ] {

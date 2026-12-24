@@ -13,6 +13,7 @@ use paneflow_config::schema::SessionGeneration;
 use paneflow_terminal_ghostty as ghostty;
 use portable_pty::{CommandBuilder, PtySize};
 
+use crate::drawn::{self, DrawnProgram, ScreenSize};
 use crate::host::{CellSize, SessionAppearance};
 use crate::image_file::ImageSources;
 use crate::image_ledger::without_names_given_here;
@@ -73,6 +74,7 @@ pub struct SpawnSpec {
     pub session: Option<paneflow_config::schema::SessionId>,
     pub sandbox: Option<crate::sandbox::SandboxPlan>,
     pub program_resume: Option<crate::program_resume::PaneToken>,
+    pub drawn: Option<DrawnProgram>,
     pub timings: crate::timings::HostTimings,
 }
 
@@ -524,14 +526,14 @@ pub struct SessionRuntime {
     tx: Arc<SyncSender<Message>>,
     shared: Arc<Shared>,
     generation: SessionGeneration,
-    process: ProcessIdentity,
+    process: Option<ProcessIdentity>,
 }
 
 pub struct LaunchHandle {
     tx: Arc<SyncSender<Message>>,
     shared: Arc<Shared>,
     generation: SessionGeneration,
-    startup_rx: Receiver<Result<ProcessIdentity, String>>,
+    startup_rx: Receiver<Result<Option<ProcessIdentity>, String>>,
 }
 
 pub enum LaunchWait {
@@ -594,7 +596,7 @@ impl SessionRuntime {
         observer: RuntimeObserver,
     ) -> Result<LaunchHandle, SpawnError> {
         let (tx, rx) = sync_channel::<Message>(CONTROL_QUEUE_SLOTS);
-        let (startup_tx, startup_rx) = sync_channel::<Result<ProcessIdentity, String>>(1);
+        let (startup_tx, startup_rx) = sync_channel::<Result<Option<ProcessIdentity>, String>>(1);
         let shared = Shared::new(spec.timings.output_tail_bytes);
         let thread_shared = Arc::clone(&shared);
         let thread_tx = tx.clone();
@@ -657,7 +659,7 @@ impl SessionRuntime {
         self.shared.tracked_descendants.load(Ordering::Acquire)
     }
 
-    pub fn process(&self) -> ProcessIdentity {
+    pub fn process(&self) -> Option<ProcessIdentity> {
         self.process
     }
 
@@ -1015,6 +1017,36 @@ use crate::process::UnixProcessTreeOwner as ProcessTreeOwner;
 #[cfg(windows)]
 use crate::process::WindowsProcessTreeOwner as ProcessTreeOwner;
 
+struct OwnedTree(Option<ProcessTreeOwner>);
+
+impl OwnedTree {
+    fn is_owned(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn root(&self) -> Option<crate::process::ProcessIdentity> {
+        self.0.as_ref().map(ProcessTreeOwner::root)
+    }
+
+    fn unresolved(&mut self) -> usize {
+        self.0.as_mut().map_or(0, ProcessTreeOwner::unresolved)
+    }
+
+    fn settled(&self) -> bool {
+        self.0.as_ref().is_none_or(ProcessTreeOwner::settled)
+    }
+
+    fn root_is_gone(&self) -> bool {
+        self.0.as_ref().is_none_or(ProcessTreeOwner::root_is_gone)
+    }
+
+    fn discover(&mut self) {
+        if let Some(tree) = &mut self.0 {
+            tree.discover();
+        }
+    }
+}
+
 struct PendingStop {
     deadline: Instant,
     replies: Vec<SyncSender<StopReport>>,
@@ -1045,9 +1077,10 @@ struct Session {
     appearance: Option<SessionAppearance>,
     pending_ground: Vec<GroundOp>,
     writer: Option<SyncSender<Vec<u8>>>,
+    drawn: Option<Arc<drawn::Line>>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child_pid: u32,
-    process_tree: ProcessTreeOwner,
+    process_tree: OwnedTree,
     cols: u16,
     rows: u16,
     cell: CellSize,
@@ -1111,7 +1144,7 @@ fn run(
     rx: Receiver<Message>,
     shared: Arc<Shared>,
     observer: RuntimeObserver,
-    startup_tx: SyncSender<Result<ProcessIdentity, String>>,
+    startup_tx: SyncSender<Result<Option<ProcessIdentity>, String>>,
 ) {
     let SessionSenders { tx, listing_wake } = senders;
     let mut session = match start(spec, generation, tx, listing_wake, &shared, observer) {
@@ -1125,7 +1158,10 @@ fn run(
         session.mark_unverified(LATE_LAUNCH_CANCELLED.to_string());
     }
     if startup_tx
-        .send(Ok(ProcessIdentity::capture(session.child_pid)))
+        .send(Ok(session
+            .process_tree
+            .is_owned()
+            .then(|| ProcessIdentity::capture(session.child_pid))))
         .is_err()
     {
         session.unattended = true;
@@ -1358,6 +1394,17 @@ fn start(
     shared: &Arc<Shared>,
     observer: RuntimeObserver,
 ) -> Result<Session, String> {
+    if let Some(program) = spec.drawn.clone() {
+        return start_drawn(
+            &spec,
+            program,
+            generation,
+            tx,
+            listing_wake,
+            shared,
+            observer,
+        );
+    }
     let terminal = new_terminal(&spec)?;
 
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
@@ -1452,57 +1499,16 @@ fn start(
     let resume_unavailable = (spec.program_resume.is_some() && resume_origin.is_none())
         .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
-        terminal: Some(terminal),
-        images: ImageRelay::default(),
-        image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
-        image_read: None,
-        stuck_read: None,
-        unfed: Vec::new(),
-        fed: 0,
-        output_waits: false,
-        finishing: None,
-        appearance: spec.appearance.clone(),
-        pending_ground: Vec::new(),
-        writer: None,
         master: Some(pair.master),
         child_pid,
-        process_tree: ProcessTreeOwner::new(ProcessIdentity::capture(child_pid)),
-        cols: spec.cols,
-        rows: spec.rows,
-        cell,
-        title: None,
-        title_owner: None,
-        owner_reader: crate::pane_facts::OwnerReader::default(),
-        expired_for_foreground: None,
-        shown_foreground: Default::default(),
-        record_feed: crate::record_feed::RecordFeed::new(Instant::now()),
-        progress: None,
+        process_tree: OwnedTree(Some(ProcessTreeOwner::new(ProcessIdentity::capture(
+            child_pid,
+        )))),
         resume_origin,
-        resume_token: spec.program_resume,
+        resume_token: spec.program_resume.clone(),
         resume_unavailable,
-        pty_wired: false,
-        reader_eof: false,
-        exit: None,
-        exit_published: false,
         sandbox_hold: hold,
-        descendants_unresolved: 0,
-        generation,
-        observer,
-        shared: Arc::clone(shared),
-        listing_slot: ListingSlot::default(),
-        listing_check_at: None,
-        listing_wake,
-        reconcile_at: None,
-        reconcile_backoff: DESCENDANT_RECONCILE_MIN,
-        drain_deadline: None,
-        tail_release_at: None,
-        final_drain_budget: spec.timings.final_drain_budget,
-        tail_release_grace: spec.timings.tail_release_grace,
-        stop: None,
-        unattended: false,
-        waiter_failed: false,
-        unobserved_exit: false,
-        completed: false,
+        ..Session::around(&spec, terminal, generation, listing_wake, shared, observer)
     };
     session.request_listing(Instant::now());
     #[cfg(test)]
@@ -1547,6 +1553,109 @@ fn start(
         Err(reason) => session.mark_unverified(reason),
     }
     Ok(session)
+}
+
+impl Session {
+    fn around(
+        spec: &SpawnSpec,
+        terminal: ghostty::DisplayTerminal,
+        generation: SessionGeneration,
+        listing_wake: Weak<SyncSender<Message>>,
+        shared: &Arc<Shared>,
+        observer: RuntimeObserver,
+    ) -> Self {
+        Self {
+            terminal: Some(terminal),
+            images: ImageRelay::default(),
+            image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
+            image_read: None,
+            stuck_read: None,
+            unfed: Vec::new(),
+            fed: 0,
+            output_waits: false,
+            finishing: None,
+            appearance: spec.appearance.clone(),
+            pending_ground: Vec::new(),
+            writer: None,
+            drawn: None,
+            master: None,
+            child_pid: 0,
+            process_tree: OwnedTree(None),
+            cols: spec.cols,
+            rows: spec.rows,
+            cell: spec.cell.unwrap_or(DEFAULT_CELL),
+            title: None,
+            title_owner: None,
+            owner_reader: crate::pane_facts::OwnerReader::default(),
+            expired_for_foreground: None,
+            shown_foreground: Default::default(),
+            record_feed: crate::record_feed::RecordFeed::new(Instant::now()),
+            progress: None,
+            resume_origin: None,
+            resume_token: None,
+            resume_unavailable: None,
+            pty_wired: false,
+            reader_eof: false,
+            exit: None,
+            exit_published: false,
+            sandbox_hold: None,
+            descendants_unresolved: 0,
+            generation,
+            observer,
+            shared: Arc::clone(shared),
+            listing_slot: ListingSlot::default(),
+            listing_check_at: None,
+            listing_wake,
+            reconcile_at: None,
+            reconcile_backoff: DESCENDANT_RECONCILE_MIN,
+            drain_deadline: None,
+            tail_release_at: None,
+            final_drain_budget: spec.timings.final_drain_budget,
+            tail_release_grace: spec.timings.tail_release_grace,
+            stop: None,
+            unattended: false,
+            waiter_failed: false,
+            unobserved_exit: false,
+            completed: false,
+        }
+    }
+}
+
+fn start_drawn(
+    spec: &SpawnSpec,
+    program: DrawnProgram,
+    generation: SessionGeneration,
+    tx: SyncSender<Message>,
+    listing_wake: Weak<SyncSender<Message>>,
+    shared: &Arc<Shared>,
+    observer: RuntimeObserver,
+) -> Result<Session, String> {
+    let terminal = new_terminal(spec)?;
+    let cell = spec.cell.unwrap_or(DEFAULT_CELL);
+    let (output, told) = (Arc::clone(shared), tx.clone());
+    let line = drawn::start(
+        program,
+        ScreenSize {
+            cols: spec.cols,
+            rows: spec.rows,
+            cell,
+        },
+        spec.appearance.clone(),
+        drawn::Patience::default(),
+        move |bytes| output.inbox.push(bytes, &told),
+        move || {
+            let _ = tx.send(Message::Eof);
+            let _ = tx.send(Message::ChildExited(Ok(ExitOutcome {
+                code: 0,
+                signal: None,
+            })));
+        },
+    )?;
+    Ok(Session {
+        drawn: Some(line),
+        pty_wired: true,
+        ..Session::around(spec, terminal, generation, listing_wake, shared, observer)
+    })
 }
 
 fn resume_origin(
@@ -1916,11 +2025,17 @@ impl Session {
                 self.cols = cols;
                 self.rows = rows;
                 self.cell = cell;
+                if let Some(line) = &self.drawn {
+                    line.resize(ScreenSize { cols, rows, cell });
+                }
                 crate::data_stream::resize_message(cols, rows, cell)
             }
             GroundOp::Appearance(appearance) => {
                 apply_appearance(terminal, &appearance)?;
                 let message = crate::data_stream::theme_message(&appearance);
+                if let Some(line) = &self.drawn {
+                    line.recolor(appearance.clone());
+                }
                 self.appearance = Some(appearance);
                 message
             }
@@ -1928,12 +2043,18 @@ impl Session {
                 terminal
                     .clear_history()
                     .map_err(|e| RuntimeError::Engine(e.to_string()))?;
+                if let Some(line) = &self.drawn {
+                    line.ask_redraw();
+                }
                 serde_json::json!({"type": "clear"})
             }
             GroundOp::Reset => {
                 terminal.reset();
                 self.images.terminal_was_reset();
                 self.shared.resets.fetch_add(1, Ordering::AcqRel);
+                if let Some(line) = &self.drawn {
+                    line.ask_redraw();
+                }
                 serde_json::json!({"type": "reset"})
             }
         };
@@ -1950,7 +2071,9 @@ impl Session {
             match event {
                 ghostty::BackendEvent::WritePty(bytes) => {
                     let bytes = without_names_given_here(bytes);
-                    if let Err(error) = write_pty(&mut self.writer, &self.shared, bytes) {
+                    if let Some(line) = &self.drawn {
+                        line.reply(bytes);
+                    } else if let Err(error) = write_pty(&mut self.writer, &self.shared, bytes) {
                         log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
                     }
                 }
@@ -2061,8 +2184,9 @@ impl Session {
         if self.exit.is_some() {
             return None;
         }
+        let root = self.process_tree.root()?;
         let key = self.foreground_key();
-        self.owner_reader.read(self.process_tree.root(), key, cause)
+        self.owner_reader.read(root, key, cause)
     }
 
     #[cfg(unix)]
@@ -2148,7 +2272,9 @@ impl Session {
         }
         #[cfg(all(test, windows))]
         if let Command::BeforeTermination(step) = command {
-            self.process_tree.before_termination = Some(step);
+            if let Some(tree) = &mut self.process_tree.0 {
+                tree.before_termination = Some(step);
+            }
             return;
         }
         if let Some(reason) = self.shared.unverified() {
@@ -2207,7 +2333,12 @@ impl Session {
             }
             Command::EncodeKey(input, option, reply) => {
                 let result = match option {
-                    Some(meta) => encode_client_key(terminal, &input, meta),
+                    Some(meta) => encode_client_key(
+                        terminal,
+                        &input,
+                        meta,
+                        cfg!(windows) && self.drawn.is_none(),
+                    ),
                     None => terminal.encode_key(&input),
                 };
                 let _ = reply.send(result.map_err(|e| RuntimeError::Engine(e.to_string())));
@@ -2227,13 +2358,13 @@ impl Session {
                         if bytes.is_empty() {
                             Ok(0)
                         } else {
-                            self.send_input(bytes)
+                            self.send_input(bytes, InputOrigin::Typed)
                         }
                     });
                 let _ = reply.send(result);
             }
-            Command::Input(bytes, _origin, reply) => {
-                let _ = reply.send(self.send_input(bytes));
+            Command::Input(bytes, origin, reply) => {
+                let _ = reply.send(self.send_input(bytes, origin));
             }
             Command::Resize {
                 cols,
@@ -2360,13 +2491,16 @@ impl Session {
         None
     }
 
-    fn send_input(&mut self, bytes: Vec<u8>) -> Result<usize, RuntimeError> {
+    fn send_input(&mut self, bytes: Vec<u8>, origin: InputOrigin) -> Result<usize, RuntimeError> {
         let typed = is_user_input(&bytes);
-        if self.exit.is_some() || self.writer.is_none() {
+        if self.exit.is_some() || (self.writer.is_none() && self.drawn.is_none()) {
             return Err(RuntimeError::NotLive);
         }
-        let count = write_pty(&mut self.writer, &self.shared, bytes)
-            .map_err(|e| RuntimeError::Pty(e.to_string()))?;
+        let count = match &self.drawn {
+            Some(line) => line.input(bytes, origin == InputOrigin::Typed),
+            None => write_pty(&mut self.writer, &self.shared, bytes),
+        }
+        .map_err(|e| RuntimeError::Pty(e.to_string()))?;
         if typed {
             self.shared
                 .input_at_ms
@@ -2416,6 +2550,9 @@ impl Session {
     }
 
     fn request_listing(&mut self, due: Instant) {
+        if !self.process_tree.is_owned() {
+            return;
+        }
         self.listing_check_at = Some(due + LISTING_INTERVAL);
         let wake = self.listing_wake.clone();
         crate::process_listing::shared().request(due, Arc::clone(&self.listing_slot), move || {
@@ -2437,15 +2574,17 @@ impl Session {
         };
         self.listing_check_at = None;
         if self.exit.is_none() {
-            self.process_tree
-                .discover_from(listing.taken_at, &listing.entries);
-            #[cfg(test)]
-            self.shared
-                .tracked_descendants
-                .store(self.process_tree.tracked(), Ordering::Release);
+            if let Some(tree) = &mut self.process_tree.0 {
+                tree.discover_from(listing.taken_at, &listing.entries);
+                #[cfg(test)]
+                self.shared
+                    .tracked_descendants
+                    .store(tree.tracked(), Ordering::Release);
+            }
         } else if self.descendants_unresolved > 0 || !self.exit_published {
-            self.process_tree
-                .discover_from(listing.taken_at, &listing.entries);
+            if let Some(tree) = &mut self.process_tree.0 {
+                tree.discover_from(listing.taken_at, &listing.entries);
+            }
             self.settle_descendants();
         }
     }
@@ -2568,7 +2707,9 @@ impl Session {
             return;
         }
         #[cfg(target_os = "macos")]
-        self.process_tree.root_reaped();
+        if let Some(tree) = &mut self.process_tree.0 {
+            tree.root_reaped();
+        }
         self.exit = Some(outcome.clone());
         self.release_in_progress();
         if self.descendants_unresolved == 0 {
@@ -2585,6 +2726,7 @@ impl Session {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
         self.writer = None;
+        self.close_drawing();
         self.listing_check_at = None;
         self.release_master();
         if !self.reader_eof {
@@ -2671,8 +2813,15 @@ impl Session {
         }));
     }
 
+    fn close_drawing(&mut self) {
+        if let Some(line) = self.drawn.take() {
+            line.close();
+        }
+    }
+
     fn retire_terminal(&mut self) {
         self.writer = None;
+        self.close_drawing();
         self.release_master();
         self.retire_engine();
         release_freed_heap();
@@ -2706,6 +2855,14 @@ impl Session {
 
     fn begin_stop(&mut self, reply: Option<SyncSender<StopReport>>, deadline: Instant) {
         self.writer = None;
+        self.close_drawing();
+        if !self.process_tree.is_owned() && self.exit.is_none() {
+            self.reader_eof = true;
+            self.record_exit(ExitOutcome {
+                code: 0,
+                signal: None,
+            });
+        }
         if !self.pty_wired {
             self.release_master();
         }
@@ -2724,16 +2881,19 @@ impl Session {
     }
 
     fn signal_tree(&mut self, force: bool, deadline: Instant) {
+        let Some(tree) = &mut self.process_tree.0 else {
+            return;
+        };
         #[cfg(windows)]
         {
             let _ = force;
             let wait_until = deadline.min(Instant::now() + TREE_TERMINATE_WAIT);
-            let _ = self.process_tree.terminate(wait_until);
+            let _ = tree.terminate(wait_until);
         }
         #[cfg(unix)]
         {
             let _ = deadline;
-            self.process_tree.signal(force);
+            tree.signal(force);
         }
     }
 
@@ -2811,16 +2971,17 @@ fn encode_client_key(
     terminal: &mut ghostty::DisplayTerminal,
     input: &ghostty::KeyInput,
     meta: bool,
+    behind_conpty: bool,
 ) -> ghostty::Result<Vec<u8>> {
     if input.key == ghostty::Key::Enter
         && input.modifiers.contains(ghostty::Modifiers::SHIFT)
         && !input.modifiers.contains(ghostty::Modifiers::CONTROL)
         && !(meta && input.modifiers.contains(ghostty::Modifiers::ALT))
-        && (cfg!(windows) || !terminal.modes()?.kitty_keyboard)
+        && (behind_conpty || !terminal.modes()?.kitty_keyboard)
     {
         return Ok(if input.action == ghostty::KeyAction::Release {
             Vec::new()
-        } else if cfg!(windows) {
+        } else if behind_conpty {
             b"\x1b\r".to_vec()
         } else {
             b"\n".to_vec()
@@ -3083,12 +3244,12 @@ pub(crate) mod tests {
         let mut input = crate::keystroke::parse("shift-enter").unwrap();
         let legacy: &[u8] = if cfg!(windows) { b"\x1b\r" } else { b"\n" };
         assert_eq!(
-            encode_client_key(&mut terminal, &input, true).unwrap(),
+            encode_client_key(&mut terminal, &input, true, cfg!(windows)).unwrap(),
             legacy
         );
         input.action = ghostty::KeyAction::Release;
         assert!(
-            encode_client_key(&mut terminal, &input, true)
+            encode_client_key(&mut terminal, &input, true, cfg!(windows))
                 .unwrap()
                 .is_empty()
         );
@@ -3100,7 +3261,7 @@ pub(crate) mod tests {
             terminal.encode_key(&input).unwrap()
         };
         assert_eq!(
-            encode_client_key(&mut terminal, &input, true).unwrap(),
+            encode_client_key(&mut terminal, &input, true, cfg!(windows)).unwrap(),
             expected
         );
     }
@@ -3140,20 +3301,20 @@ pub(crate) mod tests {
             .unwrap();
             for meta in [true, false] {
                 assert_eq!(
-                    encode_client_key(&mut terminal, &input, meta).unwrap(),
+                    encode_client_key(&mut terminal, &input, meta, cfg!(windows)).unwrap(),
                     legacy.as_bytes(),
                     "{mods} {key} in a shell"
                 );
             }
             terminal.feed(b"\x1b[>3u").unwrap();
             assert_eq!(
-                encode_client_key(&mut terminal, &input, true).unwrap(),
+                encode_client_key(&mut terminal, &input, true, cfg!(windows)).unwrap(),
                 press.as_bytes(),
                 "{mods} {key} under the Kitty protocol"
             );
             input.action = ghostty::KeyAction::Release;
             assert_eq!(
-                encode_client_key(&mut terminal, &input, true).unwrap(),
+                encode_client_key(&mut terminal, &input, true, cfg!(windows)).unwrap(),
                 release.as_bytes(),
                 "{mods} {key} released under the Kitty protocol"
             );
@@ -3303,6 +3464,7 @@ pub(crate) mod tests {
             xt_checksum: XtChecksum::default(),
             session: None,
             sandbox: None,
+            drawn: None,
             program_resume: None,
             timings: crate::timings::HostTimings::default(),
         }
@@ -3355,7 +3517,7 @@ pub(crate) mod tests {
         let runtime =
             SessionRuntime::spawn(spec, SessionGeneration::FIRST, observer).expect("shell spawns");
         assert!(runtime.is_live());
-        assert!(runtime.process().pid != 0);
+        assert!(runtime.process().unwrap().pid != 0);
 
         runtime
             .input(b"echo PANEFLOW_HOST_ALPHA\r\n".to_vec())
@@ -3553,7 +3715,7 @@ pub(crate) mod tests {
         let report = runtime.stop().expect("stop answers");
         assert_eq!(report.exit, None);
         assert!(report.unverified.is_some(), "{report:?}");
-        assert!(!runtime.process().is_provably_live());
+        assert!(!runtime.process().unwrap().is_provably_live());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3589,7 +3751,7 @@ pub(crate) mod tests {
         ];
         let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
             .expect("shell spawns");
-        let root = runtime.process();
+        let root = runtime.process().unwrap();
         assert!(wait_until(Duration::from_secs(5), || runtime
             .exit()
             .is_some()));
@@ -3679,7 +3841,7 @@ pub(crate) mod tests {
         let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
             .expect("shell spawns");
         wait_for_output(&runtime, "STUBBORN", 0);
-        let root = runtime.process();
+        let root = runtime.process().unwrap();
         let report = runtime.stop().expect("stop answers");
         assert_eq!(report.descendants_unresolved, 0, "{report:?}");
         assert!(!root.is_provably_live());
@@ -3769,7 +3931,7 @@ pub(crate) mod tests {
                 panic!("wiring fault must retain the native child");
             };
             assert!(runtime.owns_process());
-            let identity = runtime.process();
+            let identity = runtime.process().unwrap();
             let report = runtime.stop();
             assert!(
                 report.as_ref().is_ok_and(stop_is_confirmed),
@@ -3791,7 +3953,7 @@ pub(crate) mod tests {
         let LaunchWait::Recovery(runtime) = launch.wait(STARTUP_DEADLINE) else {
             panic!("wiring fault must retain the native child");
         };
-        let identity = runtime.process();
+        let identity = runtime.process().unwrap();
         assert!(wait_until(Duration::from_secs(10), || {
             crate::process::process_argv(identity.pid)
                 .is_some_and(|argv| argv.first().is_some_and(|program| program == "sleep"))
@@ -3818,7 +3980,7 @@ pub(crate) mod tests {
         let LaunchWait::Recovery(runtime) = launch.wait(STARTUP_DEADLINE) else {
             panic!("late child must transfer to recovery");
         };
-        let identity = runtime.process();
+        let identity = runtime.process().unwrap();
         assert!(stop_is_confirmed(&runtime.stop().unwrap()));
         assert!(!identity.is_provably_live());
     }
@@ -5271,7 +5433,7 @@ pub(crate) mod tests {
             LaunchWait::Recovery(runtime) => {
                 assert!(!runtime.is_live());
                 assert!(runtime.owns_process());
-                let process = runtime.process();
+                let process = runtime.process().unwrap();
                 let report = runtime.stop().expect("the recovery owner accepts stop");
                 assert!(stop_is_confirmed(&report), "{report:?}");
                 assert!(!process.is_provably_live());
@@ -5302,10 +5464,10 @@ pub(crate) mod tests {
         let identity = ProcessIdentity::capture(newcomer.id());
         let (mut session, _messages, _replies) = status_session();
         session.child_pid = identity.pid;
-        session.process_tree = ProcessTreeOwner::new(ProcessIdentity {
+        session.process_tree = OwnedTree(Some(ProcessTreeOwner::new(ProcessIdentity {
             pid: identity.pid,
             started_at: identity.started_at.map(|started_at| started_at - 1),
-        });
+        })));
         session.waiter_failed = true;
         session.mark_unverified("the child wait failed".into());
 
@@ -5334,7 +5496,7 @@ pub(crate) mod tests {
         let runtime =
             SessionRuntime::spawn(echo_shell_spec(80, 24), SessionGeneration::FIRST, observer)
                 .expect("shell spawns");
-        let process = runtime.process();
+        let process = runtime.process().unwrap();
         runtime.inject_panic();
         assert!(wait_until(Duration::from_secs(5), || runtime
             .unverified()

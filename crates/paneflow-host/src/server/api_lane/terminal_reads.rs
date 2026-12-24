@@ -200,9 +200,9 @@ impl ownership::Surface {
             .filter(|remembered| remembered.by.connected)
             .map(|remembered| DesiredSize {
                 client_id: remembered.by.client.clone(),
-                cols: remembered.size.cols,
-                rows: remembered.size.rows,
-                cell: remembered.size.cell.map(|cell| CellPixels {
+                cols: remembered.value.cols,
+                rows: remembered.value.rows,
+                cell: remembered.value.cell.map(|cell| CellPixels {
                     width: cell.width.into(),
                     height: cell.height.into(),
                 }),

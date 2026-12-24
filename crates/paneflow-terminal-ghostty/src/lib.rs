@@ -64,6 +64,7 @@ native_modules!(
     sys,
     terminal_ops,
     text_query,
+    unicode,
 );
 
 #[cfg(ghostty_native)]
@@ -123,6 +124,8 @@ pub use sys::{DecodedImage, PngDecoder, set_png_decoder};
 pub use terminal_ops::{ClipboardLocation, CompressionProgress, PasteRepresentation};
 #[cfg(ghostty_native)]
 pub use text_query::{RowMatches, RowSearch, RowWindow};
+#[cfg(ghostty_native)]
+pub use unicode::{Grapheme, first_grapheme};
 pub use viewport::{Aim, SeenCell, ViewportRows};
 
 #[cfg(ghostty_native)]

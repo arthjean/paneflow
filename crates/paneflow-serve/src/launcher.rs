@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_config::schema::{SessionId, SurfaceDefinition, WorkspaceId};
+use paneflow_host::drawn::DrawnProgram;
 use paneflow_host::host::CreatedSession;
 use paneflow_host::protocol::{ClientHello, ERR_SESSION_NOT_FOUND};
 use paneflow_host::{CellSize, CreateSession, HostClient, HostError, SessionAppearance};
@@ -58,7 +59,11 @@ impl LaunchError {
 
 pub trait SessionLink {
     fn exists(&mut self, session: &SessionId) -> Result<bool, LaunchError>;
-    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError>;
+    fn create(
+        &mut self,
+        request: &CreateSession,
+        drawn: Option<DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError>;
 }
 
 pub trait SessionStarter: Send + Sync {
@@ -106,12 +111,16 @@ impl SessionLink for HostLink {
         }
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        request: &CreateSession,
+        drawn: Option<DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         let mut created = None;
         match self
             .core
             .host()
-            .create_noting(request.clone(), &mut created)
+            .create_noting(request.clone(), drawn, &mut created)
         {
             Ok(_) | Err(HostError::LaunchPending(_)) => Ok(created),
             Err(error) => Err(LaunchError::Refused(error.to_string())),
@@ -164,6 +173,21 @@ pub(crate) fn inputs_for_surface(
     }
 }
 
+fn drawn_request(workspace: &Workspace, session: SessionId, inputs: LaunchInputs) -> CreateSession {
+    let cells = |count: usize| u16::try_from(count).ok();
+    CreateSession {
+        session: Some(session),
+        workspace: workspace.extras.durable_id.clone(),
+        cwd: inputs.cwd.map(|cwd| cwd.display().to_string()),
+        env: inputs.env.unwrap_or_default().into_iter().collect(),
+        cols: inputs.size.and_then(|(cols, _)| cells(cols)),
+        rows: inputs.size.and_then(|(_, rows)| cells(rows)),
+        appearance: inputs.appearance,
+        cell: inputs.cell,
+        ..CreateSession::default()
+    }
+}
+
 pub fn prepare(
     home: &Path,
     support: &LaunchSupport,
@@ -173,10 +197,16 @@ pub fn prepare(
     inputs: LaunchInputs,
 ) -> Option<PreparedLaunch> {
     let known = state.surface(surface)?;
-    if !known.is_terminal() {
+    if !known.has_session() {
         return None;
     }
     let ws = state.workspace_of_surface(surface)?;
+    if !known.is_terminal() {
+        return Some(PreparedLaunch {
+            request: drawn_request(ws, session, inputs),
+            notices: Vec::new(),
+        });
+    }
     let config =
         paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(home));
     let space_env = paneflow_launch::space::space_env(&config, ws.space.as_ref());

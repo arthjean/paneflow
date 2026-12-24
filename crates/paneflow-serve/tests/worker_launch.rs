@@ -77,7 +77,11 @@ impl SessionLink for FakeLink {
             .any(|request| request.session.as_ref() == Some(session)))
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        request: &CreateSession,
+        _: Option<paneflow_host::drawn::DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         let mut recorded = self.0.lock().unwrap();
         if let Some(message) = &recorded.refuse {
             return Err(LaunchError::Refused(message.clone()));
@@ -504,7 +508,11 @@ impl SessionLink for ObservingLink {
         Ok(false)
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        request: &CreateSession,
+        _: Option<paneflow_host::drawn::DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         let authority = self.authority.get().and_then(std::sync::Weak::upgrade);
         let snapshot = authority.expect("the authority is up").snapshot();
         let surface = *self.surface.get().expect("the surface is reserved");

@@ -64,16 +64,20 @@ impl SessionLink for StagedLink {
         self.host.exists(session)
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        request: &CreateSession,
+        drawn: Option<paneflow_host::drawn::DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         let moment = self.moments.lock().unwrap().pop_front();
         match moment.unwrap_or(Moment::Ordinary) {
-            Moment::Ordinary => self.host.create(request),
+            Moment::Ordinary => self.host.create(request, drawn),
             Moment::Before(act) => {
                 act();
-                self.host.create(request)
+                self.host.create(request, drawn)
             }
             Moment::LostReply => {
-                self.host.create(request)?;
+                self.host.create(request, drawn)?;
                 Err(LaunchError::Unreachable("the reply was lost".to_string()))
             }
         }

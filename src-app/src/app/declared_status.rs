@@ -292,6 +292,14 @@ impl PaneHostFacts {
             && self.pane_facts == other.pane_facts
     }
 
+    pub(crate) fn show(self, view: &mut TerminalView, cx: &mut Context<TerminalView>) {
+        let new_foreground = view.terminal.pane_facts.foreground != self.pane_facts.foreground;
+        self.apply(&mut view.terminal);
+        if new_foreground && cfg!(target_os = "linux") {
+            read_the_full_command(&view.terminal, paneflow_host::process::full_command, cx);
+        }
+    }
+
     pub(crate) fn apply(self, terminal: &mut crate::terminal::TerminalState) {
         terminal.declared_status = self.declared_status;
         terminal.program_status_reported = self.program_status_reported;
@@ -359,18 +367,7 @@ impl PaneFlowApp {
                             prefer_generated_titles,
                         );
                         pane_changed |= !held.shows_the_same(&published);
-                        let new_foreground =
-                            held.pane_facts.foreground != published.pane_facts.foreground;
-                        terminal.update(cx, |view, cx| {
-                            published.apply(&mut view.terminal);
-                            if new_foreground && cfg!(target_os = "linux") {
-                                read_the_full_command(
-                                    &view.terminal,
-                                    paneflow_host::process::full_command,
-                                    cx,
-                                );
-                            }
-                        });
+                        terminal.update(cx, |view, cx| published.show(view, cx));
                         text_changed |= crate::pane_text::of_terminal(
                             &terminal.read(cx).terminal,
                             prefer_generated_titles,

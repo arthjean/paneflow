@@ -22105,6 +22105,14 @@
               "left",
               "middle",
               "right",
+              "four",
+              "five",
+              "six",
+              "seven",
+              "eight",
+              "nine",
+              "ten",
+              "eleven",
               "none"
             ],
             "type": "string"
@@ -22283,7 +22291,8 @@
           "WheelUnit": {
             "enum": [
               "lines",
-              "pixels"
+              "pixels",
+              "pages"
             ],
             "type": "string"
           }

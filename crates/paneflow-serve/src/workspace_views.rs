@@ -382,13 +382,13 @@ fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
     let Shown { surfaces, owners } = shown;
     let surface = &pane.surface;
     let facts = surfaces.facts(&surface.definition);
-    let process = surfaces.is_process(surface.type_name());
+    let instance = !surface.has_session() && !surfaces.is_process(surface.type_name());
     ViewPane {
         pane_id: pane.id.get(),
         slot_id: pane.slot.get(),
         surface: ViewSurface {
             surface_id: surface.id.get(),
-            live: (!process).then(|| surfaces.runs(surface.id.get(), &facts.type_name)),
+            live: instance.then(|| surfaces.runs(surface.id.get(), &facts.type_name)),
             availability: surfaces.availability(surface.id.get(), &facts.type_name),
             type_name: facts.type_name,
             variant: facts.variant,

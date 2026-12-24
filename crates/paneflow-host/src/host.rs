@@ -188,6 +188,7 @@ struct SessionRecord {
     resized: Option<TerminalSizeChange>,
     cwd_owner: Option<crate::pane_facts::ProcessRef>,
     ancestors: Vec<crate::pane_facts::ProcessRef>,
+    drawn: Option<crate::drawn::DrawnProgram>,
     resume_attempt: Option<ResumeAttemptReport>,
 }
 
@@ -208,6 +209,7 @@ impl SessionRecord {
             resized: None,
             cwd_owner: None,
             ancestors: Vec::new(),
+            drawn: None,
             resume_attempt: None,
         }
     }
@@ -1401,6 +1403,7 @@ impl SessionHost {
                     session: summary.manifest.session,
                     generation: summary.manifest.generation,
                     launch_shell: summary.manifest.launch.shell.clone(),
+                    drawn: summary.manifest.launch.drawn,
                     account_env: crate::agent::account_env(&summary.manifest.launch.env),
                     lifecycle: summary.manifest.lifecycle,
                     process: summary.manifest.process,
@@ -1913,12 +1916,13 @@ impl SessionHost {
     }
 
     pub fn create(&self, request: CreateSession) -> Result<SessionSummary, HostError> {
-        self.create_noting(request, &mut None)
+        self.create_noting(request, None, &mut None)
     }
 
     pub fn create_noting(
         &self,
         mut request: CreateSession,
+        drawn: Option<crate::drawn::DrawnProgram>,
         created_as: &mut Option<CreatedSession>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
@@ -1964,6 +1968,11 @@ impl SessionHost {
         }
         let session = request.session.clone().unwrap_or_default();
         let cwd = launch_cwd(request.cwd.as_deref(), request.sandbox);
+        if let Some(program) = &drawn {
+            request.shell = Some(program.name.clone());
+            request.args.clear();
+            request.resume = None;
+        }
         let shell = match request
             .shell
             .as_deref()
@@ -2009,6 +2018,7 @@ impl SessionHost {
             sandbox: request.sandbox,
             sandbox_unix_scope: request.sandbox && request.sandbox_unix_scope,
             sandbox_folder,
+            drawn: drawn.is_some(),
             profile: request.profile,
         };
         let created = now_ms();
@@ -2059,6 +2069,7 @@ impl SessionHost {
             let mut record = SessionRecord::fresh(Arc::clone(&manifest));
             record.appearance = request.appearance.clone();
             record.cell = request.cell;
+            record.drawn.clone_from(&drawn);
             record.launch = Some(PendingLaunch {
                 operation,
                 generation: SessionGeneration::FIRST,
@@ -2171,6 +2182,7 @@ impl SessionHost {
             session: Some(session.clone()),
             sandbox,
             program_resume: None,
+            drawn: drawn.clone(),
             timings: self.timings,
         };
         let created = self.launch(
@@ -2276,6 +2288,22 @@ impl SessionHost {
         };
         #[cfg(test)]
         self.barrier(Barrier::RestartChecked);
+        let drawn = if prior.launch.drawn {
+            let known = {
+                let sessions = self.lock_sessions();
+                sessions
+                    .get(session)
+                    .and_then(|record| record.drawn.clone())
+            };
+            let program = known.or_else(|| self.worker_lane.get()?.drawing_of(session));
+            Some(program.ok_or_else(|| {
+                HostError::InvalidRequest(format!(
+                    "nothing draws session {session} any more; close its pane"
+                ))
+            })?)
+        } else {
+            None
+        };
         let cwd = resume::restart_cwd(&prior);
         let next = prior.generation.next();
         let operation = self.next_operation();
@@ -2486,9 +2514,11 @@ impl SessionHost {
                 session: Some(guard.session.clone()),
                 program_resume: None,
                 sandbox,
+                drawn: drawn.clone(),
                 timings: self.timings,
             };
             drop(guard);
+            record.drawn = drawn;
             record.launch = Some(PendingLaunch {
                 operation,
                 generation: next,
@@ -2967,10 +2997,12 @@ impl SessionHost {
                 .manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let binding =
-                launch_binding_for_command(&guard.launch.shell).map(|bound| bound.id.to_string());
+            let binding = (!guard.launch.drawn)
+                .then(|| launch_binding_for_command(&guard.launch.shell))
+                .flatten()
+                .map(|bound| bound.id.to_string());
             guard.runtime = with_launch_binding(guard.runtime.take(), binding);
-            guard.process = Some(process);
+            guard.process = process;
             guard.process_session = runtime.process_session();
             guard.lifecycle = if cancelled.is_some() {
                 SessionLifecycle::Unverified {
@@ -3864,6 +3896,10 @@ impl SessionHost {
             self.announce_session_change(session);
         }
         Ok(())
+    }
+
+    pub fn appearance_of(&self, session: &SessionId) -> Option<SessionAppearance> {
+        self.lock_sessions().get(session)?.appearance.clone()
     }
 
     pub fn set_appearance(

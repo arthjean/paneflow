@@ -181,6 +181,8 @@ pub struct AgentSnapshotEntry {
     pub session: SessionId,
     pub generation: SessionGeneration,
     pub launch_shell: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawn: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_env: std::collections::BTreeMap<String, String>,
     pub lifecycle: SessionLifecycle,

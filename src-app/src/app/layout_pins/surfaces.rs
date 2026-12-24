@@ -77,3 +77,40 @@ fn pin_a_surface_this_window_cannot_show_says_so_in_its_place(cx: &mut TestAppCo
         "an unknown surface is saved as it was read"
     );
 }
+
+#[gpui::test]
+fn pin_a_restored_surface_the_server_draws_is_shown_as_a_terminal(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_restored_surface_the_server_draws_is_shown_as_a_terminal) {
+        return;
+    }
+    let roster = SurfaceDefinition {
+        surface_type: Some("roster".into()),
+        variant: Some("plain".into()),
+        ui: vec!["terminal".into()],
+        session: Some(SessionId::new()),
+        focus: Some(true),
+        ..SurfaceDefinition::default()
+    };
+    let mut rig = Rig::mount_restored_rendered(cx, &saved_with(vec![roster.clone()]));
+    let view = rig.act(|app, _, cx| {
+        let pane = app.workspaces[0].tabs()[0].collect_panes()[0].clone();
+        let PaneSurface::Terminal(view) = &pane.read(cx).surfaces()[0] else {
+            panic!("the window does not show the drawn surface as a terminal");
+        };
+        view.clone()
+    });
+    let session = rig.act(|_, _, cx| view.read(cx).terminal.session_id.clone());
+    assert_eq!(Some(&session), roster.session.as_ref());
+    let title = rig.act(|app, _, cx| {
+        let frame = serde_json::json!({
+            "session": session.to_string(),
+            "title": "Roster of 3",
+            "agent": null,
+            "declared_status": null,
+            "facts": {},
+        });
+        app.apply_host_agent_event(&frame, cx);
+        crate::pane::Pane::terminal_surface_title(&view, cx)
+    });
+    assert_eq!(title, "Roster of 3");
+}

@@ -534,6 +534,13 @@ impl WorkerLane for ControlLane {
         }
     }
 
+    fn drawing_of(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+    ) -> Option<paneflow_host::drawn::DrawnProgram> {
+        self.worker.upgrade()?.layout.drawing_of(session)
+    }
+
     fn surface_types(&self) -> paneflow_api::methods::surface_type::SurfaceTypeList {
         self.worker
             .upgrade()

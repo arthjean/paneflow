@@ -301,6 +301,7 @@ pub struct SessionEntry {
     pub lifecycle: SessionLifecycle,
     unsettled_launch: Option<&'static str>,
     pub process: Option<ProcessIdentity>,
+    pub drawn: bool,
     pub core_protocol: u32,
     pub core_build_id: String,
     pub activity: Option<AgentSummary>,
@@ -356,6 +357,7 @@ impl SessionEntry {
             cwd: Some(manifest.current_cwd.unwrap_or(manifest.cwd)),
             lifecycle: manifest.lifecycle,
             process: manifest.process,
+            drawn: manifest.launch.drawn,
             core_protocol: manifest.host_protocol_version,
             core_build_id: manifest.host_build_id,
             activity: manifest
@@ -512,6 +514,14 @@ impl SessionEntry {
     }
 
     pub fn refresh_health(&mut self) {
+        if self.drawn {
+            self.health = if self.lifecycle.is_running() {
+                Health::Live
+            } else {
+                Health::Stopped
+            };
+            return;
+        }
         self.health = match self.process.map(|identity| identity.verify()) {
             Some(ProcessVerdict::Live) => Health::Live,
             Some(ProcessVerdict::Gone) => Health::Stopped,
@@ -1044,6 +1054,10 @@ impl WorkerState {
                     lifecycle.as_ref(),
                 ));
             }
+            let title_moved = facts_after.title
+                != facts_before
+                    .as_ref()
+                    .and_then(|before| before.title.clone());
             let mut entry = merge_core_row(session.clone(), raw, held);
             entry.terminal = facts_after;
             if source.lists_every_session() && facts_before.is_none() {
@@ -1079,6 +1093,7 @@ impl WorkerState {
                 || entry.program_status_capable != capable_before
                 || entry.program_status_reported != reported_before
                 || pane_facts_before != entry.pane_facts
+                || (title_moved && entry.pane_facts.title_owner.is_none())
             {
                 program_status_moved.insert(session.clone());
             }
@@ -1367,6 +1382,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         lifecycle,
         unsettled_launch,
         process,
+        drawn: raw["drawn"].as_bool().unwrap_or(false),
         core_protocol: raw["host_protocol_version"]
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
@@ -1492,6 +1508,7 @@ mod tests {
                 sandbox: false,
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
+                drawn: false,
                 profile: Default::default(),
             },
             lifecycle: SessionLifecycle::Running,
@@ -1984,6 +2001,33 @@ mod tests {
             state.apply_core_session(&row).len(),
             1,
             "a cwd change is announced"
+        );
+    }
+
+    #[test]
+    fn a_title_no_process_owns_is_announced_at_its_first_sight_and_at_each_change() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        let mut row = core_row(&session);
+        let mut announced = |title: &str, facts: Value| {
+            row["title"] = json!(title);
+            row["facts"] = facts;
+            state
+                .apply_core_session(&row)
+                .iter()
+                .map(|projection| json!(projection.session)["title"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(announced("Roster of 3", json!({})), [json!("Roster of 3")]);
+        assert_eq!(announced("Roster of 4", json!({})), [json!("Roster of 4")]);
+        assert!(announced("Roster of 4", json!({})).is_empty());
+        let owned = json!({"title_owner": {"pid": 4242, "name": "tui"}});
+        assert_eq!(announced("| tui", owned.clone()).len(), 1);
+        assert!(
+            announced("/ tui", owned).is_empty(),
+            "a program that animates its title is not announced at each step"
         );
     }
 

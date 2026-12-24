@@ -1156,7 +1156,7 @@ impl PaneFlowApp {
                 (
                     surface.id,
                     surface.session().cloned(),
-                    surface.is_terminal(),
+                    surface.has_session(),
                 )
             })
             .collect();

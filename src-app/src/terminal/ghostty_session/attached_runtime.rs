@@ -922,6 +922,7 @@ struct HostControl {
     returned_after: Option<UserScroll>,
     laid_out: bool,
     size_owed: bool,
+    colors_owed: bool,
     one_key_per_call_on: Option<u64>,
     server_clock: Option<ServerClock>,
     owed_releases: VecDeque<QueuedKey>,
@@ -1008,6 +1009,7 @@ impl HostControl {
             returned_after: None,
             laid_out: false,
             size_owed: false,
+            colors_owed: true,
             one_key_per_call_on: None,
             server_clock: None,
             owed_releases: VecDeque::new(),
@@ -1228,6 +1230,7 @@ impl HostControl {
     fn send_the_size_after_a_reattach(&mut self, link: &HostLinkShared, inner: &SessionInner) {
         if link.resize_after_reconnect.swap(false, Ordering::AcqRel) {
             self.until = None;
+            self.colors_owed = true;
             self.resize(link, inner, ResizeCause::Attach);
         }
     }
@@ -1767,11 +1770,12 @@ impl HostControl {
             return;
         }
         let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
+        self.colors_owed = true;
         let Some(client) = self.client(link) else {
             return;
         };
         match client.set_appearance(&session, generation, appearance) {
-            Ok(()) => {}
+            Ok(()) => self.colors_owed = false,
             Err(error) if host_lacks_the_method(&error) => {
                 self.appearance_unsupported = true;
                 log::info!(
@@ -1784,7 +1788,9 @@ impl HostControl {
                     target: "paneflow::terminal::ghostty",
                     "the host refused the theme update: {error}"
                 );
-                self.note_failure(&error);
+                if !error.is_final_refusal() {
+                    self.note_failure(&error);
+                }
             }
         }
     }
@@ -1851,6 +1857,7 @@ impl HostControl {
             }
             ControlRequest::Resize(cause) => {
                 let cause = if reattached {
+                    self.colors_owed = true;
                     ResizeCause::Attach
                 } else {
                     cause
@@ -1905,6 +1912,9 @@ impl HostControl {
         };
         if send {
             self.send_size(link, &desk, size);
+        }
+        if self.colors_owed && self.laid_out {
+            self.set_appearance(link, &current_host_appearance());
         }
     }
 
@@ -4418,6 +4428,29 @@ paneflow.bind('y','broken')
         crowd.print("afterwards");
         crowd.wait_until_all_show("afterwards");
         crowd.leave_after_showing_once(&["meanwhile", "afterwards"]);
+    }
+
+    #[test]
+    fn a_pane_gives_its_colors_with_its_first_size_and_again_after_a_cut() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut pane = CuttableHost::with_a_pane_never_laid_out(quick_reconnects());
+        let session = pane.attachment.session.clone();
+        assert_eq!(pane.host.appearance_of(&session), None);
+        let laid_out = TerminalWindowSize::new(101, 31, 8, 16);
+        pane.view.resize(laid_out);
+        let has_its_colors = |pane: &CuttableHost| {
+            pane.host.appearance_of(&session) == Some(current_host_appearance())
+        };
+        eventually("the pane gives its colors", || has_its_colors(&pane));
+
+        let mut other = current_host_appearance();
+        other.background = [1, 2, 3];
+        pane.host
+            .set_appearance(&session, None, other)
+            .expect("other colors");
+        pane.cut_the_stream();
+        pane.bring_the_network_back();
+        eventually("the pane gives its colors again", || has_its_colors(&pane));
     }
 
     #[test]

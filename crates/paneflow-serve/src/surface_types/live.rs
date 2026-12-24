@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::availability::{Availability, STILL_ENDING, TYPE_BUSY};
@@ -9,8 +9,9 @@ use paneflow_api::methods::events::{EmittedEvent, EventData, EventIds};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{AvailableAction, SurfaceType};
 use paneflow_config::schema::SurfaceDefinition;
+use paneflow_host::drawn::{DrawnProgram, Screen, ScreenHandle};
 use paneflow_host::protocol::{ERR_BUSY, ERR_DEADLINE};
-use paneflow_layout::{Op, SurfaceId};
+use paneflow_layout::{Op, Surface, SurfaceId};
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
 
@@ -37,6 +38,29 @@ pub(crate) struct Running {
     calls: Arc<Slots>,
     events: Arc<Slots>,
     presence: Arc<Presence>,
+    canvas: Arc<Canvas>,
+}
+
+#[derive(Default)]
+struct Canvas {
+    in_use: Mutex<()>,
+    screen: Mutex<Option<ScreenHandle>>,
+}
+
+impl Canvas {
+    fn take(&self) -> MutexGuard<'_, ()> {
+        self.in_use.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn screen(&self) -> MutexGuard<'_, Option<ScreenHandle>> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn interrupt(&self) {
+        if let Some(screen) = &*self.screen() {
+            screen.interrupt();
+        }
+    }
 }
 
 impl Running {
@@ -122,6 +146,7 @@ struct Leaving {
     type_name: String,
     surface: Arc<dyn RunningSurface>,
     presence: Arc<Presence>,
+    canvas: Arc<Canvas>,
 }
 
 impl Leaving {
@@ -130,6 +155,7 @@ impl Leaving {
             type_name: running.registered.described.name.clone(),
             surface: running.surface,
             presence: running.presence,
+            canvas: running.canvas,
         }
     }
 
@@ -158,7 +184,9 @@ fn stop_all(surfaces: Vec<Leaving>, name: &str, wait: bool) {
                 let stopped = std::thread::Builder::new()
                     .name("paneflow-serve-surface-stop".into())
                     .spawn(move || {
+                        leaving.canvas.interrupt();
                         leaving.surface.stop();
+                        drop(leaving.canvas.take());
                         leaving.presence.end();
                         drop(leaving);
                         let _ = done.send(index);
@@ -232,7 +260,7 @@ impl WaitingPlace {
                 .filter(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))?
                 .stage = stage;
         }
-        worker.surfaces.moved.notify_all();
+        worker.surfaces.tell_change();
         Some(worker)
     }
 
@@ -267,6 +295,29 @@ impl WaitingPlace {
     }
 }
 
+enum Panel {
+    Draws(Running),
+    Waits,
+    Says(String),
+    Asks(String, Arc<()>),
+    Ends,
+}
+
+struct Hearing<'a> {
+    surfaces: &'a Surfaces,
+    mark: Arc<()>,
+}
+
+impl Drop for Hearing<'_> {
+    fn drop(&mut self) {
+        self.surfaces
+            .panels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(mark, _)| !Arc::ptr_eq(mark, &self.mark));
+    }
+}
+
 type Differences = (Vec<Running>, Vec<u64>, Vec<Missing>);
 
 struct Missing {
@@ -282,6 +333,7 @@ pub(super) struct Instance {
     pub(super) placed: bool,
     pub(super) try_now: bool,
     failures: u32,
+    failure: Option<String>,
     waiting: Vec<EventData>,
 }
 
@@ -294,6 +346,7 @@ impl Instance {
             placed,
             try_now: false,
             failures,
+            failure: None,
             waiting: Vec::new(),
         }
     }
@@ -333,7 +386,9 @@ impl SurfaceHandle {
 
     pub fn end(&self) {
         if let Some(worker) = self.worker.upgrade()
-            && worker.surfaces.mark_ended(self)
+            && worker
+                .surfaces
+                .mark_ended(self.surface, |now| Arc::ptr_eq(&now.attempt, &self.attempt))
         {
             worker.close_ended_surface(self.surface);
         }
@@ -369,19 +424,149 @@ impl Surfaces {
         self.running(surface).is_some_and(|now| now.is(running))
     }
 
-    fn mark_ended(&self, handle: &SurfaceHandle) -> bool {
+    pub(crate) fn drawing(self: &Arc<Self>, surface: &Surface) -> Option<DrawnProgram> {
+        if !surface.has_session() || surface.is_terminal() {
+            return None;
+        }
+        let (surfaces, id) = (Arc::downgrade(self), surface.id.get());
+        let type_name = surface.type_name().to_string();
+        let (explained, explained_type) = (surfaces.clone(), type_name.clone());
+        let program = DrawnProgram::new(surface.type_name(), move |screen| {
+            match surfaces.upgrade() {
+                Some(surfaces) => surfaces.draw(id, &type_name, &screen),
+                None => Ok(()),
+            }
+        });
+        Some(program.explained_by(
+            move || match explained.upgrade()?.panel(id, &explained_type) {
+                Panel::Says(text) | Panel::Asks(text, _) => Some(text),
+                Panel::Draws(_) | Panel::Waits | Panel::Ends => None,
+            },
+        ))
+    }
+
+    fn draw(&self, surface: u64, type_name: &str, shown: &Screen) -> Result<(), String> {
+        let _hearing = self.hear_changes(shown.handle());
+        loop {
+            let screen = shown.next_drawing();
+            let Some(running) = self.ready_to_draw(surface, type_name, &screen) else {
+                return Ok(());
+            };
+            let in_use = running.canvas.take();
+            let line = screen.handle();
+            *running.canvas.screen() = Some(line.clone());
+            if !self.still_runs(surface, &running) {
+                continue;
+            }
+            let drawn = running.surface.draw(screen);
+            drop(in_use);
+            let closed = line.is_closed();
+            if closed && !shown.next_drawing().is_closed() {
+                continue;
+            }
+            drawn?;
+            if let Some(worker) = self.worker.get().and_then(Weak::upgrade) {
+                if closed {
+                    worker.settle_surfaces();
+                } else if self.mark_ended(
+                    surface,
+                    |now| matches!(&now.stage, Stage::Running(now) if now.is(&running)),
+                ) {
+                    worker.close_ended_surface(surface);
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    fn panel(&self, surface: u64, type_name: &str) -> Panel {
+        let live = self.live();
+        let Some(instance) = live.get(&surface) else {
+            drop(live);
+            return match self.outage_of(type_name) {
+                Some(outage) => Panel::Says(outage.explanation().to_string()),
+                None => Panel::Waits,
+            };
+        };
+        match &instance.stage {
+            Stage::Starting => Panel::Waits,
+            Stage::Running(running) => Panel::Draws(running.clone()),
+            Stage::Ended => Panel::Ends,
+            Stage::Unavailable(availability) => match &instance.failure {
+                None => Panel::Says(availability.explanation().to_string()),
+                Some(reason) if availability.retry_at.is_some() => Panel::Says(format!(
+                    "Error: {reason}\n{} It is tried again in a moment.",
+                    availability.explanation()
+                )),
+                Some(reason) => Panel::Asks(
+                    format!("Error: {reason}\nPress a key to start again."),
+                    Arc::clone(&instance.attempt),
+                ),
+            },
+        }
+    }
+
+    fn ready_to_draw(&self, surface: u64, type_name: &str, screen: &Screen) -> Option<Running> {
+        let mut told = None;
+        while !screen.is_closed() {
+            let known = screen.news();
+            let (text, attempt) = match self.panel(surface, type_name) {
+                Panel::Draws(running) => {
+                    screen.stop_telling();
+                    return Some(running);
+                }
+                Panel::Ends => return None,
+                Panel::Waits => (None, None),
+                Panel::Says(text) => (Some(text), None),
+                Panel::Asks(text, attempt) => (Some(text), Some(attempt)),
+            };
+            if told != text {
+                match &text {
+                    Some(text) => screen.tell(text).ok()?,
+                    None => screen.stop_telling(),
+                }
+                told = text;
+            }
+            if screen.wait_for_news(known)
+                && let Some(attempt) = attempt
+                && self.try_again(surface, &attempt)
+                && let Some(worker) = self.worker.get().and_then(Weak::upgrade)
+            {
+                worker.settle_surfaces();
+            }
+        }
+        None
+    }
+
+    pub(super) fn tell_change(&self) {
+        self.moved.notify_all();
+        for (_, screen) in &*self.panels.lock().unwrap_or_else(PoisonError::into_inner) {
+            screen.tell_news();
+        }
+    }
+
+    fn hear_changes(&self, screen: ScreenHandle) -> Hearing<'_> {
+        let mark = Arc::new(());
+        self.panels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((Arc::clone(&mark), screen));
+        Hearing {
+            surfaces: self,
+            mark,
+        }
+    }
+
+    fn mark_ended(&self, surface: u64, same: impl Fn(&Instance) -> bool) -> bool {
         let mut live = self.live();
-        let Some(instance) = live
-            .get_mut(&handle.surface)
-            .filter(|instance| Arc::ptr_eq(&instance.attempt, &handle.attempt))
-        else {
+        let Some(instance) = live.get_mut(&surface).filter(|instance| same(instance)) else {
             return false;
         };
         let first = !matches!(instance.stage, Stage::Ended);
         if let Stage::Running(running) = std::mem::replace(&mut instance.stage, Stage::Ended) {
             running.streams.close(EndCode::SurfaceClosed);
         }
-        self.moved.notify_all();
+        self.tell_change();
         first && instance.placed
     }
 
@@ -390,7 +575,7 @@ impl Surfaces {
         if let Some(Stage::Running(running)) = removed.map(|instance| instance.stage) {
             stop_running(&running);
         }
-        self.moved.notify_all();
+        self.tell_change();
     }
 }
 
@@ -466,6 +651,7 @@ impl Worker {
                             type_name,
                             surface,
                             presence: Arc::new(presence),
+                            canvas: Arc::default(),
                         })
                     },
                     Leaving::stop,
@@ -478,6 +664,7 @@ impl Worker {
                 calls: Arc::default(),
                 events: Arc::new(Slots::of(1)),
                 presence: started.presence,
+                canvas: started.canvas,
             });
         let mut live = self.surfaces.live();
         let Some(instance) = live
@@ -487,7 +674,7 @@ impl Worker {
             drop(live);
             return started.map(|running| stop_running(&running));
         };
-        self.surfaces.moved.notify_all();
+        self.surfaces.tell_change();
         match started {
             Ok(running) => {
                 if matches!(instance.stage, Stage::Starting) {
@@ -503,6 +690,7 @@ impl Worker {
             }
             Err(error) => {
                 instance.failures += 1;
+                instance.failure = Some(error.message.clone());
                 let failed = FailedStart::after(instance.failures);
                 instance.stage = Stage::Unavailable(failed.availability);
                 if let Some(at) = failed.next_try {
@@ -628,7 +816,7 @@ impl Worker {
             keep
         });
         if live.len() < before {
-            self.surfaces.moved.notify_all();
+            self.surfaces.tell_change();
         }
         for (surface, wanted) in wanted {
             let failures = match live.get(&surface) {
@@ -666,6 +854,9 @@ impl Worker {
             if matches!(instance.stage, Stage::Ended) && wanted.ids.tab_id.is_some() {
                 ended.push(surface);
             }
+        }
+        if !missing.is_empty() {
+            self.surfaces.tell_change();
         }
         (stopped, ended, missing)
     }
@@ -716,7 +907,7 @@ impl Worker {
                 Leaving::of(running)
             })
             .collect();
-        self.surfaces.moved.notify_all();
+        self.surfaces.tell_change();
         stop_all(running, "paneflow-serve-surfaces-closing", true);
     }
 }

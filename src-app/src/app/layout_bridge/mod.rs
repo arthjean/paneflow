@@ -602,7 +602,7 @@ impl PaneFlowApp {
                     .model
                     .state()
                     .surface(*surface)
-                    .is_some_and(|known| !known.is_terminal())
+                    .is_some_and(|known| !known.has_session())
             })
             .collect();
         for surface in staged {

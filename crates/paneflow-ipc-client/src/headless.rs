@@ -46,7 +46,8 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
         let space = workspace["space"].as_str().map(str::to_owned);
         let listed = |surface: &Value, tab: Option<(u64, String)>| {
             let definition = &surface["definition"];
-            let terminal = matches!(definition["surface_type"].as_str(), None | Some("terminal"));
+            let terminal = matches!(definition["surface_type"].as_str(), None | Some("terminal"))
+                || array(&definition["ui"]).iter().any(|ui| ui == "terminal");
             let (tab_id, tab_title) = tab.unzip();
             Some(LayoutSurface {
                 surface_id: surface["id"].as_u64()?,
@@ -305,7 +306,8 @@ mod tests {
                 "id": 6,
                 "title": "probe",
                 "space": "550e8400-e29b-41d4-a716-446655440001",
-                "detached": [{"id": 14, "definition": {"custom_name": "aside", "session": "s-14"}}],
+                "detached": [{"id": 14, "definition": {"custom_name": "aside", "session": "s-14"}},
+                    {"id": 15, "definition": {"surface_type": "roster", "ui": ["terminal"], "session": "s-15"}}],
                 "tabs": [{
                     "id": 5,
                     "title": "main",
@@ -329,9 +331,10 @@ mod tests {
             .iter()
             .map(|surface| surface.surface_id)
             .collect();
-        assert_eq!(ids, [1, 9, 2, 14]);
+        assert_eq!(ids, [1, 9, 2, 14, 15]);
         assert_eq!(layout.surfaces[3].tab_id, None);
         assert_eq!(layout.surfaces[3].session.as_deref(), Some("s-14"));
+        assert_eq!(layout.surfaces[4].session.as_deref(), Some("s-15"));
         let found = &layout.surfaces;
         assert_eq!(found[0].name.as_deref(), Some("tests"));
         assert_eq!(found[0].session.as_deref(), Some("s-1"));

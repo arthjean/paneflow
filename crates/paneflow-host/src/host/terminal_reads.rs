@@ -8,6 +8,11 @@ use crate::runtime::{DEFAULT_CELL, ScreenModes, ScreenRequest};
 
 const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 const FOREGROUND_READ_BUDGET: Duration = Duration::from_secs(1);
+const DRAWN_INPUT_MODE: InputMode = InputMode {
+    echo: false,
+    canonical: false,
+    signals: false,
+};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SizeCause {
@@ -60,7 +65,10 @@ impl SessionHost {
         session: &SessionId,
         generation: Option<SessionGeneration>,
     ) -> Result<InputMode, HostError> {
-        self.with_live_runtime(session, generation, SessionRuntime::input_mode)
+        self.with_live_runtime(session, generation, |runtime| match runtime.process() {
+            Some(_) => runtime.input_mode(),
+            None => Ok(DRAWN_INPUT_MODE),
+        })
     }
 
     #[cfg(windows)]
@@ -70,12 +78,12 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
     ) -> Result<InputMode, HostError> {
         self.with_live_runtime(session, generation, |runtime| {
+            let Some(process) = runtime.process() else {
+                return Ok(DRAWN_INPUT_MODE);
+            };
             std::env::current_exe()
                 .and_then(|server| {
-                    crate::input_mode::of_console(
-                        std::process::Command::new(server),
-                        runtime.process().pid,
-                    )
+                    crate::input_mode::of_console(std::process::Command::new(server), process.pid)
                 })
                 .map_err(|error| RuntimeError::Pty(error.to_string()))
         })
@@ -181,11 +189,12 @@ impl SessionHost {
         let foreground_info = foreground.as_ref().and_then(described);
         let ancestors = foreground
             .filter(|_| foreground_info.is_some())
-            .map(|foreground| crate::process_info::ancestors_of(foreground.pid, child))
+            .zip(child)
+            .map(|(foreground, child)| crate::process_info::ancestors_of(foreground.pid, child))
             .unwrap_or_default();
         Ok(ProcessResult {
             last_exit: None,
-            child: crate::process_info::describe(child.pid, None),
+            child: child.and_then(|child| crate::process_info::describe(child.pid, None)),
             foreground: foreground_info,
             ancestors: crate::process_info::describe_all(&ancestors),
             home,

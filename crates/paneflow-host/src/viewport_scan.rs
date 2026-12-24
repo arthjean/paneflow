@@ -392,12 +392,14 @@ fn publish_scan(
     } = read;
     let tracker = trackers.entry(key).or_default();
     let output_moved = tracker.scan_due(output_end);
-    let observation = tracker.observe_foreground(
-        target.runtime.process(),
-        scan.foreground_process_group,
-        scan.program_status_capable,
-        |pid, name| target.is_launcher(pid, name),
-    );
+    let observation = target.runtime.process().and_then(|leader| {
+        tracker.observe_foreground(
+            leader,
+            scan.foreground_process_group,
+            scan.program_status_capable,
+            |pid, name| target.is_launcher(pid, name),
+        )
+    });
     let commands = tracker.commands_to_detect();
     if !commands.is_empty() {
         host.detect_foreground_programs(target, &commands);
@@ -421,9 +423,8 @@ fn publish_scan(
         let ancestors = facts
             .foreground
             .as_ref()
-            .map(|foreground| {
-                crate::process_info::ancestors_of(foreground.pid, target.runtime.process())
-            })
+            .zip(target.runtime.process())
+            .map(|(foreground, child)| crate::process_info::ancestors_of(foreground.pid, child))
             .unwrap_or_default();
         host.note_ancestors(target, ancestors);
     }

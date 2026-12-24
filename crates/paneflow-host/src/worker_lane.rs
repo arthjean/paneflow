@@ -142,6 +142,11 @@ pub trait WorkerLane: Send + Sync {
 
     fn owners_changed(&self, changes: Vec<(paneflow_config::schema::SessionId, Option<String>)>);
 
+    fn drawing_of(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+    ) -> Option<crate::drawn::DrawnProgram>;
+
     fn surface_types(&self) -> SurfaceTypeList;
 
     fn surface_api_call(&self, params: &Value) -> Option<(&'static str, Value)>;

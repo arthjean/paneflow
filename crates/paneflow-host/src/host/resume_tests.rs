@@ -929,7 +929,7 @@ impl ResumingPane {
             .get(&session)
             .and_then(|record| record.runtime.clone())
             .unwrap();
-        let process = runtime.process();
+        let process = runtime.process().unwrap();
         let origin = PaneOrigin {
             leader: ProcessStamp {
                 pid: process.pid,

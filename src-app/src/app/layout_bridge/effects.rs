@@ -6,6 +6,7 @@ use paneflow_config::schema::{SessionId, TerminalSurfaceProfile};
 use paneflow_layout::{Applied, Effect, SurfaceId, WorkspaceId};
 
 use crate::PaneFlowApp;
+use crate::app::declared_status::PaneHostFacts;
 use crate::app::hosted_sessions::StopTarget;
 use crate::pane::PaneSurface;
 use crate::terminal::TerminalView;
@@ -242,6 +243,10 @@ impl PaneFlowApp {
         });
         cx.subscribe(&view, Self::handle_terminal_event).detach();
         let entity = view.read(cx).surface_id();
+        if let Some(row) = self.host_agents.row(&session) {
+            let facts = PaneHostFacts::from_row(Some(row));
+            view.update(cx, |view, cx| facts.show(view, cx));
+        }
         self.layout
             .register_surface(surface, PaneSurface::Terminal(view));
         self.seed_surface_from_host(&session, app_ws, entity, cx);

@@ -134,9 +134,9 @@ impl WorkerNotification {
 }
 
 fn event_keeps_row(frame: &Value) -> bool {
-    [frame.get("agent"), frame.get("declared_status")]
+    ["agent", "declared_status", "title"]
         .into_iter()
-        .any(|field| field.is_some_and(|value| !value.is_null()))
+        .any(|field| frame.get(field).is_some_and(|value| !value.is_null()))
         || frame
             .get("facts")
             .and_then(Value::as_object)

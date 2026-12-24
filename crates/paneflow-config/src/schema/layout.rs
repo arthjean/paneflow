@@ -382,6 +382,7 @@ fn sanitize_layout_node(node: LayoutNode, leaf_budget: &mut usize) -> Option<Lay
 }
 
 pub const TERMINAL_SURFACE: &str = "terminal";
+pub const TERMINAL_UI: &str = "terminal";
 pub const DOCUMENT_SURFACE: &str = "document";
 const DOCUMENT_BEFORE_TYPES: &str = "markdown";
 
@@ -467,6 +468,10 @@ impl SurfaceDefinition {
 
     pub fn is_terminal(&self) -> bool {
         self.type_name() == TERMINAL_SURFACE
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.is_terminal() || self.ui.iter().any(|shown| shown == TERMINAL_UI)
     }
 
     pub fn type_name(&self) -> &str {

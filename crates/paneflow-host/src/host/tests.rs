@@ -124,6 +124,70 @@ pub(super) fn shell_request(cols: u16, rows: u16) -> CreateSession {
 }
 
 #[test]
+fn a_drawn_session_lives_without_a_process_and_ends_at_once_even_when_stuck() {
+    use crate::drawn::{DrawnProgram, ScreenEvent, Waited};
+    const PATIENCE: Duration = Duration::from_secs(30);
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = home.path().join("host.sock");
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let program = DrawnProgram::new("sample", move |screen| {
+        let size = screen.size();
+        screen
+            .write(format!("drawn {}x{}", size.cols, size.rows).as_bytes())
+            .map_err(|error| error.to_string())?;
+        loop {
+            match screen.wait(None) {
+                Waited::Event(ScreenEvent::Input(bytes)) if bytes == b"stick" => {
+                    let _ = released.lock().unwrap().recv();
+                }
+                Waited::Event(ScreenEvent::Input(bytes)) => {
+                    let _ = screen.write(&bytes);
+                }
+                Waited::Event(_) | Waited::Elapsed => {}
+                Waited::Closed => return Ok(()),
+            }
+        }
+    });
+    let request = CreateSession {
+        cols: Some(70),
+        rows: Some(20),
+        ..CreateSession::default()
+    };
+    let created = host
+        .create_noting(request, Some(program), &mut None)
+        .unwrap();
+    let session = created.manifest.session.clone();
+    assert!(created.live && created.manifest.process.is_none());
+    assert_eq!(created.manifest.lifecycle, SessionLifecycle::Running);
+    let shows = |wanted: &str| {
+        wait_until(PATIENCE, || {
+            host.text(&session)
+                .is_ok_and(|shown| shown.text.contains(wanted))
+        })
+    };
+    assert!(shows("drawn 70x20"));
+    assert_eq!(host.input(&session, None, b" typed".to_vec()).unwrap(), 6);
+    assert!(shows("typed"));
+
+    host.input(&session, None, b"stick".to_vec()).unwrap();
+    let ended = host.stop(&session, None).unwrap();
+    assert!(!ended.live);
+    assert!(
+        !ended.manifest.lifecycle.holds_ownership(),
+        "{:?}",
+        ended.manifest.lifecycle
+    );
+    release.send(()).unwrap();
+
+    let again = host.restart(&session, None).unwrap();
+    assert!(again.live && again.manifest.process.is_none());
+    assert!(shows("drawn 70x20"));
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
 fn a_title_the_shell_sets_keeps_the_name_the_pane_was_created_with() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
@@ -169,7 +233,7 @@ fn a_launch_command_follows_its_session_through_a_restart_but_not_to_a_replaceme
     let endpoint = home.path().join("host.sock");
     let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
     let mut created = None;
-    host.create_noting(shell_request(80, 24), &mut created)
+    host.create_noting(shell_request(80, 24), None, &mut created)
         .unwrap();
     let created = created.expect("the creation reports the session it made");
     let session = created.session().clone();
@@ -427,6 +491,7 @@ fn finished_manifest(
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            drawn: false,
             profile: Default::default(),
         },
         lifecycle,
@@ -472,6 +537,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
                 sandbox: false,
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
+                drawn: false,
                 profile: Default::default(),
             },
             lifecycle: if live {
@@ -1643,6 +1709,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            drawn: false,
             profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Unverified {
@@ -1948,6 +2015,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         session: None,
         sandbox: None,
         program_resume: None,
+        drawn: None,
         timings: HostTimings::default(),
     };
     spec.env
@@ -2006,6 +2074,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            drawn: false,
             profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Starting,

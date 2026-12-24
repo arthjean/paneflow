@@ -29,7 +29,11 @@ impl SessionLink for RefusingLink {
         Ok(false)
     }
 
-    fn create(&mut self, _: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        _: &CreateSession,
+        _: Option<paneflow_host::drawn::DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         Err(LaunchError::Refused(REFUSAL.to_string()))
     }
 }
@@ -45,7 +49,11 @@ impl SessionLink for AcceptingLink {
         Ok(false)
     }
 
-    fn create(&mut self, _: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+    fn create(
+        &mut self,
+        _: &CreateSession,
+        _: Option<paneflow_host::drawn::DrawnProgram>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         Ok(None)
     }
 }

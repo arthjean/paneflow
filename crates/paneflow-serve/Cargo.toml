@@ -37,8 +37,10 @@ paneflow-agent-integrations.workspace = true
 paneflow-peer.workspace = true
 paneflow-process.workspace = true
 paneflow-script.workspace = true
+paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }
 paneflow-wire.workspace = true
 rusqlite.workspace = true
+ratatui-core = { version = "0.1.2", default-features = false, features = ["std", "underline-color"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -47,6 +49,7 @@ thiserror.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+ratatui-widgets = { version = "0.3.2", default-features = false, features = ["std"] }
 paneflow-git = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

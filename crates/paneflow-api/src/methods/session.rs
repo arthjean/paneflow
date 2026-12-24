@@ -584,7 +584,7 @@ pub struct AppearanceParams {
 method! {
     SessionAppearance {
         name: "session.appearance",
-        summary: "Set the colors a session's terminal reports.",
+        summary: "Set the colors a session's terminal reports and a drawn surface uses. They apply now when this client owns the terminal or nobody does, otherwise when this client becomes the owner.",
         owner: HOST,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

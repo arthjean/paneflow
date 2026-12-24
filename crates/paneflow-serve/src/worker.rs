@@ -237,6 +237,7 @@ pub(crate) fn assemble(
             worker.settle_surfaces();
         }
     });
+    worker.surfaces.serve_for(&worker);
     worker.settle_surfaces();
     crate::closed_worktrees::start(&worker);
     write_instance_record(&worker);

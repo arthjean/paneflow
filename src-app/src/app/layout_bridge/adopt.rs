@@ -83,7 +83,10 @@ impl LayoutBridge {
                 definition: live,
             };
         }
-        definition.surface_type = live.surface_type;
+        let drawn_by_the_server = definition.has_session() && !definition.is_terminal();
+        if !drawn_by_the_server {
+            definition.surface_type = live.surface_type;
+        }
         definition.custom_name = live.custom_name;
         definition.session = live.session;
         definition.font_size = live.font_size;

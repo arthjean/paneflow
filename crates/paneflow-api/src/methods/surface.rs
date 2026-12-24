@@ -577,6 +577,14 @@ pub enum MouseButton {
     Left,
     Middle,
     Right,
+    Four,
+    Five,
+    Six,
+    Seven,
+    Eight,
+    Nine,
+    Ten,
+    Eleven,
     None,
 }
 
@@ -585,6 +593,7 @@ pub enum MouseButton {
 pub enum WheelUnit {
     Lines,
     Pixels,
+    Pages,
 }
 
 method! {
