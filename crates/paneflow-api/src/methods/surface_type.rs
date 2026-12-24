@@ -155,15 +155,29 @@ pub struct CreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = crate::retry::KEY_DESCRIPTION)]
     pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Create it outside every tab: it runs and is listed, and surface.place shows it. Exclusive with direction"
+    )]
+    pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached"
+    )]
+    pub workspace_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Created {
     pub surface_id: u64,
-    pub pane_id: u64,
-    pub tab_id: u64,
+    #[schemars(description = "The new pane; null for a detached surface")]
+    pub pane_id: Option<u64>,
+    #[schemars(description = "The tab that shows it; null for a detached surface")]
+    pub tab_id: Option<u64>,
     pub workspace_id: u64,
+    #[schemars(description = "The revision of the workspace's view once the surface exists")]
+    pub revision: u64,
     #[serde(rename = "type")]
     pub type_name: String,
     #[schemars(description = "Full name of the variant")]
@@ -191,15 +205,94 @@ pub struct CallParams {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DetachParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "When given, the workspace that must hold the surface")]
+    pub workspace_id: Option<u64>,
+    pub surface_id: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Detached {
+    pub surface_id: u64,
+    pub workspace_id: u64,
+    #[schemars(description = "The revision of the workspace's view without the surface")]
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceParams {
+    #[schemars(description = "A detached surface")]
+    pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Show it beside this surface; in a new tab when absent. Exclusive with workspace_id"
+    )]
+    pub beside: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Split the pane of beside this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to its group"
+    )]
+    pub direction: Option<SplitDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The workspace of the new tab; the surface's own workspace when absent"
+    )]
+    pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(description = "Also give it the focus of its tab")]
+    pub focus: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Placed {
+    pub surface_id: u64,
+    pub pane_id: u64,
+    pub tab_id: u64,
+    pub workspace_id: u64,
+    #[schemars(description = "The revision of the workspace's view with the surface")]
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceDetailsList {
+    #[schemars(
+        description = "The surfaces of the tabs in order, then the detached ones, the oldest first"
+    )]
+    pub surfaces: Vec<SurfaceDetails>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    #[default]
+    Tiled,
+    Floating,
+    Detached,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SurfaceDetails {
     pub surface_id: u64,
     pub workspace_id: u64,
-    pub tab_id: u64,
+    #[schemars(
+        description = "Where the surface is: in the split tree of a tab, in a floating window, or detached, outside every tab. A detached surface keeps running and is saved with its workspace until it is closed or placed"
+    )]
+    pub placement: Placement,
+    #[schemars(description = "The tab that shows it; null when it is detached")]
+    pub tab_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "The floating window that holds the pane; absent when it is tiled")]
     pub layer_id: Option<u64>,
-    pub slot_id: u64,
-    pub pane_id: u64,
+    #[schemars(description = "The pane's place in the split tree; null when it is detached")]
+    pub slot_id: Option<u64>,
+    #[schemars(description = "The pane that holds it; null when it is detached")]
+    pub pane_id: Option<u64>,
     #[serde(rename = "type")]
     pub type_name: String,
     #[schemars(description = "Full name of the variant")]
@@ -311,10 +404,80 @@ method! {
             "pane_id": 10,
             "tab_id": 3,
             "workspace_id": 1,
+            "revision": 43,
             "type": "document",
             "variant": "document.markdown",
             "session": null
         })],
+    }
+}
+
+method! {
+    DetachSurface {
+        name: "surface.detach",
+        summary: "Take a surface out of its tab without ending it. Its program keeps running, and surface.place shows it again.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        ordered: true,
+        notes: &[
+            "A detached surface is saved with its workspace. It ends when it is closed, when its workspace closes, or when its program does; its record then stays until it is closed. Close one with the close_surface op of layout.apply.",
+            "A tab that loses its last surface closes. The workspace stays, even with nothing left to show. Detaching a detached surface changes nothing.",
+        ],
+        params: DetachParams,
+        result: Detached,
+        examples: [({"surface_id": 7} => {"surface_id": 7, "workspace_id": 1, "revision": 44})],
+    }
+}
+
+method! {
+    PlaceSurface {
+        name: "surface.place",
+        summary: "Show a detached surface in a tab: beside another surface, or in a new tab.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        ordered: true,
+        notes: &[
+            "A surface that a tab already shows is refused. The place_surface op of layout.apply also places one in a floating window.",
+        ],
+        params: PlaceParams,
+        result: Placed,
+        examples: [({"surface_id": 7, "beside": 9, "direction": "vertical"} => {
+            "surface_id": 7, "pane_id": 12, "tab_id": 3, "workspace_id": 1, "revision": 45
+        })],
+    }
+}
+
+method! {
+    ListWorkspaceSurfaces {
+        name: "workspace.list_surfaces",
+        summary: "List every surface of one workspace, the detached ones included, with where it is, its type and its owner.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: super::workspace::WorkspaceIdParams,
+        result: SurfaceDetailsList,
+        examples: [({"workspace_id": 1} => {"surfaces": [{
+            "surface_id": 7,
+            "workspace_id": 1,
+            "placement": "detached",
+            "tab_id": null,
+            "slot_id": null,
+            "pane_id": null,
+            "type": "terminal",
+            "variant": "terminal.shell",
+            "label": "build",
+            "ui": ["terminal"],
+            "drag": [],
+            "drop": ["file", "directory"],
+            "live": true,
+            "owner": "client-2",
+            "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"
+        }]})],
     }
 }
 
@@ -350,6 +513,7 @@ method! {
             "surface": {
                 "surface_id": 9,
                 "workspace_id": 1,
+                "placement": "tiled",
                 "tab_id": 3,
                 "slot_id": 11,
                 "pane_id": 10,

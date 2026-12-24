@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::poll_profile::PollProfile;
-use super::selector::{Reach, resolve_all, resolve_target_in};
+use super::selector::{Pane, Reach, resolve_all, resolve_target_in};
 use super::worker_state::{agent_runtime, with_host_foreground};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 use paneflow_agent_config::delivery::{DeliveryRefusal, TurnStart};
@@ -54,8 +54,8 @@ pub fn send(
     if options.broadcast {
         return send_broadcast(client, target, &text, options);
     }
-    let surface_id = resolve_target_in(client, target, options.reach)?;
-    let mut result = send_to(client, surface_id, &text, options)?;
+    let pane = resolve_target_in(client, target, options.reach)?;
+    let mut result = send_to(client, &pane, &text, options)?;
     if let Some(report) = report {
         result["report_file"] = json!(report.path);
         result["report_sentinel"] = json!(report.sentinel);
@@ -63,7 +63,7 @@ pub fn send(
     super::print_json(&result)?;
     if start_unconfirmed(&result) {
         eprintln!(
-            "paneflow: the prompt was delivered to pane {surface_id}, but no turn start was confirmed within {}ms ({})",
+            "paneflow: the prompt was delivered to pane {pane}, but no turn start was confirmed within {}ms ({})",
             options.submit_start_timeout.as_millis(),
             result["reason"].as_str().unwrap_or_default()
         );
@@ -117,24 +117,24 @@ fn prompt_with_report_contract(text: &str, report: &ReportContract) -> String {
     prompt
 }
 
-pub(super) fn delivery_refusal(surface_id: u64, status: &Value) -> Option<String> {
+pub(super) fn delivery_refusal(pane: &Pane, status: &Value) -> Option<String> {
     match paneflow_agent_config::delivery::delivery_refusal(status)? {
         DeliveryRefusal::Blocked { reason } => Some(format!(
-            "surface {surface_id} is waiting for a decision ({reason}): answer in the pane or rerun with --force"
+            "surface {pane} is waiting for a decision ({reason}): answer in the pane or rerun with --force"
         )),
         DeliveryRefusal::LeftForeground { runtime, holder } => Some(format!(
-            "surface {surface_id} no longer runs {runtime} in the foreground ({holder} has it): rerun with --force to write anyway"
+            "surface {pane} no longer runs {runtime} in the foreground ({holder} has it): rerun with --force to write anyway"
         )),
     }
 }
 
 fn send_to(
     client: &impl IpcTransport,
-    surface_id: u64,
+    pane: &Pane,
     text: &str,
     options: SendOptions,
 ) -> Result<Value, CliError> {
-    let mut before = status_of(client, surface_id);
+    let mut before = status_of(client, pane);
     if !options.force
         && let Some(status) = before.as_mut()
         && agent_runtime(status).is_some()
@@ -144,11 +144,11 @@ fn send_to(
     if !options.force
         && let Some(refusal) = before
             .as_ref()
-            .and_then(|status| delivery_refusal(surface_id, status))
+            .and_then(|status| delivery_refusal(pane, status))
     {
         return Err(CliError::target(refusal));
     }
-    let mut params = json!({ "surface_id": surface_id, "text": text, "submit": options.submit });
+    let mut params = pane.params_with(json!({ "text": text, "submit": options.submit }));
     if options.paste {
         params["paste"] = json!(true);
     }
@@ -161,7 +161,7 @@ fn send_to(
             if should_wait_for_submit_start(&result) {
                 confirm_turn_start(
                     client,
-                    surface_id,
+                    pane,
                     before.as_ref(),
                     options.submit_start_timeout,
                     options.submit_start_poll,
@@ -174,9 +174,9 @@ fn send_to(
     }
 }
 
-pub(super) fn status_of(client: &impl IpcTransport, surface_id: u64) -> Option<Value> {
+pub(super) fn status_of(client: &impl IpcTransport, pane: &Pane) -> Option<Value> {
     client
-        .call("surface.status", json!({ "surface_id": surface_id }))
+        .call("surface.status", pane.params())
         .ok()
         .filter(|status| status.get("error").is_none())
 }
@@ -187,13 +187,13 @@ pub(super) fn start_unconfirmed(result: &Value) -> bool {
 
 pub(super) fn confirm_turn_start(
     client: &impl IpcTransport,
-    surface_id: u64,
+    pane: &Pane,
     before: Option<&Value>,
     timeout: Duration,
     poll: Duration,
 ) -> TurnStart {
     paneflow_agent_config::delivery::confirm_turn_start(
-        || status_of(client, surface_id),
+        || status_of(client, pane),
         before,
         timeout,
         poll,
@@ -214,19 +214,18 @@ fn send_broadcast(
     text: &str,
     options: SendOptions,
 ) -> Result<i32, CliError> {
-    let ids = resolve_all(client, target, options.reach)?;
-    let mut sent: Vec<u64> = Vec::new();
+    let panes = resolve_all(client, target, options.reach)?;
+    let mut sent: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
-    for id in ids {
-        match send_to(client, id, text, options) {
-            Ok(result) if start_unconfirmed(&result) => failed.push(json!({
-                "surface_id": id,
+    for pane in panes {
+        match send_to(client, &pane, text, options) {
+            Ok(result) if start_unconfirmed(&result) => failed.push(pane.params_with(json!({
                 "delivered": true,
                 "started": false,
                 "error": result["reason"],
-            })),
-            Ok(_) => sent.push(id),
-            Err(e) => failed.push(json!({ "surface_id": id, "error": e.message })),
+            }))),
+            Ok(_) => sent.push(pane.json()),
+            Err(e) => failed.push(pane.params_with(json!({ "error": e.message }))),
         }
     }
     let all_ok = failed.is_empty();
@@ -240,8 +239,8 @@ pub fn key(
     keystroke: &str,
     reach: Reach,
 ) -> Result<i32, CliError> {
-    let surface_id = resolve_target_in(client, target, reach)?;
-    let params = json!({ "surface_id": surface_id, "keystroke": keystroke });
+    let pane = resolve_target_in(client, target, reach)?;
+    let params = pane.params_with(json!({ "keystroke": keystroke }));
     match client.call("surface.send_keystroke", params) {
         Ok(result) => {
             let result = super::reject_legacy_error(result)?;
@@ -426,7 +425,7 @@ mod tests {
         let mut editor = agent_status("finished", 4);
         editor["foreground_runtime"] = json!("com.example.not-in-catalog");
         assert!(
-            delivery_refusal(12, &editor)
+            delivery_refusal(&Pane::of_layout(12), &editor)
                 .is_some_and(|refusal| refusal.contains("com.example.not-in-catalog"))
         );
     }
@@ -456,7 +455,7 @@ mod tests {
     fn a_plain_shell_is_never_held_by_the_agent_checks() {
         let shell =
             json!({ "state": "idle", "state_seq": 0, "hooked": false, "foreground_runtime": null });
-        assert_eq!(delivery_refusal(12, &shell), None);
+        assert_eq!(delivery_refusal(&Pane::of_layout(12), &shell), None);
         let fake = ScriptedTransport::with_statuses(vec![], vec![shell]);
         send(&fake, "shard-api", "ls", opts(false, false, false), None).expect("shell write");
         assert_eq!(fake.writes(), 1);
@@ -472,7 +471,8 @@ mod tests {
                 agent_status("thinking", 5),
             ],
         );
-        let result = send_to(&fake, 12, "hi", opts(false, true, false)).expect("started");
+        let result =
+            send_to(&fake, &Pane::of_layout(12), "hi", opts(false, true, false)).expect("started");
         assert_eq!(result["delivered"], true);
         assert_eq!(result["started"], true);
         assert_eq!(result["reason"], "state_transition");
@@ -487,7 +487,13 @@ mod tests {
             vec![agent_reply()],
             vec![agent_status("finished", 4), echoed],
         );
-        let result = send_to(&fake, 12, "hi", short_opts(false, true, false)).expect("delivered");
+        let result = send_to(
+            &fake,
+            &Pane::of_layout(12),
+            "hi",
+            short_opts(false, true, false),
+        )
+        .expect("delivered");
         assert_eq!(result["delivered"], true);
         assert_eq!(result["started"], false);
         assert_eq!(result["reason"], "no_state_transition");
@@ -521,7 +527,8 @@ mod tests {
         });
         assert!(agent_runtime(&quiet).is_some() && !reports_turns(&quiet));
         let fake = ScriptedTransport::with_statuses(vec![agent_reply()], vec![quiet]);
-        let result = send_to(&fake, 12, "hi", opts(false, true, false)).expect("delivered");
+        let result = send_to(&fake, &Pane::of_layout(12), "hi", opts(false, true, false))
+            .expect("delivered");
         assert_eq!(result["delivered"], true);
         assert_eq!(result["started"], Value::Null, "{result}");
         assert_eq!(result["reason"], "no_signal");
@@ -537,8 +544,8 @@ mod tests {
             "submit_mode": "inline_cr"
         }))]);
 
-        let result =
-            send_to(&fake, 12, "hi", opts(false, true, false)).expect("inline shell submit is ok");
+        let result = send_to(&fake, &Pane::of_layout(12), "hi", opts(false, true, false))
+            .expect("inline shell submit is ok");
         assert!(result.get("started").is_none());
     }
 

@@ -136,3 +136,68 @@ fn a_tab_set_aside_keeps_its_programs_until_its_file_is_moved_away() {
 fn a_whole_layout_set_aside_keeps_its_programs_until_its_file_is_moved_away() {
     a_layout_set_aside_keeps_its_programs(true);
 }
+
+#[test]
+fn a_detached_terminal_set_aside_keeps_its_program_until_its_file_is_moved_away() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "aside", None);
+    bound_session(&link, workspace);
+    let detached = || {
+        let created = call(
+            &link,
+            "surface.create",
+            json!({"variant": "terminal", "detached": true, "workspace_id": workspace}),
+        );
+        created["session"].as_str().unwrap().to_string()
+    };
+    let (unreadable, readable) = (detached(), detached());
+    let path = home.path().join("session.json");
+    wait_until("the layout is saved", || {
+        std::fs::read_to_string(&path)
+            .is_ok_and(|text| text.contains(&unreadable) && text.contains(&readable))
+            && call(&link, "worker.status", json!({}))["layout"]["pending_write"] == false
+    });
+    let pid = |link: &Link, session: &str| {
+        let row = session_row(link, session).expect("the program is listed");
+        assert_eq!(row["live"], true, "{row}");
+        row["pid"].clone()
+    };
+    let before = [&unreadable, &readable].map(|session| pid(&link, session));
+    link.close();
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let part = saved["workspaces"][0]["detached"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|part| part.to_string().contains(&unreadable))
+        .unwrap();
+    part["surface"] = json!("broken");
+    std::fs::write(&path, saved.to_string()).unwrap();
+
+    let (link, _events) = open_link(&server, "app");
+    let attached = call(&link, "layout.attach", json!({"client": "window"}));
+    assert!(!attached.to_string().contains(&unreadable), "{attached}");
+    let nothing = json!({"forgotten": [], "stopped": []});
+    for live in [false, true] {
+        assert_eq!(sweep(&link, live), nothing, "live {live}");
+    }
+    assert_named(&link, &unreadable);
+    create_workspace(&link, "written after", None);
+    wait_until("the replaced file is kept", || {
+        files_aside(home.path()).len() == 1
+    });
+    for live in [false, true] {
+        assert_eq!(sweep(&link, live), nothing, "after the write, live {live}");
+    }
+    let after = [&unreadable, &readable].map(|session| pid(&link, session));
+    assert_eq!(after, before);
+
+    for file in files_aside(home.path()) {
+        std::fs::remove_file(file).unwrap();
+    }
+    assert_eq!(sweep(&link, true)["stopped"], json!([unreadable]));
+    assert_eq!(pid(&link, &readable), before[1]);
+    link.close();
+}

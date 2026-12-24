@@ -6,6 +6,7 @@ use paneflow_config::schema::{
     SurfaceDefinition,
 };
 
+use crate::detached::{self, Place};
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
     Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
@@ -102,6 +103,18 @@ pub enum Op {
     AddSurface {
         pane: SlotId,
         surface: Box<NewSurface>,
+    },
+    CreateDetached {
+        workspace: WorkspaceId,
+        surface: Box<NewSurface>,
+    },
+    DetachSurface {
+        surface: SurfaceId,
+    },
+    PlaceSurface {
+        surface: SurfaceId,
+        place: Place,
+        focus: bool,
     },
     SelectSurface {
         surface: SurfaceId,
@@ -378,7 +391,10 @@ impl Op {
             Self::Split { pane, .. } | Self::OpenFloating { pane, .. } => {
                 node_ids(pane, &mut ids);
             }
-            Self::AddSurface { surface, .. } => ids.push(surface.id.0),
+            Self::AddSurface { surface, .. } | Self::CreateDetached { surface, .. } => {
+                ids.push(surface.id.0);
+            }
+            Self::PlaceSurface { place, .. } => ids.extend(place.new_ids()),
             Self::OpenTab { tab, .. } => tab_ids(tab, &mut ids),
             Self::CreateWorkspace { workspace, .. } => {
                 ids.push(workspace.id.0);
@@ -406,6 +422,9 @@ impl Op {
         match self {
             Self::Split { .. } => "split",
             Self::AddSurface { .. } => "add_surface",
+            Self::CreateDetached { .. } => "create_detached",
+            Self::DetachSurface { .. } => "detach_surface",
+            Self::PlaceSurface { .. } => "place_surface",
             Self::SelectSurface { .. } => "select_surface",
             Self::OpenTab { .. } => "open_tab",
             Self::CreateWorkspace { .. } => "create_workspace",
@@ -468,7 +487,7 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    fn focus(&mut self, pane: Option<SlotId>) {
+    pub(crate) fn focus(&mut self, pane: Option<SlotId>) {
         let Some(pane) = pane else {
             return;
         };
@@ -529,6 +548,7 @@ fn address_slots(state: &State, op: &mut Op) {
         Op::AddSurface { pane, .. } | Op::FocusPane { pane } => vec![pane],
         Op::ResizePane { before, after, .. } => vec![before, after],
         Op::SetZoom { pane, .. } => pane.iter_mut().collect(),
+        Op::PlaceSurface { place, .. } => place.target_mut().into_iter().collect(),
         _ => Vec::new(),
     };
     for place in places {
@@ -564,6 +584,13 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             ratio,
         } => split(s, target, direction, edge, pane, focus, ratio),
         Op::AddSurface { pane, surface } => add_surface(s, pane, *surface),
+        Op::CreateDetached { workspace, surface } => detached::create(s, workspace, *surface),
+        Op::DetachSurface { surface } => detached::detach(s, surface),
+        Op::PlaceSurface {
+            surface,
+            place,
+            focus,
+        } => detached::place(s, surface, place, focus),
         Op::SelectSurface { surface } => select_surface(s, surface),
         Op::OpenTab {
             workspace,
@@ -711,7 +738,7 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
     }
 }
 
-fn workspace_mut(state: &mut State, id: WorkspaceId) -> Result<&mut Workspace, OpError> {
+pub(crate) fn workspace_mut(state: &mut State, id: WorkspaceId) -> Result<&mut Workspace, OpError> {
     state
         .workspaces
         .iter_mut()
@@ -719,7 +746,7 @@ fn workspace_mut(state: &mut State, id: WorkspaceId) -> Result<&mut Workspace, O
         .ok_or(OpError::NotFound)
 }
 
-fn tab_mut(state: &mut State, id: TabId) -> Result<&mut Tab, OpError> {
+pub(crate) fn tab_mut(state: &mut State, id: TabId) -> Result<&mut Tab, OpError> {
     let (ws, tab) = state.find_tab(id).ok_or(OpError::NotFound)?;
     state.workspaces[ws]
         .tabs
@@ -727,7 +754,7 @@ fn tab_mut(state: &mut State, id: TabId) -> Result<&mut Tab, OpError> {
         .ok_or(OpError::NotFound)
 }
 
-fn tab_of_slot(state: &mut State, pane: SlotId) -> Result<&mut Tab, OpError> {
+pub(crate) fn tab_of_slot(state: &mut State, pane: SlotId) -> Result<&mut Tab, OpError> {
     let (ws, tab) = state.find_slot(pane).ok_or(OpError::NotFound)?;
     state.workspaces[ws]
         .tabs
@@ -736,6 +763,9 @@ fn tab_of_slot(state: &mut State, pane: SlotId) -> Result<&mut Tab, OpError> {
 }
 
 fn surface_mut(s: &mut Scratch, id: SurfaceId) -> Result<&mut Surface, OpError> {
+    if s.state.is_detached(id) {
+        return detached::surface_mut(&mut s.state, id).ok_or(OpError::NotFound);
+    }
     let location = s.state.find_surface(id).ok_or(OpError::NotFound)?;
     s.state.workspaces[location.workspace_index].tabs[location.tab_index]
         .roots_mut()
@@ -745,7 +775,7 @@ fn surface_mut(s: &mut Scratch, id: SurfaceId) -> Result<&mut Surface, OpError> 
         .ok_or(OpError::NotFound)
 }
 
-fn edit_slot<T>(
+pub(crate) fn edit_slot<T>(
     state: &mut State,
     slot: SlotId,
     edit: impl FnOnce(&mut Group) -> T,
@@ -770,7 +800,7 @@ fn keep_a_tab(ws: &mut Workspace, counter: &IdSource) {
     }
 }
 
-fn consume(s: &mut Scratch, id: u64) -> Result<(), OpError> {
+pub(crate) fn consume(s: &mut Scratch, id: u64) -> Result<(), OpError> {
     if s.reserved.remove(&id) {
         Ok(())
     } else {
@@ -808,7 +838,7 @@ fn place_surface(s: &mut Scratch, slot: SlotId, new: NewSurface) -> Result<Pane,
     })
 }
 
-fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface, OpError> {
+pub(crate) fn build_surface(s: &mut Scratch, new: NewSurface) -> Result<Surface, OpError> {
     consume(s, new.id.0)?;
     let mut definition = new.definition;
     definition.focus = None;
@@ -897,7 +927,7 @@ fn sessions_of(group: &Group) -> Vec<SessionId> {
     group.panes.iter().filter_map(pane_session).collect()
 }
 
-fn stop_all(s: &mut Scratch, sessions: Vec<SessionId>) {
+pub(crate) fn stop_all(s: &mut Scratch, sessions: Vec<SessionId>) {
     for session in sessions {
         s.undo.release(&session);
         s.effects.push(Effect::Stop { session });
@@ -942,7 +972,17 @@ fn share_of_before(ratio: Option<f32>) -> Result<f32, OpError> {
     }
 }
 
-fn split_with(
+pub(crate) fn check_split_target(tab: &Tab, target: SlotId) -> Result<(), OpError> {
+    if tab.zoom_covering(target).is_some() {
+        return Err(OpError::Zoomed);
+    }
+    if tab.slot_count() >= MAX_PANES {
+        return Err(OpError::PaneLimit);
+    }
+    Ok(())
+}
+
+pub(crate) fn split_with(
     tab: &mut Tab,
     target: SlotId,
     direction: Direction,
@@ -1033,7 +1073,7 @@ fn open_tab(
     Ok(())
 }
 
-fn place_tab(ws: &mut Workspace, tab: Tab) -> Result<(), OpError> {
+pub(crate) fn place_tab(ws: &mut Workspace, tab: Tab) -> Result<(), OpError> {
     if ws.is_empty_shell() {
         ws.tabs[0] = tab;
         ws.active_tab = 0;
@@ -1070,6 +1110,7 @@ fn create_workspace(s: &mut Scratch, new: NewWorkspace, select: bool) -> Result<
             managed_worktrees: new.managed_worktrees,
             ..WorkspaceExtras::default()
         },
+        detached: Vec::new(),
     });
     if select {
         let idx = s.state.workspaces.len() - 1;
@@ -1079,6 +1120,10 @@ fn create_workspace(s: &mut Scratch, new: NewWorkspace, select: bool) -> Result<
 }
 
 fn close_surface(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError> {
+    if let Some(closed) = detached::take(&mut s.state, surface) {
+        stop_all(s, closed.session().cloned().into_iter().collect());
+        return Ok(());
+    }
     let location = s.state.find_surface(surface).ok_or(OpError::NotFound)?;
     let count = s
         .state
@@ -1095,19 +1140,19 @@ fn close_surface(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reflow {
+pub(crate) enum Reflow {
     GiveSpaceToNeighbor,
     ShareSpace,
 }
 
-struct Lifted {
-    slot: Group,
-    neighbor: Option<SlotId>,
+pub(crate) struct Lifted {
+    pub(crate) slot: Group,
+    pub(crate) neighbor: Option<SlotId>,
     layer: Option<(LayerId, Bounds)>,
-    was_focused: bool,
+    pub(crate) was_focused: bool,
 }
 
-fn lift_slot(tab: &mut Tab, pane: SlotId, reflow: Reflow) -> Result<Lifted, OpError> {
+pub(crate) fn lift_slot(tab: &mut Tab, pane: SlotId, reflow: Reflow) -> Result<Lifted, OpError> {
     let floating = tab
         .floating
         .iter()
@@ -1273,7 +1318,7 @@ fn close_tab(s: &mut Scratch, tab: TabId, keep_sessions: bool) -> Result<(), OpE
     remove_tab(s, ws_idx, tab_idx, keep_sessions)
 }
 
-fn remove_tab(
+pub(crate) fn remove_tab(
     s: &mut Scratch,
     ws_idx: usize,
     tab_idx: usize,
@@ -1283,6 +1328,9 @@ fn remove_tab(
     let ws = &mut s.state.workspaces[ws_idx];
     let ws_id = ws.id;
     let removed = ws.tabs.remove(tab_idx);
+    if !ws.detached.is_empty() {
+        keep_a_tab(ws, &s.counter);
+    }
     let removed_workspace = if ws.tabs.is_empty() {
         let emptied = s.state.workspaces.remove(ws_idx);
         let active_space = s.state.active_space.clone();
@@ -1365,7 +1413,10 @@ fn close_workspace(s: &mut Scratch, workspace: WorkspaceId, focus: bool) -> Resu
     if focus {
         s.focus_first_of_shown();
     }
-    let sessions: Vec<SessionId> = removed.panes().filter_map(pane_session).collect();
+    let sessions: Vec<SessionId> = removed
+        .surfaces()
+        .filter_map(|surface| surface.session().cloned())
+        .collect();
     stop_all(s, sessions);
     for record in s.undo.take_workspace(workspace) {
         give_up(s, record.places());
@@ -2500,8 +2551,8 @@ fn shown_sessions(state: &State) -> HashSet<SessionId> {
     state
         .workspaces
         .iter()
-        .flat_map(Workspace::panes)
-        .filter_map(pane_session)
+        .flat_map(Workspace::surfaces)
+        .filter_map(|surface| surface.session().cloned())
         .collect()
 }
 
@@ -2706,6 +2757,7 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
                     tabs: Vec::new(),
                     active_tab: 0,
                     extras: shell.extras,
+                    detached: Vec::new(),
                 },
             );
             if s.state.active_workspace >= idx && s.state.workspaces.len() > 1 {

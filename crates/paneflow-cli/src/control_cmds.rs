@@ -1,7 +1,7 @@
 use paneflow_ipc_client::IpcTransport;
 use serde_json::json;
 
-use super::selector::resolve_target;
+use super::selector::resolve_in_layout;
 use super::{CliError, EXIT_OK};
 
 pub fn new_workspace(
@@ -46,7 +46,7 @@ pub fn split(
 ) -> Result<i32, CliError> {
     let mut params = json!({ "direction": direction });
     if let Some(target) = target {
-        params["surface_id"] = json!(resolve_target(client, target)?);
+        params["surface_id"] = json!(resolve_in_layout(client, target)?);
     }
     let result = super::reject_legacy_error(
         client
@@ -58,7 +58,7 @@ pub fn split(
 }
 
 pub fn focus(client: &impl IpcTransport, target: &str) -> Result<i32, CliError> {
-    let surface_id = resolve_target(client, target)?;
+    let surface_id = resolve_in_layout(client, target)?;
     let result = super::reject_legacy_error(
         client
             .call("surface.focus", json!({ "surface_id": surface_id }))

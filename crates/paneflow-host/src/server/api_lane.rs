@@ -26,6 +26,7 @@ use paneflow_api::methods::server::{
     ServerStopped, ServerVersionResult, Transport,
 };
 use paneflow_api::methods::surface_type;
+use paneflow_api::methods::workspace::TicketKind;
 use paneflow_api::{Method, Owner, Principal};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
@@ -384,14 +385,12 @@ impl ControlShared {
                 }
                 _ => {}
             }
-            let passes = attachment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .passes(&frame);
-            if passes {
+            let followed = attachment.lock().unwrap_or_else(PoisonError::into_inner);
+            if followed.passes(&frame) {
                 let (kind, payload) = attach::delivered(frame);
                 shared.hub.publish_at(&client, &kind, payload, layouts);
             }
+            drop(followed);
             alive.load(Ordering::Acquire)
         })
     }
@@ -1004,6 +1003,19 @@ fn retired_on_control(method: &str) -> ApiError {
     )
 }
 
+const TERMINAL_TYPE: &str = "terminal";
+const MAX_TICKET_KINDS: usize = 8;
+
+fn named_subprotocol(given: Option<&str>) -> Result<Option<String>, ApiError> {
+    match given {
+        Some(text) if !paneflow_wire::http::well_formed_subprotocol(text) => Err(ApiError::new(
+            ErrorCode::BadRequest,
+            "subprotocol must be a WebSocket subprotocol token such as paneflow.data.terminal.v1",
+        )),
+        given => Ok(given.map(str::to_string)),
+    }
+}
+
 fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
     let active = view["active_tab_id"].as_u64();
     let Some(tab) = view["tabs"]
@@ -1030,7 +1042,7 @@ fn visible_terminals(view: &Value) -> Vec<(u64, String)> {
         })
         .filter_map(|pane| {
             let surface = &pane["surface"];
-            if surface["type"].as_str() != Some("terminal") {
+            if surface["type"].as_str() != Some(TERMINAL_TYPE) {
                 return None;
             }
             Some((
@@ -1679,15 +1691,7 @@ impl HostApi {
         };
         let subprotocol = match payload.get("subprotocol") {
             None | Some(Value::Null) => None,
-            Some(Value::String(text)) if paneflow_wire::http::well_formed_subprotocol(text) => {
-                Some(text.clone())
-            }
-            Some(_) => {
-                return Err(ApiError::new(
-                    ErrorCode::BadRequest,
-                    "subprotocol must be a WebSocket subprotocol token such as paneflow.data.terminal.v1",
-                ));
-            }
+            Some(given) => named_subprotocol(Some(given.as_str().unwrap_or_default()))?,
         };
         if let Some(reference) = asked.reference {
             let address = data::Address {
@@ -1906,22 +1910,87 @@ impl HostApi {
                 format!("invalid {method} params: {error}"),
             )
         };
-        let change: Box<dyn FnOnce(&mut attach::Attachment)> = if method == "workspace.attach" {
+        let worker = |method: &str, payload: Value| self.ask_worker(call, method, payload);
+        if method == "workspace.attach" {
             let asked: paneflow_api::methods::workspace::WorkspaceIdParams =
                 serde_json::from_value(params).map_err(bad)?;
-            self.call_worker(&mut Call {
-                client_id: call.client_id,
-                principal: call.principal,
-                method: "workspace.view",
-                payload: serde_json::json!({"workspace_id": asked.workspace_id}),
-                revision: call.revision,
+            let view = || {
+                worker(
+                    "workspace.view",
+                    serde_json::json!({"workspace_id": asked.workspace_id}),
+                )
+            };
+            view()?;
+            let attachment = self.attach_client(call, method, |attachment| {
+                attachment.add_workspace(asked.workspace_id);
             })?;
-            Box::new(move |attachment| attachment.add_workspace(asked.workspace_id))
-        } else {
-            let asked: paneflow_api::methods::workspace::AttachAllParams =
-                serde_json::from_value(params).map_err(bad)?;
-            Box::new(move |attachment| attachment.add_all(asked.event_scope))
+            let view = view()?;
+            return Ok(serde_json::json!({
+                "workspace_ids": attachment.workspace_ids(),
+                "event_scope": attachment.event_scope(),
+                "client_id": call.client_id,
+                "view": view,
+            }));
+        }
+        let asked: paneflow_api::methods::workspace::AttachAllParams =
+            serde_json::from_value(params).map_err(bad)?;
+        let attachment = self.attach_client(call, method, |attachment| {
+            attachment.add_all(asked.event_scope);
+        })?;
+        Ok(serde_json::json!({
+            "workspace_ids": attachment.workspace_ids(),
+            "event_scope": attachment.event_scope(),
+            "client_id": call.client_id,
+            "workspaces": worker("workspace.list", serde_json::json!({}))?["workspaces"],
+        }))
+    }
+
+    fn workspace_detach(&self, client_id: &str, params: Value) -> Result<Value, ApiError> {
+        let asked: paneflow_api::methods::workspace::WorkspaceIdParams =
+            serde_json::from_value(params).map_err(|error| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("invalid workspace.detach params: {error}"),
+                )
+            })?;
+        let detached = {
+            let mut attachments = self.shared.attachments();
+            let Some(attachment) = attachments.get(client_id).cloned() else {
+                return Ok(serde_json::json!({"detached": false}));
+            };
+            let mut attachment = attachment.lock().unwrap_or_else(PoisonError::into_inner);
+            let detached = attachment.leave_workspace(asked.workspace_id);
+            if attachment.is_empty() {
+                attachments.remove(client_id);
+                self.shared.stop_follow(client_id, attach::ATTACH_FOLLOW);
+            }
+            detached
         };
+        self.leave_workspace(client_id, asked.workspace_id);
+        Ok(serde_json::json!({"detached": detached}))
+    }
+
+    fn ask_worker(
+        &self,
+        call: &Call<'_, Caller>,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
+        self.call_worker(&mut Call {
+            client_id: call.client_id,
+            principal: call.principal,
+            method,
+            payload,
+            revision: call.revision,
+        })
+    }
+
+    fn attach_client(
+        &self,
+        call: &Call<'_, Caller>,
+        method: &str,
+        change: impl FnOnce(&mut attach::Attachment),
+    ) -> Result<attach::Attachment, ApiError> {
         let (attachment, fresh) = self.shared.attach(call.client_id, change);
         if fresh {
             let Some(lane) = self.host.worker_lane() else {
@@ -1952,12 +2021,10 @@ impl HostApi {
                 })));
             }
         }
-        let answer = attachment
+        Ok(attachment
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .answer();
-        serde_json::to_value(answer)
-            .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
+            .clone())
     }
 
     fn bootstrap(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
@@ -1968,15 +2035,28 @@ impl HostApi {
                     format!("invalid client.bootstrap params: {error}"),
                 )
             })?;
-        let worker = |method: &str, payload: Value| {
-            self.call_worker(&mut Call {
-                client_id: call.client_id,
-                principal: call.principal,
-                method,
-                payload,
-                revision: call.revision,
-            })
-        };
+        let kinds = asked.data_tickets.unwrap_or_else(|| {
+            vec![TicketKind {
+                type_name: TERMINAL_TYPE.to_string(),
+                ..TicketKind::default()
+            }]
+        });
+        if kinds.len() > MAX_TICKET_KINDS {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("data_tickets holds at most {MAX_TICKET_KINDS} entries"),
+            ));
+        }
+        for kind in &kinds {
+            if kind.type_name.is_empty() {
+                return Err(ApiError::new(
+                    ErrorCode::BadRequest,
+                    "a data ticket names a surface type",
+                ));
+            }
+            named_subprotocol(kind.subprotocol.as_deref())?;
+        }
+        let worker = |method: &str, payload: Value| self.ask_worker(call, method, payload);
         let status = self.answer_control(
             call.client_id,
             call.principal,
@@ -1997,37 +2077,95 @@ impl HostApi {
                     .or_else(|| rows.first())
                     .and_then(|row| row["workspace_id"].as_u64())
             });
-        let view = match preferred {
-            Some(id) => Some(worker(
-                "workspace.view",
-                serde_json::json!({"workspace_id": id}),
-            )?),
-            None => None,
+        let attach: Vec<u64> = match asked.attach_workspace_ids {
+            Some(ids) => {
+                let mut seen = HashSet::new();
+                ids.into_iter()
+                    .filter(|id| named(*id) && seen.insert(*id))
+                    .collect()
+            }
+            None => preferred.into_iter().collect(),
         };
+        let connected = self.host.client_connected(call.client_id);
+        if connected && let Some(scope) = asked.event_scope {
+            self.attach_client(call, "client.bootstrap", |attachment| {
+                attachment.add_all(scope);
+            })?;
+        }
+        if connected && !attach.is_empty() {
+            self.attach_client(call, "client.bootstrap", |attachment| {
+                for id in &attach {
+                    attachment.add_workspace(*id);
+                }
+            })?;
+        }
+        let row_of = |id: u64| {
+            rows.iter()
+                .find(|row| row["workspace_id"].as_u64() == Some(id))
+        };
+        let view_of = |id: u64| {
+            worker("workspace.view", serde_json::json!({"workspace_id": id})).or_else(|error| {
+                match error.code {
+                    ErrorCode::NotFound => Ok(Value::Null),
+                    _ => Err(error),
+                }
+            })
+        };
+        let selected = preferred.map(view_of).transpose()?.unwrap_or_default();
+        let mut attached = Vec::new();
+        for id in attach.into_iter().filter(|_| connected) {
+            let view = if Some(id) == preferred {
+                selected.clone()
+            } else {
+                view_of(id)?
+            };
+            if !view.is_null() {
+                attached.push(serde_json::json!({"workspace": row_of(id), "view": view}));
+            }
+        }
+        let others = attached
+            .iter()
+            .map(|entry| &entry["view"])
+            .filter(|view| view["workspace_id"].as_u64() != preferred);
         let mut tickets = Vec::new();
-        for (surface_id, session) in view.as_ref().map(visible_terminals).unwrap_or_default() {
-            match self.data_connect(
-                call.client_id,
-                call.principal,
-                serde_json::json!({"session": session}),
-            ) {
-                Ok(issued) => tickets.push(serde_json::json!({
-                    "surface_id": surface_id,
-                    "session": session,
-                    "ticket": issued["ticket"],
-                })),
-                Err(error) => {
-                    log::debug!(
-                        "client.bootstrap issued no ticket for {session}: {}",
-                        error.message
-                    )
+        for view in std::iter::once(&selected).chain(others) {
+            for (surface_id, session) in visible_terminals(view) {
+                for kind in kinds.iter().filter(|kind| {
+                    kind.type_name == TERMINAL_TYPE
+                        && kind.data_ref_id.as_deref().is_none_or(str::is_empty)
+                }) {
+                    match self.data_connect(
+                        call.client_id,
+                        call.principal,
+                        serde_json::json!({"session": session, "subprotocol": kind.subprotocol}),
+                    ) {
+                        Ok(issued) => tickets.push(serde_json::json!({
+                            "workspace_id": view["workspace_id"],
+                            "surface_id": surface_id,
+                            "session": session,
+                            "data_ref_id": kind.data_ref_id,
+                            "subprotocol": kind.subprotocol,
+                            "ticket": issued["ticket"],
+                            "expires_in_ms": u64::try_from(self.shared.data.ticket_lifetime().as_millis())
+                                .unwrap_or(u64::MAX),
+                        })),
+                        Err(error) => {
+                            log::debug!(
+                                "client.bootstrap issued no ticket for {session}: {}",
+                                error.message
+                            )
+                        }
+                    }
                 }
             }
         }
         Ok(serde_json::json!({
+            "client_id": call.client_id,
             "status": status,
+            "workspace": preferred.filter(|_| !selected.is_null()).and_then(row_of),
             "workspaces": rows,
-            "view": view,
+            "view": selected,
+            "attached_workspaces": attached,
             "tickets": tickets,
         }))
     }
@@ -2270,13 +2408,13 @@ impl HostApi {
                     .answer(call)
                     .map(|answer| crate::control::answer_about_surface(answer, surface));
             }
-            let mut answer = self.call_worker(&mut call)?;
-            if method == surface_type::DescribeSurface::SPEC.name
-                && let Some(session) = answer["surface"]["session"]
+            let answer = self.call_worker(&mut call)?;
+            if method == surface_type::Create::SPEC.name
+                && let Some(session) = answer["session"]
                     .as_str()
                     .and_then(|session| SessionId::parse(session).ok())
             {
-                answer["surface"]["owner"] = self.owner_of(&session).into();
+                self.own_created(&call, &session);
             }
             return Ok(answer);
         }
@@ -2294,7 +2432,10 @@ impl HostApi {
             return self.data_connect(call.client_id, call.principal, call.payload);
         }
         let mut params = std::mem::take(&mut call.payload);
-        if matches!(method, "surface.own" | "terminal.resize" | "session.resize") {
+        if matches!(method, "surface.own" | "surface.disown") {
+            return self.change_owner(&call, params);
+        }
+        if matches!(method, "terminal.resize" | "session.resize") {
             return self.size_control(&call, params);
         }
         if method == METHOD_RESUME_ATTEMPT
@@ -2506,6 +2647,9 @@ impl HostApi {
         }
         if method == "workspace.attach" || method == "workspace.attach_all" {
             return self.workspace_attach(&call, method, params);
+        }
+        if method == "workspace.detach" {
+            return self.workspace_detach(call.client_id, params);
         }
         if method == "client.bootstrap" {
             return self.bootstrap(&call, params);

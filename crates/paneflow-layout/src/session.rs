@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use paneflow_config::schema::{
-    FloatingLayerSession, LayoutNode, SessionState, SurfaceDefinition, TabLayoutIds, TabSession,
-    WorkspaceSession,
+    DetachedSurfaceSession, FloatingLayerSession, LayoutNode, SessionState, SurfaceDefinition,
+    TabLayoutIds, TabSession, WorkspaceSession,
 };
 
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
@@ -101,6 +101,14 @@ fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
         space: ws.space.clone(),
         tabs,
         active_tab,
+        detached: ws
+            .detached
+            .iter()
+            .map(|saved| Surface {
+                id: SurfaceId(claims.claim(saved.surface)),
+                definition: saved.definition.clone(),
+            })
+            .collect(),
         extras: WorkspaceExtras {
             durable_id: ws.id.clone(),
             legacy_layout: ws.legacy_layout.clone(),
@@ -304,6 +312,11 @@ fn fill_workspace(ws: &mut Workspace, counter: &IdSource) {
     if ws.id.0 == 0 {
         ws.id = WorkspaceId(counter.allocate());
     }
+    for surface in &mut ws.detached {
+        if surface.id.0 == 0 {
+            surface.id = SurfaceId(counter.allocate());
+        }
+    }
     for tab in &mut ws.tabs {
         if tab.id.0 == 0 {
             tab.id = TabId(counter.allocate());
@@ -372,6 +385,14 @@ fn export_workspace(ws: &Workspace) -> WorkspaceSession {
         cwd: ws.cwd.clone(),
         tabs: ws.tabs.iter().map(export_tab).collect(),
         active_tab: ws.active_tab,
+        detached: ws
+            .detached
+            .iter()
+            .map(|surface| DetachedSurfaceSession {
+                surface: Some(surface.id.0),
+                definition: surface.definition.clone(),
+            })
+            .collect(),
         legacy_layout: ws.extras.legacy_layout.clone(),
         custom_buttons: ws.extras.custom_buttons.clone(),
         expanded_paths: ws.extras.expanded_paths.clone(),
@@ -506,6 +527,7 @@ mod tests {
                 ..TabSession::default()
             }],
             active_tab: 0,
+            detached: Vec::new(),
             legacy_layout: None,
             custom_buttons: Vec::new(),
             expanded_paths: Vec::new(),

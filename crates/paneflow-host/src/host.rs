@@ -814,6 +814,12 @@ impl SessionHost {
         )
     }
 
+    pub fn terminals_moved(&self) {
+        if let Some(shared) = self.control_shared.get() {
+            shared.terminals_moved(self);
+        }
+    }
+
     pub fn declare_hosts(&self, declared: crate::server::DeclaredHosts) -> std::io::Result<()> {
         self.control_shared().declare_hosts(self.home(), declared)
     }

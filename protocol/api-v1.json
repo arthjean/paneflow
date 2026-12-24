@@ -164,7 +164,7 @@
         {
           "owner": "client-2",
           "previous_owner": null,
-          "reason": "claim",
+          "reason": "take",
           "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
           "surface_id": 7,
           "workspace_id": 1
@@ -188,7 +188,7 @@
             ]
           },
           "reason": {
-            "description": "What moved the ownership, such as claim, detach, lost, disconnect or restore",
+            "description": "What moved the ownership: take, request, create, disown, detach, lost, disconnect or restore",
             "type": "string"
           },
           "session": {
@@ -10281,7 +10281,51 @@
           "result": {
             "index": 1,
             "panes": 1,
-            "title": "review"
+            "tabs": [
+              {
+                "floating": [],
+                "focused_pane_id": 16,
+                "name": null,
+                "panes": [
+                  {
+                    "pane_id": 16,
+                    "slot_id": 14,
+                    "surface": {
+                      "drag": [],
+                      "drop": [
+                        "file",
+                        "directory"
+                      ],
+                      "name": null,
+                      "owner": null,
+                      "session": null,
+                      "surface_id": 15,
+                      "type": "terminal",
+                      "ui": [
+                        "terminal"
+                      ],
+                      "variant": "terminal.shell"
+                    }
+                  }
+                ],
+                "root": {
+                  "kind": "pane",
+                  "pane_id": 16,
+                  "rect": {
+                    "height": 1.0,
+                    "width": 1.0,
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "slot_id": 14
+                },
+                "tab_id": 13,
+                "zoomed_floating_pane_id": null,
+                "zoomed_pane_id": null
+              }
+            ],
+            "title": "review",
+            "workspace_id": 12
           }
         }
       ],
@@ -10344,6 +10388,392 @@
       },
       "reply": "async",
       "result": {
+        "$defs": {
+          "ViewBounds": {
+            "additionalProperties": false,
+            "description": "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed",
+            "properties": {
+              "height": {
+                "format": "float",
+                "type": "number"
+              },
+              "width": {
+                "format": "float",
+                "type": "number"
+              },
+              "x": {
+                "format": "float",
+                "type": "number"
+              },
+              "y": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
+          "ViewChild": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "ratio": {
+                "description": "The share of the split this child takes, between 0 and 1",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ratio",
+              "node"
+            ],
+            "type": "object"
+          },
+          "ViewLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "$ref": "#/$defs/ViewBounds",
+                "description": "Where the layer sits over the tab, as fractions of the tab"
+              },
+              "layer_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimized": {
+                "description": "Whether the layer is out of sight; its terminals keep running",
+                "type": "boolean"
+              },
+              "root": {
+                "$ref": "#/$defs/ViewNode",
+                "description": "The split tree of the layer"
+              }
+            },
+            "required": [
+              "layer_id",
+              "bounds",
+              "minimized",
+              "root"
+            ],
+            "type": "object"
+          },
+          "ViewNode": {
+            "oneOf": [
+              {
+                "description": "A place that holds one pane",
+                "properties": {
+                  "kind": {
+                    "const": "pane",
+                    "type": "string"
+                  },
+                  "pane_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_id",
+                  "rect"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32",
+                "properties": {
+                  "active_pane_id": {
+                    "description": "The pane on screen",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "group",
+                    "type": "string"
+                  },
+                  "pane_ids": {
+                    "description": "The panes of the group, in tab order",
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_ids",
+                  "active_pane_id",
+                  "rect"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewChild"
+                    },
+                    "type": "array"
+                  },
+                  "direction": {
+                    "description": "horizontal or vertical",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "split",
+                    "type": "string"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "split_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "split_id",
+                  "direction",
+                  "children",
+                  "rect"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewPane": {
+            "additionalProperties": false,
+            "properties": {
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot_id": {
+                "description": "The pane's place in the split tree, which the panes of a group share",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surface": {
+                "$ref": "#/$defs/ViewSurface",
+                "description": "The one surface the pane holds"
+              }
+            },
+            "required": [
+              "pane_id",
+              "slot_id",
+              "surface"
+            ],
+            "type": "object"
+          },
+          "ViewSurface": {
+            "additionalProperties": false,
+            "properties": {
+              "drag": {
+                "description": "What can be dragged out of the surface",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "description": "What can be dropped on the surface, such as file or directory",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "live": {
+                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name the user gave the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "description": "Name of the surface's type, as surface_type.list gives it",
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant, such as terminal.shell",
+                "type": "string"
+              }
+            },
+            "required": [
+              "surface_id",
+              "type",
+              "variant",
+              "name",
+              "owner",
+              "session",
+              "ui",
+              "drag",
+              "drop"
+            ],
+            "type": "object"
+          },
+          "ViewTab": {
+            "additionalProperties": false,
+            "properties": {
+              "floating": {
+                "description": "The floating layers, from the one at the back to the one in front",
+                "items": {
+                  "$ref": "#/$defs/ViewLayer"
+                },
+                "type": "array"
+              },
+              "focused_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "panes": {
+                "description": "Every pane of the tab, tiled and floating; the panes of a group follow each other in tab order",
+                "items": {
+                  "$ref": "#/$defs/ViewPane"
+                },
+                "type": "array"
+              },
+              "root": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ViewNode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The split tree of the tiled panes, or null when none is tiled"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zoomed_floating_pane_id": {
+                "description": "The floating pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "zoomed_pane_id": {
+                "description": "The tiled pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "tab_id",
+              "name",
+              "focused_pane_id",
+              "zoomed_pane_id",
+              "zoomed_floating_pane_id",
+              "root",
+              "floating",
+              "panes"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
@@ -10357,14 +10787,28 @@
             "minimum": 0,
             "type": "integer"
           },
+          "tabs": {
+            "description": "The tabs the workspace opens with, as workspace.view gives them",
+            "items": {
+              "$ref": "#/$defs/ViewTab"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
+          "workspace_id",
           "index",
           "title",
-          "panes"
+          "panes",
+          "tabs"
         ],
         "title": "Created",
         "type": "object"
@@ -11536,7 +11980,19 @@
             "workspace_id": 1
           },
           "result": {
+            "client_id": "client-1",
             "event_scope": "workspace",
+            "view": {
+              "active_tab_id": null,
+              "layout": {
+                "id": 1,
+                "title": "paneflow"
+              },
+              "revision": 42,
+              "tabs": [],
+              "title": "paneflow",
+              "workspace_id": 1
+            },
             "workspace_ids": [
               1
             ]
@@ -11573,13 +12029,454 @@
               "all"
             ],
             "type": "string"
+          },
+          "ModelWorkspace": {
+            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots",
+            "type": "object"
+          },
+          "ViewBounds": {
+            "additionalProperties": false,
+            "description": "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed",
+            "properties": {
+              "height": {
+                "format": "float",
+                "type": "number"
+              },
+              "width": {
+                "format": "float",
+                "type": "number"
+              },
+              "x": {
+                "format": "float",
+                "type": "number"
+              },
+              "y": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
+          "ViewChild": {
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "ratio": {
+                "description": "The share of the split this child takes, between 0 and 1",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ratio",
+              "node"
+            ],
+            "type": "object"
+          },
+          "ViewLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "$ref": "#/$defs/ViewBounds",
+                "description": "Where the layer sits over the tab, as fractions of the tab"
+              },
+              "layer_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimized": {
+                "description": "Whether the layer is out of sight; its terminals keep running",
+                "type": "boolean"
+              },
+              "root": {
+                "$ref": "#/$defs/ViewNode",
+                "description": "The split tree of the layer"
+              }
+            },
+            "required": [
+              "layer_id",
+              "bounds",
+              "minimized",
+              "root"
+            ],
+            "type": "object"
+          },
+          "ViewNode": {
+            "oneOf": [
+              {
+                "description": "A place that holds one pane",
+                "properties": {
+                  "kind": {
+                    "const": "pane",
+                    "type": "string"
+                  },
+                  "pane_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_id",
+                  "rect"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32",
+                "properties": {
+                  "active_pane_id": {
+                    "description": "The pane on screen",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "group",
+                    "type": "string"
+                  },
+                  "pane_ids": {
+                    "description": "The panes of the group, in tab order",
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "slot_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "slot_id",
+                  "pane_ids",
+                  "active_pane_id",
+                  "rect"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewChild"
+                    },
+                    "type": "array"
+                  },
+                  "direction": {
+                    "description": "horizontal or vertical",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "split",
+                    "type": "string"
+                  },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "split_id": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "split_id",
+                  "direction",
+                  "children",
+                  "rect"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewPane": {
+            "additionalProperties": false,
+            "properties": {
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot_id": {
+                "description": "The pane's place in the split tree, which the panes of a group share",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surface": {
+                "$ref": "#/$defs/ViewSurface",
+                "description": "The one surface the pane holds"
+              }
+            },
+            "required": [
+              "pane_id",
+              "slot_id",
+              "surface"
+            ],
+            "type": "object"
+          },
+          "ViewSurface": {
+            "additionalProperties": false,
+            "properties": {
+              "drag": {
+                "description": "What can be dragged out of the surface",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "description": "What can be dropped on the surface, such as file or directory",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "live": {
+                "description": "Whether the surface runs now; absent when it is a process, whose state terminal events and agent.snapshot give",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name the user gave the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "description": "Name of the surface's type, as surface_type.list gives it",
+                "type": "string"
+              },
+              "ui": {
+                "description": "The interfaces a client can show the surface with, the preferred one first. A client uses the first it knows, and a placeholder when it knows none",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant, such as terminal.shell",
+                "type": "string"
+              }
+            },
+            "required": [
+              "surface_id",
+              "type",
+              "variant",
+              "name",
+              "owner",
+              "session",
+              "ui",
+              "drag",
+              "drop"
+            ],
+            "type": "object"
+          },
+          "ViewTab": {
+            "additionalProperties": false,
+            "properties": {
+              "floating": {
+                "description": "The floating layers, from the one at the back to the one in front",
+                "items": {
+                  "$ref": "#/$defs/ViewLayer"
+                },
+                "type": "array"
+              },
+              "focused_pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "panes": {
+                "description": "Every pane of the tab, tiled and floating; the panes of a group follow each other in tab order",
+                "items": {
+                  "$ref": "#/$defs/ViewPane"
+                },
+                "type": "array"
+              },
+              "root": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ViewNode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The split tree of the tiled panes, or null when none is tiled"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zoomed_floating_pane_id": {
+                "description": "The floating pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "zoomed_pane_id": {
+                "description": "The tiled pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "tab_id",
+              "name",
+              "focused_pane_id",
+              "zoomed_pane_id",
+              "zoomed_floating_pane_id",
+              "root",
+              "floating",
+              "panes"
+            ],
+            "type": "object"
+          },
+          "WorkspaceView": {
+            "additionalProperties": false,
+            "properties": {
+              "active_tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "layout": {
+                "$ref": "#/$defs/ModelWorkspace"
+              },
+              "revision": {
+                "description": "Rises with every change of the workspace's structure, above every revision a previous server start served; titles, program status and agent state never raise it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tabs": {
+                "items": {
+                  "$ref": "#/$defs/ViewTab"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "workspace_id",
+              "title",
+              "active_tab_id",
+              "tabs",
+              "layout"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "The caller's id, as client.list and the owner of a surface give it",
+            "type": "string"
+          },
           "event_scope": {
             "$ref": "#/$defs/EventScope"
+          },
+          "view": {
+            "$ref": "#/$defs/WorkspaceView",
+            "description": "The attached workspace, as workspace.view gives it"
           },
           "workspace_ids": {
             "description": "The workspaces this client is now attached to, or null when attached to all",
@@ -11596,7 +12493,9 @@
         },
         "required": [
           "workspace_ids",
-          "event_scope"
+          "event_scope",
+          "client_id",
+          "view"
         ],
         "title": "WorkspaceAttached",
         "type": "object"
@@ -11614,8 +12513,10 @@
             "event_scope": "all"
           },
           "result": {
+            "client_id": "client-1",
             "event_scope": "all",
-            "workspace_ids": null
+            "workspace_ids": null,
+            "workspaces": []
           }
         }
       ],
@@ -11654,16 +12555,95 @@
               "all"
             ],
             "type": "string"
+          },
+          "SpaceRef": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "WorkspaceRow": {
+            "additionalProperties": false,
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "index": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "panes": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "default": 0,
+                "description": "The revision of the workspace's view, as workspace.view returns it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "space": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SpaceRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace_id": {
+                "default": 0,
+                "description": "The workspace's stable id, the one workspace.view takes",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "workspace_id",
+              "revision",
+              "index",
+              "title",
+              "cwd",
+              "panes",
+              "active",
+              "space"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "The caller's id, as client.list and the owner of a surface give it",
+            "type": "string"
+          },
           "event_scope": {
             "$ref": "#/$defs/EventScope"
           },
           "workspace_ids": {
-            "description": "The workspaces this client is now attached to, or null when attached to all",
+            "description": "Always null: the client is attached to every workspace",
             "items": {
               "format": "uint64",
               "minimum": 0,
@@ -11673,13 +12653,22 @@
               "array",
               "null"
             ]
+          },
+          "workspaces": {
+            "description": "The workspaces, as workspace.list gives them",
+            "items": {
+              "$ref": "#/$defs/WorkspaceRow"
+            },
+            "type": "array"
           }
         },
         "required": [
           "workspace_ids",
-          "event_scope"
+          "event_scope",
+          "client_id",
+          "workspaces"
         ],
-        "title": "WorkspaceAttached",
+        "title": "AllAttached",
         "type": "object"
       },
       "scope": "none",
@@ -11692,12 +12681,69 @@
       "examples": [
         {
           "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "detached": true
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "workspace.detach",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace's stable id, as workspace.list gives it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "detached": {
+            "description": "Whether the client was attached to the workspace",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "detached"
+        ],
+        "title": "WorkspaceDetached",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Stop sending this client the events of one workspace. Its connection and its other attachments stay, and it gives back the terminals of the workspace it owned."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "preferred_workspace_id": 1
           },
           "result": {
+            "attached_workspaces": [],
+            "client_id": "client-1",
             "status": {},
             "tickets": [],
             "view": null,
+            "workspace": null,
             "workspaces": []
           }
         }
@@ -11708,8 +12754,78 @@
       "ordered": false,
       "owner": "host",
       "params": {
+        "$defs": {
+          "EventScope": {
+            "enum": [
+              "workspace",
+              "all"
+            ],
+            "type": "string"
+          },
+          "TicketKind": {
+            "additionalProperties": false,
+            "properties": {
+              "data_ref_id": {
+                "description": "Which data stream of the surface. A terminal has a single one, without an id: no ticket comes back for an id it does not have",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "subprotocol": {
+                "description": "Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "Name of a surface type, as surface_type.list gives it",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "attach_workspace_ids": {
+            "description": "The workspaces to attach to, as workspace.attach does; an unknown one is skipped. When absent, the workspace whose view comes back; an empty list attaches to none",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "data_tickets": {
+            "description": "The data tickets wanted for the visible surfaces of the views that come back; one plain ticket for each visible terminal when absent",
+            "items": {
+              "$ref": "#/$defs/TicketKind"
+            },
+            "maxItems": 8,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "event_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EventScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When given, also follow every workspace, as workspace.attach_all does with this scope"
+          },
           "preferred_workspace_id": {
             "description": "The workspace to return the view of; the active workspace when it is absent or names no workspace",
             "format": "uint64",
@@ -11726,11 +12842,48 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "AttachedWorkspace": {
+            "additionalProperties": false,
+            "properties": {
+              "view": {
+                "$ref": "#/$defs/WorkspaceView"
+              },
+              "workspace": {
+                "$ref": "#/$defs/WorkspaceRow",
+                "description": "The workspace, as workspace.list gives it"
+              }
+            },
+            "required": [
+              "workspace",
+              "view"
+            ],
+            "type": "object"
+          },
           "BootstrapTicket": {
             "additionalProperties": false,
             "properties": {
+              "data_ref_id": {
+                "description": "The data stream asked for, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expires_in_ms": {
+                "description": "How long the ticket stays valid, in milliseconds",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "session": {
                 "type": "string"
+              },
+              "subprotocol": {
+                "description": "The subprotocol the ticket is bound to, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "surface_id": {
                 "format": "uint64",
@@ -11738,14 +12891,23 @@
                 "type": "integer"
               },
               "ticket": {
-                "description": "A one-time data ticket for /api/data, valid 60 s",
+                "description": "A one-time data ticket for /api/data",
                 "type": "string"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
+              "workspace_id",
               "surface_id",
               "session",
-              "ticket"
+              "data_ref_id",
+              "subprotocol",
+              "ticket",
+              "expires_in_ms"
             ],
             "type": "object"
           },
@@ -12261,11 +13423,22 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "attached_workspaces": {
+            "description": "Each workspace this call attached the client to",
+            "items": {
+              "$ref": "#/$defs/AttachedWorkspace"
+            },
+            "type": "array"
+          },
+          "client_id": {
+            "description": "The caller's id, as client.list and the owner of a surface give it",
+            "type": "string"
+          },
           "status": {
             "description": "The server's status, as host.status answers it"
           },
           "tickets": {
-            "description": "A data ticket for each visible terminal of the view",
+            "description": "The data tickets of the visible terminals",
             "items": {
               "$ref": "#/$defs/BootstrapTicket"
             },
@@ -12282,6 +13455,17 @@
             ],
             "description": "The preferred workspace's view, or null when the server holds none"
           },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace view shows, or null when the server holds none"
+          },
           "workspaces": {
             "items": {
               "$ref": "#/$defs/WorkspaceRow"
@@ -12290,9 +13474,12 @@
           }
         },
         "required": [
+          "client_id",
           "status",
           "workspaces",
+          "workspace",
           "view",
+          "attached_workspaces",
           "tickets"
         ],
         "title": "Bootstrap",
@@ -12301,7 +13488,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and a data ticket for each visible terminal of that view."
+      "summary": "Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and data tickets for the visible terminals. It also attaches the client to that workspace, or to the ones it names."
     },
     {
       "audience": "anyone",
@@ -12315,6 +13502,7 @@
               {
                 "cmd": "zsh",
                 "cwd": "/home/me/dev",
+                "detached": false,
                 "name": "shell",
                 "sandboxed": false,
                 "scope": "workspace",
@@ -12413,6 +13601,11 @@
                   "null"
                 ]
               },
+              "detached": {
+                "default": false,
+                "description": "True when the surface runs outside every tab; surface.place shows it",
+                "type": "boolean"
+              },
               "name": {
                 "type": "string"
               },
@@ -12485,7 +13678,8 @@
               "tab_id",
               "tab_title",
               "space",
-              "sandboxed"
+              "sandboxed",
+              "detached"
             ],
             "type": "object"
           }
@@ -16534,10 +17728,20 @@
         {
           "params": {
             "mode": "request",
-            "surface_id": 1
+            "surface_ids": [
+              7
+            ],
+            "workspace_id": 1
           },
           "result": {
-            "owner": "client:1"
+            "owner": "client-1",
+            "surfaces": [
+              {
+                "owner": "client-1",
+                "session": "123e4567-e89b-42d3-a456-426614174000",
+                "surface_id": 7
+              }
+            ]
           }
         }
       ],
@@ -16555,6 +17759,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "generation": {
+            "description": "Only with one terminal",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -16576,6 +17781,146 @@
               {
                 "type": "null"
               }
+            ],
+            "description": "Only with one terminal"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "surface_ids": {
+            "description": "Several terminals of workspace_id at once; an empty list means every terminal of the workspace",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "description": "The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "OwnParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "SurfaceOwner": {
+            "additionalProperties": false,
+            "properties": {
+              "owner": {
+                "description": "The client that owns the terminal now, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "surface_id": {
+                "description": "The surface that shows the terminal, or the id the caller asked for it with; null when it has neither",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "surface_id",
+              "session",
+              "owner"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "description": "The owner of the first terminal of surfaces, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surfaces": {
+            "description": "Each terminal once, in the order it was asked for, or by surface id when the whole workspace was",
+            "items": {
+              "$ref": "#/$defs/SurfaceOwner"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owner",
+          "surfaces"
+        ],
+        "title": "SurfaceOwners",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Take terminals or request them when their owner leaves. Use workspace_id with surface_id, with surface_ids or alone for all of them, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "owner": null,
+            "surfaces": [
+              {
+                "owner": null,
+                "session": "123e4567-e89b-42d3-a456-426614174000",
+                "surface_id": 7
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.disown",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "description": "Only with one terminal",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "session": {
@@ -16592,7 +17937,20 @@
               "null"
             ]
           },
+          "surface_ids": {
+            "description": "Several terminals of workspace_id at once; an empty list means every terminal of the workspace",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "workspace_id": {
+            "description": "The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -16601,19 +17959,72 @@
             ]
           }
         },
-        "title": "OwnParams",
+        "title": "DisownParams",
         "type": "object"
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "SurfaceOwner": {
+            "additionalProperties": false,
+            "properties": {
+              "owner": {
+                "description": "The client that owns the terminal now, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "surface_id": {
+                "description": "The surface that shows the terminal, or the id the caller asked for it with; null when it has neither",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "surface_id",
+              "session",
+              "owner"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Fields",
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "description": "The owner of the first terminal of surfaces, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surfaces": {
+            "description": "Each terminal once, in the order it was asked for, or by surface id when the whole workspace was",
+            "items": {
+              "$ref": "#/$defs/SurfaceOwner"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owner",
+          "surfaces"
+        ],
+        "title": "SurfaceOwners",
         "type": "object"
       },
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request."
+      "summary": "Give terminals back. One the caller owns goes to the client waiting for it with a request, else nobody owns it. One the caller waits for is no longer requested. Any other terminal is left as it is."
     },
     {
       "audience": "anyone",
@@ -20970,6 +22381,7 @@
           },
           "result": {
             "pane_id": 10,
+            "revision": 43,
             "session": null,
             "surface_id": 9,
             "tab_id": 3,
@@ -20997,6 +22409,10 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "detached": {
+            "description": "Create it outside every tab: it runs and is listed, and surface.place shows it. Exclusive with direction",
+            "type": "boolean"
+          },
           "direction": {
             "anyOf": [
               {
@@ -21042,6 +22458,15 @@
           "variant": {
             "description": "Full name of the variant, such as terminal.shell; a type name alone means its first variant",
             "type": "string"
+          },
+          "workspace_id": {
+            "description": "The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -21056,6 +22481,16 @@
         "additionalProperties": false,
         "properties": {
           "pane_id": {
+            "description": "The new pane; null for a detached surface",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "The revision of the workspace's view once the surface exists",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -21073,9 +22508,13 @@
             "type": "integer"
           },
           "tab_id": {
+            "description": "The tab that shows it; null for a detached surface",
             "format": "uint64",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "type": {
             "type": "string"
@@ -21095,6 +22534,7 @@
           "pane_id",
           "tab_id",
           "workspace_id",
+          "revision",
           "type",
           "variant",
           "session"
@@ -21186,6 +22626,7 @@
               "live": true,
               "owner": null,
               "pane_id": 10,
+              "placement": "tiled",
               "session": null,
               "slot_id": 11,
               "surface_id": 9,
@@ -21224,6 +22665,14 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Placement": {
+            "enum": [
+              "tiled",
+              "floating",
+              "detached"
+            ],
+            "type": "string"
+          },
           "SurfaceAction": {
             "additionalProperties": false,
             "properties": {
@@ -21335,9 +22784,17 @@
                 ]
               },
               "pane_id": {
+                "description": "The pane that holds it; null when it is detached",
                 "format": "uint64",
                 "minimum": 0,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "placement": {
+                "$ref": "#/$defs/Placement",
+                "description": "Where the surface is: in the split tree of a tab, in a floating window, or detached, outside every tab. A detached surface keeps running and is saved with its workspace until it is closed or placed"
               },
               "session": {
                 "description": "The terminal session bound to the surface, or null",
@@ -21347,9 +22804,13 @@
                 ]
               },
               "slot_id": {
+                "description": "The pane's place in the split tree; null when it is detached",
                 "format": "uint64",
                 "minimum": 0,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "surface_id": {
                 "format": "uint64",
@@ -21357,9 +22818,13 @@
                 "type": "integer"
               },
               "tab_id": {
+                "description": "The tab that shows it; null when it is detached",
                 "format": "uint64",
                 "minimum": 0,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "type": {
                 "type": "string"
@@ -21383,6 +22848,7 @@
             "required": [
               "surface_id",
               "workspace_id",
+              "placement",
               "tab_id",
               "slot_id",
               "pane_id",
@@ -21572,6 +23038,424 @@
       "scope_note": null,
       "stream": false,
       "summary": "List what a person can do in a surface now, with the keys that do it."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "surface_id": 7
+          },
+          "result": {
+            "revision": 44,
+            "surface_id": 7,
+            "workspace_id": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.detach",
+      "ordered": true,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "description": "When given, the workspace that must hold the surface",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "surface_id"
+        ],
+        "title": "DetachParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "description": "The revision of the workspace's view without the surface",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id",
+          "workspace_id",
+          "revision"
+        ],
+        "title": "Detached",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Take a surface out of its tab without ending it. Its program keeps running, and surface.place shows it again."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "beside": 9,
+            "direction": "vertical",
+            "surface_id": 7
+          },
+          "result": {
+            "pane_id": 12,
+            "revision": 45,
+            "surface_id": 7,
+            "tab_id": 3,
+            "workspace_id": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.place",
+      "ordered": true,
+      "owner": "worker",
+      "params": {
+        "$defs": {
+          "SplitDirection": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "beside": {
+            "description": "Show it beside this surface; in a new tab when absent. Exclusive with workspace_id",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SplitDirection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Split the pane of beside this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to its group"
+          },
+          "focus": {
+            "description": "Also give it the focus of its tab",
+            "type": "boolean"
+          },
+          "surface_id": {
+            "description": "A detached surface",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "description": "The workspace of the new tab; the surface's own workspace when absent",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "surface_id"
+        ],
+        "title": "PlaceParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "pane_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "description": "The revision of the workspace's view with the surface",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "surface_id",
+          "pane_id",
+          "tab_id",
+          "workspace_id",
+          "revision"
+        ],
+        "title": "Placed",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Show a detached surface in a tab: beside another surface, or in a new tab."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "surfaces": [
+              {
+                "drag": [],
+                "drop": [
+                  "file",
+                  "directory"
+                ],
+                "label": "build",
+                "live": true,
+                "owner": "client-2",
+                "pane_id": null,
+                "placement": "detached",
+                "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+                "slot_id": null,
+                "surface_id": 7,
+                "tab_id": null,
+                "type": "terminal",
+                "ui": [
+                  "terminal"
+                ],
+                "variant": "terminal.shell",
+                "workspace_id": 1
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "workspace.list_surfaces",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace's stable id, as workspace.list gives it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Placement": {
+            "enum": [
+              "tiled",
+              "floating",
+              "detached"
+            ],
+            "type": "string"
+          },
+          "SurfaceDetails": {
+            "additionalProperties": false,
+            "properties": {
+              "drag": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "drop": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name of the surface, or the short name of its variant when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the pane; absent when it is tiled",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "live": {
+                "description": "Whether the surface runs now",
+                "type": "boolean"
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pane_id": {
+                "description": "The pane that holds it; null when it is detached",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "placement": {
+                "$ref": "#/$defs/Placement",
+                "description": "Where the surface is: in the split tree of a tab, in a floating window, or detached, outside every tab. A detached surface keeps running and is saved with its workspace until it is closed or placed"
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slot_id": {
+                "description": "The pane's place in the split tree; null when it is detached",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tab_id": {
+                "description": "The tab that shows it; null when it is detached",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string"
+              },
+              "ui": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "variant": {
+                "description": "Full name of the variant",
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "workspace_id",
+              "placement",
+              "tab_id",
+              "slot_id",
+              "pane_id",
+              "type",
+              "variant",
+              "label",
+              "ui",
+              "drag",
+              "drop",
+              "live",
+              "owner",
+              "session"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "surfaces": {
+            "description": "The surfaces of the tabs in order, then the detached ones, the oldest first",
+            "items": {
+              "$ref": "#/$defs/SurfaceDetails"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "surfaces"
+        ],
+        "title": "SurfaceDetailsList",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List every surface of one workspace, the detached ones included, with where it is, its type and its owner."
     },
     {
       "audience": "anyone",
@@ -22143,7 +24027,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. API revision 14 adds create_detached, detach_surface and place_surface, the ops behind surface.create with detached, surface.detach and surface.place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",

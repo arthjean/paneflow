@@ -60,11 +60,11 @@ pub enum Event {
         same_slot: bool,
     },
     SurfaceCreated {
-        pane: PaneId,
+        pane: Option<PaneId>,
         surface: SurfaceId,
     },
     SurfaceClosed {
-        pane: PaneId,
+        pane: Option<PaneId>,
         surface: SurfaceId,
     },
     SurfaceRenamed {
@@ -194,7 +194,7 @@ impl Event {
                     .unwrap_or_default()
             },
             Self::SurfaceCreated { pane, surface } | Self::SurfaceClosed { pane, surface } => {
-                surface_scope(before, after, Some(pane), surface)
+                surface_scope(before, after, pane, surface)
             }
             Self::SurfaceRenamed { surface } => surface_scope(before, after, None, surface),
         }
@@ -221,7 +221,16 @@ fn surface_scope(
             .into_iter()
             .find_map(|state| slot_scope(state, state.slot_of_pane(pane)?.id))
     });
-    let known = located.and_then(|(state, _)| state.surface(surface));
+    let known = after.surface(surface).or_else(|| before.surface(surface));
+    let owner = owner.or_else(|| {
+        let workspace = [after, before]
+            .into_iter()
+            .find_map(|state| state.workspace_of_surface(surface))?;
+        Some(EventScope {
+            workspace: Some(workspace.id),
+            ..EventScope::default()
+        })
+    });
     let layer = located.and_then(|(state, location)| {
         let layer = state.tab(location.tab)?.layer_of(location.slot)?;
         Some(layer.id)
@@ -242,7 +251,7 @@ struct Index<'a> {
     tabs: BTreeMap<TabId, (WorkspaceId, &'a Tab)>,
     slots: BTreeMap<SlotId, TabId>,
     panes: BTreeMap<PaneId, SlotId>,
-    surfaces: BTreeMap<SurfaceId, (PaneId, Option<&'a str>)>,
+    surfaces: BTreeMap<SurfaceId, (Option<PaneId>, Option<&'a str>)>,
 }
 
 fn index(state: &State) -> Index<'_> {
@@ -263,8 +272,14 @@ fn index(state: &State) -> Index<'_> {
         }
         for pane in ws.panes() {
             out.panes.insert(pane.id, pane.slot);
+            out.surfaces.insert(
+                pane.surface.id,
+                (Some(pane.id), pane.surface.display_name()),
+            );
+        }
+        for surface in &ws.detached {
             out.surfaces
-                .insert(pane.surface.id, (pane.id, pane.surface.display_name()));
+                .insert(surface.id, (None, surface.display_name()));
         }
     }
     out

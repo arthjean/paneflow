@@ -312,6 +312,7 @@ impl LayoutBridge {
         };
         let known = self.model.state().workspace(id);
         let legacy_layout = known.and_then(|known| known.extras.legacy_layout.clone());
+        let detached = known.map_or_else(Vec::new, |known| known.detached.clone());
         let (extras, tab_extras) = live;
         let mut tab_extras = tab_extras.into_iter();
         Workspace {
@@ -328,6 +329,7 @@ impl LayoutBridge {
                 })
                 .collect(),
             active_tab: ws.active_tab_idx(),
+            detached,
             extras: WorkspaceExtras {
                 legacy_layout,
                 ..extras

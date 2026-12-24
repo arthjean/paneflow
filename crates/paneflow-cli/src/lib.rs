@@ -328,13 +328,15 @@ enum Commands {
             long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
-            help = "From inside a Paneflow pane, the listing covers that pane's workspace. `all` lists every workspace"
+            help = "From inside a Paneflow pane, the listing covers that pane's workspace. `all` lists every workspace. A session outside the layout has no surface id: name it with `session:<id>`"
         )]
         scope: String,
     },
     #[command(alias = "read_pane", about = "Print a pane's scrollback")]
     Read {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
         #[arg(long, help = "Number of trailing lines (server clamps to 1..4000)")]
         lines: Option<u64>,
@@ -359,7 +361,9 @@ enum Commands {
         about = "Search a pane's scrollback for a substring/pattern"
     )]
     Search {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
         #[arg(help = "Pattern to search for")]
         pattern: String,
@@ -394,7 +398,9 @@ enum Commands {
     },
     #[command(about = "Read one surface's agent state (thinking / waiting / idle / errored / …)")]
     Status {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
         #[arg(
             long,
@@ -425,7 +431,7 @@ enum Commands {
         direction: SplitDir,
         #[arg(
             long,
-            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`"
+            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
         )]
         target: Option<String>,
     },
@@ -439,7 +445,9 @@ enum Commands {
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
     )]
     Send {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
         #[arg(help = "Text to inject (no trailing carriage return is added by default)")]
         text: String,
@@ -483,7 +491,9 @@ enum Commands {
     Ask(ask_cmd::AskArgs),
     #[command(about = "Give a targeted surface the keyboard focus")]
     Focus {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
     },
     #[command(
@@ -491,7 +501,9 @@ enum Commands {
         long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
     )]
     Key {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+        )]
         target: String,
         #[arg(help = "Dash-separated keystroke description (\"escape\", \"ctrl-c\", \"alt-f\")")]
         keystroke: String,
@@ -526,7 +538,7 @@ enum Commands {
         #[arg(
             long = "match",
             value_name = "SELECTOR",
-            help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
+            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
         )]
         selector: String,
         #[arg(

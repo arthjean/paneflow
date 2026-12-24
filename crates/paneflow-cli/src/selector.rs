@@ -2,14 +2,96 @@ use std::time::Instant;
 
 use paneflow_ipc_client::IpcTransport;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::CliError;
 use super::poll_profile::PollProfile;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct LayoutId(u64);
+
+impl LayoutId {
+    pub const fn of_layout(surface_id: u64) -> Self {
+        Self(surface_id)
+    }
+}
+
+impl std::fmt::Display for LayoutId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Pane {
+    Layout(LayoutId),
+    Outside { session: String },
+}
+
+impl Pane {
+    pub const fn of_layout(surface_id: u64) -> Self {
+        Self::Layout(LayoutId(surface_id))
+    }
+
+    pub fn params(&self) -> Value {
+        match self {
+            Self::Layout(id) => json!({"surface_id": id}),
+            Self::Outside { session } => json!({"session": session}),
+        }
+    }
+
+    pub fn params_with(&self, more: Value) -> Value {
+        let mut params = self.params();
+        if let (Some(params), Value::Object(more)) = (params.as_object_mut(), more) {
+            params.extend(more);
+        }
+        params
+    }
+
+    pub fn json(&self) -> Value {
+        match self {
+            Self::Layout(id) => json!(id),
+            Self::Outside { session } => json!(format!("session:{session}")),
+        }
+    }
+
+    pub fn in_layout(&self) -> Result<LayoutId, CliError> {
+        match self {
+            Self::Layout(id) => Ok(*id),
+            Self::Outside { .. } => Err(CliError::target(format!(
+                "{self} runs outside the layout; this command acts only on a surface of a workspace"
+            ))),
+        }
+    }
+
+    fn selector(&self) -> String {
+        match self {
+            Self::Layout(id) => format!("surface:{id}"),
+            Self::Outside { session } => format!("session:{session}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Pane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Layout(id) => id.fmt(f),
+            Self::Outside { session } => write!(f, "session:{session}"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct Surface {
-    pub surface_id: u64,
+    #[serde(default)]
+    pub surface_id: Option<u64>,
+    #[serde(default)]
+    pub alias: Option<u64>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -18,9 +100,29 @@ pub struct Surface {
     pub cmd: Option<String>,
 }
 
+impl Surface {
+    fn number(&self) -> Option<u64> {
+        self.surface_id.or(self.alias)
+    }
+
+    fn pane(&self) -> Option<Pane> {
+        if self.scope.as_deref() == Some("host") {
+            let session = self.session.clone()?;
+            return Some(Pane::Outside { session });
+        }
+        self.surface_id.map(Pane::of_layout)
+    }
+
+    fn is_in_layout(&self) -> bool {
+        matches!(self.pane(), Some(Pane::Layout(_)))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Selector<'a> {
     Id(u64),
+    Surface(u64),
+    Session(&'a str),
     Name(&'a str),
     Cmdline(&'a str),
     Cwd(&'a str),
@@ -40,6 +142,17 @@ fn parse_selector(raw: &str) -> Result<Selector<'_>, CliError> {
             return Err(CliError::target("cwd: selector needs a non-empty path"));
         }
         return Ok(Selector::Cwd(rest));
+    }
+    if let Some(rest) = raw.strip_prefix("surface:") {
+        return rest.parse().map(Selector::Surface).map_err(|_| {
+            CliError::target("surface: selector needs the number of a surface in the layout")
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("session:") {
+        if rest.is_empty() {
+            return Err(CliError::target("session: selector needs a session id"));
+        }
+        return Ok(Selector::Session(rest));
     }
     if let Ok(id) = raw.parse::<u64>() {
         return Ok(Selector::Id(id));
@@ -105,24 +218,30 @@ fn surfaces_for(
     reach: Reach,
 ) -> Result<Listing, CliError> {
     let listing = fetch_surfaces(client, reach)?;
-    if reach == Reach::OwnWorkspaceFirst
-        && listing.scoped
-        && matches_for(selector, &listing.surfaces).is_empty()
-    {
+    let found = matches_for(selector, &listing.surfaces);
+    let settled = match selector {
+        Selector::Id(_) => found.iter().any(|surface| surface.is_in_layout()),
+        _ => !found.is_empty(),
+    };
+    if reach == Reach::OwnWorkspaceFirst && listing.scoped && !settled {
         return fetch_surfaces(client, Reach::All);
     }
     Ok(listing)
 }
 
-pub fn resolve_target(client: &impl IpcTransport, target: &str) -> Result<u64, CliError> {
+pub fn resolve_target(client: &impl IpcTransport, target: &str) -> Result<Pane, CliError> {
     resolve_target_in(client, target, Reach::OwnWorkspaceFirst)
+}
+
+pub fn resolve_in_layout(client: &impl IpcTransport, target: &str) -> Result<LayoutId, CliError> {
+    resolve_target(client, target)?.in_layout()
 }
 
 pub fn resolve_target_in(
     client: &impl IpcTransport,
     target: &str,
     reach: Reach,
-) -> Result<u64, CliError> {
+) -> Result<Pane, CliError> {
     let selector = parse_selector(target)?;
     let listing = surfaces_for(client, &selector, reach)?;
     resolve(selector, &listing)
@@ -132,7 +251,7 @@ pub fn resolve_all(
     client: &impl IpcTransport,
     target: &str,
     reach: Reach,
-) -> Result<Vec<u64>, CliError> {
+) -> Result<Vec<Pane>, CliError> {
     let selector = parse_selector(target)?;
     let listing = surfaces_for(client, &selector, reach)?;
     every_match(&selector, &listing, target)
@@ -143,7 +262,7 @@ pub fn resolve_target_once_drawn(
     target: &str,
     deadline: Instant,
     poll: &PollProfile,
-) -> Result<Option<u64>, CliError> {
+) -> Result<Option<Pane>, CliError> {
     let selector = parse_selector(target)?;
     match surfaces_once_drawn(client, &selector, deadline, poll)? {
         Some(listing) => resolve(selector, &listing).map(Some),
@@ -156,7 +275,7 @@ pub fn resolve_all_once_drawn(
     target: &str,
     deadline: Instant,
     poll: &PollProfile,
-) -> Result<Option<Vec<u64>>, CliError> {
+) -> Result<Option<Vec<Pane>>, CliError> {
     let selector = parse_selector(target)?;
     let Some(listing) = surfaces_once_drawn(client, &selector, deadline, poll)? else {
         return Ok(None);
@@ -168,15 +287,16 @@ fn every_match(
     selector: &Selector<'_>,
     listing: &Listing,
     target: &str,
-) -> Result<Vec<u64>, CliError> {
-    let ids: Vec<u64> = matches_for(selector, &listing.surfaces)
-        .iter()
-        .map(|s| s.surface_id)
-        .collect();
-    if ids.is_empty() {
+) -> Result<Vec<Pane>, CliError> {
+    let found = matches_for(selector, &listing.surfaces);
+    if let (Selector::Id(_), [_, _, ..]) = (selector, found.as_slice()) {
+        return Err(ambiguous(target, &found));
+    }
+    let panes: Vec<Pane> = found.iter().filter_map(|surface| surface.pane()).collect();
+    if panes.is_empty() {
         return Err(no_match(target, listing));
     }
-    Ok(ids)
+    Ok(panes)
 }
 
 fn no_match(target: &str, listing: &Listing) -> CliError {
@@ -217,16 +337,15 @@ fn layout_rows(client: &impl IpcTransport) -> Option<Vec<Surface>> {
             .surfaces
             .into_iter()
             .map(|surface| Surface {
-                surface_id: surface.surface_id,
+                surface_id: Some(surface.surface_id),
                 name: surface.name,
-                cwd: None,
-                cmd: None,
+                ..Surface::default()
             })
             .collect(),
     )
 }
 
-fn resolve(selector: Selector<'_>, listing: &Listing) -> Result<u64, CliError> {
+fn resolve(selector: Selector<'_>, listing: &Listing) -> Result<Pane, CliError> {
     let label = selector_label(&selector);
     pick_unique(&matches_for(&selector, &listing.surfaces), &label)
         .map_err(|error| error.unwrap_or_else(|| no_match(&label, listing)))
@@ -234,7 +353,18 @@ fn resolve(selector: Selector<'_>, listing: &Listing) -> Result<u64, CliError> {
 
 fn matches_for<'s>(selector: &Selector<'_>, surfaces: &'s [Surface]) -> Vec<&'s Surface> {
     match selector {
-        Selector::Id(id) => surfaces.iter().filter(|s| s.surface_id == *id).collect(),
+        Selector::Id(id) => surfaces
+            .iter()
+            .filter(|s| s.number() == Some(*id))
+            .collect(),
+        Selector::Surface(id) => surfaces
+            .iter()
+            .filter(|s| s.pane() == Some(Pane::of_layout(*id)))
+            .collect(),
+        Selector::Session(session) => surfaces
+            .iter()
+            .filter(|s| s.session.as_deref() == Some(*session))
+            .collect(),
         Selector::Name(name) => matches_by_name(name, surfaces),
         Selector::Cmdline(sub) => {
             let needle = sub.to_lowercase();
@@ -304,27 +434,32 @@ fn matches_by_name<'s>(name: &str, surfaces: &'s [Surface]) -> Vec<&'s Surface> 
 fn selector_label(selector: &Selector<'_>) -> String {
     match selector {
         Selector::Id(id) => id.to_string(),
+        Selector::Surface(id) => format!("surface:{id}"),
+        Selector::Session(session) => format!("session:{session}"),
         Selector::Name(name) => (*name).to_string(),
         Selector::Cmdline(sub) => format!("cmdline:{sub}"),
         Selector::Cwd(path) => format!("cwd:{path}"),
     }
 }
 
-fn pick_unique(matches: &[&Surface], target: &str) -> Result<u64, Option<CliError>> {
+fn pick_unique(matches: &[&Surface], target: &str) -> Result<Pane, Option<CliError>> {
     match matches {
         [] => Err(None),
-        [one] => Ok(one.surface_id),
-        many => {
-            let listed = many
-                .iter()
-                .map(|s| format!("{}({})", s.surface_id, s.name.as_deref().unwrap_or("?")))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Err(Some(CliError::target(format!(
-                "ambiguous target '{target}'; matches: {listed}"
-            ))))
-        }
+        [one] => one.pane().ok_or(None),
+        many => Err(Some(ambiguous(target, many))),
     }
+}
+
+fn ambiguous(target: &str, matches: &[&Surface]) -> CliError {
+    let listed = matches
+        .iter()
+        .filter_map(|surface| {
+            let name = surface.name.as_deref().unwrap_or("?");
+            Some(format!("{}({name})", surface.pane()?.selector()))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    CliError::target(format!("ambiguous target '{target}'; matches: {listed}"))
 }
 
 #[cfg(test)]
@@ -334,10 +469,11 @@ mod tests {
 
     fn surface(id: u64, name: &str, cmd: &str, cwd: &str) -> Surface {
         Surface {
-            surface_id: id,
+            surface_id: Some(id),
             name: Some(name.to_string()),
             cmd: Some(cmd.to_string()),
             cwd: Some(cwd.to_string()),
+            ..Surface::default()
         }
     }
 
@@ -390,7 +526,7 @@ mod tests {
     fn id_resolves_when_present() {
         assert_eq!(
             resolve(Selector::Id(20), &listing(fixtures(), false)).unwrap(),
-            20
+            Pane::of_layout(20)
         );
     }
 
@@ -405,7 +541,7 @@ mod tests {
     fn exact_name_wins_over_prefix() {
         assert_eq!(
             resolve(Selector::Name("claude"), &listing(fixtures(), false)).unwrap(),
-            12
+            Pane::of_layout(12)
         );
     }
 
@@ -413,7 +549,7 @@ mod tests {
     fn unique_prefix_resolves() {
         assert_eq!(
             resolve(Selector::Name("cargo"), &listing(fixtures(), false)).unwrap(),
-            20
+            Pane::of_layout(20)
         );
     }
 
@@ -444,7 +580,7 @@ mod tests {
         ];
         let ids: Vec<u64> = matches_for(&Selector::Cwd("/home/a/repo"), &surfaces)
             .iter()
-            .map(|s| s.surface_id)
+            .filter_map(|s| s.surface_id)
             .collect();
         assert_eq!(ids, vec![1, 2]);
     }
@@ -491,7 +627,7 @@ mod tests {
         let surfaces = vec![surface(5, "agent", "claude", "/tmp")];
         assert_eq!(
             resolve(Selector::Cmdline("claude"), &listing(surfaces, false)).unwrap(),
-            5
+            Pane::of_layout(5)
         );
     }
 
@@ -544,10 +680,22 @@ mod tests {
 
     #[test]
     fn a_target_is_looked_up_in_the_callers_workspace_then_in_every_other_one() {
-        assert_eq!(resolve_target(&ScopedWindow, "4").unwrap(), 4);
-        assert_eq!(resolve_target(&ScopedWindow, "9").unwrap(), 9);
-        assert_eq!(resolve_target(&ScopedWindow, "foreign").unwrap(), 9);
-        assert_eq!(resolve_target(&ScopedWindow, "shared").unwrap(), 5);
+        assert_eq!(
+            resolve_target(&ScopedWindow, "4").unwrap(),
+            Pane::of_layout(4)
+        );
+        assert_eq!(
+            resolve_target(&ScopedWindow, "9").unwrap(),
+            Pane::of_layout(9)
+        );
+        assert_eq!(
+            resolve_target(&ScopedWindow, "foreign").unwrap(),
+            Pane::of_layout(9)
+        );
+        assert_eq!(
+            resolve_target(&ScopedWindow, "shared").unwrap(),
+            Pane::of_layout(5)
+        );
         let err = resolve_target_in(&ScopedWindow, "shared", Reach::All).unwrap_err();
         assert!(err.message.contains("ambiguous"), "{}", err.message);
         let err = resolve_target(&ScopedWindow, "cwd:/elsewhere").unwrap_err();
@@ -563,11 +711,11 @@ mod tests {
         let poll = PollProfile::default();
         assert_eq!(
             resolve_target_once_drawn(&window, "foreign", soon, &poll).unwrap(),
-            Some(9)
+            Some(Pane::of_layout(9))
         );
         assert_eq!(
             resolve_all_once_drawn(&window, "9", soon, &poll).unwrap(),
-            Some(vec![9])
+            Some(vec![Pane::of_layout(9)])
         );
         assert_eq!(
             resolve_target_once_drawn(&window, "pending", Instant::now(), &poll).unwrap(),

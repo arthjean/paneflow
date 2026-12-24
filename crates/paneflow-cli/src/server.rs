@@ -558,11 +558,15 @@ impl Server {
         }
     }
 
-    fn layout(&self) -> Option<headless::WorkerLayout> {
-        let view = self.raw("layout.view", json!({})).ok()?;
-        view.get("view")
-            .filter(|view| view.get("state").is_some())
-            .map(headless::worker_layout_of)
+    fn layout(&self) -> Result<Option<headless::WorkerLayout>, LinkError> {
+        match self.raw("layout.view", json!({})) {
+            Ok(view) => Ok(view
+                .get("view")
+                .filter(|view| view.get("state").is_some())
+                .map(headless::worker_layout_of)),
+            Err(error) if error.is_transport() => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 
     pub(super) fn projections(&self) -> Vec<Value> {
@@ -573,16 +577,23 @@ impl Server {
     }
 
     fn decorated(&self, method: &str, params: Value) -> Result<Value, LinkError> {
-        let Some(layout) = self.layout() else {
+        let Some(layout) = self.layout()? else {
             return self
                 .raw(method, params)
                 .map(|result| worker_state::with_projections(method, result, &self.projections()));
         };
         let requested = headless::requested_layout_surface(&params, &layout);
-        let params = if paneflow_host::control::CONTROLLER_ONLY_METHODS.contains(&method) {
-            params
+        let params = if paneflow_host::control::CONTROL_METHODS.contains(&method) {
+            headless::name_sessions(params, &layout).map_err(|surface| {
+                LinkError::of_response(&json!({
+                    "code": "not_found",
+                    "message": format!("surface {surface} not found, or it runs no terminal"),
+                }))
+            })?
+        } else if names_a_session(method, &params) {
+            headless::name_sessions(params.clone(), &layout).unwrap_or(params)
         } else {
-            headless::name_sessions(params, &layout)
+            params
         };
         match method {
             "surface.list" => self.raw(method, params).map(|listed| {
@@ -603,18 +614,34 @@ impl Server {
             }
             "surface.status" => self.raw(method, params).map(|status| {
                 let projections = self.projections();
-                let status = headless::with_requested_surface(status, requested);
-                worker_state::with_projections(
-                    method,
-                    headless::agent_status(status, &projections),
-                    &projections,
+                headless::with_requested_surface(
+                    worker_state::with_projections(
+                        method,
+                        headless::agent_status(status, &projections),
+                        &projections,
+                    ),
+                    requested,
                 )
             }),
-            _ => self
+            _ if paneflow_host::control::CONTROL_METHODS.contains(&method) => self
                 .raw(method, params)
                 .map(|result| headless::with_requested_surface(result, requested)),
+            _ => self.raw(method, params),
         }
     }
+}
+
+fn names_a_session(method: &str, params: &Value) -> bool {
+    const BY_SESSION: [&str; 7] = [
+        "client.key",
+        "client.keys",
+        "data.connect",
+        "surface.event",
+        "surface.own",
+        "surface.disown",
+        "terminal.resize",
+    ];
+    BY_SESSION.contains(&method) && params["workspace_id"].is_null() && params["ref"].is_null()
 }
 
 fn call_error(error: LinkError) -> IpcCallError {

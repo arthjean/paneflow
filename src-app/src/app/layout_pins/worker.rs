@@ -1038,6 +1038,55 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
 }
 
 #[gpui::test]
+fn pin_a_terminal_another_client_detaches_leaves_the_window_and_comes_back_with_its_session(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_terminal_another_client_detaches_leaves_the_window_and_comes_back_with_its_session,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    let a = rig.surface_id("a");
+    let b = rig.surface_id("b");
+    let shown = sessions_of(&window_snapshot(&mut rig));
+    rig.requests();
+
+    call(&home, "surface.detach", json!({"surface_id": b}));
+    pump(&mut rig, "b leaving the window", |app| {
+        settled(app) && shown_panes(app) == 1
+    });
+    rig.act(|app, _, cx| app.save_session(cx));
+    pump(&mut rig, "the window settling", settled);
+    let asked = rig.requests();
+    assert!(
+        !asked.iter().any(|request| request.starts_with("stop")),
+        "{asked:?}"
+    );
+    let held = &server_view(&home).state.workspaces[0].detached;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].id.0, b);
+    assert_eq!(held[0].session(), shown[1].as_ref());
+
+    call(
+        &home,
+        "surface.place",
+        json!({"surface_id": b, "beside": a, "direction": "vertical"}),
+    );
+    pump(&mut rig, "b coming back to the window", |app| {
+        settled(app) && shown_panes(app) == 2
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(sessions_of(&window_snapshot(&mut rig)), shown);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
 fn pin_a_workspace_the_server_no_longer_holds_leaves_the_window(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_a_workspace_the_server_no_longer_holds_leaves_the_window) {
         return;

@@ -107,6 +107,7 @@ struct Core {
     unsaved: BTreeMap<ConnectionId, BTreeMap<u64, Vec<String>>>,
     leases: HashMap<String, Vec<IdBlock>>,
     reload_before_next: bool,
+    reread: bool,
     live_sweep_due: bool,
     file_stamp: Option<FileStamp>,
     writing: bool,
@@ -262,12 +263,13 @@ fn launches_of(state: &paneflow_layout::State, spawns: &[SurfaceId]) -> Vec<Laun
 }
 
 fn surface_ids(state: &paneflow_layout::State, surface: SurfaceId) -> Option<EventIds> {
-    let at = state.find_surface(surface)?;
+    let workspace = state.workspace_of_surface(surface)?;
+    let at = state.find_surface(surface);
     Some(EventIds {
-        workspace_id: Some(at.workspace.get()),
-        tab_id: Some(at.tab.get()),
-        slot_id: Some(at.slot.get()),
-        pane_id: Some(at.pane.get()),
+        workspace_id: Some(workspace.id.get()),
+        tab_id: at.map(|at| at.tab.get()),
+        slot_id: at.map(|at| at.slot.get()),
+        pane_id: at.map(|at| at.pane.get()),
         surface_id: Some(surface.get()),
         session: state
             .surface(surface)
@@ -280,7 +282,7 @@ fn workspace_of(
     state: &paneflow_layout::State,
     surface: SurfaceId,
 ) -> Option<paneflow_layout::WorkspaceId> {
-    Some(state.find_surface(surface)?.workspace)
+    Some(state.workspace_of_surface(surface)?.id)
 }
 
 fn session_in(
@@ -723,16 +725,11 @@ fn keeps_in_the_sandbox(
     else {
         return Ok(());
     };
-    let escaping = after
-        .workspaces
-        .iter()
-        .flat_map(paneflow_layout::Workspace::panes)
-        .map(|pane| pane.surface.as_ref())
-        .find(|surface| {
-            before.surface(surface.id).is_none()
-                && !surfaces.is_process(surface.type_name())
-                && !surfaces.stays_in(sandbox, &surface.definition)
-        });
+    let escaping = after.surfaces().find(|surface| {
+        before.surface(surface.id).is_none()
+            && !surfaces.is_process(surface.type_name())
+            && !surfaces.stays_in(sandbox, &surface.definition)
+    });
     match escaping {
         Some(surface) => {
             authority.refuse_in_sandbox(&format!("a surface of type {}", surface.type_name()))
@@ -948,10 +945,8 @@ fn shown_terminals(
     state: &paneflow_layout::State,
 ) -> impl Iterator<Item = (&paneflow_layout::Surface, &SessionId)> {
     state
-        .workspaces
-        .iter()
-        .flat_map(paneflow_layout::Workspace::panes)
-        .filter_map(|pane| Some((pane.surface.as_ref(), pane.surface.session()?)))
+        .surfaces()
+        .filter_map(|surface| Some((surface, surface.session()?)))
 }
 
 fn launched_in(
@@ -1041,6 +1036,7 @@ impl LayoutAuthority {
                 unsaved: BTreeMap::new(),
                 leases: HashMap::new(),
                 reload_before_next: false,
+                reread: false,
                 live_sweep_due,
                 file_stamp: stamp,
                 writing: false,
@@ -1219,6 +1215,8 @@ impl LayoutAuthority {
         core.replaced = replaced;
         core.loaded = loaded;
         core.model = model;
+        core.reread = true;
+        self.wake.notify_all();
         core.file_stamp = file_stamp(&self.path);
         log::info!("paneflow-serve: reloaded the layout an earlier window wrote");
     }
@@ -1253,6 +1251,8 @@ impl LayoutAuthority {
         core.replaced = replaced;
         core.loaded = loaded;
         core.model = model;
+        core.reread = true;
+        self.wake.notify_all();
         core.dirty_since = None;
         log::info!(
             "paneflow-serve: {} changed outside the worker; the layout was read from it again",
@@ -1268,7 +1268,7 @@ impl LayoutAuthority {
     pub fn surface_session(&self, workspace: u64, surface: SurfaceId) -> Option<SessionId> {
         let core = self.lock();
         let state = core.model.state();
-        if state.find_surface(surface)?.workspace.get() != workspace {
+        if workspace_of(state, surface)?.get() != workspace {
             return None;
         }
         state.surface(surface)?.definition.session.clone()
@@ -1380,6 +1380,7 @@ impl LayoutAuthority {
             Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
         self.record_sandboxes();
+        self.follow_moved_terminals();
         self.wake.notify_all();
         committed
     }
@@ -1634,6 +1635,7 @@ impl LayoutAuthority {
             Ok(())
         };
         self.record_sandboxes();
+        self.follow_moved_terminals();
         self.wake.notify_all();
         placed.and(started)
     }
@@ -2021,7 +2023,7 @@ impl LayoutAuthority {
     ) -> Result<(Adopted, Vec<PublishedEvent>), ServeError> {
         self.adopt_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let snapshot = snapshot_from(view)?;
+        let mut snapshot = snapshot_from(view)?;
         let ended = self.ended_sessions();
         let mut core = self.lock();
         if connection != ConnectionId::INTERNAL && !core.attached.contains_key(&connection) {
@@ -2044,6 +2046,7 @@ impl LayoutAuthority {
         keeps_unsaved(&core, connection, core.model.state(), &snapshot.state)?;
         core.reload_before_next = false;
         let before = core.model.state().clone();
+        snapshot.state.keep_detached_of(&before);
         let previous = session_sessions(&core.model);
         let revision = (core.model.revision() + 1).max(snapshot.revision);
         let events = core.model.restore(Snapshot {
@@ -2108,15 +2111,13 @@ impl LayoutAuthority {
         let core = self.lock();
         let state = core.model.state();
         state
-            .workspaces
-            .iter()
-            .flat_map(paneflow_layout::Workspace::panes)
-            .filter(|pane| !self.surfaces.is_process(pane.surface.type_name()))
-            .filter_map(|pane| {
+            .surfaces()
+            .filter(|surface| !self.surfaces.is_process(surface.type_name()))
+            .filter_map(|surface| {
                 Some(WantedSurface {
-                    surface: pane.surface.id.get(),
-                    definition: pane.surface.definition.clone(),
-                    ids: surface_ids(state, pane.surface.id)?,
+                    surface: surface.id.get(),
+                    definition: surface.definition.clone(),
+                    ids: surface_ids(state, surface.id)?,
                 })
             })
             .collect()
@@ -2161,13 +2162,63 @@ impl LayoutAuthority {
         let id = paneflow_layout::WorkspaceId(workspace_id);
         let view = core.model.state().workspace(id).and_then(|workspace| {
             let revision = core.views.revision(id)?;
-            Some(crate::workspace_views::workspace_view(
-                workspace,
-                revision,
-                &self.surfaces,
-            ))
+            Some(core.views.view(workspace, revision, &self.surfaces))
         });
         (view, events)
+    }
+
+    pub fn workspace_terminals(&self, workspace: u64) -> Option<Vec<(u64, SessionId)>> {
+        let core = self.lock();
+        let held = core
+            .model
+            .state()
+            .workspace(paneflow_layout::WorkspaceId(workspace))?;
+        let mut terminals: Vec<(u64, SessionId)> = held
+            .surfaces()
+            .filter_map(|surface| Some((surface.id.get(), surface.session()?.clone())))
+            .collect();
+        terminals.sort_by_key(|(surface, _)| *surface);
+        Some(terminals)
+    }
+
+    pub fn detached_sessions(&self) -> HashSet<SessionId> {
+        self.lock()
+            .model
+            .state()
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.detached)
+            .filter_map(|surface| surface.session().cloned())
+            .collect()
+    }
+
+    pub fn follow_moved_terminals(&self) {
+        self.host.host().terminals_moved();
+    }
+
+    pub fn owners_changed(
+        &self,
+        changes: Vec<(SessionId, Option<String>)>,
+        log_events: LogEvents<'_>,
+    ) {
+        let mut core = self.lock();
+        for (session, owner) in changes {
+            core.views.set_owner(&session, owner);
+        }
+        let events = Self::settle_views(&mut core);
+        log_events(&events);
+    }
+
+    pub fn view_revision(&self, workspace: paneflow_layout::WorkspaceId) -> u64 {
+        self.lock().views.revision(workspace).unwrap_or_default()
+    }
+
+    pub fn is_detached(&self, surface: u64) -> bool {
+        self.lock().model.state().is_detached(SurfaceId(surface))
+    }
+
+    pub fn owner_of(&self, session: &SessionId) -> Option<String> {
+        self.lock().views.owner_of(session)
     }
 
     pub fn session_places(&self) -> SessionPlaces {
@@ -2259,6 +2310,7 @@ impl LayoutAuthority {
             Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
         self.record_sandboxes();
+        self.follow_moved_terminals();
         self.wake.notify_all();
         committed
     }
@@ -2579,7 +2631,7 @@ impl LayoutAuthority {
     fn run(&self) {
         let mut sandboxes_read = Instant::now();
         loop {
-            let (write, work) = {
+            let (write, work, reread) = {
                 let mut core = self.lock();
                 loop {
                     if core.closed {
@@ -2597,7 +2649,9 @@ impl LayoutAuthority {
                     }
                     let folder_due = sandboxes_read.elapsed() >= IDLE_WAKE
                         && awaits_its_sandbox_folder(core.model.state());
-                    if !core.writing && (due || folder_due || !core.host_work.is_empty()) {
+                    if !core.writing
+                        && (due || folder_due || core.reread || !core.host_work.is_empty())
+                    {
                         break;
                     }
                     let wait = Self::next_deadline(&core).max(Duration::from_millis(1));
@@ -2620,8 +2674,11 @@ impl LayoutAuthority {
                     None
                 };
                 let work: Vec<HostWork> = core.host_work.drain(..).collect();
-                (write, work)
+                (write, work, std::mem::take(&mut core.reread))
             };
+            if reread {
+                self.follow_moved_terminals();
+            }
             if let Some((session, revision, replaced)) = write {
                 self.write(&session, revision, replaced);
             }

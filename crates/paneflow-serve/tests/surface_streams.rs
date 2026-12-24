@@ -587,8 +587,8 @@ fn an_older_client_streams_a_terminal_and_reads_its_ticket_as_before() {
     let bench = Bench::open();
     let mut client = bench.client();
     let placed = bench.place(&mut client);
-    let newest = API_REVISION;
-    let mut older = Client::connect_revision(&bench.endpoint(), "older", newest - 1).unwrap();
+    let before = paneflow_api::history::DATA_STREAMS_REVISION - 1;
+    let mut older = Client::connect_revision(&bench.endpoint(), "older", before).unwrap();
     let boot = ok(
         &mut older,
         "client.bootstrap",

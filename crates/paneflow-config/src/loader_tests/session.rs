@@ -8,6 +8,7 @@ fn make_workspace(title: &str, cwd: &str, tabs: Vec<TabSession>) -> WorkspaceSes
         cwd: cwd.to_string(),
         tabs,
         active_tab: 0,
+        detached: Vec::new(),
         legacy_layout: None,
         custom_buttons: vec![],
         expanded_paths: vec![],
@@ -1077,4 +1078,21 @@ fn a_dock_session_round_trips_its_tabs_and_an_older_session_has_none() {
             .contains("dock"),
         "a tab without a dock writes no dock field"
     );
+}
+
+#[test]
+fn a_detached_terminal_that_cannot_be_read_is_noticed_and_costs_no_other() {
+    let saved = serde_json::json!({
+        "version": crate::schema::SESSION_SCHEMA_VERSION,
+        "active_workspace": 0,
+        "workspaces": [{"title": "work", "cwd": "", "detached": [
+            {"surface": 7, "definition": {"custom_name": "aside"}},
+            {"surface": "broken", "definition": 3},
+        ]}],
+    });
+    let read = <crate::schema::SessionState as serde::Deserialize>::deserialize(&saved).unwrap();
+    let detached = &read.workspaces[0].detached;
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].surface, Some(7));
+    assert!(!crate::schema::holds_every_part(&read, &saved));
 }

@@ -1,3 +1,4 @@
+mod detached;
 mod events;
 mod ids;
 mod model;
@@ -11,6 +12,7 @@ use std::collections::BTreeSet;
 
 use paneflow_config::schema::SessionId;
 
+pub use detached::Place;
 pub use events::{Event, EventScope};
 pub use ids::{
     IdBlock, IdSource, LEASE_BLOCK, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId,
@@ -399,6 +401,7 @@ fn collect_ids(state: &State) -> Vec<u64> {
         for pane in ws.panes() {
             ids.extend(pane.owned_ids());
         }
+        ids.extend(ws.detached.iter().map(|surface| surface.id.get()));
     }
     ids
 }

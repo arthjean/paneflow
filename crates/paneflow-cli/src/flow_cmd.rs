@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::flow_spec::{self, FlowPlan, OnFailure, Unit, UnitAction};
 use super::poll_profile::PollProfile;
-use super::selector::Reach;
+use super::selector::{LayoutId, Pane, Reach};
 use super::surface_read::{
     READ_WINDOW_LINES, ReadSnapshot, SurfaceRead, read_baseline, read_surface, text_after_baseline,
 };
@@ -41,7 +41,7 @@ fn without_error_code(error: &str) -> &str {
         .map_or(error, |(_, message)| message)
 }
 
-fn send_refusal_reason(sid: u64, text: &str, refusal: &str) -> String {
+fn send_refusal_reason(sid: &Pane, text: &str, refusal: &str) -> String {
     if !paneflow_ipc_client::send_text::text_contains_submit_byte(text)
         || !refusal.contains("bracketed paste")
     {
@@ -251,7 +251,7 @@ struct UnitRun {
     command: Option<String>,
     worktree: Option<WorktreePlan>,
     state: State,
-    surface_id: Option<u64>,
+    pane: Option<Pane>,
     started: Option<Instant>,
     finished: Option<Instant>,
     error: Option<String>,
@@ -264,7 +264,7 @@ impl UnitRun {
             command,
             worktree,
             state: State::Pending,
-            surface_id: None,
+            pane: None,
             started: None,
             finished: None,
             error: None,
@@ -282,10 +282,10 @@ struct Engine<'c, T: IpcTransport> {
     started: Instant,
     json_out: bool,
     split_count: usize,
-    anchor: Option<u64>,
+    anchor: Option<LayoutId>,
     reach: Reach,
-    created: HashSet<u64>,
-    shown: HashSet<u64>,
+    created: HashSet<Pane>,
+    shown: HashSet<Pane>,
     poll: PollProfile,
 }
 
@@ -377,10 +377,15 @@ impl<T: IpcTransport> Engine<'_, T> {
             }
         };
         drop(created_worktrees);
-        let ids: Vec<u64> = result
+        let ids: Vec<LayoutId> = result
             .get("surface_ids")
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(Value::as_u64).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_u64)
+                    .map(LayoutId::of_layout)
+                    .collect()
+            })
             .unwrap_or_default();
         if ids.len() != roots.len() {
             return Err(CliError::runtime(format!(
@@ -393,8 +398,8 @@ impl<T: IpcTransport> Engine<'_, T> {
         self.anchor = ids.first().copied();
         let now = Instant::now();
         for (&i, sid) in roots.iter().zip(ids) {
-            self.created.insert(sid);
-            self.runs[i].surface_id = Some(sid);
+            self.created.insert(Pane::Layout(sid));
+            self.runs[i].pane = Some(Pane::Layout(sid));
             self.runs[i].started = Some(now);
             self.enter_post_action_state(i);
         }
@@ -449,9 +454,9 @@ impl<T: IpcTransport> Engine<'_, T> {
                     baseline,
                 } => {
                     let (deadline, re, baseline) = (*deadline, re.clone(), baseline.clone());
-                    let sid = self.runs[i].surface_id.expect("polling has a surface");
-                    match self.read_window(sid, READ_WINDOW_LINES)? {
-                        SurfaceRead::Gone if self.not_shown_yet(sid) => {
+                    let sid = self.runs[i].pane.clone().expect("polling has a surface");
+                    match self.read_window(&sid, READ_WINDOW_LINES)? {
+                        SurfaceRead::Gone if self.not_shown_yet(&sid) => {
                             if Instant::now() >= deadline {
                                 let (_, timeout) =
                                     self.runs[i].unit.ready.clone().expect("polling has ready");
@@ -509,9 +514,9 @@ impl<T: IpcTransport> Engine<'_, T> {
                 } => {
                     let (last_generation, mut stable, since, appear_within) =
                         (*last_generation, *stable, *since, *appear_within);
-                    let sid = self.runs[i].surface_id.expect("settling has a surface");
-                    if self.not_shown_yet(sid) {
-                        match self.read_window(sid, SETTLE_WINDOW_LINES)? {
+                    let sid = self.runs[i].pane.clone().expect("settling has a surface");
+                    if self.not_shown_yet(&sid) {
+                        match self.read_window(&sid, SETTLE_WINDOW_LINES)? {
                             SurfaceRead::Snapshot(snapshot) => {
                                 self.runs[i].state = State::Settling {
                                     last_generation: snapshot.output_generation,
@@ -537,7 +542,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                     let elapsed = since.elapsed();
                     let mut fire = elapsed >= self.poll.flow_settle_max;
                     if !fire {
-                        match self.read_window(sid, SETTLE_WINDOW_LINES)? {
+                        match self.read_window(&sid, SETTLE_WINDOW_LINES)? {
                             SurfaceRead::Gone => {
                                 self.fail(i, "pane closed before the text could be fed", false);
                                 continue;
@@ -594,8 +599,8 @@ impl<T: IpcTransport> Engine<'_, T> {
                 return Ok(());
             }
         };
-        let sid = self.runs[i].surface_id.expect("feeding has a surface");
-        let baseline = match read_baseline(self.client, sid, READ_WINDOW_LINES, &self.poll)? {
+        let sid = self.runs[i].pane.clone().expect("feeding has a surface");
+        let baseline = match read_baseline(self.client, &sid, READ_WINDOW_LINES, &self.poll)? {
             Some(snapshot) => Some(snapshot),
             None => {
                 self.fail(i, "pane closed before the text could be fed", false);
@@ -604,13 +609,13 @@ impl<T: IpcTransport> Engine<'_, T> {
         };
         let submit = self.runs[i].unit.submit;
         let before_submit = if submit {
-            super::send_cmd::status_of(self.client, sid)
+            super::send_cmd::status_of(self.client, &sid)
         } else {
             None
         };
         match self.client.try_call(
             "surface.send_text",
-            json!({ "surface_id": sid, "text": text, "submit": submit }),
+            sid.params_with(json!({ "text": text, "submit": submit })),
         ) {
             Ok(result) => {
                 if let Some(msg) = result.get("error").and_then(Value::as_str) {
@@ -621,7 +626,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                 if super::send_cmd::should_wait_for_submit_start(&result) {
                     let start = super::send_cmd::confirm_turn_start(
                         self.client,
-                        sid,
+                        &sid,
                         before_submit.as_ref(),
                         self.poll.submit_start_timeout,
                         self.poll.submit_start_poll,
@@ -645,7 +650,7 @@ impl<T: IpcTransport> Engine<'_, T> {
             }
             Err(e) => match request_refusal(e) {
                 Ok(refusal) => {
-                    let reason = send_refusal_reason(sid, &text, &refusal);
+                    let reason = send_refusal_reason(&sid, &text, &refusal);
                     self.fail(i, &reason, false);
                     Ok(())
                 }
@@ -741,8 +746,9 @@ impl<T: IpcTransport> Engine<'_, T> {
                             self.fail(i, &msg, false);
                             return Ok(());
                         }
-                        self.runs[i].surface_id = result.get("surface_id").and_then(Value::as_u64);
-                        let Some(sid) = self.runs[i].surface_id else {
+                        let created = result["surface_id"].as_u64().map(Pane::of_layout);
+                        self.runs[i].pane.clone_from(&created);
+                        let Some(sid) = created else {
                             self.rollback_unit_worktree(i, created_worktree);
                             self.fail(i, "surface.split returned no surface_id", false);
                             return Ok(());
@@ -773,7 +779,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                 };
                 match sid {
                     Ok(sid) => {
-                        self.runs[i].surface_id = Some(sid);
+                        self.runs[i].pane = Some(sid);
                         self.enter_post_action_state(i);
                     }
                     Err(e) => {
@@ -786,8 +792,8 @@ impl<T: IpcTransport> Engine<'_, T> {
         Ok(())
     }
 
-    fn resolve_flow_target(&self, target: &str) -> Option<Result<u64, CliError>> {
-        let matches: Vec<(&str, u64)> = self
+    fn resolve_flow_target(&self, target: &str) -> Option<Result<Pane, CliError>> {
+        let matches: Vec<(&str, &Pane)> = self
             .runs
             .iter()
             .filter_map(|r| {
@@ -795,14 +801,14 @@ impl<T: IpcTransport> Engine<'_, T> {
                     return None;
                 };
                 if s.name == target || r.unit.id == target || r.unit.group == target {
-                    return r.surface_id.map(|sid| (r.unit.id.as_str(), sid));
+                    return r.pane.as_ref().map(|pane| (r.unit.id.as_str(), pane));
                 }
                 None
             })
             .collect();
         match matches.as_slice() {
             [] => None,
-            [(_, sid)] => Some(Ok(*sid)),
+            [(_, sid)] => Some(Ok((*sid).clone())),
             many => {
                 let listed = many
                     .iter()
@@ -825,17 +831,17 @@ impl<T: IpcTransport> Engine<'_, T> {
         }
     }
 
-    fn read_window(&mut self, sid: u64, lines: u64) -> Result<SurfaceRead, String> {
+    fn read_window(&mut self, sid: &Pane, lines: u64) -> Result<SurfaceRead, String> {
         let read = read_surface(self.client, sid, lines, &self.poll)
             .map_err(|e| format!("instance unreachable: {e}"))?;
         if matches!(read, SurfaceRead::Snapshot(_)) {
-            self.shown.insert(sid);
+            self.shown.insert(sid.clone());
         }
         Ok(read)
     }
 
-    fn not_shown_yet(&self, sid: u64) -> bool {
-        self.created.contains(&sid) && !self.shown.contains(&sid)
+    fn not_shown_yet(&self, sid: &Pane) -> bool {
+        self.created.contains(sid) && !self.shown.contains(sid)
     }
 
     fn fail(&mut self, i: usize, error: &str, timeout: bool) {
@@ -905,7 +911,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                         (Some(s), Some(f)) => Some(f.duration_since(s).as_millis() as u64),
                         _ => None,
                     },
-                    "surface_id": r.surface_id,
+                    "surface_id": r.pane.as_ref().map(Pane::json),
                     "error": r.error,
                 })
             })
@@ -1104,7 +1110,7 @@ mod tests {
             submit: false,
         };
         let mut run = UnitRun::new(spawn, Some("true".to_string()), None);
-        run.surface_id = Some(42);
+        run.pane = Some(Pane::of_layout(42));
         let fake = FakeInstance::new();
         let engine = Engine {
             client: &fake,
@@ -1116,7 +1122,7 @@ mod tests {
             started: Instant::now(),
             json_out: true,
             split_count: 0,
-            anchor: Some(42),
+            anchor: Some(LayoutId::of_layout(42)),
             reach: Reach::OwnWorkspaceFirst,
             created: HashSet::new(),
             shown: HashSet::new(),
@@ -1127,21 +1133,21 @@ mod tests {
                 .resolve_flow_target("impl")
                 .expect("found")
                 .expect("ok"),
-            42
+            Pane::of_layout(42)
         );
         assert_eq!(
             engine
                 .resolve_flow_target("custom")
                 .expect("found")
                 .expect("ok"),
-            42
+            Pane::of_layout(42)
         );
         assert_eq!(
             engine
                 .resolve_flow_target("feature")
                 .expect("found")
                 .expect("ok"),
-            42
+            Pane::of_layout(42)
         );
     }
 

@@ -82,6 +82,7 @@ fn write_session_with(home: &Path, session: &paneflow_config::schema::SessionId)
                 ..TabSession::default()
             }],
             active_tab: 0,
+            detached: Vec::new(),
             legacy_layout: None,
             custom_buttons: Vec::new(),
             expanded_paths: Vec::new(),

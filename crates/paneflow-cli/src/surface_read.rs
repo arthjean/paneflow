@@ -2,6 +2,7 @@ use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use serde_json::{Value, json};
 
 use super::poll_profile::PollProfile;
+use super::selector::Pane;
 
 pub(super) const READ_WINDOW_LINES: u64 = 500;
 
@@ -27,13 +28,10 @@ pub(super) fn is_surface_gone_error(message: &str) -> bool {
 
 fn read_surface_once(
     client: &impl IpcTransport,
-    surface_id: u64,
+    pane: &Pane,
     lines: u64,
 ) -> Result<SurfaceRead, IpcCallError> {
-    match client.try_call(
-        "surface.read",
-        json!({ "surface_id": surface_id, "lines": lines }),
-    ) {
+    match client.try_call("surface.read", pane.params_with(json!({ "lines": lines }))) {
         Ok(result) => Ok(SurfaceRead::Snapshot(ReadSnapshot {
             text: result
                 .get("text")
@@ -51,13 +49,13 @@ fn read_surface_once(
 
 pub(super) fn read_surface(
     client: &impl IpcTransport,
-    surface_id: u64,
+    pane: &Pane,
     lines: u64,
     poll: &PollProfile,
 ) -> Result<SurfaceRead, IpcCallError> {
     let mut attempt = 0;
     loop {
-        match read_surface_once(client, surface_id, lines) {
+        match read_surface_once(client, pane, lines) {
             Err(error) if error.is_transient() => {
                 if attempt == TRANSIENT_RETRIES {
                     return Ok(SurfaceRead::Skipped);
@@ -72,18 +70,18 @@ pub(super) fn read_surface(
 
 pub(super) fn read_baseline(
     client: &impl IpcTransport,
-    surface_id: u64,
+    pane: &Pane,
     lines: u64,
     poll: &PollProfile,
 ) -> Result<Option<ReadSnapshot>, String> {
     let mut attempt = 0;
     loop {
-        match read_surface(client, surface_id, lines, poll) {
+        match read_surface(client, pane, lines, poll) {
             Ok(SurfaceRead::Snapshot(snapshot)) => return Ok(Some(snapshot)),
             Ok(SurfaceRead::Gone) => return Ok(None),
             Ok(SurfaceRead::Skipped) => {
                 return Err(format!(
-                    "could not read the baseline of surface {surface_id}: Paneflow stayed busy"
+                    "could not read the baseline of surface {pane}: Paneflow stayed busy"
                 ));
             }
             Err(error)
@@ -91,7 +89,7 @@ pub(super) fn read_baseline(
                     || attempt == TRANSIENT_RETRIES =>
             {
                 return Err(format!(
-                    "could not read the baseline of surface {surface_id}: {error}"
+                    "could not read the baseline of surface {pane}: {error}"
                 ));
             }
             Err(_) => {

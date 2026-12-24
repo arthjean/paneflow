@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use super::poll_profile::PollProfile;
-use super::selector::{resolve_all_once_drawn, resolve_target_once_drawn};
+use super::selector::{Pane, resolve_all_once_drawn, resolve_target_once_drawn};
 use super::send_cmd::status_of;
 use super::surface_read::{
     READ_WINDOW_LINES, ReadSnapshot, SurfaceRead, read_baseline, read_surface, text_after_baseline,
@@ -44,41 +44,41 @@ pub fn wait(
     let deadline = Instant::now() + timeout;
     let resolved = match mode {
         MatchMode::Single => {
-            resolve_target_once_drawn(client, target, deadline, poll)?.map(|id| vec![id])
+            resolve_target_once_drawn(client, target, deadline, poll)?.map(|pane| vec![pane])
         }
         MatchMode::Any | MatchMode::All => resolve_all_once_drawn(client, target, deadline, poll)?,
     };
-    let Some(ids) = resolved else {
+    let Some(panes) = resolved else {
         return Ok(never_drawn(target, timeout));
     };
-    let mut baselines: HashMap<u64, Option<ReadSnapshot>> = HashMap::with_capacity(ids.len());
-    for &id in &ids {
+    let mut baselines: HashMap<&Pane, Option<ReadSnapshot>> = HashMap::with_capacity(panes.len());
+    for pane in &panes {
         let baseline =
-            read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
-        baselines.insert(id, baseline);
+            read_baseline(client, pane, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
+        baselines.insert(pane, baseline);
     }
 
-    let mut all_matches: HashMap<u64, Vec<String>> = HashMap::new();
+    let mut all_matches: HashMap<&Pane, Vec<String>> = HashMap::new();
 
     loop {
-        let mut matched_now: HashMap<u64, Vec<String>> = HashMap::new();
+        let mut matched_now: HashMap<&Pane, Vec<String>> = HashMap::new();
         let mut alive = 0usize;
-        for &id in &ids {
-            if mode == MatchMode::All && all_matches.contains_key(&id) {
+        for pane in &panes {
+            if mode == MatchMode::All && all_matches.contains_key(pane) {
                 continue;
             }
             match read_matches_since(
                 client,
-                id,
+                pane,
                 &re,
-                baselines.get(&id).and_then(|b| b.as_ref()),
+                baselines.get(pane).and_then(|b| b.as_ref()),
                 poll,
             )? {
                 PaneState::Matched(lines) => {
                     alive += 1;
-                    matched_now.insert(id, lines.clone());
+                    matched_now.insert(pane, lines.clone());
                     if mode == MatchMode::All {
-                        all_matches.insert(id, lines);
+                        all_matches.insert(pane, lines);
                     }
                 }
                 PaneState::NoMatch | PaneState::Skipped => alive += 1,
@@ -90,31 +90,30 @@ pub fn wait(
             MatchMode::All => all_matches.len(),
             MatchMode::Single | MatchMode::Any => matched_now.len(),
         };
-        if is_done(mode, matched_count, ids.len()) {
-            let matched_ids: Vec<u64> = match mode {
-                MatchMode::All => ids
+        if is_done(mode, matched_count, panes.len()) {
+            let matched: Vec<&Pane> = match mode {
+                MatchMode::All => panes
                     .iter()
-                    .copied()
-                    .filter(|id| all_matches.contains_key(id))
+                    .filter(|pane| all_matches.contains_key(pane))
                     .collect(),
-                MatchMode::Single | MatchMode::Any => ids
+                MatchMode::Single | MatchMode::Any => panes
                     .iter()
-                    .copied()
-                    .filter(|id| matched_now.contains_key(id))
+                    .filter(|pane| matched_now.contains_key(pane))
                     .collect(),
             };
-            let matches_out: Vec<Value> = matched_ids
+            let matches_out: Vec<Value> = matched
                 .iter()
-                .map(|id| {
+                .map(|pane| {
                     let lines = match mode {
-                        MatchMode::All => all_matches.get(id),
-                        MatchMode::Single | MatchMode::Any => matched_now.get(id),
+                        MatchMode::All => all_matches.get(pane),
+                        MatchMode::Single | MatchMode::Any => matched_now.get(pane),
                     }
                     .cloned()
                     .unwrap_or_default();
-                    json!({ "surface_id": id, "lines": lines })
+                    pane.params_with(json!({ "lines": lines }))
                 })
                 .collect();
+            let matched_ids: Vec<Value> = matched.iter().map(|pane| pane.json()).collect();
             super::print_json(
                 &json!({ "matched": true, "panes": matched_ids, "matches": matches_out }),
             )?;
@@ -156,21 +155,21 @@ fn is_done(mode: MatchMode, matched: usize, total: usize) -> bool {
 
 fn read_snapshot(
     client: &impl IpcTransport,
-    id: u64,
+    pane: &Pane,
     poll: &PollProfile,
 ) -> Result<SurfaceRead, CliError> {
-    read_surface(client, id, READ_WINDOW_LINES, poll)
+    read_surface(client, pane, READ_WINDOW_LINES, poll)
         .map_err(|error| CliError::runtime(error.to_string()))
 }
 
 fn read_matches_since(
     client: &impl IpcTransport,
-    id: u64,
+    pane: &Pane,
     re: &Regex,
     baseline: Option<&ReadSnapshot>,
     poll: &PollProfile,
 ) -> Result<PaneState, CliError> {
-    let current = match read_snapshot(client, id, poll)? {
+    let current = match read_snapshot(client, pane, poll)? {
         SurfaceRead::Snapshot(current) => current,
         SurfaceRead::Gone => return Ok(PaneState::Gone),
         SurfaceRead::Skipped => return Ok(PaneState::Skipped),
@@ -196,13 +195,13 @@ fn read_matches_since(
 
 fn pane_matches_since(
     client: &impl IpcTransport,
-    id: u64,
+    pane: &Pane,
     re: &Regex,
     baseline: Option<&ReadSnapshot>,
     poll: &PollProfile,
 ) -> bool {
     matches!(
-        read_matches_since(client, id, re, baseline, poll),
+        read_matches_since(client, pane, re, baseline, poll),
         Ok(PaneState::Matched(_))
     )
 }
@@ -217,45 +216,46 @@ fn follows_turns(status: &Value) -> bool {
 
 fn wait_turn_end(
     client: &impl IpcTransport,
-    id: u64,
+    pane: &Pane,
     status: Value,
     deadline: Instant,
     re: Option<&Regex>,
     poll: &PollProfile,
 ) -> Result<i32, CliError> {
     let baseline = match re {
-        Some(_) => read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?,
+        Some(_) => {
+            read_baseline(client, pane, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?
+        }
         None => None,
     };
     let mut current = status;
     loop {
         let state = reduced_state(&current);
         if turn_settled(state) {
-            super::print_json(&json!({
-                "surface_id": id,
+            super::print_json(&pane.params_with(json!({
                 "idle": true,
                 "matched": false,
                 "state": state,
                 "signal": "agent_state",
-            }))?;
+            })))?;
             return Ok(EXIT_OK);
         }
         if let Some(re) = re
-            && pane_matches_since(client, id, re, baseline.as_ref(), poll)
+            && pane_matches_since(client, pane, re, baseline.as_ref(), poll)
         {
             super::print_json(
-                &json!({ "surface_id": id, "idle": false, "matched": true, "state": state }),
+                &pane.params_with(json!({ "idle": false, "matched": true, "state": state })),
             )?;
             return Ok(EXIT_OK);
         }
         if Instant::now() >= deadline {
-            eprintln!("paneflow: timeout waiting for the agent in surface {id} to end its turn");
+            eprintln!("paneflow: timeout waiting for the agent in surface {pane} to end its turn");
             return Ok(EXIT_TIMEOUT);
         }
         sleep(poll.turn_poll);
-        match status_of(client, id) {
+        match status_of(client, pane) {
             Some(status) => current = status,
-            None if matches!(read_snapshot(client, id, poll)?, SurfaceRead::Gone) => {
+            None if matches!(read_snapshot(client, pane, poll)?, SurfaceRead::Gone) => {
                 return Err(CliError::runtime("target pane closed before it went idle"));
             }
             None => {}
@@ -280,14 +280,15 @@ pub fn wait_idle(
     let for_window = idle_for.unwrap_or(poll.idle_for);
     let timeout = timeout.unwrap_or(poll.wait_timeout);
     let deadline = Instant::now() + timeout;
-    let Some(id) = resolve_target_once_drawn(client, target, deadline, poll)? else {
+    let Some(pane) = resolve_target_once_drawn(client, target, deadline, poll)? else {
         return Ok(never_drawn(target, timeout));
     };
 
-    if let Some(status) = status_of(client, id).filter(follows_turns) {
-        return wait_turn_end(client, id, status, deadline, re.as_ref(), poll);
+    if let Some(status) = status_of(client, &pane).filter(follows_turns) {
+        return wait_turn_end(client, &pane, status, deadline, re.as_ref(), poll);
     }
-    let baseline = read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
+    let baseline =
+        read_baseline(client, &pane, READ_WINDOW_LINES, poll).map_err(CliError::runtime)?;
     if baseline.is_none() {
         return Err(CliError::runtime(
             "target pane closed before idle wait started",
@@ -296,7 +297,7 @@ pub fn wait_idle(
     let _ = ctrlc::set_handler(|| std::process::exit(130));
     wait_idle_poll(
         client,
-        id,
+        &pane,
         for_window,
         timeout,
         re.as_ref(),
@@ -307,7 +308,7 @@ pub fn wait_idle(
 
 fn wait_idle_poll(
     client: &impl IpcTransport,
-    id: u64,
+    pane: &Pane,
     for_window: Duration,
     timeout: Duration,
     re: Option<&Regex>,
@@ -316,7 +317,7 @@ fn wait_idle_poll(
 ) -> Result<i32, CliError> {
     let deadline = Instant::now() + timeout;
     let mut last_snapshot =
-        match read_baseline(client, id, READ_WINDOW_LINES, poll).map_err(CliError::runtime)? {
+        match read_baseline(client, pane, READ_WINDOW_LINES, poll).map_err(CliError::runtime)? {
             Some(s) => s,
             None => {
                 return Err(CliError::runtime(
@@ -328,7 +329,7 @@ fn wait_idle_poll(
     loop {
         sleep(poll.idle_slice);
         let past_deadline = Instant::now() >= deadline;
-        let current = match read_snapshot(client, id, poll)? {
+        let current = match read_snapshot(client, pane, poll)? {
             SurfaceRead::Snapshot(current) => current,
             SurfaceRead::Gone => {
                 return Err(CliError::runtime("target pane closed before it went idle"));
@@ -343,19 +344,19 @@ fn wait_idle_poll(
             last_snapshot = current;
             since_change = Instant::now();
             if let Some(re) = re
-                && pane_matches_since(client, id, re, baseline, poll)
+                && pane_matches_since(client, pane, re, baseline, poll)
             {
-                super::print_json(&json!({ "surface_id": id, "idle": false, "matched": true }))?;
+                super::print_json(&pane.params_with(json!({ "idle": false, "matched": true })))?;
                 return Ok(EXIT_OK);
             }
         }
         if since_change.elapsed() >= for_window {
-            super::print_json(&json!({ "surface_id": id, "idle": true, "matched": false }))?;
+            super::print_json(&pane.params_with(json!({ "idle": true, "matched": false })))?;
             return Ok(EXIT_OK);
         }
         if past_deadline {
             eprintln!(
-                "paneflow: timeout after {}s waiting for surface {id} to go idle",
+                "paneflow: timeout after {}s waiting for surface {pane} to go idle",
                 timeout.as_secs()
             );
             return Ok(EXIT_TIMEOUT);
@@ -681,7 +682,7 @@ mod tests {
         assert!(matches!(
             read_snapshot(
                 &ReadError("server error -32602: surface not found"),
-                1,
+                &Pane::of_layout(1),
                 &PollProfile::default()
             )
             .expect("ok"),
@@ -689,7 +690,7 @@ mod tests {
         ));
         let err = read_snapshot(
             &ReadError("server error -32003: runtime unavailable"),
-            1,
+            &Pane::of_layout(1),
             &PollProfile::default(),
         )
         .unwrap_err();
@@ -815,7 +816,7 @@ mod tests {
         let fake = FakeWait::new(vec![Some("prompt\n"), None]);
         let err = wait_idle_poll(
             &fake,
-            1,
+            &Pane::of_layout(1),
             Duration::from_secs(5),
             Duration::from_secs(5),
             None,

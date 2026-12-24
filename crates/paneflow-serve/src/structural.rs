@@ -336,6 +336,15 @@ pub(crate) fn type_into(
     }
 }
 
+fn not_in_a_tab(state: &State, surface: u64) -> ServeError {
+    if state.is_detached(SurfaceId(surface)) {
+        return invalid(format!(
+            "surface {surface} is detached; surface.place shows it in a tab"
+        ));
+    }
+    invalid(format!("surface_id {surface} not found"))
+}
+
 pub(crate) fn anchor_slot(
     state: &State,
     surface: Option<u64>,
@@ -343,7 +352,7 @@ pub(crate) fn anchor_slot(
     if let Some(surface) = surface {
         let location = state
             .find_surface(SurfaceId(surface))
-            .ok_or_else(|| invalid(format!("surface_id {surface} not found")))?;
+            .ok_or_else(|| not_in_a_tab(state, surface))?;
         return Ok((location.workspace_index, location.tab, Some(location.slot)));
     }
     let index = state.active_workspace;
@@ -540,8 +549,8 @@ fn split(
 fn surface_or_focused(state: &State, surface: Option<u64>) -> Result<SurfaceId, ServeError> {
     if let Some(surface) = surface {
         return state
-            .find_surface(SurfaceId(surface))
-            .map(|_| SurfaceId(surface))
+            .surface(SurfaceId(surface))
+            .map(|known| known.id)
             .ok_or_else(|| invalid(format!("surface_id {surface} not found")));
     }
     let (_, tab, slot) = anchor_slot(state, None)?;
@@ -629,7 +638,7 @@ pub(crate) fn surface_focus(
     let state = worker.layout.current_state();
     let location = state
         .find_surface(SurfaceId(sid))
-        .ok_or_else(|| invalid(format!("surface_id {sid} not found")))?;
+        .ok_or_else(|| not_in_a_tab(&state, sid))?;
     let tab = location.tab;
     let mut ops = vec![
         Op::SelectWorkspace {
@@ -720,10 +729,8 @@ pub(crate) fn workspace_close(
         })
         .collect();
     let sessions: Vec<SessionId> = ws
-        .tabs
-        .iter()
-        .flat_map(paneflow_layout::Tab::panes)
-        .filter_map(|pane| pane.surface.session().cloned())
+        .surfaces()
+        .filter_map(|surface| surface.session().cloned())
         .collect();
     apply(
         worker,
@@ -1043,7 +1050,18 @@ pub(crate) fn workspace_create(
     type_planted(worker, &built.created, planted.terminals);
     answer(
         launch_error,
-        json!({"index": index, "title": name, "panes": panes}),
+        crate::server::to_value(workspace::Created {
+            workspace_id: workspace_id.get(),
+            index,
+            title: name,
+            panes,
+            tabs: worker
+                .layout
+                .workspace_view(workspace_id.get())
+                .0
+                .map(|view| view.tabs)
+                .unwrap_or_default(),
+        })?,
     )
 }
 

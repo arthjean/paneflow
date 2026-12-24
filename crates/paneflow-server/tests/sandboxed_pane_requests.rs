@@ -2575,3 +2575,33 @@ fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwh
         );
     }
 }
+
+#[test]
+fn a_sandboxed_pane_that_asks_for_a_terminal_it_does_not_show_leaves_its_owner() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell("a shell", bench.outside.path(), None);
+    let whole = json!({"workspace_id": target.workspace});
+    bench.as_window("workspace.attach", whole.clone());
+    let owner = bench.as_window("surface.own", whole.clone())["owner"].clone();
+    assert!(owner.is_string(), "{owner}");
+    for params in [
+        whole.clone(),
+        json!({"session": target.session}),
+        json!({"workspace_id": target.workspace, "surface_ids": [target.surface]}),
+    ] {
+        for method in ["surface.own", "surface.disown"] {
+            for answer in [
+                pane.call(method, params.clone()),
+                pane.call_over_the_network(method, params.clone()),
+            ] {
+                assert!(answer["refused"].is_string(), "{method}: {answer}");
+            }
+        }
+    }
+    let shown = bench.first_pane_of(target.workspace);
+    assert_eq!(shown["surface"]["owner"], owner, "{shown}");
+}

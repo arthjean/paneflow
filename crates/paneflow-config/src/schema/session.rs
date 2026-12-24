@@ -64,6 +64,7 @@ pub fn holds_every_part(state: &SessionState, saved: &serde_json::Value) -> bool
         && workspaces.iter().zip(&state.workspaces).all(|(saved, ws)| {
             let tabs = parts(saved, "tabs");
             tabs.len() == ws.tabs.len()
+                && parts(saved, "detached").len() == ws.detached.len()
                 && tabs
                     .iter()
                     .zip(&ws.tabs)
@@ -309,6 +310,13 @@ pub struct FloatingLayerSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DetachedSurfaceSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<u64>,
+    pub definition: SurfaceDefinition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<WorkspaceId>,
@@ -320,6 +328,12 @@ pub struct WorkspaceSession {
     pub tabs: Vec<TabSession>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub active_tab: usize,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_items"
+    )]
+    pub detached: Vec<DetachedSurfaceSession>,
     #[serde(rename = "layout", default, skip_serializing_if = "Option::is_none")]
     pub legacy_layout: Option<LayoutNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -420,6 +434,14 @@ fn durable_identities(
         {
             assign_surface_sessions(
                 layout,
+                assign_missing_sessions,
+                &mut seen_sessions,
+                &mut assigned,
+            );
+        }
+        for saved in &mut ws.detached {
+            assign_pane_sessions(
+                std::slice::from_mut(&mut saved.definition),
                 assign_missing_sessions,
                 &mut seen_sessions,
                 &mut assigned,

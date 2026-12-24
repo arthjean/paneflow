@@ -37,8 +37,7 @@ pub fn read(
     target: &str,
     options: &ReadOptions,
 ) -> Result<i32, CliError> {
-    let surface_id = resolve_target_in(client, target, options.reach)?;
-    let mut params = json!({ "surface_id": surface_id });
+    let mut params = resolve_target_in(client, target, options.reach)?.params();
     if let Some(lines) = options.lines {
         params["lines"] = json!(lines);
     }
@@ -77,8 +76,8 @@ pub fn search(
     pattern: &str,
     options: &SearchOptions,
 ) -> Result<i32, CliError> {
-    let surface_id = resolve_target_in(client, target, options.reach)?;
-    let mut params = json!({ "surface_id": surface_id, "pattern": pattern });
+    let pane = resolve_target_in(client, target, options.reach)?;
+    let mut params = pane.params_with(json!({ "pattern": pattern }));
     if let Some(max) = options.max {
         params["max_matches"] = json!(max);
     }
@@ -147,13 +146,22 @@ fn surfaces_table(result: &Value) -> String {
         "ID", "NAME", "SPACE", "CMD"
     )];
     for s in surfaces {
-        let id = s.get("surface_id").and_then(Value::as_u64).unwrap_or(0);
+        let outside = s["session"].as_str().filter(|_| s["scope"] == "host");
+        let id = match s["surface_id"].as_u64() {
+            Some(id) if outside.is_none() => id.to_string(),
+            _ => "-".to_string(),
+        };
         let name = s.get("name").and_then(Value::as_str).unwrap_or("");
         let space = surface_space_label(s);
         let cmd = s.get("cmd").and_then(Value::as_str).unwrap_or("");
         let cwd = s.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let place = match (outside, s["detached"].as_bool()) {
+            (Some(session), _) => format!("  (outside the layout, session:{session})"),
+            (None, Some(true)) => "  (detached)".to_string(),
+            _ => String::new(),
+        };
         rows.push(format!(
-            "{id:>4}  {name:<20}  {space:<16}  {cmd:<24}  {cwd}"
+            "{id:>4}  {name:<20}  {space:<16}  {cmd:<24}  {cwd}{place}"
         ));
     }
     rows.join("\n")
@@ -182,10 +190,10 @@ pub fn ps(client: &impl IpcTransport, json_out: bool) -> Result<i32, CliError> {
 }
 
 pub fn status(client: &impl IpcTransport, target: &str, json_out: bool) -> Result<i32, CliError> {
-    let surface_id = super::selector::resolve_target(client, target)?;
+    let pane = super::selector::resolve_target(client, target)?;
     let result = super::reject_legacy_error(
         client
-            .call("surface.status", json!({ "surface_id": surface_id }))
+            .call("surface.status", pane.params())
             .map_err(CliError::runtime)?,
     )?;
     if json_out {

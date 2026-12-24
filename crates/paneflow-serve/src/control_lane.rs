@@ -356,6 +356,28 @@ impl WorkerLane for ControlLane {
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
     }
 
+    fn workspace_terminals(
+        &self,
+        workspace: u64,
+    ) -> Option<Vec<(u64, paneflow_config::schema::SessionId)>> {
+        self.worker.upgrade()?.layout.workspace_terminals(workspace)
+    }
+
+    fn detached_sessions(&self) -> std::collections::HashSet<paneflow_config::schema::SessionId> {
+        self.worker
+            .upgrade()
+            .map(|worker| worker.layout.detached_sessions())
+            .unwrap_or_default()
+    }
+
+    fn owners_changed(&self, changes: Vec<(paneflow_config::schema::SessionId, Option<String>)>) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker
+                .layout
+                .owners_changed(changes, &|events| worker.log_layout_events(events));
+        }
+    }
+
     fn surface_types(&self) -> paneflow_api::methods::surface_type::SurfaceTypeList {
         self.worker
             .upgrade()

@@ -55,12 +55,15 @@ pub struct CreateParams {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Created {
+    pub workspace_id: u64,
     pub index: usize,
     pub title: String,
     pub panes: usize,
+    #[schemars(description = "The tabs the workspace opens with, as workspace.view gives them")]
+    pub tabs: Vec<ViewTab>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -201,7 +204,16 @@ method! {
         capabilities: true,
         params: CreateParams,
         result: Created,
-        examples: [({"name": "review"} => {"index": 1, "title": "review", "panes": 1})],
+        examples: [({"name": "review"} => {
+            "workspace_id": 12,
+            "index": 1,
+            "title": "review",
+            "panes": 1,
+            "tabs": [{"tab_id": 13, "name": null, "focused_pane_id": 16, "zoomed_pane_id": null, "zoomed_floating_pane_id": null,
+                "root": {"kind": "pane", "slot_id": 14, "pane_id": 16, "rect": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}}, "floating": [],
+                "panes": [{"pane_id": 16, "slot_id": 14,
+                    "surface": {"surface_id": 15, "type": "terminal", "variant": "terminal.shell", "name": null, "owner": null, "session": null, "ui": ["terminal"], "drag": [], "drop": ["file", "directory"]}}]}]
+        })],
     }
 }
 
@@ -491,7 +503,7 @@ pub struct AttachAllParams {
     pub event_scope: EventScope,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceAttached {
     #[schemars(
@@ -499,6 +511,47 @@ pub struct WorkspaceAttached {
     )]
     pub workspace_ids: Option<Vec<u64>>,
     pub event_scope: EventScope,
+    #[schemars(description = "The caller's id, as client.list and the owner of a surface give it")]
+    pub client_id: String,
+    #[schemars(description = "The attached workspace, as workspace.view gives it")]
+    pub view: WorkspaceView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AllAttached {
+    #[schemars(description = "Always null: the client is attached to every workspace")]
+    pub workspace_ids: Option<Vec<u64>>,
+    pub event_scope: EventScope,
+    #[schemars(description = "The caller's id, as client.list and the owner of a surface give it")]
+    pub client_id: String,
+    #[schemars(description = "The workspaces, as workspace.list gives them")]
+    pub workspaces: Vec<WorkspaceRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDetached {
+    #[schemars(description = "Whether the client was attached to the workspace")]
+    pub detached: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TicketKind {
+    #[serde(rename = "type")]
+    #[schemars(description = "Name of a surface type, as surface_type.list gives it")]
+    pub type_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Which data stream of the surface. A terminal has a single one, without an id: no ticket comes back for an id it does not have"
+    )]
+    pub data_ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it"
+    )]
+    pub subprotocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -507,26 +560,60 @@ pub struct BootstrapParams {
         description = "The workspace to return the view of; the active workspace when it is absent or names no workspace"
     )]
     pub preferred_workspace_id: Option<u64>,
+    #[schemars(
+        description = "When given, also follow every workspace, as workspace.attach_all does with this scope"
+    )]
+    pub event_scope: Option<EventScope>,
+    #[schemars(
+        description = "The workspaces to attach to, as workspace.attach does; an unknown one is skipped. When absent, the workspace whose view comes back; an empty list attaches to none"
+    )]
+    pub attach_workspace_ids: Option<Vec<u64>>,
+    #[schemars(
+        length(max = 8),
+        description = "The data tickets wanted for the visible surfaces of the views that come back; one plain ticket for each visible terminal when absent"
+    )]
+    pub data_tickets: Option<Vec<TicketKind>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BootstrapTicket {
+    pub workspace_id: u64,
     pub surface_id: u64,
     pub session: String,
-    #[schemars(description = "A one-time data ticket for /api/data, valid 60 s")]
+    #[schemars(description = "The data stream asked for, or null")]
+    pub data_ref_id: Option<String>,
+    #[schemars(description = "The subprotocol the ticket is bound to, or null")]
+    pub subprotocol: Option<String>,
+    #[schemars(description = "A one-time data ticket for /api/data")]
     pub ticket: String,
+    #[schemars(description = "How long the ticket stays valid, in milliseconds")]
+    pub expires_in_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachedWorkspace {
+    #[schemars(description = "The workspace, as workspace.list gives it")]
+    pub workspace: WorkspaceRow,
+    pub view: WorkspaceView,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Bootstrap {
+    #[schemars(description = "The caller's id, as client.list and the owner of a surface give it")]
+    pub client_id: String,
     #[schemars(description = "The server's status, as host.status answers it")]
     pub status: serde_json::Value,
     pub workspaces: Vec<WorkspaceRow>,
+    #[schemars(description = "The workspace view shows, or null when the server holds none")]
+    pub workspace: Option<WorkspaceRow>,
     #[schemars(description = "The preferred workspace's view, or null when the server holds none")]
     pub view: Option<WorkspaceView>,
-    #[schemars(description = "A data ticket for each visible terminal of the view")]
+    #[schemars(description = "Each workspace this call attached the client to")]
+    pub attached_workspaces: Vec<AttachedWorkspace>,
+    #[schemars(description = "The data tickets of the visible terminals")]
     pub tickets: Vec<BootstrapTicket>,
 }
 
@@ -564,7 +651,29 @@ method! {
         reply: Reply::Ready,
         params: WorkspaceIdParams,
         result: WorkspaceAttached,
-        examples: [({"workspace_id": 1} => {"workspace_ids": [1], "event_scope": "workspace"})],
+        examples: [({"workspace_id": 1} => {
+            "workspace_ids": [1],
+            "event_scope": "workspace",
+            "client_id": "client-1",
+            "view": {"revision": 42, "workspace_id": 1, "title": "paneflow", "active_tab_id": null, "tabs": [], "layout": {"id": 1, "title": "paneflow"}}
+        })],
+    }
+}
+
+method! {
+    Detach {
+        name: "workspace.detach",
+        summary: "Stop sending this client the events of one workspace. Its connection and its other attachments stay, and it gives back the terminals of the workspace it owned.",
+        owner: crate::descriptor::Owner::Host,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        notes: &[
+            "After workspace.attach_all it leaves out this workspace only, until the client attaches to it again.",
+        ],
+        params: WorkspaceIdParams,
+        result: WorkspaceDetached,
+        examples: [({"workspace_id": 1} => {"detached": true})],
     }
 }
 
@@ -577,21 +686,23 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: AttachAllParams,
-        result: WorkspaceAttached,
-        examples: [({"event_scope": "all"} => {"workspace_ids": null, "event_scope": "all"})],
+        result: AllAttached,
+        examples: [({"event_scope": "all"} => {"workspace_ids": null, "event_scope": "all", "client_id": "client-1", "workspaces": []})],
     }
 }
 
 method! {
     ClientBootstrap {
         name: "client.bootstrap",
-        summary: "Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and a data ticket for each visible terminal of that view.",
+        summary: "Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and data tickets for the visible terminals. It also attaches the client to that workspace, or to the ones it names.",
         owner: crate::descriptor::Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: BootstrapParams,
         result: Bootstrap,
-        examples: [({"preferred_workspace_id": 1} => {"status": {}, "workspaces": [], "view": null, "tickets": []})],
+        examples: [({"preferred_workspace_id": 1} => {
+            "client_id": "client-1", "status": {}, "workspaces": [], "workspace": null, "view": null, "attached_workspaces": [], "tickets": []
+        })],
     }
 }

@@ -11,7 +11,7 @@ pub struct LayoutSurface {
     pub workspace_id: u64,
     pub workspace_title: String,
     pub space: Option<String>,
-    pub tab_id: u64,
+    pub tab_id: Option<u64>,
     pub tab_title: String,
 }
 
@@ -44,6 +44,28 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
         };
         let workspace_title = text(&workspace["title"]);
         let space = workspace["space"].as_str().map(str::to_owned);
+        let listed = |surface: &Value, tab: Option<(u64, String)>| {
+            let definition = &surface["definition"];
+            let terminal = matches!(definition["surface_type"].as_str(), None | Some("terminal"));
+            let (tab_id, tab_title) = tab.unzip();
+            Some(LayoutSurface {
+                surface_id: surface["id"].as_u64()?,
+                session: definition["session"]
+                    .as_str()
+                    .filter(|_| terminal)
+                    .map(str::to_owned),
+                name: definition["custom_name"]
+                    .as_str()
+                    .or_else(|| definition["name"].as_str())
+                    .map(str::to_owned),
+                workspace_index,
+                workspace_id,
+                workspace_title: workspace_title.clone(),
+                space: space.clone(),
+                tab_id,
+                tab_title: tab_title.unwrap_or_default(),
+            })
+        };
         for tab in array(&workspace["tabs"]) {
             let Some(tab_id) = tab["id"].as_u64() else {
                 continue;
@@ -56,32 +78,17 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
             if workspace_index == active_workspace {
                 active_pane_count += places.len();
             }
-            for surface in places.into_iter().flatten().map(|pane| &pane["surface"]) {
-                let Some(surface_id) = surface["id"].as_u64() else {
-                    continue;
-                };
-                let definition = &surface["definition"];
-                let terminal =
-                    matches!(definition["surface_type"].as_str(), None | Some("terminal"));
-                surfaces.push(LayoutSurface {
-                    surface_id,
-                    session: definition["session"]
-                        .as_str()
-                        .filter(|_| terminal)
-                        .map(str::to_owned),
-                    name: definition["custom_name"]
-                        .as_str()
-                        .or_else(|| definition["name"].as_str())
-                        .map(str::to_owned),
-                    workspace_index,
-                    workspace_id,
-                    workspace_title: workspace_title.clone(),
-                    space: space.clone(),
-                    tab_id,
-                    tab_title: text(&tab["title"]),
-                });
-            }
+            surfaces.extend(
+                places.into_iter().flatten().filter_map(|pane| {
+                    listed(&pane["surface"], Some((tab_id, text(&tab["title"]))))
+                }),
+            );
         }
+        surfaces.extend(
+            array(&workspace["detached"])
+                .iter()
+                .filter_map(|surface| listed(surface, None)),
+        );
     }
     WorkerLayout {
         surfaces,
@@ -118,35 +125,34 @@ pub fn requested_layout_surface(params: &Value, layout: &WorkerLayout) -> Option
         .filter(|surface_id| layout.holds_session_surface(*surface_id))
 }
 
-pub fn name_sessions(params: Value, layout: &WorkerLayout) -> Value {
+pub fn name_sessions(mut params: Value, layout: &WorkerLayout) -> Result<Value, u64> {
     let Some(surface_id) = params.get("surface_id").and_then(Value::as_u64) else {
-        return params;
+        return Ok(params);
     };
-    let Some(session) = layout
+    let session = layout
         .surfaces
         .iter()
         .find(|surface| surface.surface_id == surface_id)
         .and_then(|surface| surface.session.clone())
-    else {
-        return params;
-    };
-    let mut params = params;
+        .ok_or(surface_id)?;
     if let Some(object) = params.as_object_mut() {
         object.remove("surface_id");
         object.insert("session".to_string(), json!(session));
     }
-    params
+    Ok(params)
 }
 
 pub fn with_requested_surface(mut result: Value, requested: Option<u64>) -> Value {
-    if let Some(surface_id) = requested {
-        if let Some(object) = result.as_object_mut() {
-            if object.contains_key("surface_id") {
-                object.insert("surface_id".to_string(), json!(surface_id));
-            }
-        }
+    if let Some(surface_id) = result.get_mut("surface_id") {
+        *surface_id = json!(requested);
     }
     result
+}
+
+fn outside_the_layout(row: &Value) -> Value {
+    let mut row = row.clone();
+    row["alias"] = row["surface_id"].take();
+    row
 }
 
 pub fn with_layout_ids(
@@ -179,6 +185,7 @@ pub fn with_layout_ids(
             row["workspace_title"] = json!(surface.workspace_title);
             row["tab_id"] = json!(surface.tab_id);
             row["tab_title"] = json!(surface.tab_title);
+            row["detached"] = json!(surface.tab_id.is_none());
             row["scope"] = json!("layout");
             if let Some(name) = &surface.name {
                 row["name"] = json!(name);
@@ -200,7 +207,7 @@ pub fn with_layout_ids(
                     .as_str()
                     .is_none_or(|session| !named.contains(session))
             })
-            .cloned(),
+            .map(outside_the_layout),
     );
     let mut result = listed;
     result["pane_count"] = json!(surfaces.len());
@@ -223,7 +230,7 @@ mod tests {
             workspace_id: 3,
             workspace_title: "api".into(),
             space: None,
-            tab_id: 4,
+            tab_id: Some(4),
             tab_title: String::new(),
         };
         WorkerLayout {
@@ -255,10 +262,8 @@ mod tests {
         );
         assert_eq!(rows[1]["surface_id"], 42);
         assert_eq!(rows[1]["lifecycle"], "unstarted");
-        assert_eq!(
-            rows[2]["surface_id"], 2,
-            "a session outside the layout keeps its host alias"
-        );
+        assert_eq!(rows[2]["surface_id"], Value::Null);
+        assert_eq!(rows[2]["alias"], 2);
         assert_eq!(rows[2]["scope"], "host");
 
         let decorated = with_layout_ids(json!({"surfaces": []}), &layout(), |surface, row| {
@@ -270,9 +275,11 @@ mod tests {
     #[test]
     fn a_layout_surface_id_is_sent_to_the_host_as_its_session_and_comes_back() {
         let params = name_sessions(json!({"surface_id": 41, "lines": 10}), &layout());
-        assert_eq!(params, json!({"session": SERVER, "lines": 10}));
-        let unknown = name_sessions(json!({"surface_id": 7}), &layout());
-        assert_eq!(unknown, json!({"surface_id": 7}), "an alias stays an alias");
+        assert_eq!(params, Ok(json!({"session": SERVER, "lines": 10})));
+        for without_a_session in [7, 42] {
+            let params = json!({"surface_id": without_a_session});
+            assert_eq!(name_sessions(params, &layout()), Err(without_a_session));
+        }
 
         let requested = requested_layout_surface(&json!({"surface_id": 41}), &layout());
         assert_eq!(requested, Some(41));
@@ -285,6 +292,8 @@ mod tests {
         assert_eq!(status["surface_id"], 41);
         let sent = with_requested_surface(json!({"sent": true}), requested);
         assert!(sent.get("surface_id").is_none());
+        let outside = with_requested_surface(json!({"surface_id": 2, "session": "s"}), None);
+        assert_eq!(outside, json!({"surface_id": null, "session": "s"}));
     }
 
     #[test]
@@ -296,6 +305,7 @@ mod tests {
                 "id": 6,
                 "title": "probe",
                 "space": "550e8400-e29b-41d4-a716-446655440001",
+                "detached": [{"id": 14, "definition": {"custom_name": "aside", "session": "s-14"}}],
                 "tabs": [{
                     "id": 5,
                     "title": "main",
@@ -319,7 +329,9 @@ mod tests {
             .iter()
             .map(|surface| surface.surface_id)
             .collect();
-        assert_eq!(ids, [1, 9, 2]);
+        assert_eq!(ids, [1, 9, 2, 14]);
+        assert_eq!(layout.surfaces[3].tab_id, None);
+        assert_eq!(layout.surfaces[3].session.as_deref(), Some("s-14"));
         let found = &layout.surfaces;
         assert_eq!(found[0].name.as_deref(), Some("tests"));
         assert_eq!(found[0].session.as_deref(), Some("s-1"));

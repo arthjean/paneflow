@@ -121,6 +121,15 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
 
+    fn workspace_terminals(
+        &self,
+        workspace: u64,
+    ) -> Option<Vec<(u64, paneflow_config::schema::SessionId)>>;
+
+    fn detached_sessions(&self) -> std::collections::HashSet<paneflow_config::schema::SessionId>;
+
+    fn owners_changed(&self, changes: Vec<(paneflow_config::schema::SessionId, Option<String>)>);
+
     fn surface_types(&self) -> SurfaceTypeList;
 
     fn surface_api_call(&self, params: &Value) -> Option<(&'static str, Value)>;

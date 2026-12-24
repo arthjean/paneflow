@@ -3,6 +3,7 @@
 mod common;
 
 mod arrange;
+mod detached;
 mod floating;
 mod groups;
 mod leases;

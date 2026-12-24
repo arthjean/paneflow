@@ -4,13 +4,15 @@ use std::sync::Arc;
 use paneflow_api::methods::NoParams;
 use paneflow_api::methods::surface::SplitDirection;
 use paneflow_api::methods::surface_type::{
-    AvailableAction, AvailableActions, CallParams, CreateParams, Created, Described,
-    SurfaceDetails, SurfaceIdParams,
+    AvailableAction, AvailableActions, CallParams, CreateParams, Created, Described, DetachParams,
+    Detached, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList, SurfaceIdParams,
 };
+use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_host::worker_lane::ERR_NOT_FOUND;
 use paneflow_layout::{
-    Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Op, SlotId, State, SurfaceId, TabId,
+    Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Op, Place, SlotId, State, Surface,
+    SurfaceId, TabId, Workspace, WorkspaceId,
 };
 use serde_json::{Map, Value};
 
@@ -19,7 +21,8 @@ use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
 use crate::server::{Worker, to_value};
 use crate::structural::{
-    anchor_slot, answer, apply, decide_split, sanitize_pane_name, tab_worktrees, type_into,
+    anchor_slot, answer, apply, canonical_cwd, decide_split, sanitize_pane_name, tab_worktrees,
+    type_into,
 };
 
 fn not_found(message: String) -> ServeError {
@@ -85,19 +88,84 @@ fn defined(
     Ok((known, definition))
 }
 
+const fn along(direction: SplitDirection) -> Direction {
+    match direction {
+        SplitDirection::Horizontal => Direction::Horizontal,
+        SplitDirection::Vertical => Direction::Vertical,
+    }
+}
+
+enum Destination {
+    Pane(Option<u64>, Option<SplitDirection>),
+    Detached(WorkspaceId),
+}
+
+impl Destination {
+    fn of(state: &State, params: &CreateParams) -> Result<Self, ServeError> {
+        if !params.detached {
+            if params.workspace_id.is_some() {
+                return Err(ServeError::invalid_params(
+                    "workspace_id goes with detached; give surface_id to choose a tab",
+                ));
+            }
+            return Ok(Self::Pane(params.surface_id, params.direction));
+        }
+        if params.direction.is_some() {
+            return Err(ServeError::invalid_params(
+                "a detached surface has no direction",
+            ));
+        }
+        let beside = params
+            .surface_id
+            .map(|id| {
+                state
+                    .workspace_of_surface(SurfaceId(id))
+                    .map(|workspace| workspace.id)
+                    .ok_or_else(|| not_found(format!("surface {id} not found")))
+            })
+            .transpose()?;
+        match (params.workspace_id, beside) {
+            (Some(asked), Some(held)) if asked != held.get() => Err(ServeError::invalid_params(
+                format!("workspace {asked} does not hold the surface surface_id names"),
+            )),
+            (_, Some(held)) => Ok(Self::Detached(held)),
+            (Some(asked), None) => Ok(Self::Detached(workspace_named(state, asked)?.id)),
+            (None, None) => state
+                .workspaces
+                .get(state.active_workspace)
+                .map(|workspace| Self::Detached(workspace.id))
+                .ok_or_else(|| not_found("there is no workspace".to_string())),
+        }
+    }
+}
+
+fn workspace_named(state: &State, id: u64) -> Result<&Workspace, ServeError> {
+    state
+        .workspace(WorkspaceId(id))
+        .ok_or_else(|| not_found(format!("workspace {id} not found")))
+}
+
 fn placement(
     worker: &Worker,
     state: &State,
     surface: SurfaceId,
     definition: SurfaceDefinition,
-    beside: (Option<u64>, Option<SplitDirection>),
+    destination: &Destination,
 ) -> Result<Op, ServeError> {
-    let (anchor, direction) = beside;
-    let (index, _, slot) = anchor_slot(state, anchor)?;
     let new = NewSurface {
         id: surface,
         definition,
     };
+    let (anchor, direction) = match destination {
+        Destination::Pane(anchor, direction) => (*anchor, *direction),
+        Destination::Detached(workspace) => {
+            return Ok(Op::CreateDetached {
+                workspace: *workspace,
+                surface: Box::new(new),
+            });
+        }
+    };
+    let (index, _, slot) = anchor_slot(state, anchor)?;
     let new_pane = |new| NewPane {
         id: SlotId(worker.layout.reserve_id()),
         surfaces: vec![new],
@@ -110,10 +178,7 @@ fn placement(
         },
         (Some(target), Some(direction)) => Op::Split {
             target,
-            direction: match direction {
-                SplitDirection::Horizontal => Direction::Horizontal,
-                SplitDirection::Vertical => Direction::Vertical,
-            },
+            direction: along(direction),
             edge: Edge::After,
             pane: new_pane(new).into(),
             ratio: None,
@@ -137,29 +202,37 @@ pub(crate) fn create(
     worker: &Arc<Worker>,
     call: Call<'_, CreateParams>,
 ) -> Result<Value, ServeError> {
-    let beside = (call.params.surface_id, call.params.direction);
-    let (known, mut definition) = defined(worker, call.params, call.authority)?;
     let state = worker.layout.current_state();
+    let destination = Destination::of(&state, &call.params)?;
+    let (known, mut definition) = defined(worker, call.params, call.authority)?;
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = (None, None);
     if known.described.process {
-        let (index, tab, _) = anchor_slot(&state, beside.0)?;
-        let workspace = &state.workspaces[index];
-        let fallback = (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd));
-        let decision = decide_split(
-            definition.cwd.as_deref(),
-            None,
-            tab,
-            &tab_worktrees(workspace),
-            fallback,
-        )?;
-        definition.cwd = decision
-            .cwd
-            .as_deref()
-            .map(|cwd: &Path| cwd.display().to_string());
+        let fallback = |workspace: &Workspace| {
+            (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd))
+        };
+        let cwd = match &destination {
+            Destination::Pane(anchor, _) => {
+                let (index, tab, _) = anchor_slot(&state, *anchor)?;
+                let workspace = &state.workspaces[index];
+                decide_split(
+                    definition.cwd.as_deref(),
+                    None,
+                    tab,
+                    &tab_worktrees(workspace),
+                    fallback(workspace),
+                )?
+                .cwd
+            }
+            Destination::Detached(workspace) => match definition.cwd.as_deref() {
+                Some(cwd) => Some(canonical_cwd(cwd)?),
+                None => state.workspace(*workspace).and_then(fallback),
+            },
+        };
+        definition.cwd = cwd.as_deref().map(|cwd: &Path| cwd.display().to_string());
         typed = (definition.command.clone(), definition.prompt.take());
     }
-    let op = placement(worker, &state, surface, definition.clone(), beside)?;
+    let op = placement(worker, &state, surface, definition.clone(), &destination)?;
     if !known.described.process
         && let Err(error) = worker.start_before_placing(&known, surface.get(), definition)
     {
@@ -172,14 +245,16 @@ pub(crate) fn create(
     let created = built
         .state
         .surface(surface)
-        .zip(built.state.find_surface(surface))
-        .map(|(shown, at)| {
+        .zip(built.state.workspace_of_surface(surface))
+        .map(|(shown, workspace)| {
             let facts = worker.surfaces.facts(&shown.definition);
+            let at = built.state.find_surface(surface);
             Created {
                 surface_id: surface.get(),
-                pane_id: at.pane.get(),
-                tab_id: at.tab.get(),
-                workspace_id: at.workspace.get(),
+                pane_id: at.map(|at| at.pane.get()),
+                tab_id: at.map(|at| at.tab.get()),
+                workspace_id: workspace.id.get(),
+                revision: worker.layout.view_revision(workspace.id),
                 type_name: facts.type_name,
                 variant: facts.variant,
                 session: shown.session().map(ToString::to_string),
@@ -193,6 +268,108 @@ pub(crate) fn create(
     answer(built.launch_error, value)
 }
 
+pub(crate) fn detach(
+    worker: &Arc<Worker>,
+    call: Call<'_, DetachParams>,
+) -> Result<Value, ServeError> {
+    let id = call.params.surface_id;
+    let surface = SurfaceId(id);
+    let state = worker.layout.current_state();
+    let workspace = state
+        .workspace_of_surface(surface)
+        .map(|held| held.id)
+        .filter(|held| {
+            call.params
+                .workspace_id
+                .is_none_or(|asked| asked == held.get())
+        })
+        .ok_or_else(|| not_found(format!("surface {id} not found")))?;
+    if !state.is_detached(surface) {
+        apply(worker, Op::DetachSurface { surface })?;
+    }
+    to_value(Detached {
+        surface_id: id,
+        workspace_id: workspace.get(),
+        revision: worker.layout.view_revision(workspace),
+    })
+}
+
+pub(crate) fn place(
+    worker: &Arc<Worker>,
+    call: Call<'_, PlaceParams>,
+) -> Result<Value, ServeError> {
+    let PlaceParams {
+        surface_id: id,
+        beside,
+        direction,
+        workspace_id,
+        focus,
+    } = call.params;
+    let surface = SurfaceId(id);
+    let state = worker.layout.current_state();
+    let home = state
+        .workspace_of_surface(surface)
+        .ok_or_else(|| not_found(format!("surface {id} not found")))?
+        .id;
+    if !state.is_detached(surface) {
+        return Err(ServeError::invalid_params(format!(
+            "surface {id} is already in a tab"
+        )));
+    }
+    let slot = || SlotId(worker.layout.reserve_id());
+    let place = match (beside, direction, workspace_id) {
+        (Some(_), _, Some(_)) => {
+            return Err(ServeError::invalid_params(
+                "give beside or workspace_id, not both",
+            ));
+        }
+        (None, Some(_), _) => {
+            return Err(ServeError::invalid_params("direction goes with beside"));
+        }
+        (Some(beside), direction, None) => {
+            let target = anchor_slot(&state, Some(beside))?
+                .2
+                .ok_or_else(|| not_found(format!("surface {beside} not found")))?;
+            match direction {
+                Some(direction) => Place::Beside {
+                    target,
+                    direction: along(direction),
+                    edge: Edge::After,
+                    slot: slot(),
+                },
+                None => Place::Group { target },
+            }
+        }
+        (None, None, workspace) => Place::NewTab {
+            workspace: match workspace {
+                Some(asked) => workspace_named(&state, asked)?.id,
+                None => home,
+            },
+            tab: TabId(worker.layout.reserve_id()),
+            slot: slot(),
+        },
+    };
+    let built = apply(
+        worker,
+        Op::PlaceSurface {
+            surface,
+            place,
+            focus,
+        },
+    )?;
+    let at = built
+        .state
+        .find_surface(surface)
+        .ok_or_else(|| not_found(format!("surface {id} not found")))?;
+    to_value(Placed {
+        surface_id: id,
+        pane_id: at.pane.get(),
+        tab_id: at.tab.get(),
+        workspace_id: at.workspace.get(),
+        revision: worker.layout.view_revision(at.workspace),
+    })
+}
+
 struct Shown {
     facts: Facts,
     details: SurfaceDetails,
@@ -203,10 +380,17 @@ fn shown(worker: &Arc<Worker>, id: u64) -> Result<Shown, ServeError> {
     worker.settle_surfaces();
     let state = worker.layout.current_state();
     let surface = SurfaceId(id);
-    let (held, at) = state
+    let (held, workspace) = state
         .surface(surface)
-        .zip(state.find_surface(surface))
+        .zip(state.workspace_of_surface(surface))
         .ok_or_else(|| not_found(format!("surface {id} not found")))?;
+    Ok(shown_in(worker, &state, workspace, held))
+}
+
+fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surface) -> Shown {
+    let id = held.id.get();
+    let at = state.find_surface(held.id);
+    let layer = at.and_then(|at| state.tab(at.tab)?.layer_of(at.slot));
     let facts = worker.surfaces.facts(&held.definition);
     let known = worker.surfaces.get(&facts.type_name);
     let live = match &known {
@@ -218,17 +402,19 @@ fn shown(worker: &Arc<Worker>, id: u64) -> Result<Shown, ServeError> {
         None => false,
     };
     let shown = facts.clone();
-    Ok(Shown {
+    Shown {
         details: SurfaceDetails {
             surface_id: id,
-            workspace_id: at.workspace.get(),
-            tab_id: at.tab.get(),
-            layer_id: state
-                .tab(at.tab)
-                .and_then(|tab| tab.layer_of(at.slot))
-                .map(|layer| layer.id.get()),
-            slot_id: at.slot.get(),
-            pane_id: at.pane.get(),
+            workspace_id: workspace.id.get(),
+            placement: match (at, layer) {
+                (None, _) => Placement::Detached,
+                (Some(_), Some(_)) => Placement::Floating,
+                (Some(_), None) => Placement::Tiled,
+            },
+            tab_id: at.map(|at| at.tab.get()),
+            layer_id: layer.map(|layer| layer.id.get()),
+            slot_id: at.map(|at| at.slot.get()),
+            pane_id: at.map(|at| at.pane.get()),
             type_name: shown.type_name,
             variant: shown.variant,
             label: shown.label,
@@ -236,11 +422,28 @@ fn shown(worker: &Arc<Worker>, id: u64) -> Result<Shown, ServeError> {
             drag: shown.drag,
             drop: shown.drop,
             live,
-            owner: None,
+            owner: held
+                .session()
+                .and_then(|session| worker.layout.owner_of(session)),
             session: held.session().map(ToString::to_string),
         },
         facts,
         known,
+    }
+}
+
+pub(crate) fn list_of_workspace(
+    worker: &Arc<Worker>,
+    call: Call<'_, WorkspaceIdParams>,
+) -> Result<Value, ServeError> {
+    worker.settle_surfaces();
+    let state = worker.layout.current_state();
+    let workspace = workspace_named(&state, call.params.workspace_id)?;
+    to_value(SurfaceDetailsList {
+        surfaces: workspace
+            .surfaces()
+            .map(|held| shown_in(worker, &state, workspace, held).details)
+            .collect(),
     })
 }
 

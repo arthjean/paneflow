@@ -453,6 +453,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub extras: WorkspaceExtras,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<Surface>,
 }
 
 impl Workspace {
@@ -463,6 +465,12 @@ impl Workspace {
 
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
         self.tabs.iter().flat_map(Tab::panes)
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.panes()
+            .map(|pane| pane.surface.as_ref())
+            .chain(&self.detached)
     }
 
     pub fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
@@ -563,9 +571,39 @@ impl State {
         })
     }
 
+    pub fn surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.workspaces.iter().flat_map(Workspace::surfaces)
+    }
+
+    pub fn workspace_of_surface(&self, id: SurfaceId) -> Option<&Workspace> {
+        self.workspaces
+            .iter()
+            .find(|ws| ws.surfaces().any(|surface| surface.id == id))
+    }
+
+    pub fn keep_detached_of(&mut self, previous: &Self) {
+        for held in &previous.workspaces {
+            for surface in &held.detached {
+                let shown = self.surfaces().any(|known| {
+                    known.id == surface.id
+                        || known.session().is_some() && known.session() == surface.session()
+                });
+                if !shown && let Some(index) = self.workspace_index(held.id) {
+                    self.workspaces[index].detached.push(surface.clone());
+                }
+            }
+        }
+    }
+
+    pub fn is_detached(&self, id: SurfaceId) -> bool {
+        self.workspaces
+            .iter()
+            .flat_map(|ws| &ws.detached)
+            .any(|surface| surface.id == id)
+    }
+
     pub fn surface(&self, id: SurfaceId) -> Option<&Surface> {
-        let location = self.find_surface(id)?;
-        self.pane(location.pane).map(|pane| pane.surface.as_ref())
+        self.surfaces().find(|surface| surface.id == id)
     }
 }
 

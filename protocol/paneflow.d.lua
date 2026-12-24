@@ -1518,11 +1518,11 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
----Example: `{ owner = "client-2", previous_owner = nil, reason = "claim", session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, workspace_id = 1 }`
+---Example: `{ owner = "client-2", previous_owner = nil, reason = "take", session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, workspace_id = 1 }`
 ---@class paneflow.sent.surface_owner_changed
 ---@field owner? string The client whose size the terminal has; null when nobody owns it
 ---@field previous_owner? string
----@field reason string What moved the ownership, such as claim, detach, lost, disconnect or restore
+---@field reason string What moved the ownership: take, request, create, disown, detach, lost, disconnect or restore
 ---@field session string The terminal session id the host assigned
 ---@field surface_id? integer The surface that shows the session, or the id this client asked for it with
 ---@field workspace_id? integer null while no workspace shows the session
@@ -1781,15 +1781,21 @@ paneflow.agent_prompt.resolve = function(params) end
 paneflow.client.action = function(params) end
 
 ---@class paneflow.client.bootstrap.params
+---@field attach_workspace_ids? integer[] The workspaces to attach to, as workspace.attach does; an unknown one is skipped. When absent, the workspace whose view comes back; an empty list attaches to none
+---@field data_tickets? table[] The data tickets wanted for the visible surfaces of the views that come back; one plain ticket for each visible terminal when absent
+---@field event_scope? "workspace"|"all" When given, also follow every workspace, as workspace.attach_all does with this scope
 ---@field preferred_workspace_id? integer The workspace to return the view of; the active workspace when it is absent or names no workspace
 
 ---@class paneflow.client.bootstrap.result
+---@field attached_workspaces table[]
+---@field client_id string
 ---@field status any
 ---@field tickets table[]
 ---@field view? table
+---@field workspace? table
 ---@field workspaces table[]
 
----Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and a data ticket for each visible terminal of that view.
+---Return in one round trip what a client needs for its first frame: the server's status, the workspace list, the preferred workspace's view (the active one when it names none) and data tickets for the visible terminals. It also attaches the client to that workspace, or to the ones it names.
 ---@param params paneflow.client.bootstrap.params?
 ---@return paneflow.client.bootstrap.result? result
 ---@return string? message
@@ -2158,7 +2164,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. API revision 14 adds create_detached, detach_surface and place_surface, the ops behind surface.create with detached, surface.detach and surface.place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -2539,18 +2545,21 @@ paneflow.surface.actions = function(params) end
 paneflow.surface.call = function(params) end
 
 ---@class paneflow.surface.create.params
+---@field detached? boolean Create it outside every tab: it runs and is listed, and surface.place shows it. Exclusive with direction
 ---@field direction? "horizontal"|"vertical" Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface
 ---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused
 ---@field label? string Name of the surface, cut after 64 characters
 ---@field options? table Checked against the options_schema of the variant
 ---@field surface_id? integer Create it beside this surface; the shown tab's first pane when absent
 ---@field variant string Full name of the variant, such as terminal.shell; a type name alone means its first variant
+---@field workspace_id? integer The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached
 
 ---@class paneflow.surface.create.result
----@field pane_id integer
+---@field pane_id? integer
+---@field revision integer
 ---@field session? string
 ---@field surface_id integer
----@field tab_id integer
+---@field tab_id? integer
 ---@field type string
 ---@field variant string
 ---@field workspace_id integer
@@ -2575,6 +2584,40 @@ paneflow.surface.create = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.describe = function(params) end
+
+---@class paneflow.surface.detach.params
+---@field surface_id integer
+---@field workspace_id? integer When given, the workspace that must hold the surface
+
+---@class paneflow.surface.detach.result
+---@field revision integer
+---@field surface_id integer
+---@field workspace_id integer
+
+---Take a surface out of its tab without ending it. Its program keeps running, and surface.place shows it again.
+---@param params paneflow.surface.detach.params
+---@return paneflow.surface.detach.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.detach = function(params) end
+
+---@class paneflow.surface.disown.params
+---@field generation? integer Only with one terminal
+---@field session? string
+---@field surface_id? integer
+---@field surface_ids? integer[] Several terminals of workspace_id at once; an empty list means every terminal of the workspace
+---@field workspace_id? integer The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace
+
+---@class paneflow.surface.disown.result
+---@field owner? string
+---@field surfaces table[]
+
+---Give terminals back. One the caller owns goes to the client waiting for it with a request, else nobody owns it. One the caller waits for is no longer requested. Any other terminal is left as it is.
+---@param params paneflow.surface.disown.params?
+---@return paneflow.surface.disown.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.disown = function(params) end
 
 ---@class paneflow.surface.event.params
 ---@field attachment? table
@@ -2627,21 +2670,45 @@ paneflow.surface.focus = function(params) end
 paneflow.surface.list = function(params) end
 
 ---@class paneflow.surface.own.params
----@field generation? integer
+---@field generation? integer Only with one terminal
 ---@field mode? string
----@field preferred_size? table
+---@field preferred_size? table Only with one terminal
 ---@field session? string
 ---@field surface_id? integer
----@field workspace_id? integer
+---@field surface_ids? integer[] Several terminals of workspace_id at once; an empty list means every terminal of the workspace
+---@field workspace_id? integer The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace
 
 ---@class paneflow.surface.own.result
+---@field owner? string
+---@field surfaces table[]
 
----Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.
+---Take terminals or request them when their owner leaves. Use workspace_id with surface_id, with surface_ids or alone for all of them, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.
 ---@param params paneflow.surface.own.params?
 ---@return paneflow.surface.own.result? result
 ---@return string? message
 ---@return integer? code
 paneflow.surface.own = function(params) end
+
+---@class paneflow.surface.place.params
+---@field beside? integer Show it beside this surface; in a new tab when absent. Exclusive with workspace_id
+---@field direction? "horizontal"|"vertical" Split the pane of beside this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to its group
+---@field focus? boolean Also give it the focus of its tab
+---@field surface_id integer A detached surface
+---@field workspace_id? integer The workspace of the new tab; the surface's own workspace when absent
+
+---@class paneflow.surface.place.result
+---@field pane_id integer
+---@field revision integer
+---@field surface_id integer
+---@field tab_id integer
+---@field workspace_id integer
+
+---Show a detached surface in a tab: beside another surface, or in a new tab.
+---@param params paneflow.surface.place.params
+---@return paneflow.surface.place.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.place = function(params) end
 
 ---@class paneflow.surface.read.params
 ---@field lines? integer Trailing lines to return, clamped to 1..4000
@@ -3058,7 +3125,9 @@ paneflow.workspace = {}
 ---@field workspace_id integer The workspace's stable id, as workspace.list gives it
 
 ---@class paneflow.workspace.attach.result
+---@field client_id string
 ---@field event_scope "workspace"|"all"
+---@field view table
 ---@field workspace_ids? integer[]
 
 ---Send this client the structural events of one workspace until it closes, including view changes, and workspaces_changed. Attachments survive a resumed connection.
@@ -3072,8 +3141,10 @@ paneflow.workspace.attach = function(params) end
 ---@field event_scope? "workspace"|"all" workspace sends the structural events of every workspace; all also sends every surface's events
 
 ---@class paneflow.workspace.attach_all.result
+---@field client_id string
 ---@field event_scope "workspace"|"all"
 ---@field workspace_ids? integer[]
+---@field workspaces table[]
 
 ---Send this client the structural events of every workspace, and with event_scope all also every surface's events, until it closes.
 ---@param params paneflow.workspace.attach_all.params?
@@ -3105,7 +3176,9 @@ paneflow.workspace.close = function(params) end
 ---@class paneflow.workspace.create.result
 ---@field index integer
 ---@field panes integer
+---@field tabs table[]
 ---@field title string
+---@field workspace_id integer
 
 ---Open a workspace with one terminal, or with a layout document.
 ---@param params paneflow.workspace.create.params?
@@ -3131,6 +3204,19 @@ paneflow.workspace.create = function(params) end
 ---@return integer? code
 paneflow.workspace.current = function(params) end
 
+---@class paneflow.workspace.detach.params
+---@field workspace_id integer The workspace's stable id, as workspace.list gives it
+
+---@class paneflow.workspace.detach.result
+---@field detached boolean
+
+---Stop sending this client the events of one workspace. Its connection and its other attachments stay, and it gives back the terminals of the workspace it owned.
+---@param params paneflow.workspace.detach.params
+---@return paneflow.workspace.detach.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.detach = function(params) end
+
 ---@class paneflow.workspace.list.params
 
 ---@class paneflow.workspace.list.result
@@ -3142,6 +3228,19 @@ paneflow.workspace.current = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.workspace.list = function(params) end
+
+---@class paneflow.workspace.list_surfaces.params
+---@field workspace_id integer The workspace's stable id, as workspace.list gives it
+
+---@class paneflow.workspace.list_surfaces.result
+---@field surfaces table[]
+
+---List every surface of one workspace, the detached ones included, with where it is, its type and its owner.
+---@param params paneflow.workspace.list_surfaces.params
+---@return paneflow.workspace.list_surfaces.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.list_surfaces = function(params) end
 
 ---@class paneflow.workspace.restore_layout.params
 ---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused

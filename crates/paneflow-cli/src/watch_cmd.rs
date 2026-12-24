@@ -1,14 +1,17 @@
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
-use super::selector::resolve_target;
+use super::selector::{Pane, resolve_target};
 use super::server::Frame;
 use super::{CliError, EXIT_OK};
 
 const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn concerns(event: &Value, surface: Option<u64>) -> bool {
-    surface.is_none_or(|surface| event["surface_id"].as_u64() == Some(surface))
+fn concerns(event: &Value, pane: Option<&Pane>) -> bool {
+    pane.is_none_or(|pane| match pane {
+        Pane::Layout(_) => event["surface_id"] == pane.json(),
+        Pane::Outside { session } => event["session"] == session.as_str(),
+    })
 }
 
 pub fn watch(
@@ -38,7 +41,7 @@ pub fn watch(
     loop {
         match server.next_frame("events.follow", FRAME_WAIT) {
             Frame::Data(event) if event["seq"].is_u64() => {
-                if concerns(&event, surface) {
+                if concerns(&event, surface.as_ref()) {
                     println!("{event}");
                 }
             }
@@ -64,13 +67,16 @@ mod tests {
     fn a_surface_filter_keeps_only_the_events_that_name_that_surface() {
         assert!(concerns(
             &json!({"type": "pane.created", "surface_id": 4}),
-            Some(4)
+            Some(&Pane::of_layout(4))
         ));
         assert!(!concerns(
             &json!({"type": "pane.created", "surface_id": 5}),
-            Some(4)
+            Some(&Pane::of_layout(4))
         ));
-        assert!(!concerns(&json!({"type": "workspace.created"}), Some(4)));
+        assert!(!concerns(
+            &json!({"type": "workspace.created"}),
+            Some(&Pane::of_layout(4))
+        ));
         assert!(concerns(&json!({"type": "workspace.created"}), None));
     }
 }

@@ -1,11 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "workspace_view/detached.rs"]
+mod detached;
 #[path = "workspace_view/groups.rs"]
 mod groups;
 #[path = "workspace_view/key_sequences.rs"]
 mod key_sequences;
 #[path = "workspace_view/launch_input.rs"]
 mod launch_input;
+#[path = "workspace_view/owners.rs"]
+mod owners;
 #[path = "workspace_view/repeated_creation.rs"]
 mod repeated_creation;
 #[path = "workspace_view/replaced_session.rs"]
@@ -432,6 +436,8 @@ fn workspaces_changed_announces_an_added_renamed_or_removed_workspace() {
     let attached = call(&link, "workspace.attach_all", json!({}));
     assert_eq!(attached["event_scope"], "workspace", "{attached}");
     assert!(attached["workspace_ids"].is_null(), "{attached}");
+    assert_eq!(attached["workspaces"][0]["workspace_id"], first);
+    assert_eq!(attached["workspaces"].as_array().map(Vec::len), Some(1));
 
     let second = create_workspace(&link, "added", None);
     next_event(&received, |kind, _| kind == "workspaces_changed");

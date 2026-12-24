@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::support::Client as HostControl;
 use paneflow_api::methods::layout::LEASE_SIZE;
 use paneflow_config::schema::{
-    FloatingLayerSession, LayoutNode, SESSION_SCHEMA_VERSION, SessionId, SessionState,
-    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
+    DetachedSurfaceSession, FloatingLayerSession, LayoutNode, SESSION_SCHEMA_VERSION, SessionId,
+    SessionState, SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
 };
 use serde_json::{Value, json};
 
@@ -79,6 +79,7 @@ fn session_file(title: &str, revision: u64) -> SessionState {
                 ..TabSession::default()
             }],
             active_tab: 0,
+            detached: Vec::new(),
             legacy_layout: None,
             custom_buttons: Vec::new(),
             expanded_paths: Vec::new(),
@@ -633,6 +634,42 @@ fn adopt_takes_the_client_model_unless_the_worker_moved_past_the_acknowledged_re
         "from-the-window"
     );
     worker.stop();
+}
+
+#[test]
+fn a_window_that_does_not_know_the_detached_surfaces_cannot_drop_one() {
+    let home = tempfile::tempdir().unwrap();
+    let mut state = session_file("alpha", 3);
+    let aside = terminal("aside");
+    let session = SessionId::new();
+    state.workspaces[0].detached = vec![DetachedSurfaceSession {
+        surface: Some(90),
+        definition: SurfaceDefinition {
+            session: Some(session.clone()),
+            ..aside
+        },
+    }];
+    write_session(home.path(), &state);
+    let worker = support::open(home.path()).unwrap();
+    let window = support::LaneClient::window(&worker);
+    let attached = window.ok("layout.attach", json!({"client": "window"}));
+    let mut known = attached["view"].clone();
+    let workspace = known["state"]["workspaces"][0].as_object_mut().unwrap();
+    workspace.remove("detached");
+    workspace.insert("title".into(), json!("from-the-window"));
+    let adopted = window.ok("layout.adopt", json!({"view": known, "acknowledged": 3}));
+    assert_eq!(adopted["accepted"], true, "{adopted}");
+    let view = window.ok("layout.view", json!({}));
+    let workspace = &view["view"]["state"]["workspaces"][0];
+    assert_eq!(workspace["title"], "from-the-window");
+    assert_eq!(workspace["detached"][0]["id"], 90, "{workspace}");
+    assert_eq!(
+        workspace["detached"][0]["definition"]["session"],
+        session.to_string()
+    );
+    worker.stop();
+    let saved = read_session(home.path()).unwrap();
+    assert_eq!(saved.workspaces[0].detached[0].surface, Some(90));
 }
 
 #[test]

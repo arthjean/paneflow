@@ -2,7 +2,7 @@ use clap::Subcommand;
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
-use super::selector::resolve_target;
+use super::selector::resolve_in_layout;
 use super::{CliError, EXIT_OK, SplitDir};
 
 #[derive(Subcommand, Debug)]
@@ -41,20 +41,79 @@ pub(super) enum SurfaceCommand {
             help = "Split the pane instead of adding a pane to its group"
         )]
         split: Option<SplitDir>,
+        #[arg(
+            long,
+            conflicts_with = "split",
+            help = "Create it outside every tab; `paneflow surface place` shows it"
+        )]
+        detached: bool,
+        #[arg(
+            long,
+            value_name = "ID",
+            requires = "detached",
+            help = "Workspace id of a detached surface; the active workspace when absent"
+        )]
+        workspace: Option<u64>,
+    },
+    #[command(
+        about = "Take a surface out of its tab without ending it, and print where it is as JSON",
+        long_about = "Take a surface out of its tab without ending it. Its program keeps running, `paneflow ls` still lists it, and `paneflow surface place` shows it again."
+    )]
+    Detach {
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
+        target: String,
+    },
+    #[command(
+        about = "Show a detached surface in a tab and print its ids as JSON",
+        long_about = "Show a detached surface in a tab and print its ids as JSON.\n\nExample:\n  paneflow surface place 7 --beside 9 --split v"
+    )]
+    Place {
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
+        target: String,
+        #[arg(
+            long,
+            value_name = "TARGET",
+            help = "Show it beside this surface; in a new tab when absent"
+        )]
+        beside: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIRECTION",
+            requires = "beside",
+            help = "Split the pane instead of adding a pane to its group"
+        )]
+        split: Option<SplitDir>,
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with = "beside",
+            help = "Workspace id of the new tab; the surface's own workspace when absent"
+        )]
+        workspace: Option<u64>,
+        #[arg(long, help = "Also give it the focus of its tab")]
+        focus: bool,
+    },
+    #[command(
+        about = "Close a surface, in a tab or detached, and end its program",
+        long_about = "Close a surface, in a tab or detached, and end its program. The record of a detached terminal that already ended goes with it.\n\nExample:\n  paneflow surface close 7"
+    )]
+    Close {
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
+        target: String,
     },
     #[command(about = "Print where a surface is, its type, and its methods and events as JSON")]
     Describe {
-        #[arg(help = "Surface id, or the name of a terminal")]
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
     },
     #[command(about = "Print what can be done in a surface now, and the keys that do it, as JSON")]
     Actions {
-        #[arg(help = "Surface id, or the name of a terminal")]
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
     },
     #[command(about = "Call a method of a surface and print its answer as JSON")]
     Call {
-        #[arg(help = "Surface id, or the name of a terminal")]
+        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
         #[arg(help = "Name of the method, such as send_keystroke")]
         method: String,
@@ -65,13 +124,6 @@ pub(super) enum SurfaceCommand {
         )]
         args: Option<String>,
     },
-}
-
-fn surface_id(client: &impl IpcTransport, target: &str) -> Result<u64, CliError> {
-    match target.parse() {
-        Ok(id) => Ok(id),
-        Err(_) => resolve_target(client, target),
-    }
 }
 
 fn variant_lines(listed: &Value) -> String {
@@ -114,6 +166,8 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             label,
             target,
             split,
+            detached,
+            workspace,
         } => {
             let mut params = json!({"variant": variant});
             if let Some(options) = object(options, "--options")? {
@@ -123,27 +177,64 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
                 params["label"] = label.into();
             }
             if let Some(target) = target {
-                params["surface_id"] = surface_id(client, &target)?.into();
+                params["surface_id"] = json!(resolve_in_layout(client, &target)?);
             }
             if let Some(split) = split {
                 params["direction"] = split.as_ipc().into();
             }
+            if detached {
+                params["detached"] = true.into();
+            }
+            if let Some(workspace) = workspace {
+                params["workspace_id"] = workspace.into();
+            }
             ("surface.create", params)
         }
+        SurfaceCommand::Detach { target } => (
+            "surface.detach",
+            json!({"surface_id": resolve_in_layout(client, &target)?}),
+        ),
+        SurfaceCommand::Place {
+            target,
+            beside,
+            split,
+            workspace,
+            focus,
+        } => {
+            let mut params = json!({"surface_id": resolve_in_layout(client, &target)?});
+            if let Some(beside) = beside {
+                params["beside"] = json!(resolve_in_layout(client, &beside)?);
+            }
+            if let Some(split) = split {
+                params["direction"] = split.as_ipc().into();
+            }
+            if let Some(workspace) = workspace {
+                params["workspace_id"] = workspace.into();
+            }
+            if focus {
+                params["focus"] = true.into();
+            }
+            ("surface.place", params)
+        }
+        SurfaceCommand::Close { target } => (
+            "layout.apply",
+            json!({"ops": [{"op": "close_surface", "surface": resolve_in_layout(client, &target)?}]}),
+        ),
         SurfaceCommand::Describe { target } => (
             "surface.describe",
-            json!({"surface_id": surface_id(client, &target)?}),
+            json!({"surface_id": resolve_in_layout(client, &target)?}),
         ),
         SurfaceCommand::Actions { target } => (
             "surface.actions",
-            json!({"surface_id": surface_id(client, &target)?}),
+            json!({"surface_id": resolve_in_layout(client, &target)?}),
         ),
         SurfaceCommand::Call {
             target,
             method,
             args,
         } => {
-            let mut params = json!({"surface_id": surface_id(client, &target)?, "method": method});
+            let mut params =
+                json!({"surface_id": resolve_in_layout(client, &target)?, "method": method});
             if let Some(args) = object(args, "--args")? {
                 params["args"] = args.into();
             }
@@ -166,6 +257,12 @@ mod tests {
 
     impl IpcTransport for Recorded {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            if method == "surface.list" {
+                return Ok(json!({"surfaces": [
+                    {"surface_id": 7, "scope": "layout"},
+                    {"surface_id": 9, "scope": "layout"},
+                ]}));
+            }
             self.0.borrow_mut().push((method.to_string(), params));
             Ok(json!({}))
         }
@@ -181,6 +278,8 @@ mod tests {
                 label: Some("notes".into()),
                 target: Some("7".into()),
                 split: Some(SplitDir::Vertical),
+                detached: false,
+                workspace: None,
             },
             SurfaceCommand::Create {
                 variant: "terminal".into(),
@@ -188,7 +287,25 @@ mod tests {
                 label: None,
                 target: None,
                 split: None,
+                detached: true,
+                workspace: Some(3),
             },
+            SurfaceCommand::Detach { target: "7".into() },
+            SurfaceCommand::Place {
+                target: "7".into(),
+                beside: Some("9".into()),
+                split: Some(SplitDir::Vertical),
+                workspace: None,
+                focus: false,
+            },
+            SurfaceCommand::Place {
+                target: "7".into(),
+                beside: None,
+                split: None,
+                workspace: None,
+                focus: true,
+            },
+            SurfaceCommand::Close { target: "7".into() },
             SurfaceCommand::Call {
                 target: "7".into(),
                 method: "clear".into(),
@@ -205,7 +322,23 @@ mod tests {
                     json!({"variant": "document.markdown", "options": {"path": "/a.md"},
                         "label": "notes", "surface_id": 7, "direction": "vertical"})
                 ),
-                ("surface.create".to_string(), json!({"variant": "terminal"})),
+                (
+                    "surface.create".to_string(),
+                    json!({"variant": "terminal", "detached": true, "workspace_id": 3})
+                ),
+                ("surface.detach".to_string(), json!({"surface_id": 7})),
+                (
+                    "surface.place".to_string(),
+                    json!({"surface_id": 7, "beside": 9, "direction": "vertical"})
+                ),
+                (
+                    "surface.place".to_string(),
+                    json!({"surface_id": 7, "focus": true})
+                ),
+                (
+                    "layout.apply".to_string(),
+                    json!({"ops": [{"op": "close_surface", "surface": 7}]})
+                ),
                 (
                     "surface.call".to_string(),
                     json!({"surface_id": 7, "method": "clear"})
@@ -218,7 +351,7 @@ mod tests {
             args: Some("[1]".into()),
         };
         assert!(run(&client, refused).is_err());
-        assert_eq!(client.0.borrow().len(), 3);
+        assert_eq!(client.0.borrow().len(), 7);
     }
 
     #[test]

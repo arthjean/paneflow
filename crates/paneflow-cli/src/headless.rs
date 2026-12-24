@@ -174,7 +174,7 @@ mod tests {
             workspace_id: 3 + workspace_index as u64,
             workspace_title: "api".into(),
             space: None,
-            tab_id: 4,
+            tab_id: Some(4),
             tab_title: String::new(),
         }
     }
@@ -210,10 +210,8 @@ mod tests {
         ]});
         let merged = with_layout_ids(listed, &layout(), &PaneFlowConfig::default());
         let outside = &merged["surfaces"][2];
-        assert_eq!(
-            outside["surface_id"], 2,
-            "a session outside the layout keeps its host alias"
-        );
+        assert_eq!(outside["surface_id"], Value::Null);
+        assert_eq!(outside["alias"], 2);
         assert_eq!(outside["name"], "agent");
         assert_eq!(outside["scope"], "host");
         let rows = merged["surfaces"].as_array().unwrap();
@@ -271,7 +269,7 @@ mod tests {
                         workspace_id: ws.id.get(),
                         workspace_title: ws.title.clone(),
                         space: ws.space.as_ref().map(ToString::to_string),
-                        tab_id: tab.id.get(),
+                        tab_id: Some(tab.id.get()),
                         tab_title: tab.name.clone().unwrap_or_default(),
                     });
                 }

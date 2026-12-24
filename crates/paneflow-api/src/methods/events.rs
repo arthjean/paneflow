@@ -635,7 +635,7 @@ pub struct SurfaceOwnerChanged {
     pub owner: Option<String>,
     pub previous_owner: Option<String>,
     #[schemars(
-        description = "What moved the ownership, such as claim, detach, lost, disconnect or restore"
+        description = "What moved the ownership: take, request, create, disown, detach, lost, disconnect or restore"
     )]
     pub reason: String,
 }
@@ -1017,7 +1017,7 @@ fn server_events() -> Vec<ClientEvent> {
                 surface_id: Some(7),
                 owner: Some("client-2".into()),
                 previous_owner: None,
-                reason: "claim".into(),
+                reason: "take".into(),
             },
         ),
         ClientEvent::sent(

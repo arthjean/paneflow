@@ -1,10 +1,69 @@
 use super::*;
 use crate::host::{CellSize, HostError, validate_dimensions};
+use paneflow_api::Method as _;
 use paneflow_api::methods::events::{SURFACE_OWNER_CHANGED, SurfaceOwnerChanged};
+use paneflow_api::methods::session::{DisownParams, SurfaceDisown, SurfaceOwner, SurfaceOwners};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde_json::json;
 
-pub(super) type Owners = HashMap<SessionId, Surface>;
+#[derive(Default)]
+pub(super) struct Owners {
+    held: HashMap<SessionId, Surface>,
+    told: HashMap<SessionId, String>,
+}
+
+struct OwnersLock<'a> {
+    host: &'a SessionHost,
+    owners: std::sync::MutexGuard<'a, Owners>,
+}
+
+impl std::ops::Deref for OwnersLock<'_> {
+    type Target = HashMap<SessionId, Surface>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.owners.held
+    }
+}
+
+impl std::ops::DerefMut for OwnersLock<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.owners.held
+    }
+}
+
+impl Owners {
+    fn untold(&mut self) -> Vec<(SessionId, Option<String>)> {
+        let Self { held, told } = self;
+        let owner_now = |session: &SessionId| held.get(session)?.owner.as_ref();
+        let mut changes: Vec<(SessionId, Option<String>)> = told
+            .keys()
+            .filter(|session| owner_now(session).is_none())
+            .map(|session| (session.clone(), None))
+            .collect();
+        changes.extend(held.iter().filter_map(|(session, surface)| {
+            let owner = surface.owner.as_ref()?;
+            (told.get(session) != Some(owner)).then(|| (session.clone(), Some(owner.clone())))
+        }));
+        for (session, owner) in &changes {
+            match owner {
+                Some(owner) => told.insert(session.clone(), owner.clone()),
+                None => told.remove(session),
+            };
+        }
+        changes
+    }
+}
+
+impl Drop for OwnersLock<'_> {
+    fn drop(&mut self) {
+        let changes = self.owners.untold();
+        if !changes.is_empty()
+            && let Some(lane) = self.host.worker_lane()
+        {
+            lane.owners_changed(changes);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 struct Size {
@@ -13,8 +72,16 @@ struct Size {
     cell: Option<CellSize>,
 }
 
+const DISOWN: &str = "disown";
+
 fn invalid(error: impl ToString) -> ApiError {
     ApiError::new(ErrorCode::BadRequest, error.to_string())
+}
+
+fn not_attached() -> ApiError {
+    invalid(
+        "attach this workspace with workspace.attach or open the standalone terminal stream before claiming it",
+    )
 }
 
 fn host_error(error: HostError) -> ApiError {
@@ -204,7 +271,9 @@ impl Surface {
     }
 
     fn transition(&mut self, client: &str, reason: &str, eligible: impl Fn(&Claim) -> bool) {
-        self.sizes_follow(client, reason);
+        if reason != DISOWN {
+            self.sizes_follow(client, reason);
+        }
         let Some(index) = self.claims.iter().position(|c| c.client == client) else {
             return;
         };
@@ -261,8 +330,18 @@ impl Surface {
         true
     }
 
+    fn followers(&self) -> Vec<Claim> {
+        self.claims
+            .iter()
+            .chain(self.sizes.iter().map(|r| &r.by))
+            .filter(|claim| claim.connected)
+            .cloned()
+            .collect()
+    }
+
     fn recheck_claims(&mut self, host: &SessionHost, session: &SessionId) {
         let address = self.address;
+        let told = self.followers();
         let previous = self.owner.clone();
         let shared = host.control_shared();
         let generation = self.generation;
@@ -274,7 +353,7 @@ impl Surface {
             },
             eligible_owner(host, session, generation, address),
         );
-        self.publish(host, session, previous, "detach");
+        self.publish_to(host, session, previous, "detach", &told);
     }
 
     fn retain_claims(
@@ -308,6 +387,18 @@ impl Surface {
         previous: Option<String>,
         reason: &str,
     ) {
+        let told = self.followers();
+        self.publish_to(host, session, previous, reason, &told);
+    }
+
+    fn publish_to(
+        &mut self,
+        host: &SessionHost,
+        session: &SessionId,
+        previous: Option<String>,
+        reason: &str,
+        told: &[Claim],
+    ) {
         if self.owner == previous {
             return;
         }
@@ -325,11 +416,8 @@ impl Surface {
             }
         }
         let payload = self.owner_payload(session, previous, reason);
-        let mut recipients = self
-            .claims
+        let mut recipients = told
             .iter()
-            .chain(self.sizes.iter().map(|r| &r.by))
-            .filter(|c| c.connected)
             .map(|c| c.client.clone())
             .collect::<std::collections::HashSet<_>>();
         let shared = host.control_shared();
@@ -342,18 +430,14 @@ impl Surface {
                 recipients.insert(client.clone());
             }
         }
-        self.send_owner(host, &payload, recipients);
+        self.send_owner(host, &payload, recipients, told);
     }
 
     fn remind(&self, host: &SessionHost, session: &SessionId, client: &str) {
-        let known = self
-            .claims
-            .iter()
-            .chain(self.sizes.iter().map(|r| &r.by))
-            .any(|c| c.connected && c.client == client);
-        if known {
+        let told = self.followers();
+        if told.iter().any(|c| c.client == client) {
             let payload = self.owner_payload(session, self.owner.clone(), "restore");
-            self.send_owner(host, &payload, [client.to_owned()]);
+            self.send_owner(host, &payload, [client.to_owned()], &told);
         }
     }
 
@@ -378,15 +462,14 @@ impl Surface {
         host: &SessionHost,
         payload: &SurfaceOwnerChanged,
         recipients: impl IntoIterator<Item = String>,
+        told: &[Claim],
     ) {
         let shared = host.control_shared();
         for client in recipients {
             let mut event = payload.clone();
             if self.address.is_none() {
-                let alias = self
-                    .claims
+                let alias = told
                     .iter()
-                    .chain(self.sizes.iter().map(|r| &r.by))
                     .find(|c| c.client == client)
                     .and_then(|c| c.alias);
                 event.surface_id = alias;
@@ -399,6 +482,13 @@ impl Surface {
 }
 
 impl ControlShared {
+    fn owners<'a>(&'a self, host: &'a SessionHost) -> OwnersLock<'a> {
+        OwnersLock {
+            host,
+            owners: self.owners.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
     fn surface_attached(
         &self,
         client: &str,
@@ -416,6 +506,20 @@ impl ControlShared {
         }
     }
 
+    pub(crate) fn terminals_moved(&self, host: &SessionHost) {
+        let mut owners = self.owners(host);
+        owners.retain(|session, surface| {
+            if let Some(current) = host.current_generation(session)
+                && !surface.carries_to(host, session, current)
+            {
+                return false;
+            }
+            let address = terminal_address(host, session);
+            surface.reconcile_address(host, session, address);
+            !surface.is_empty()
+        });
+    }
+
     pub(super) fn terminal_changed(
         &self,
         host: &SessionHost,
@@ -424,7 +528,7 @@ impl ControlShared {
         generation: SessionGeneration,
         reason: &str,
     ) {
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owners = self.owners(host);
         let restore = reason == "restore";
         if restore && !self.hub.connected_clients().iter().any(|id| id == client) {
             return;
@@ -462,7 +566,7 @@ impl ControlShared {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostError> {
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owners = self.owners(host);
         if owners.get(session).is_some_and(|s| {
             s.owner.is_some()
                 && (s.address.is_some() || host.current_generation(session) == Some(s.generation))
@@ -481,9 +585,7 @@ impl ControlShared {
 impl HostApi {
     pub(super) fn owner_of(&self, session: &SessionId) -> Option<String> {
         self.shared
-            .owners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .owners(&self.host)
             .get(session)
             .and_then(|surface| surface.owner.clone())
     }
@@ -494,11 +596,7 @@ impl HostApi {
         session: &SessionId,
         generation: SessionGeneration,
     ) -> Option<(u16, u16, CellSize)> {
-        let owners = self
-            .shared
-            .owners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let owners = self.shared.owners(&self.host);
         let surface = owners.get(session)?;
         if surface.generation != generation || surface.owner.as_deref() == Some(client) {
             return None;
@@ -512,11 +610,7 @@ impl HostApi {
     }
 
     pub(super) fn update_claims(&self, client: &str, reason: &str) {
-        let mut owners = self
-            .shared
-            .owners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut owners = self.shared.owners(&self.host);
         owners.retain(|session, surface| {
             let current = self.host.current_generation(session);
             if !current.is_some_and(|current| surface.carries_to(&self.host, session, current)) {
@@ -547,6 +641,255 @@ impl HostApi {
             }
             !surface.is_empty()
         });
+    }
+
+    pub(super) fn leave_workspace(&self, client: &str, workspace: u64) {
+        let mut owners = self.shared.owners(&self.host);
+        owners.retain(|session, surface| {
+            if surface
+                .address
+                .is_none_or(|(held_in, _)| held_in != workspace)
+            {
+                return true;
+            }
+            let previous = surface.owner.clone();
+            surface.transition(
+                client,
+                "detach",
+                eligible_owner(&self.host, session, surface.generation, surface.address),
+            );
+            surface.publish(&self.host, session, previous, "detach");
+            !surface.is_empty()
+        });
+    }
+
+    pub(super) fn own_created(&self, call: &Call<'_, Caller>, session: &SessionId) {
+        let mut owners = self.shared.owners(&self.host);
+        let Ok((generation, _, _)) = self.host.data_source(session, None) else {
+            return;
+        };
+        let address = terminal_address(&self.host, session);
+        let Some(claim) = self.claim_of(call, session, true).ok().filter(|claim| {
+            self.shared
+                .surface_attached(&claim.client, session, generation, address)
+        }) else {
+            return;
+        };
+        let surface = owners
+            .entry(session.clone())
+            .or_insert_with(|| Surface::new(generation, address));
+        let previous = surface.owner.clone();
+        surface.claim(claim, None);
+        surface.publish(&self.host, session, previous, "create");
+    }
+
+    fn named_terminals(
+        &self,
+        client: &str,
+        asked: &DisownParams,
+    ) -> Result<Vec<SessionId>, ApiError> {
+        if asked.surface_id.is_some() && asked.surface_ids.is_some() {
+            return Err(invalid("give surface_id or surface_ids, not both"));
+        }
+        let ids: Vec<u64> = match (&asked.surface_ids, asked.surface_id) {
+            (Some(ids), _) => ids.clone(),
+            (None, Some(id)) => vec![id],
+            (None, None) => Vec::new(),
+        };
+        if asked.workspace_id.is_some() && asked.session.is_some() {
+            return Err(invalid("give session or workspace_id, not both"));
+        }
+        let mut named = Vec::new();
+        if let Some(workspace) = asked.workspace_id {
+            let held = self
+                .host
+                .worker_lane()
+                .and_then(|lane| lane.workspace_terminals(workspace))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("workspace {workspace} not found"),
+                    )
+                })?;
+            if ids.is_empty() {
+                let attached = self.shared.attachments().get(client).is_some_and(|a| {
+                    a.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .contains_workspace(workspace)
+                });
+                if !attached {
+                    return Err(not_attached());
+                }
+                return Ok(held
+                    .into_iter()
+                    .map(|(_, session)| session)
+                    .filter(|session| self.host.data_source(session, None).is_ok())
+                    .collect());
+            }
+            for id in ids {
+                let (_, session) = held.iter().find(|(held, _)| *held == id).ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("no terminal {id} in workspace {workspace}"),
+                    )
+                })?;
+                named.push(session.clone());
+            }
+        } else {
+            let aliases = self.aliases_of(client);
+            let aliases = aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            let resolve = |params: Value| {
+                crate::control::resolve_session(&aliases, &params)
+                    .map_err(|e| invalid(format!("{e:?}")))
+            };
+            if ids.is_empty() || asked.session.is_some() {
+                let mut params = json!({});
+                if let Some(session) = &asked.session {
+                    params["session"] = json!(session);
+                }
+                named.push(resolve(params)?);
+            } else {
+                for id in ids {
+                    named.push(resolve(json!({"surface_id": id}))?);
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        named.retain(|session| seen.insert(session.clone()));
+        Ok(named)
+    }
+
+    pub(super) fn change_owner(
+        &self,
+        call: &Call<'_, Caller>,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        let client = call.client_id;
+        let authorize = |mut params: Value| {
+            authorize_request(
+                &self.host,
+                &call.principal.principal,
+                &Value::Null,
+                call.method,
+                &mut params,
+            )
+            .map_err(|e| api_error(&e))
+        };
+        authorize(json!({}))?;
+        let requested = super::super::param_generation(&params)
+            .map_err(|e| api_error(&error_to_envelope(&Value::Null, e)))?;
+        let mode = params.get("mode").filter(|mode| !mode.is_null()).cloned();
+        let size = params
+            .get("preferred_size")
+            .filter(|size| !size.is_null())
+            .cloned();
+        let asked: DisownParams = serde_json::from_value(params).map_err(invalid)?;
+        let mut owners = self.shared.owners(&self.host);
+        let sessions = self.named_terminals(client, &asked)?;
+        let takes = match mode.as_ref().map_or(Some("take"), Value::as_str) {
+            Some("take") => true,
+            Some("request") => false,
+            _ => return Err(invalid("mode must be take or request")),
+        };
+        if sessions.len() != 1 && (size.is_some() || requested.is_some()) {
+            return Err(invalid(
+                "generation and preferred_size go with one terminal",
+            ));
+        }
+        let size = size.map(Size::parse).transpose()?;
+        let mut targets = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            authorize(json!({"session": session}))?;
+            let address = terminal_address(&self.host, &session);
+            let (generation, _, _) = self
+                .host
+                .data_source(&session, requested)
+                .map_err(host_error)?;
+            self.follow_terminal(&mut owners, &session, generation, address);
+            if !self
+                .shared
+                .surface_attached(client, &session, generation, address)
+            {
+                return Err(not_attached());
+            }
+            let claim = (call.method != SurfaceDisown::SPEC.name)
+                .then(|| self.claim_of(call, &session, takes))
+                .transpose()?;
+            targets.push((session, generation, address, claim));
+        }
+        let mut surfaces = Vec::with_capacity(targets.len());
+        for (session, generation, address, claim) in targets {
+            let owner = match claim {
+                Some(claim) => {
+                    let surface = owners
+                        .entry(session.clone())
+                        .or_insert_with(|| Surface::new(generation, address));
+                    let previous = surface.owner.clone();
+                    surface.claim(claim, size);
+                    if surface.owner == previous
+                        && surface.owner.as_deref() == Some(client)
+                        && let Some(size) = size.and(surface.size_of(client))
+                        && Some(size) != surface.applied
+                    {
+                        surface.applied = None;
+                        size.apply(&self.host, &session, generation)?;
+                        surface.applied = Some(size);
+                    }
+                    let reason = if takes { "take" } else { "request" };
+                    surface.publish(&self.host, &session, previous, reason);
+                    surface.owner.clone()
+                }
+                None => {
+                    let owner = owners.get_mut(&session).and_then(|surface| {
+                        let previous = surface.owner.clone();
+                        surface.transition(
+                            client,
+                            DISOWN,
+                            eligible_owner(&self.host, &session, generation, address),
+                        );
+                        surface.publish(&self.host, &session, previous, DISOWN);
+                        surface.owner.clone()
+                    });
+                    if owners.get(&session).is_some_and(Surface::is_empty) {
+                        owners.remove(&session);
+                    }
+                    owner
+                }
+            };
+            let alias = || {
+                self.aliases_of(client)
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .alias_of(&session)
+            };
+            surfaces.push(SurfaceOwner {
+                surface_id: address.map(|(_, surface)| surface).or_else(alias),
+                session: session.to_string(),
+                owner,
+            });
+        }
+        Ok(json!(SurfaceOwners {
+            owner: surfaces.first().and_then(|first| first.owner.clone()),
+            surfaces,
+        }))
+    }
+
+    fn follow_terminal(
+        &self,
+        owners: &mut OwnersLock<'_>,
+        session: &SessionId,
+        generation: SessionGeneration,
+        address: Option<(u64, u64)>,
+    ) {
+        if owners
+            .get_mut(session)
+            .is_some_and(|s| !s.carries_to(&self.host, session, generation))
+        {
+            owners.remove(session);
+        }
+        if let Some(surface) = owners.get_mut(session) {
+            surface.reconcile_address(&self.host, session, address);
+        }
     }
 
     pub(super) fn size_control(
@@ -588,11 +931,7 @@ impl HostApi {
             fields.insert("session".into(), json!(session));
             fields.remove("surface_id");
         }
-        let mut owners = self
-            .shared
-            .owners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut owners = self.shared.owners(&self.host);
         authorize_request(
             &self.host,
             &call.principal.principal,
@@ -619,51 +958,7 @@ impl HostApi {
             .host
             .data_source(&session, requested)
             .map_err(host_error)?;
-        if owners
-            .get_mut(&session)
-            .is_some_and(|s| !s.carries_to(&self.host, &session, generation))
-        {
-            owners.remove(&session);
-        }
-        if let Some(surface) = owners.get_mut(&session) {
-            surface.reconcile_address(&self.host, &session, address);
-        }
-        if call.method == "surface.own" {
-            if !self
-                .shared
-                .surface_attached(client, &session, generation, address)
-            {
-                return Err(invalid(
-                    "attach this workspace with workspace.attach or open the standalone terminal stream before claiming it",
-                ));
-            }
-            let mode = params.get("mode").map_or(Some("take"), Value::as_str);
-            let Some(mode @ ("take" | "request")) = mode else {
-                return Err(invalid("mode must be take or request"));
-            };
-            let size = params
-                .get("preferred_size")
-                .cloned()
-                .map(Size::parse)
-                .transpose()?;
-            let claim = self.claim_of(call, &session, mode == "take")?;
-            let surface = owners
-                .entry(session.clone())
-                .or_insert_with(|| Surface::new(generation, address));
-            let previous = surface.owner.clone();
-            surface.claim(claim, size);
-            if surface.owner == previous
-                && surface.owner.as_deref() == Some(client)
-                && let Some(size) = size.and(surface.size_of(client))
-                && Some(size) != surface.applied
-            {
-                surface.applied = None;
-                size.apply(&self.host, &session, generation)?;
-                surface.applied = Some(size);
-            }
-            surface.publish(&self.host, &session, previous, mode);
-            return Ok(json!({"owner":surface.owner}));
-        }
+        self.follow_terminal(&mut owners, &session, generation, address);
         let owner = owners.get(&session).and_then(|s| s.owner.clone());
         let owns = owner.as_deref() == Some(client);
         if call.method == "session.resize" {

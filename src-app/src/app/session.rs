@@ -86,6 +86,7 @@ impl PaneFlowApp {
                         })
                         .collect(),
                     active_tab: ws.active_tab_idx(),
+                    detached: Vec::new(),
                     legacy_layout: None,
                     custom_buttons: ws.custom_buttons.clone(),
                     expanded_paths: persisted_expanded_paths(&ws.cwd, &ws.files_expanded),
@@ -2469,6 +2470,7 @@ mod tests {
                     cwd: String::new(),
                     tabs: Vec::new(),
                     active_tab: 0,
+                    detached: Vec::new(),
                     legacy_layout: None,
                     custom_buttons: Vec::new(),
                     expanded_paths: Vec::new(),

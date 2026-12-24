@@ -774,6 +774,9 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .asynchronous::<surface_type::CallSurface>(surface_methods::call)
         .ready::<surface_type::DescribeSurface>(surface_methods::describe)
         .ready::<surface_type::ListSurfaceActions>(surface_methods::actions)
+        .ready::<surface_type::DetachSurface>(surface_methods::detach)
+        .ready::<surface_type::PlaceSurface>(surface_methods::place)
+        .ready::<surface_type::ListWorkspaceSurfaces>(surface_methods::list_of_workspace)
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)
@@ -804,6 +807,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     .layout
                     .adopt(call.connection, call.params.view, call.params.acknowledged)?;
             worker.append_layout_events(events);
+            worker.layout.follow_moved_terminals();
             worker.settle_surfaces();
             to_value(adopted)
         })

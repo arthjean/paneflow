@@ -97,30 +97,25 @@ pub fn asker_session(origin: &PromptOrigin, principal: &Principal) -> Option<Str
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
     surface: u64,
-    pane: u64,
-    tab: u64,
+    pane: Option<u64>,
+    tab: Option<u64>,
     workspace: u64,
 }
 
 fn place_of_session(state: &State, session: &str) -> Option<Place> {
     let session = SessionId::parse(session).ok()?;
-    for workspace in &state.workspaces {
-        let placed = workspace
-            .tabs
-            .iter()
-            .flat_map(|tab| tab.panes().map(|pane| (tab.id.get(), pane)));
-        for (tab, pane) in placed {
-            if pane.surface.session() == Some(&session) {
-                return Some(Place {
-                    surface: pane.surface.id.get(),
-                    pane: pane.id.get(),
-                    tab,
-                    workspace: workspace.id.get(),
-                });
-            }
-        }
-    }
-    None
+    state.workspaces.iter().find_map(|workspace| {
+        let surface = workspace
+            .surfaces()
+            .find(|surface| surface.session() == Some(&session))?;
+        let at = state.find_surface(surface.id);
+        Some(Place {
+            surface: surface.id.get(),
+            pane: at.map(|at| at.pane.get()),
+            tab: at.map(|at| at.tab.get()),
+            workspace: workspace.id.get(),
+        })
+    })
 }
 
 pub fn surface_of_session(state: &State, session: &str) -> Option<(u64, u64)> {
@@ -256,8 +251,8 @@ impl crate::server::Worker {
         );
         if let Some(place) = place {
             context.surface_id = Some(place.surface);
-            context.pane_id = Some(place.pane);
-            context.tab_id = Some(place.tab);
+            context.pane_id = place.pane;
+            context.tab_id = place.tab;
             context.workspace_id = Some(place.workspace);
         }
         context.session = session.clone();

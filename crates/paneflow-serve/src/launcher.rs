@@ -120,12 +120,12 @@ impl SessionLink for HostLink {
 }
 
 pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInputs> {
-    let location = state.find_surface(surface)?;
-    let ws = state.workspaces.get(location.workspace_index)?;
-    let tab = ws.tabs.get(location.tab_index)?;
+    let tab = state
+        .find_surface(surface)
+        .and_then(|location| state.tab(location.tab));
     Some(inputs_for_surface(
-        ws,
-        tab.worktree.as_deref(),
+        state.workspace_of_surface(surface)?,
+        tab.and_then(|tab| tab.worktree.as_deref()),
         &state.surface(surface)?.definition,
     ))
 }
@@ -172,12 +172,11 @@ pub fn prepare(
     session: SessionId,
     inputs: LaunchInputs,
 ) -> Option<PreparedLaunch> {
-    let location = state.find_surface(surface)?;
     let known = state.surface(surface)?;
     if !known.is_terminal() {
         return None;
     }
-    let ws = state.workspaces.get(location.workspace_index)?;
+    let ws = state.workspace_of_surface(surface)?;
     let config =
         paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(home));
     let space_env = paneflow_launch::space::space_env(&config, ws.space.as_ref());

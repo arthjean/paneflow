@@ -430,18 +430,66 @@ pub struct ResizeParams {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OwnParams {
+    #[schemars(
+        description = "The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace"
+    )]
     pub workspace_id: Option<u64>,
     pub session: Option<String>,
     pub surface_id: Option<u64>,
+    #[schemars(
+        description = "Several terminals of workspace_id at once; an empty list means every terminal of the workspace"
+    )]
+    pub surface_ids: Option<Vec<u64>>,
+    #[schemars(description = "Only with one terminal")]
     pub generation: Option<u64>,
     pub mode: Option<String>,
+    #[schemars(description = "Only with one terminal")]
     pub preferred_size: Option<Fields>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DisownParams {
+    #[schemars(
+        description = "The workspace of surface_id or surface_ids. Alone, it means every terminal of the workspace"
+    )]
+    pub workspace_id: Option<u64>,
+    pub session: Option<String>,
+    pub surface_id: Option<u64>,
+    #[schemars(
+        description = "Several terminals of workspace_id at once; an empty list means every terminal of the workspace"
+    )]
+    pub surface_ids: Option<Vec<u64>>,
+    #[schemars(description = "Only with one terminal")]
+    pub generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceOwner {
+    #[schemars(
+        description = "The surface that shows the terminal, or the id the caller asked for it with; null when it has neither"
+    )]
+    pub surface_id: Option<u64>,
+    pub session: String,
+    #[schemars(description = "The client that owns the terminal now, or null")]
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceOwners {
+    #[schemars(description = "The owner of the first terminal of surfaces, or null")]
+    pub owner: Option<String>,
+    #[schemars(
+        description = "Each terminal once, in the order it was asked for, or by surface id when the whole workspace was"
+    )]
+    pub surfaces: Vec<SurfaceOwner>,
 }
 
 method! {
     SurfaceOwn {
         name: "surface.own",
-        summary: "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.",
+        summary: "Take terminals or request them when their owner leaves. Use workspace_id with surface_id, with surface_ids or alone for all of them, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.",
         owner: HOST,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -449,12 +497,37 @@ method! {
         ordered: true,
         notes: &[
             "mode is take or request, take when absent.",
-            "With workspace_id, surface_id is required too. Without it, give session or a surface_id from surface.list.",
-            "The caller must already show the terminal, through workspace.attach or an open data connection.",
+            "Without workspace_id, give session or a surface_id from surface.list.",
+            "The caller must already show the terminals, through workspace.attach or an open data connection.",
+            "One terminal that cannot be claimed fails the whole call, and no owner changes. Only a terminal has an owner: a workspace asked for as a whole skips its other surfaces.",
         ],
         params: OwnParams,
-        result: Fields,
-        examples: [({"surface_id": 1, "mode": "request"} => {"owner": "client:1"})],
+        result: SurfaceOwners,
+        examples: [({"workspace_id": 1, "surface_ids": [7], "mode": "request"} => {
+            "owner": "client-1",
+            "surfaces": [{"surface_id": 7, "session": "123e4567-e89b-42d3-a456-426614174000", "owner": "client-1"}]
+        })],
+    }
+}
+
+method! {
+    SurfaceDisown {
+        name: "surface.disown",
+        summary: "Give terminals back. One the caller owns goes to the client waiting for it with a request, else nobody owns it. One the caller waits for is no longer requested. Any other terminal is left as it is.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        ordered: true,
+        notes: &[
+            "Terminals are named as in surface.own, under the same conditions.",
+        ],
+        params: DisownParams,
+        result: SurfaceOwners,
+        examples: [({"workspace_id": 1} => {
+            "owner": null,
+            "surfaces": [{"surface_id": 7, "session": "123e4567-e89b-42d3-a456-426614174000", "owner": null}]
+        })],
     }
 }
 

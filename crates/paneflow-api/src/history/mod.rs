@@ -1,5 +1,6 @@
 mod arrangement;
 mod data_streams;
+mod detached_surfaces;
 mod event_schemas;
 mod groups;
 mod key_modes;
@@ -15,8 +16,9 @@ use serde_json::Value;
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
+pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
-pub const API_REVISION: u32 = data_streams::REVISION;
+pub const API_REVISION: u32 = detached_surfaces::REVISION;
 pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
@@ -112,17 +114,17 @@ fn items_mut<'a>(value: &'a mut Value, field: &str) -> impl Iterator<Item = &'a 
         .flatten()
 }
 
-fn uses_floating_panes(method: &str, payload: &Value) -> bool {
-    let is_floating_op = |value: &Value| {
-        value["op"]
-            .as_str()
-            .is_some_and(|op| FLOATING_OPS.contains(&op))
-    };
+fn applies_an_op_of(ops: &[&str], method: &str, payload: &Value) -> bool {
+    let is_one = |value: &Value| value["op"].as_str().is_some_and(|op| ops.contains(&op));
     method == "layout.apply"
-        && (is_floating_op(&payload["op"])
+        && (is_one(&payload["op"])
             || payload["ops"]
                 .as_array()
-                .is_some_and(|ops| ops.iter().any(is_floating_op)))
+                .is_some_and(|ops| ops.iter().any(is_one)))
+}
+
+fn uses_floating_panes(method: &str, payload: &Value) -> bool {
+    applies_an_op_of(FLOATING_OPS, method, payload)
 }
 
 fn uses_private_prompts(method: &str, payload: &Value) -> bool {
@@ -209,6 +211,7 @@ impl History {
                 program_records::revision(),
                 server_surfaces::revision(),
                 data_streams::revision(),
+                detached_surfaces::revision(),
             ],
         }
     }

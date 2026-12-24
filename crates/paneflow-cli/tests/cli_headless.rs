@@ -538,6 +538,239 @@ fn api_call_runs_the_command_of_a_layout_split_once_with_no_window() {
 }
 
 #[test]
+fn a_detached_terminal_is_listed_and_closed_from_the_command_line() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "notes"]);
+    let running = || {
+        let status = ok(home.path(), &["api", "call", "server.status"]);
+        status["session_count"].as_u64().expect("a session count")
+    };
+    let before = running();
+    let created = ok(
+        home.path(),
+        &["surface", "create", "terminal", "--detached"],
+    );
+    let surface = created["surface_id"].clone();
+    let row = || {
+        let listed = ok(home.path(), &["ls"]);
+        listed["surfaces"]
+            .as_array()
+            .expect("a list of surfaces")
+            .iter()
+            .find(|row| row["surface_id"] == surface)
+            .cloned()
+    };
+    let listed = row().expect("the detached terminal is listed");
+    assert_eq!(listed["detached"], true, "{listed}");
+    assert_eq!(running(), before + 1);
+    ok(home.path(), &["surface", "close", &surface.to_string()]);
+    assert_eq!(row(), None);
+    let deadline = Instant::now() + SETTLE;
+    while running() != before {
+        assert!(Instant::now() < deadline, "its program still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server.stop();
+}
+
+struct Outsider {
+    home: tempfile::TempDir,
+    work: tempfile::TempDir,
+    surface: u64,
+    placed: String,
+    programs: usize,
+    target: String,
+    session: String,
+    server: ServerProcess,
+}
+
+impl Outsider {
+    fn sharing_a_number_with_a_pane() -> Self {
+        let home = configured_home(json!({}));
+        let work = tempfile::tempdir().unwrap();
+        let server = ServerProcess::start(home.path());
+        let notes = work.path().join("notes");
+        std::fs::create_dir(&notes).unwrap();
+        ok(
+            home.path(),
+            &["new", "--name", "notes", "--cwd", notes.to_str().unwrap()],
+        );
+        let listed = ok(home.path(), &["ls"]);
+        let pane = &listed["surfaces"][0];
+        let surface = pane["surface_id"].as_u64().unwrap();
+        let placed = pane["session"].as_str().unwrap().to_string();
+        let mut outside = 0;
+        let twin = loop {
+            let aliases = ok(home.path(), &["api", "call", "surface.list"]);
+            let twin = aliases["surfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["surface_id"] == surface && row["session"] != placed.as_str());
+            if let Some(twin) = twin {
+                break twin.clone();
+            }
+            assert!(
+                outside < 60,
+                "no session shares the number {surface}: {aliases}"
+            );
+            let index = outside;
+            outside += 1;
+            let folder = work.path().join(format!("alone{index}"));
+            std::fs::create_dir(&folder).unwrap();
+            let request = json!({"cwd": folder, "shell": SHELL});
+            ok(
+                home.path(),
+                &[
+                    "api",
+                    "call",
+                    "session.create",
+                    "--args",
+                    &request.to_string(),
+                ],
+            );
+        };
+        Self {
+            target: format!("cwd:{}", twin["cwd"].as_str().unwrap()),
+            session: twin["session"].as_str().unwrap().to_string(),
+            home,
+            work,
+            surface,
+            placed,
+            programs: outside + 1,
+            server,
+        }
+    }
+
+    fn live(&self) -> Vec<String> {
+        let listed = ok(self.home.path(), &["api", "call", "surface.list"]);
+        listed["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["live"] == true)
+            .map(|row| row["session"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn refusal(&self, args: &[&str]) -> String {
+        let (code, stdout, stderr) = paneflow(self.home.path(), args);
+        assert_eq!(
+            self.live().len(),
+            self.programs,
+            "paneflow {args:?} ended a program"
+        );
+        assert_eq!(code, 3, "paneflow {args:?}: {stdout}{stderr}");
+        stderr
+    }
+}
+
+#[test]
+fn a_layout_command_never_takes_a_session_outside_the_layout_for_a_pane() {
+    let outsider = Outsider::sharing_a_number_with_a_pane();
+    let target = outsider.target.as_str();
+    let by_surface = format!("surface:{}", outsider.surface);
+    let number = outsider.surface.to_string();
+    let by_session = format!("session:{}", outsider.session);
+    for args in [
+        &["surface", "close", target][..],
+        &["surface", "close", &by_session],
+        &["surface", "detach", target],
+        &["surface", "describe", target],
+        &["surface", "call", target, "clear"],
+        &["surface", "create", "terminal", "--target", target],
+        &["surface", "place", target],
+        &["surface", "place", &by_surface, "--beside", target],
+        &["split", "v", "--target", target],
+        &["focus", target],
+    ] {
+        let refused = outsider.refusal(args);
+        assert!(refused.contains(&by_session), "{args:?}: {refused}");
+    }
+    for args in [
+        &["surface", "close", &number][..],
+        &["surface", "detach", &number],
+        &["read", &number],
+        &["send", &number, "x"],
+        &["focus", &number],
+    ] {
+        let refused = outsider.refusal(args);
+        assert!(refused.contains("ambiguous"), "{args:?}: {refused}");
+        assert!(refused.contains(&by_surface), "{args:?}: {refused}");
+        assert!(refused.contains(&by_session), "{args:?}: {refused}");
+    }
+    let home = outsider.home.path();
+    let moved = ok(home, &["surface", "detach", &by_surface]);
+    assert_eq!(moved["surface_id"], outsider.surface, "{moved}");
+    ok(home, &["surface", "close", &by_surface]);
+    let deadline = Instant::now() + SETTLE;
+    while outsider.live().contains(&outsider.placed) {
+        assert!(Instant::now() < deadline, "the closed pane still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(outsider.live().len(), outsider.programs - 1);
+    outsider.server.stop();
+    drop(outsider.work);
+}
+
+#[test]
+fn a_session_outside_the_layout_is_listed_read_and_written_by_its_own_id() {
+    let outsider = Outsider::sharing_a_number_with_a_pane();
+    let home = outsider.home.path();
+    let by_session = format!("session:{}", outsider.session);
+    let listed = ok(home, &["ls", "--scope", "all"]);
+    let rows = listed["surfaces"].as_array().unwrap();
+    let numbered: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["surface_id"] == outsider.surface)
+        .collect();
+    assert_eq!(numbered.len(), 1, "{listed}");
+    assert_eq!(numbered[0]["session"], outsider.placed.as_str());
+    let table = ok_text(home, &["ls", "--scope", "all", "--human"]);
+    let number = outsider.surface.to_string();
+    let first_words = table
+        .lines()
+        .filter_map(|row| row.split_whitespace().next());
+    assert_eq!(first_words.filter(|word| *word == number).count(), 1);
+    assert!(table.contains(&by_session), "{table}");
+
+    ok(
+        home,
+        &["send", &outsider.target, "echo pf-outside", "--submit"],
+    );
+    printed_line(home, &by_session, "pf-outside");
+    let pane = ok_text(home, &["read", &format!("surface:{number}")]);
+    assert!(!pane.contains("pf-outside"), "{pane}");
+    let read = ok(home, &["read", &outsider.target, "--json"]);
+    assert_eq!(read["surface_id"], Value::Null, "{read}");
+    assert_eq!(read["session"], outsider.session.as_str(), "{read}");
+    ok(home, &["status", &outsider.target, "--json"]);
+    ok(
+        home,
+        &[
+            "wait",
+            "--match",
+            &outsider.target,
+            "--idle",
+            "--for",
+            "500",
+            "--timeout",
+            "60",
+        ],
+    );
+    let script = format!(
+        "local read, why = paneflow.surface.read({{surface_id = {}}}) return {{read = read ~= nil, why = tostring(why)}}",
+        outsider.surface + 1000
+    );
+    let refused = ok(home, &["do", "-e", &script]);
+    assert_eq!(refused["read"], false, "{refused}");
+    assert!(refused.to_string().contains("not found"), "{refused}");
+    outsider.server.stop();
+    drop(outsider.work);
+}
+
+#[test]
 fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");

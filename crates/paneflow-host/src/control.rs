@@ -110,7 +110,7 @@ pub fn surface_name(summary: &SessionSummary) -> String {
         .unwrap_or_else(|| summary.manifest.session.to_string())
 }
 
-fn surface_value(alias: u64, summary: &SessionSummary) -> Value {
+fn surface_value(alias: u64, summary: &SessionSummary, detached: bool) -> Value {
     json!({
         "surface_id": alias,
         "session": summary.manifest.session,
@@ -127,6 +127,7 @@ fn surface_value(alias: u64, summary: &SessionSummary) -> Value {
         "tab_id": Value::Null,
         "tab_title": Value::Null,
         "sandboxed": summary.manifest.launch.sandbox,
+        "detached": detached,
     })
 }
 
@@ -417,10 +418,17 @@ fn answer(
                 .collect();
             sessions.sort_by(|a, b| a.manifest.session.cmp(&b.manifest.session));
             aliases.refresh(&sessions);
+            let detached = host
+                .worker_lane()
+                .map(|lane| lane.detached_sessions())
+                .unwrap_or_default();
             let surfaces: Vec<Value> = sessions
                 .iter()
                 .enumerate()
-                .map(|(index, summary)| surface_value(index as u64 + 1, summary))
+                .map(|(index, summary)| {
+                    let detached = detached.contains(&summary.manifest.session);
+                    surface_value(index as u64 + 1, summary, detached)
+                })
                 .collect();
             let mut result = json!({
                 "pane_count": surfaces.len(),
@@ -848,7 +856,7 @@ mod tests {
         let mut shell = summary(SessionId::new(), None, "/a");
         assert_eq!(agent_target_tool(&shell), None);
         assert_eq!(
-            surface_value(1, &shell)["cmd"],
+            surface_value(1, &shell, false)["cmd"],
             Value::Null,
             "the launch shell is not what runs in the pane now"
         );
@@ -874,7 +882,7 @@ mod tests {
             launch_binding: None,
         });
         assert_eq!(agent_target_tool(&amp).as_deref(), Some("amp"));
-        assert_eq!(surface_value(1, &amp)["cmd"], "amp");
+        assert_eq!(surface_value(1, &amp, false)["cmd"], "amp");
 
         let mut claude = summary(SessionId::new(), None, "/a");
         claude.manifest.last_hook = Some(status_hook("claude", SessionGeneration::FIRST));

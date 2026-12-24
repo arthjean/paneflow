@@ -38,6 +38,11 @@ pub struct SurfaceRow {
         description = "True when the pane runs in a Paneflow sandbox (an agent profile with `sandbox: \"paneflow\"`)."
     )]
     pub sandboxed: bool,
+    #[serde(default)]
+    #[schemars(
+        description = "True when the surface runs outside every tab; surface.place shows it"
+    )]
+    pub detached: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -345,7 +350,8 @@ method! {
                 "tab_id": 1,
                 "tab_title": "Terminal",
                 "space": null,
-                "sandboxed": false
+                "sandboxed": false,
+                "detached": false
             }]
         })],
     }

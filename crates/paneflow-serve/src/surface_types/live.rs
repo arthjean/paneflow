@@ -318,7 +318,7 @@ impl Worker {
             for data in instance.waiting.drain(..) {
                 self.events.append(wanted.ids.clone(), &data);
             }
-            if matches!(instance.stage, Stage::Ended) {
+            if matches!(instance.stage, Stage::Ended) && wanted.ids.tab_id.is_some() {
                 ended.push(surface);
             }
         }
@@ -335,6 +335,9 @@ impl Worker {
                 });
                 if worker.layout.surface_ids(SurfaceId(surface)).is_none() {
                     worker.surfaces.forget(surface);
+                    return;
+                }
+                if worker.layout.is_detached(surface) {
                     return;
                 }
                 if let Err(error) = worker.apply_layout_op(ConnectionId::INTERNAL, close, None) {

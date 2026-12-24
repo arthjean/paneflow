@@ -10,7 +10,7 @@ use paneflow_api::methods::workspace::{
     ModelWorkspace, ViewBounds, ViewChild, ViewLayer, ViewNode, ViewPane, ViewSurface, ViewTab,
     WorkspaceView,
 };
-use paneflow_config::schema::AgentSessionRef;
+use paneflow_config::schema::{AgentSessionRef, SessionId};
 use paneflow_layout::{Bounds, Node, Pane, SlotId, State, Tab, Workspace, WorkspaceId};
 use serde_json::{Value, json};
 
@@ -30,7 +30,13 @@ pub struct ViewBook {
     held: HashMap<WorkspaceId, Held>,
     listed: Option<Value>,
     resumes: HashMap<u64, Option<ResumeRecord>>,
+    owners: HashMap<SessionId, String>,
     layouts: SharedLayouts,
+}
+
+struct Shown<'a> {
+    surfaces: &'a Surfaces,
+    owners: &'a HashMap<SessionId, String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -105,7 +111,10 @@ fn body_of(workspace: &Workspace) -> Value {
 
 fn model_workspace(workspace: &Workspace) -> ModelWorkspace {
     match serde_json::to_value(workspace) {
-        Ok(Value::Object(map)) => ModelWorkspace(map),
+        Ok(Value::Object(mut map)) => {
+            map.remove("detached");
+            ModelWorkspace(map)
+        }
         _ => ModelWorkspace::default(),
     }
 }
@@ -156,6 +165,7 @@ impl ViewBook {
             held: HashMap::new(),
             listed: None,
             resumes: HashMap::new(),
+            owners: HashMap::new(),
             layouts: SharedLayouts::default(),
         }
     }
@@ -168,15 +178,41 @@ impl ViewBook {
         self.held.get(&workspace).map(|held| held.revision)
     }
 
+    pub fn set_owner(&mut self, session: &SessionId, owner: Option<String>) {
+        match owner {
+            Some(owner) => self.owners.insert(session.clone(), owner),
+            None => self.owners.remove(session),
+        };
+    }
+
+    pub fn owner_of(&self, session: &SessionId) -> Option<String> {
+        self.owners.get(session).cloned()
+    }
+
+    pub fn view(&self, workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> WorkspaceView {
+        let shown = Shown {
+            surfaces,
+            owners: &self.owners,
+        };
+        WorkspaceView {
+            layout: model_workspace(workspace),
+            ..structure_of(workspace, revision, &shown)
+        }
+    }
+
     pub fn refresh(&mut self, state: &State, surfaces: &Surfaces) -> Announced {
         let mut announced = Announced::default();
         let mut present = std::collections::HashSet::new();
+        let shown = Shown {
+            surfaces,
+            owners: &self.owners,
+        };
         for workspace in &state.workspaces {
             present.insert(workspace.id);
             let body = body_of(workspace);
             let unchanged = self.held.get(&workspace.id).is_some_and(|held| {
                 held.body == body
-                    && *held.structure == structure_of(workspace, held.revision, surfaces)
+                    && *held.structure == structure_of(workspace, held.revision, &shown)
             });
             if !unchanged {
                 let revision = self.next;
@@ -188,7 +224,7 @@ impl ViewBook {
                         Held {
                             body,
                             revision,
-                            structure: Arc::new(structure_of(workspace, revision, surfaces)),
+                            structure: Arc::new(structure_of(workspace, revision, &shown)),
                         },
                     )
                     .is_none();
@@ -209,7 +245,7 @@ impl ViewBook {
         let mut surfaces = std::collections::HashSet::new();
         let primed = self.listed.is_some();
         for workspace in &state.workspaces {
-            for surface in workspace_surfaces(workspace) {
+            for surface in workspace.surfaces() {
                 surfaces.insert(surface.id.get());
                 let record = surface.definition.agent_session.as_ref().map(resume_record);
                 let changed = self
@@ -237,16 +273,12 @@ impl ViewBook {
     }
 }
 
-fn workspace_surfaces(workspace: &Workspace) -> impl Iterator<Item = &paneflow_layout::Surface> {
-    workspace.panes().map(|pane| pane.surface.as_ref())
-}
-
 pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
     state
         .workspaces
         .iter()
         .flat_map(|workspace| {
-            workspace_surfaces(workspace).filter_map(move |surface| {
+            workspace.surfaces().filter_map(move |surface| {
                 Some((
                     surface.session()?.to_string(),
                     (workspace.id.get(), surface.id.get()),
@@ -315,7 +347,8 @@ fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
     }
 }
 
-fn view_pane(pane: &Pane, surfaces: &Surfaces) -> ViewPane {
+fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
+    let Shown { surfaces, owners } = shown;
     let surface = &pane.surface;
     let facts = surfaces.facts(&surface.definition);
     let process = surfaces.is_process(surface.type_name());
@@ -331,13 +364,16 @@ fn view_pane(pane: &Pane, surfaces: &Surfaces) -> ViewPane {
             drag: facts.drag,
             drop: facts.drop,
             name: surface.definition.custom_name.clone(),
-            owner: None,
+            owner: surface
+                .session()
+                .and_then(|session| owners.get(session))
+                .cloned(),
             session: surface.session().map(ToString::to_string),
         },
     }
 }
 
-fn view_tab(tab: &Tab, surfaces: &Surfaces) -> ViewTab {
+fn view_tab(tab: &Tab, given: &Shown<'_>) -> ViewTab {
     let shown = |slot: Option<SlotId>| Some(tab.slot(slot?)?.active_pane()?.id.get());
     ViewTab {
         tab_id: tab.id.get(),
@@ -347,18 +383,11 @@ fn view_tab(tab: &Tab, surfaces: &Surfaces) -> ViewTab {
         zoomed_floating_pane_id: shown(tab.floating_zoomed),
         root: tab.root.as_ref().map(|root| view_node(root, WHOLE_TAB)),
         floating: tab.floating.iter().map(view_layer).collect(),
-        panes: tab.panes().map(|pane| view_pane(pane, surfaces)).collect(),
+        panes: tab.panes().map(|pane| view_pane(pane, given)).collect(),
     }
 }
 
-pub fn workspace_view(workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> WorkspaceView {
-    WorkspaceView {
-        layout: model_workspace(workspace),
-        ..structure_of(workspace, revision, surfaces)
-    }
-}
-
-fn structure_of(workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> WorkspaceView {
+fn structure_of(workspace: &Workspace, revision: u64, shown: &Shown<'_>) -> WorkspaceView {
     WorkspaceView {
         revision,
         workspace_id: workspace.id.get(),
@@ -367,7 +396,7 @@ fn structure_of(workspace: &Workspace, revision: u64, surfaces: &Surfaces) -> Wo
         tabs: workspace
             .tabs
             .iter()
-            .map(|tab| view_tab(tab, surfaces))
+            .map(|tab| view_tab(tab, shown))
             .collect(),
         layout: ModelWorkspace::default(),
     }
