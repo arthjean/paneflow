@@ -9,7 +9,7 @@ use paneflow_host::data_stream::{
 };
 use paneflow_wire::link::{Link, Watch};
 
-use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE};
+use crate::terminal::host_link::HostStream;
 
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
@@ -19,6 +19,7 @@ const CONTROL_REQUEST_SLOTS: usize = 64;
 const TYPED_KEY_SLOTS: usize = 512;
 const KEPT_FREE_SLOTS: usize = 64;
 const KEYS_CALL_BYTES: usize = 256 * 1024;
+const STREAM_RESUME_DEADLINE: Duration = Duration::from_secs(10);
 const ABANDONED_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 const ABANDONED_STREAM_RETRY: Duration = Duration::from_millis(50);
 
@@ -2744,10 +2745,11 @@ fn reopen_host_stream(
     let mut resume = lost
         .resumable
         .then_some((lost.token, lost.received, lost.decoder));
+    let mut held_by_the_server = None;
     let mut last_screen_deadline = None;
     loop {
         if link.stopped() {
-            if let Some((token, count, _)) = resume {
+            if let Some((token, count, _)) = resume.or(held_by_the_server) {
                 end_resumable_stream(attachment, token, count);
             }
             return None;
@@ -2758,9 +2760,13 @@ fn reopen_host_stream(
                 data_stream::TERMINAL_SUBPROTOCOL,
                 token,
                 count,
-                STREAM_OPEN_DEADLINE,
+                STREAM_RESUME_DEADLINE,
             ) {
                 Ok(stream) => return Some((stream, decoder)),
+                Err(paneflow_wire::data::OpenError::Rejected(
+                    data_stream::Reject::AlreadyConnected | data_stream::Reject::Limit,
+                    _,
+                )) => held_by_the_server = Some((token, count, decoder)),
                 Err(paneflow_wire::data::OpenError::Rejected(reason, _))
                     if reason != data_stream::Reject::Undecided => {}
                 Err(error) if error.refuses_an_unpaired_device() => {
@@ -2871,6 +2877,7 @@ fn reopen_host_stream(
                 if !backoff.wait(link) {
                     return None;
                 }
+                resume = held_by_the_server.take();
             }
         }
     }
@@ -2949,6 +2956,7 @@ fn follow_host_stream(
             decoder,
             resumable,
         };
+        stream.drop_without_close();
         match reopen_host_stream(&attachment, &mailbox, link, lost, &mut backoff, &announce) {
             Some((reopened, reopened_decoder)) => {
                 stream = reopened;
@@ -4169,6 +4177,275 @@ paneflow.bind('y','broken')
             control_retry: Duration::from_millis(50),
             ..RuntimeTimings::default()
         }
+    }
+
+    use paneflow_api::methods::hosts::Host;
+
+    type OpenLink<'a> = dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String> + 'a;
+
+    struct Crowd {
+        home: tempfile::TempDir,
+        server: crate::test_server::TestServer,
+        host: std::cell::RefCell<crate::app::layout_bridge::sync::DialedHost>,
+        attachment: HostAttachment,
+        panes: Vec<(GhosttySession, UnboundedReceiver<GhosttyUiEvent>)>,
+    }
+
+    impl Crowd {
+        fn open<D>(
+            count: usize,
+            config: &serde_json::Value,
+            host: impl FnOnce(&crate::test_server::TestServer) -> (Host, D),
+        ) -> Self
+        where
+            D: Fn(&Host, &mut OpenLink<'_>) -> Result<Link, String> + Send + Sync + 'static,
+        {
+            use paneflow_host::{ClientHello, CreateSession, HostClient};
+
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+            let server = crate::test_server::TestServer::start(home.path());
+            let hello = ClientHello::local("paneflow-desktop-test");
+            let created = HostClient::connect(&server.endpoint, &hello)
+                .unwrap()
+                .create(&CreateSession {
+                    shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.to_owned()),
+                    cwd: Some(home.path().display().to_string()),
+                    cols: Some(80),
+                    rows: Some(24),
+                    ..CreateSession::default()
+                })
+                .unwrap();
+            let limits = paneflow_wire::SilenceLimits {
+                ping_after: Duration::from_secs(1),
+                probe_after: Duration::from_secs(2),
+                path: Duration::from_secs(5),
+                ..paneflow_wire::SilenceLimits::default()
+            };
+            let (saved, dial) = host(&server);
+            let mut host =
+                crate::app::layout_bridge::sync::DialedHost::connect(saved, move |saved, open| {
+                    dial(&saved, &mut |endpoint| {
+                        open(endpoint.with_silence_limits(limits))
+                    })
+                });
+            let mut link = None;
+            eventually("the host is connected", || {
+                link = host.live_link();
+                link.is_some()
+            });
+            let link = link.unwrap();
+            let attachment = HostAttachment {
+                route: crate::terminal::host_link::HostRoute::Remote(link.clone()),
+                hello,
+                session: created.manifest.session.clone(),
+                generation: created.manifest.generation,
+                host_instance: created.manifest.host_instance.clone(),
+            };
+            let panes = (0..count)
+                .map(|_| {
+                    let stream = attachment.route.open_stream(&attachment.session).unwrap();
+                    let (view, pending, events) =
+                        GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+                    view.start_attached(
+                        pending.with_timings(quick_reconnects()),
+                        attachment.clone(),
+                        stream,
+                    )
+                    .unwrap();
+                    view.promote();
+                    (view, events)
+                })
+                .collect();
+            Self {
+                home,
+                server,
+                host: host.into(),
+                attachment,
+                panes,
+            }
+        }
+
+        fn is_connected(&self) -> bool {
+            self.host.borrow_mut().live_link().is_some()
+        }
+
+        fn print(&self, marker: &str) {
+            self.server
+                .host()
+                .input(
+                    &self.attachment.session,
+                    None,
+                    format!("echo {marker}\r").into(),
+                )
+                .unwrap();
+        }
+
+        fn showing(&self, marker: &str) -> usize {
+            self.is_connected();
+            self.panes
+                .iter()
+                .filter(|(view, _)| shown_by(view).matches(marker).count() >= 2)
+                .count()
+        }
+
+        fn wait_until_all_show(&self, marker: &str) {
+            eventually_or_else(
+                || format!("only {} panes show {marker}", self.showing(marker)),
+                || self.showing(marker) == self.panes.len(),
+            );
+        }
+
+        fn wait_until_all_reconnect(&mut self) {
+            for (_, events) in &mut self.panes {
+                eventually("every pane shows that its connection was lost", || {
+                    self.host.borrow_mut().live_link();
+                    std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+                        matches!(event, GhosttyUiEvent::HostLink(HostLinkState::Reconnecting))
+                    })
+                });
+            }
+        }
+
+        fn leave_after_showing_once(self, markers: &[&str]) {
+            for (view, _) in &self.panes {
+                let text = shown_by(view);
+                for marker in markers {
+                    assert_eq!(text.matches(marker).count(), 2, "{text}");
+                }
+            }
+            for (view, _) in &self.panes {
+                view.shutdown();
+            }
+            drop(self.panes);
+            drop(self.host);
+            let _ = self.server.host().stop(&self.attachment.session, None);
+            drop(self.attachment);
+            self.server.stop();
+            drop(self.home);
+        }
+    }
+
+    fn a_host_through(
+        relay: &Arc<crate::test_server::Relay>,
+        server: &crate::test_server::TestServer,
+    ) -> (
+        Host,
+        impl Fn(&Host, &mut OpenLink<'_>) -> Result<Link, String> + use<>,
+    ) {
+        let (relay, server) = (Arc::clone(relay), server.endpoint.clone());
+        let saved = Host {
+            id: "lab".into(),
+            label: "Lab".into(),
+            endpoints: vec!["ssh://lab".into()],
+            ..Default::default()
+        };
+        (saved, move |_: &Host, open: &mut OpenLink<'_>| {
+            open(relay.to("lab", &server, paneflow_wire::SilenceLimits::default()))
+        })
+    }
+
+    #[test]
+    fn a_paired_device_gets_every_pane_back_twice_from_a_server_that_missed_the_cut() {
+        use crate::test_server::{Network, pair_through, pairing_address};
+
+        let _accounting = checkpoint_accounting_lock();
+        let laptop = tempfile::tempdir().unwrap();
+        let address = pairing_address();
+        let network = Network::to(address);
+        let mut crowd = Crowd::open(
+            70,
+            &serde_json::json!({"server": {"pairing": {"listen": [address.to_string()]}}}),
+            |server| {
+                let entry = pair_through(&network, server, laptop.path()).0;
+                let home = laptop.path().to_owned();
+                (
+                    network.saved_as_a_host(&entry),
+                    move |host: &Host, open: &mut OpenLink<'_>| {
+                        let unattended = paneflow_host::ssh::Questions::unattended();
+                        paneflow_host::remote::connect(host, &home, &unattended, open)
+                            .map(|(link, _, _)| link)
+                    },
+                )
+            },
+        );
+        for marker in ["first-cut", "second-cut"] {
+            network.go_silent();
+            crowd.print(marker);
+            crowd.wait_until_all_reconnect();
+            network.speak_again();
+            crowd.wait_until_all_show(marker);
+        }
+        crowd.print("afterwards");
+        crowd.wait_until_all_show("afterwards");
+        crowd.leave_after_showing_once(&["first-cut", "second-cut", "afterwards"]);
+        network.cut();
+    }
+
+    fn panes_cut_again_before_their_control_link_is_back(
+        hold_back: impl Fn(&crate::test_server::Relay) -> &AtomicBool,
+    ) {
+        let _accounting = checkpoint_accounting_lock();
+        let relay = Arc::new(crate::test_server::Relay::default());
+        let mut crowd = Crowd::open(10, &serde_json::json!({}), |server| {
+            a_host_through(&relay, server)
+        });
+        let held_back = hold_back(&relay);
+        held_back.store(true, Ordering::Release);
+        let cuts = ["first-cut", "second-cut", "third-cut"];
+        for marker in cuts {
+            relay.mute.store(true, Ordering::Release);
+            crowd.print(marker);
+            crowd.wait_until_all_reconnect();
+            relay.mute.store(false, Ordering::Release);
+            crowd.wait_until_all_show(marker);
+            assert!(!crowd.is_connected());
+        }
+        held_back.store(false, Ordering::Release);
+        eventually("the control link is back", || crowd.is_connected());
+        crowd.print("afterwards");
+        crowd.wait_until_all_show("afterwards");
+        crowd.leave_after_showing_once(&[cuts[0], cuts[1], cuts[2], "afterwards"]);
+    }
+
+    #[test]
+    fn a_second_cut_between_two_attempts_to_reopen_the_control_link_shows_in_the_panes() {
+        panes_cut_again_before_their_control_link_is_back(|relay| &relay.drops_new_control_links);
+    }
+
+    #[test]
+    fn a_second_cut_while_the_control_link_waits_for_an_answer_shows_in_the_panes() {
+        panes_cut_again_before_their_control_link_is_back(|relay| &relay.ignores_new_control_links);
+    }
+
+    #[test]
+    fn more_panes_than_an_older_server_has_room_for_twice_all_come_back() {
+        use crate::test_server::Relay;
+
+        let _accounting = checkpoint_accounting_lock();
+        let relay = Arc::new(Relay::default());
+        relay
+            .server_refuses_a_held_stream
+            .store(true, Ordering::Release);
+        let mut crowd = Crowd::open(70, &serde_json::json!({}), |server| {
+            a_host_through(&relay, server)
+        });
+        relay.mute.store(true, Ordering::Release);
+        crowd.print("meanwhile");
+        crowd.wait_until_all_reconnect();
+        relay.mute.store(false, Ordering::Release);
+        eventually("the panes the server has room for come back", || {
+            crowd.showing("meanwhile") > crowd.panes.len() / 2
+        });
+        assert!(
+            crowd.showing("meanwhile") < crowd.panes.len(),
+            "the server had room for every pane twice"
+        );
+        relay.tell_the_server_who_hung_up();
+        crowd.wait_until_all_show("meanwhile");
+        crowd.print("afterwards");
+        crowd.wait_until_all_show("afterwards");
+        crowd.leave_after_showing_once(&["meanwhile", "afterwards"]);
     }
 
     #[test]

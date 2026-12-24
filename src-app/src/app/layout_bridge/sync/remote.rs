@@ -393,6 +393,44 @@ impl RemoteHosts {
 }
 
 #[cfg(test)]
+pub(crate) struct DialedHost {
+    hosts: RemoteHosts,
+    wake: AppWake,
+}
+
+#[cfg(test)]
+impl DialedHost {
+    pub(crate) fn connect(
+        host: Host,
+        dial: impl Fn(
+            Host,
+            &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
+        ) -> Result<Link, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let id = host.id.clone();
+        let mut hosts = RemoteHosts::default();
+        hosts.replace(HostList {
+            hosts: vec![host],
+            ..HostList::default()
+        });
+        let (wake, _) = AppWake::channel();
+        hosts.toggle_with(&id, wake.clone(), dial);
+        Self { hosts, wake }
+    }
+
+    pub(crate) fn live_link(&mut self) -> Option<Link> {
+        self.hosts.process(&self.wake);
+        let host = &self.hosts.hosts[0];
+        host.control
+            .clone()
+            .filter(|_| host.sync.phase == Phase::Live)
+    }
+}
+
+#[cfg(test)]
 impl RemoteHosts {
     pub(crate) fn connect_for_test(
         &mut self,

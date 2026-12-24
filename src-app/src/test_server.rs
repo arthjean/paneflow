@@ -1,12 +1,15 @@
+use std::io;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use paneflow_host::SessionHost;
 use paneflow_host::server::ServerHandle;
+use paneflow_wire::SilenceLimits;
 use paneflow_wire::link::{Link, LinkHello};
+use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf, is_timeout};
 use serde_json::{Value, json};
 
 const OPEN_PATIENCE: Duration = Duration::from_secs(30);
@@ -127,6 +130,7 @@ pub(crate) struct Network {
     server: std::net::SocketAddr,
     address: std::net::SocketAddr,
     up: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
     dials: Arc<AtomicUsize>,
     open: Arc<Mutex<Vec<TcpStream>>>,
 }
@@ -138,11 +142,13 @@ impl Network {
             server,
             address: listener.local_addr().unwrap(),
             up: Arc::new(AtomicBool::new(true)),
+            silent: Arc::default(),
             dials: Arc::default(),
             open: Arc::default(),
         };
-        let (up, dials, open) = (
+        let (up, silent, dials, open) = (
             Arc::clone(&network.up),
+            Arc::clone(&network.silent),
             Arc::clone(&network.dials),
             Arc::clone(&network.open),
         );
@@ -156,12 +162,11 @@ impl Network {
                 let Ok(server) = TcpStream::connect(server) else {
                     continue;
                 };
+                let dead = Arc::new(AtomicBool::new(false));
                 for (from, to) in [(&client, &server), (&server, &client)] {
-                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
-                    std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut to);
-                        let _ = to.shutdown(Shutdown::Both);
-                    });
+                    let (from, to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    let (silent, dead) = (Arc::clone(&silent), Arc::clone(&dead));
+                    std::thread::spawn(move || carry(from, to, &silent, &dead));
                 }
                 open.lock().unwrap().extend([client, server]);
             }
@@ -176,13 +181,62 @@ impl Network {
         }
     }
 
+    pub(crate) fn go_silent(&self) {
+        self.silent.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn speak_again(&self) {
+        self.silent.store(false, Ordering::Release);
+    }
+
     pub(crate) fn restore(&self) {
         self.up.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn saved_as_a_host(
+        &self,
+        entry: &paneflow_host::pairing::Entry,
+    ) -> paneflow_api::methods::hosts::Host {
+        paneflow_api::methods::hosts::Host {
+            id: format!(
+                "{}{}",
+                paneflow_api::methods::hosts::PAIRED_PREFIX,
+                entry.fingerprint()
+            ),
+            label: "Studio".into(),
+            endpoints: vec![format!("wss://{}", self.address)],
+            ..Default::default()
+        }
     }
 
     pub(crate) fn dials(&self) -> usize {
         self.dials.load(Ordering::Acquire)
     }
+}
+
+fn carry(mut from: TcpStream, mut to: TcpStream, silent: &AtomicBool, dead: &AtomicBool) {
+    use std::io::{Read, Write};
+    let mut bytes = [0; 16 * 1024];
+    let is_dead = || {
+        if silent.load(Ordering::Acquire) {
+            dead.store(true, Ordering::Release);
+        }
+        dead.load(Ordering::Acquire)
+    };
+    loop {
+        let read = from.read(&mut bytes);
+        if is_dead() {
+            if matches!(read, Ok(0) | Err(_)) {
+                return;
+            }
+            continue;
+        }
+        let Ok(count @ 1..) = read else { break };
+        if to.write_all(&bytes[..count]).is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown(Shutdown::Both);
 }
 
 pub(crate) fn pairing_address() -> std::net::SocketAddr {
@@ -210,4 +264,174 @@ pub(crate) fn pair_through(
     let device = json!({"device_id": pending.request.device_id});
     ask("server.pairing.confirm", device.clone());
     (pending.wait(device_home).unwrap(), device)
+}
+
+#[derive(Default)]
+pub(crate) struct Relay {
+    pub(crate) offline: AtomicBool,
+    pub(crate) mute: AtomicBool,
+    pub(crate) server_refuses_a_held_stream: AtomicBool,
+    pub(crate) drops_new_control_links: AtomicBool,
+    pub(crate) ignores_new_control_links: AtomicBool,
+    pub(crate) dialed: AtomicUsize,
+    pub(crate) lag_ms: AtomicU64,
+    wires: Mutex<Vec<Arc<Wire>>>,
+}
+
+impl Relay {
+    pub(crate) fn to(
+        self: &Arc<Self>,
+        name: &str,
+        server: &Path,
+        limits: SilenceLimits,
+    ) -> paneflow_wire::Endpoint {
+        let (relay, server) = (Arc::clone(self), server.to_path_buf());
+        paneflow_wire::Endpoint::remote(name, move |timeout| {
+            if relay.offline.load(Ordering::Acquire) {
+                return Err(io::Error::other("the network is down"));
+            }
+            let duplex = paneflow_wire::Duplex::connect(&server, timeout)?;
+            relay.dialed.fetch_add(1, Ordering::AcqRel);
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            let wire = Arc::new(Wire {
+                relay: Arc::clone(&relay),
+                peer,
+                reader: Mutex::new(reader),
+                writer: Mutex::new(writer),
+                mute: AtomicBool::new(false),
+                hung_up: AtomicBool::new(false),
+                refusal: Mutex::default(),
+            });
+            relay.wires.lock().unwrap().push(Arc::clone(&wire));
+            Ok(HeldWire(wire))
+        })
+        .unwrap()
+        .with_silence_limits(limits)
+    }
+
+    pub(crate) fn silence_every_wire_but_the_first(&self) {
+        for wire in &self.wires.lock().unwrap()[1..] {
+            wire.mute.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn tell_the_server_who_hung_up(&self) {
+        self.server_refuses_a_held_stream
+            .store(false, Ordering::Release);
+        self.wires.lock().unwrap().retain(|wire| {
+            let mute = wire.is_mute();
+            if mute {
+                wire.peer.break_off();
+            }
+            !mute
+        });
+    }
+}
+
+struct Wire {
+    relay: Arc<Relay>,
+    peer: paneflow_wire::Peer,
+    reader: Mutex<RecvHalf>,
+    writer: Mutex<SendHalf>,
+    mute: AtomicBool,
+    hung_up: AtomicBool,
+    refusal: Mutex<Vec<u8>>,
+}
+
+impl Wire {
+    fn is_mute(&self) -> bool {
+        if self.relay.mute.load(Ordering::Acquire) {
+            self.mute.store(true, Ordering::Release);
+        }
+        self.mute.load(Ordering::Acquire)
+    }
+}
+
+fn opens_a_control_link(payload: &[u8]) -> bool {
+    payload.starts_with(b"GET /api/control ")
+}
+
+fn is_a_resume(payload: &[u8]) -> bool {
+    const MASKED_BINARY: u8 = 0x82;
+    const MASKED: u8 = 0x80;
+    let &[MASKED_BINARY, length, key, _, _, _, first, ..] = payload else {
+        return false;
+    };
+    length & MASKED != 0
+        && usize::from(length & !MASKED) == paneflow_wire::data::RESUME_BYTES
+        && first ^ key == paneflow_wire::data::RESUME
+}
+
+struct HeldWire(Arc<Wire>);
+
+impl RemoteStream for HeldWire {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        let wire = &self.0;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if wire.hung_up.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            let refusal = std::mem::take(&mut *wire.refusal.lock().unwrap());
+            if !refusal.is_empty() {
+                buffer[..refusal.len()].copy_from_slice(&refusal);
+                return Ok(refusal.len());
+            }
+            let slice = deadline.min(Instant::now() + Duration::from_millis(20));
+            let read = wire.reader.lock().unwrap().recv(buffer, slice);
+            match read {
+                Ok(count) if count > 0 && wire.is_mute() => {}
+                Err(error) if is_timeout(&error) && Instant::now() < deadline => {}
+                read => return read,
+            }
+        }
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        let wire = &self.0;
+        if opens_a_control_link(payload) {
+            let relay = &wire.relay;
+            if relay.drops_new_control_links.load(Ordering::Acquire) {
+                return Err(io::Error::other("the connection was reset"));
+            }
+            if relay.ignores_new_control_links.load(Ordering::Acquire) {
+                wire.mute.store(true, Ordering::Release);
+            }
+        }
+        if wire.is_mute() {
+            return Ok(());
+        }
+        if wire
+            .relay
+            .server_refuses_a_held_stream
+            .load(Ordering::Acquire)
+            && is_a_resume(payload)
+        {
+            use paneflow_wire::data::{REJECT, Reject};
+            *wire.refusal.lock().unwrap() = vec![0x82, 2, REJECT, Reject::AlreadyConnected as u8];
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(
+            wire.relay.lag_ms.load(Ordering::Acquire),
+        ));
+        wire.writer.lock().unwrap().send_all(payload, timeout)
+    }
+
+    fn break_off(&self) {
+        self.0.hung_up.store(true, Ordering::Release);
+        if !self.0.is_mute() {
+            self.0.peer.break_off();
+        }
+    }
+}
+
+impl Drop for HeldWire {
+    fn drop(&mut self) {
+        self.break_off();
+        if !self.0.is_mute() {
+            let mut wires = self.0.relay.wires.lock().unwrap();
+            wires.retain(|wire| !Arc::ptr_eq(wire, &self.0));
+        }
+    }
 }

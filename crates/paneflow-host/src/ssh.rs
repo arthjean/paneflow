@@ -96,6 +96,7 @@ pub fn endpoint(address: &str, questions: Questions) -> io::Result<Endpoint> {
         target.destination.clone(),
         REMOTE_COMMAND.into(),
     ]);
+    let destination = format!("ssh://{}:{}", target.destination, target.port.unwrap_or(""));
     let login = Login {
         args,
         destination: target.destination,
@@ -104,7 +105,9 @@ pub fn endpoint(address: &str, questions: Questions) -> io::Result<Endpoint> {
         session: Mutex::default(),
         needs_an_answer: Mutex::default(),
     };
-    Endpoint::remote("paneflow", move |timeout| login.stream(timeout))
+    Endpoint::remote_at(&destination, "paneflow", move |timeout| {
+        login.stream(timeout)
+    })
 }
 
 fn timed_out() -> io::Error {

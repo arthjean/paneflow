@@ -819,16 +819,28 @@ fn a_dropped_stream_resumes_with_a_new_token_and_the_same_nonce() {
         Reject::Unknown,
         "the old token no longer works"
     );
-    assert_eq!(
-        reject_of(DataStream::resume(
-            &harness.endpoint,
-            TERMINAL_SUBPROTOCOL,
-            token,
-            count,
-            PATIENCE
-        )),
-        Reject::AlreadyConnected
+    let held = reader.stream.take().expect("open");
+    let resumed = DataStream::resume(
+        &harness.endpoint,
+        TERMINAL_SUBPROTOCOL,
+        token,
+        held.received(),
+        PATIENCE,
+    )
+    .expect("the owner of the token takes over the stream the server still holds");
+    let mut replaced = Reader::new(held);
+    assert_ne!(
+        replaced.pump_until_closed(),
+        Some((CLOSE_SURFACE_CLOSED, "surface closed".to_string())),
+        "the replaced connection ends without a word on the surface"
     );
+    reader.stream = Some(resumed);
+    harness
+        .client
+        .input(&session, generation, b"echo taken-over\r")
+        .unwrap();
+    reader.pump_until_text("taken-over");
+    matches_server(&mut harness, &session, &mut reader);
 
     harness
         .client

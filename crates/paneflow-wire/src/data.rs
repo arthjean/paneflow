@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::Endpoint;
 use crate::client::{HttpResponse, Socket, Upgraded, upgrade};
 use crate::http::Upgrade;
+use crate::silence::{Listening, StreamWatch};
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, WsError};
 
@@ -334,6 +335,16 @@ pub trait StreamSource: Send {
     fn delivered(&mut self, count: u64);
 
     fn disconnected(&mut self, ended: bool);
+
+    fn served_to(&mut self, _client: Goodbye) {}
+}
+
+pub struct Goodbye(Arc<Heard>);
+
+impl Goodbye {
+    pub fn was_said(&self) -> bool {
+        self.0.ended_by_client()
+    }
 }
 
 pub struct Opening {
@@ -511,6 +522,7 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
         last_heard_ms: AtomicU64::new(0),
         started: Instant::now(),
     });
+    source.served_to(Goodbye(Arc::clone(&heard)));
     let reader_heard = Arc::clone(&heard);
     let slice = limits.read_slice;
     let close_linger = limits.close_linger;
@@ -658,6 +670,7 @@ pub struct DataStream {
     pub welcome: Welcome,
     received: u64,
     timeout: Duration,
+    watch: Option<Box<StreamWatch>>,
 }
 
 impl DataStream {
@@ -729,7 +742,8 @@ impl DataStream {
         received: u64,
         timeout: Duration,
     ) -> Result<Self, OpenError> {
-        let mut socket = Self::open_raw(endpoint, subprotocol, &handshake.encode(), timeout)?;
+        let endpoint = endpoint.into();
+        let mut socket = Self::open_raw(&endpoint, subprotocol, &handshake.encode(), timeout)?;
         let deadline = Instant::now() + timeout;
         loop {
             match socket.reader().read(MAX_STREAM_MESSAGE, deadline) {
@@ -742,11 +756,13 @@ impl DataStream {
                     let welcome = Welcome::decode(&bytes).ok_or_else(|| {
                         OpenError::Malformed(format!("{} bytes that are no WELCOME", bytes.len()))
                     })?;
+                    let path = endpoint.network_path();
                     return Ok(Self {
                         socket,
                         welcome,
                         received,
                         timeout,
+                        watch: path.map(|path| Box::new(StreamWatch::new(path))),
                     });
                 }
                 Ok(MessageRead::Message(Message::Ping(payload))) => {
@@ -788,7 +804,17 @@ impl DataStream {
     pub fn read(&mut self, wait: Duration) -> StreamRead {
         let deadline = Instant::now() + wait;
         loop {
-            match self.socket.reader().read(MAX_STREAM_MESSAGE, deadline) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let slice = self
+                .watch
+                .as_ref()
+                .map_or(left, |watch| left.min(watch.slice()));
+            let listening = Listening::during(slice);
+            let read = self
+                .socket
+                .reader()
+                .read(MAX_STREAM_MESSAGE, Instant::now() + slice);
+            match read {
                 Ok(MessageRead::Message(Message::Binary(bytes))) => {
                     self.received += bytes.len() as u64;
                     return StreamRead::Bytes(bytes);
@@ -804,8 +830,18 @@ impl DataStream {
                     return StreamRead::Closed(reason);
                 }
                 Ok(MessageRead::Message(_)) => {}
-                Ok(MessageRead::Idle) if Instant::now() < deadline => {}
-                Ok(MessageRead::Idle) => return StreamRead::Idle,
+                Ok(MessageRead::Idle) => {
+                    let received = self.socket.reader().received_bytes();
+                    if let Some(watch) = &mut self.watch
+                        && watch.lost_after_idle(received, &listening)
+                    {
+                        self.socket.peer().break_off();
+                        return StreamRead::Dropped;
+                    }
+                    if Instant::now() >= deadline {
+                        return StreamRead::Idle;
+                    }
+                }
                 Ok(MessageRead::Eof) | Err(WsError::Io(_) | WsError::Truncated) => {
                     return StreamRead::Dropped;
                 }

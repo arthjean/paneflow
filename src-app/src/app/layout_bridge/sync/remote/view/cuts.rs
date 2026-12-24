@@ -1,11 +1,9 @@
-use std::io;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{EntityId, TestAppContext, VisualTestContext};
 use paneflow_api::methods::hosts::{Host, HostList};
-use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+use paneflow_wire::SilenceLimits;
 use serde_json::{Value, json};
 
 use super::*;
@@ -14,51 +12,28 @@ use crate::app::fake_host::FakeHost;
 use crate::app::layout_pins::ran_in_its_own_home;
 use crate::terminal::host_link::{HostLinkEndKind, HostLinkState};
 use crate::terminal::view::DisplayOnlyTerminals;
-use crate::test_server::{TestServer, call};
+use crate::test_server::{Relay, TestServer, call};
 use crate::workspace::{Workspace as Local, next_workspace_id_in};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 const TYPED: &str = "=";
 const LAB: &str = "lab";
 
-struct Wire {
-    peer: paneflow_wire::Peer,
-    reader: Mutex<RecvHalf>,
-    writer: Mutex<SendHalf>,
-    lag_ms: Arc<AtomicU64>,
-}
-
-impl RemoteStream for Wire {
-    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        self.reader
-            .lock()
-            .unwrap()
-            .recv(buffer, Instant::now() + timeout)
-    }
-
-    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        std::thread::sleep(Duration::from_millis(self.lag_ms.load(Ordering::Acquire)));
-        self.writer.lock().unwrap().send_all(payload, timeout)
-    }
-
-    fn break_off(&self) {
-        self.peer.break_off();
-    }
-}
-
 struct Lab<'a> {
     cx: &'a mut VisualTestContext,
     app: Entity<PaneFlowApp>,
     home: tempfile::TempDir,
     server: Option<TestServer>,
-    online: Arc<AtomicBool>,
-    dialed: Arc<AtomicUsize>,
-    lag_ms: Arc<AtomicU64>,
+    relay: Arc<Relay>,
     workspace: u64,
 }
 
 impl<'a> Lab<'a> {
     fn open(cx: &'a mut TestAppContext) -> Self {
+        Self::open_with(cx, SilenceLimits::default())
+    }
+
+    fn open_with(cx: &'a mut TestAppContext, limits: SilenceLimits) -> Self {
         cx.executor().allow_parking();
         cx.update(crate::keybindings::register_editing_keys);
         cx.update(|cx| {
@@ -94,29 +69,8 @@ impl<'a> Lab<'a> {
             json!({"name": "Far", "cwd": home.path()}),
             PATIENCE,
         );
-        let online = Arc::new(AtomicBool::new(true));
-        let dialed = Arc::new(AtomicUsize::new(0));
-        let lag_ms = Arc::new(AtomicU64::new(0));
-        let tunnel = {
-            let (path, online, dialed) = (server.endpoint.clone(), online.clone(), dialed.clone());
-            let lag_ms = lag_ms.clone();
-            paneflow_wire::Endpoint::remote(LAB, move |timeout| {
-                if !online.load(Ordering::Acquire) {
-                    return Err(io::Error::other("the network is down"));
-                }
-                let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
-                dialed.fetch_add(1, Ordering::AcqRel);
-                let peer = duplex.peer();
-                let (reader, writer) = duplex.split();
-                Ok(Wire {
-                    peer,
-                    reader: Mutex::new(reader),
-                    writer: Mutex::new(writer),
-                    lag_ms: lag_ms.clone(),
-                })
-            })
-            .unwrap()
-        };
+        let relay = Arc::new(Relay::default());
+        let (network, far) = (Arc::clone(&relay), server.endpoint.clone());
         app.update(cx, |app, _| {
             let wake = app.app_wake.clone();
             app.remote_hosts.replace(HostList {
@@ -129,17 +83,16 @@ impl<'a> Lab<'a> {
                 hash: String::new(),
                 ..Default::default()
             });
-            app.remote_hosts
-                .toggle_with(LAB, wake, move |_, open| open(tunnel.clone()));
+            app.remote_hosts.toggle_with(LAB, wake, move |_, open| {
+                open(network.to(LAB, &far, limits))
+            });
         });
         let mut lab = Self {
             cx,
             app,
             home,
             server: Some(server),
-            online,
-            dialed,
-            lag_ms,
+            relay,
             workspace: 0,
         };
         lab.pump("the remote workspace", |app, _| {
@@ -433,7 +386,7 @@ impl<'a> Lab<'a> {
     }
 
     fn cut_the_control_link(&mut self) {
-        self.online.store(false, Ordering::Release);
+        self.relay.offline.store(true, Ordering::Release);
         self.app
             .read_with(self.cx, |app, _| app.remote_hosts.drop_link_for_test(LAB));
         self.pump("the host reconnecting", |app, _| {
@@ -442,9 +395,33 @@ impl<'a> Lab<'a> {
     }
 
     fn come_back(&mut self) {
-        self.online.store(true, Ordering::Release);
+        self.relay.offline.store(false, Ordering::Release);
         self.pump("the host live again", |app, _| {
             app.remote_hosts.hosts[0].sync.is_settled()
+        });
+    }
+
+    fn print_at_the_server(&self, session: &SessionId, marker: &str) {
+        self.server
+            .as_ref()
+            .unwrap()
+            .host()
+            .input(session, None, format!("echo {marker}\r").into())
+            .expect("the program reads");
+    }
+
+    fn wait_for_the_output(&mut self, pane: u64, marker: &str) {
+        let terminal = self.terminal_of(pane);
+        self.pump("the output of the program", |_, cx| {
+            let text = terminal.read(cx).all_text_for_test().unwrap_or_default();
+            text.matches(marker).count() >= 2
+        });
+    }
+
+    fn wait_for_a_reconnecting_pane(&mut self, pane: u64) {
+        let terminal = self.terminal_of(pane);
+        self.pump("the silent pane shown as reconnecting", |_, cx| {
+            terminal.read(cx).terminal.host_link == HostLinkState::Reconnecting
         });
     }
 
@@ -468,7 +445,7 @@ fn a_control_cut_leaves_the_focus_the_panes_and_their_streams_alone(cx: &mut Tes
     terminal.update(lab.cx, |view, _| view.hold_a_selection_for_test());
     let views = lab.views();
     let palette = lab.open_the_palette();
-    let dialed = lab.dialed.load(Ordering::Acquire);
+    let dialed = lab.relay.dialed.load(Ordering::Acquire);
 
     lab.cut_the_control_link();
     assert_eq!(lab.focused(), Some(palette.clone()));
@@ -493,7 +470,7 @@ fn a_control_cut_leaves_the_focus_the_panes_and_their_streams_alone(cx: &mut Tes
         "the selection was lost"
     );
     assert_eq!(
-        lab.dialed.load(Ordering::Acquire) - dialed,
+        lab.relay.dialed.load(Ordering::Acquire) - dialed,
         1,
         "only the control link is dialed again"
     );
@@ -580,7 +557,7 @@ fn a_restarted_server_starts_the_panes_over_and_leaves_the_palette_focused(
     let mut lab = Lab::open(cx);
     let views = lab.views();
     let palette = lab.open_the_palette();
-    lab.online.store(false, Ordering::Release);
+    lab.relay.offline.store(true, Ordering::Release);
     lab.server.take().unwrap().stop();
     lab.pump("the host reconnecting", |app, _| {
         app.remote_hosts.hosts[0].reconnecting()
@@ -718,8 +695,8 @@ fn a_slow_return_never_moves_the_focus_to_the_pane_of_another_window(cx: &mut Te
     for round in 0..3 {
         lab.cut_the_control_link();
         lab.at_the_server(json!({"op": "focus_pane", "pane": second}));
-        lab.lag_ms.store(60, Ordering::Release);
-        lab.online.store(true, Ordering::Release);
+        lab.relay.lag_ms.store(60, Ordering::Release);
+        lab.relay.offline.store(false, Ordering::Release);
         let mut step = 0;
         let mut settled_since = None;
         let deadline = Instant::now() + PATIENCE;
@@ -746,7 +723,7 @@ fn a_slow_return_never_moves_the_focus_to_the_pane_of_another_window(cx: &mut Te
                 settled_since = Some(Instant::now());
             }
         }
-        lab.lag_ms.store(0, Ordering::Release);
+        lab.relay.lag_ms.store(0, Ordering::Release);
         assert_eq!(lab.pane_of_the_shortcuts(), Some(first));
         assert!(!lab.text_of(second).contains(TYPED));
         lab.stop_typing_for_a_while();
@@ -871,7 +848,7 @@ fn typing_across_a_cut_never_finishes_its_line_in_a_program(cx: &mut TestAppCont
             lab.end_and_restart_the_program_of(&session);
         }
         lab.type_text(&TYPED.repeat(3));
-        lab.online.store(true, Ordering::Release);
+        lab.relay.offline.store(false, Ordering::Release);
         let deadline = Instant::now() + PATIENCE;
         let mut back_since = None;
         while back_since.is_none_or(|at: Instant| at.elapsed() < Duration::from_millis(500)) {
@@ -984,7 +961,7 @@ fn a_server_restart_does_not_move_a_terminal_search_into_the_pane(cx: &mut TestA
     lab.cx.run_until_parked();
     assert_eq!(lab.pane_with_the_focus(), None, "the search has the focus");
     let views = lab.views();
-    lab.online.store(false, Ordering::Release);
+    lab.relay.offline.store(true, Ordering::Release);
     lab.server.take().unwrap().stop();
     lab.pump("the host reconnecting", |app, _| {
         app.remote_hosts.hosts[0].reconnecting()
@@ -1096,5 +1073,144 @@ fn a_program_that_starts_and_ends_during_a_cut_leaves_its_last_text(cx: &mut Tes
                 .all_text_for_test()
                 .is_some_and(|text| text.contains("farewell"))
     });
+    lab.leave();
+}
+
+fn quick_to_notice_silence() -> SilenceLimits {
+    SilenceLimits {
+        ping_after: Duration::from_secs(1),
+        probe_after: Duration::from_millis(1500),
+        path: Duration::from_secs(4),
+        ..SilenceLimits::default()
+    }
+}
+
+fn a_mute_relay_shows_in_the_panes(cx: &mut TestAppContext, server_refuses_a_held_stream: bool) {
+    let mut lab = Lab::open_with(cx, quick_to_notice_silence());
+    lab.relay
+        .server_refuses_a_held_stream
+        .store(server_refuses_a_held_stream, Ordering::Release);
+    let panes = lab.shown_panes();
+    let sessions: Vec<_> = panes.iter().map(|pane| lab.session_of(*pane)).collect();
+    lab.run_in(panes[0], "before");
+    let views = lab.views();
+
+    lab.relay.mute.store(true, Ordering::Release);
+    for session in &sessions {
+        lab.print_at_the_server(session, "meanwhile");
+    }
+    for pane in &panes {
+        lab.wait_for_a_reconnecting_pane(*pane);
+        assert!(!lab.text_of(*pane).contains("meanwhile"));
+    }
+    lab.pump("the host shown as reconnecting", |app, _| {
+        app.remote_hosts.hosts[0].reconnecting()
+    });
+
+    lab.relay.mute.store(false, Ordering::Release);
+    lab.come_back();
+    lab.wait_for_panes(2);
+    for (pane, session) in panes.iter().zip(&sessions) {
+        lab.print_at_the_server(session, "afterwards");
+        lab.wait_for_the_output(*pane, "afterwards");
+        let text = lab.text_of(*pane);
+        assert_eq!(text.matches("meanwhile").count(), 2, "{text}");
+        assert_eq!(text.matches("afterwards").count(), 2, "{text}");
+    }
+    assert_eq!(lab.text_of(panes[0]).matches("before").count(), 2);
+    assert_eq!(lab.views(), views, "the panes were replaced");
+    lab.relay.tell_the_server_who_hung_up();
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_mute_relay_shows_in_the_panes_which_resume_when_it_returns(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_mute_relay_shows_in_the_panes_which_resume_when_it_returns) {
+        return;
+    }
+    a_mute_relay_shows_in_the_panes(cx, false);
+}
+
+#[gpui::test]
+fn an_older_server_that_keeps_the_stream_gives_the_panes_a_fresh_screen(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(an_older_server_that_keeps_the_stream_gives_the_panes_a_fresh_screen) {
+        return;
+    }
+    a_mute_relay_shows_in_the_panes(cx, true);
+}
+
+fn cut_and_catch_up(lab: &mut Lab, marker: &str) {
+    let panes = lab.shown_panes();
+    let sessions: Vec<_> = panes.iter().map(|pane| lab.session_of(*pane)).collect();
+    lab.relay.mute.store(true, Ordering::Release);
+    for session in &sessions {
+        lab.print_at_the_server(session, marker);
+    }
+    for pane in &panes {
+        lab.wait_for_a_reconnecting_pane(*pane);
+    }
+    lab.relay.mute.store(false, Ordering::Release);
+    for pane in &panes {
+        lab.wait_for_the_output(*pane, marker);
+        let text = lab.text_of(*pane);
+        assert_eq!(text.matches(marker).count(), 2, "{text}");
+    }
+}
+
+#[gpui::test]
+fn a_cut_after_the_control_link_was_replaced_shows_in_the_panes_it_left(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_cut_after_the_control_link_was_replaced_shows_in_the_panes_it_left) {
+        return;
+    }
+    let mut lab = Lab::open_with(cx, quick_to_notice_silence());
+    lab.cut_the_control_link();
+    lab.come_back();
+    lab.wait_for_panes(2);
+    cut_and_catch_up(&mut lab, "first-cut");
+    lab.come_back();
+    lab.relay.tell_the_server_who_hung_up();
+    lab.leave();
+}
+
+#[gpui::test]
+fn every_cut_in_a_row_shows_in_the_panes(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(every_cut_in_a_row_shows_in_the_panes) {
+        return;
+    }
+    let mut lab = Lab::open_with(cx, quick_to_notice_silence());
+    for marker in ["first-cut", "second-cut", "third-cut"] {
+        cut_and_catch_up(&mut lab, marker);
+        lab.come_back();
+    }
+    lab.relay.tell_the_server_who_hung_up();
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_pane_whose_stream_alone_went_silent_catches_up(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_pane_whose_stream_alone_went_silent_catches_up) {
+        return;
+    }
+    let mut lab = Lab::open_with(
+        cx,
+        SilenceLimits {
+            stream: Duration::from_secs(8),
+            ..SilenceLimits::default()
+        },
+    );
+    let pane = lab.shown_panes()[0];
+    let session = lab.session_of(pane);
+    lab.run_in(pane, "before");
+    lab.relay.silence_every_wire_but_the_first();
+    lab.print_at_the_server(&session, "meanwhile");
+    lab.wait_for_the_output(pane, "meanwhile");
+    assert!(
+        lab.app
+            .read_with(lab.cx, |app, _| !app.remote_hosts.hosts[0].reconnecting()),
+        "the control link was never silent"
+    );
+    let text = lab.text_of(pane);
+    assert_eq!(text.matches("meanwhile").count(), 2, "{text}");
+    lab.relay.tell_the_server_who_hung_up();
     lab.leave();
 }

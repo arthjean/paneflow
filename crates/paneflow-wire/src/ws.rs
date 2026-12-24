@@ -47,6 +47,7 @@ pub enum FrameRead {
 pub struct FrameReader {
     recv: RecvHalf,
     buffer: Vec<u8>,
+    received: u64,
     masked_peer: bool,
 }
 
@@ -61,6 +62,7 @@ impl FrameReader {
         Self {
             recv,
             buffer: Vec::new(),
+            received: 0,
             masked_peer,
         }
     }
@@ -132,7 +134,10 @@ impl FrameReader {
             match self.recv.recv(&mut scratch, deadline) {
                 Ok(0) if self.buffer.is_empty() => return Ok(FrameRead::Eof),
                 Ok(0) => return Err(WsError::Truncated),
-                Ok(read) => self.buffer.extend_from_slice(&scratch[..read]),
+                Ok(read) => {
+                    self.received += read as u64;
+                    self.buffer.extend_from_slice(&scratch[..read]);
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if is_timeout(&error) => return Ok(FrameRead::Idle),
                 Err(error) => return Err(WsError::Io(error)),
@@ -241,6 +246,10 @@ impl MessageReader {
 
     pub fn peer(&self) -> Peer {
         self.frames.peer()
+    }
+
+    pub(crate) fn received_bytes(&self) -> u64 {
+        self.frames.received
     }
 
     pub fn discard(&mut self, deadline: Instant, max_bytes: usize) {

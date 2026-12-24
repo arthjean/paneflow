@@ -515,11 +515,8 @@ impl Drop for ConnectionGuard {
     }
 }
 
-fn streaming_slot(host: &SessionHost) -> Option<ConnectionGuard> {
-    ConnectionGuard::try_acquire(
-        Arc::clone(host.streaming_connections()),
-        MAX_STREAMING_CONNECTIONS,
-    )
+fn streaming_slot(streams: &Arc<AtomicUsize>) -> Option<ConnectionGuard> {
+    ConnectionGuard::try_acquire(Arc::clone(streams), MAX_STREAMING_CONNECTIONS)
 }
 
 fn reject_busy(stream: Stream) {

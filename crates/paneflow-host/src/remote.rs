@@ -120,6 +120,28 @@ mod tests {
     }
 
     #[test]
+    fn dialing_an_address_again_reaches_the_same_destination_and_no_other() {
+        let unattended = Questions::unattended();
+        let addresses = [
+            "ssh://dev@lab",
+            "ssh://dev@lab:2222",
+            "ssh://ops@lab",
+            "ws://[::1]:8080",
+            "ws://lab.tail.ts.net:8080",
+        ];
+        let dial = || {
+            addresses.map(|address| {
+                let endpoint = address_endpoint(address, &unattended).unwrap();
+                endpoint.destination().unwrap().to_owned()
+            })
+        };
+        let first = dial();
+        assert_eq!(first, dial());
+        let distinct: std::collections::HashSet<_> = first.iter().collect();
+        assert_eq!(distinct.len(), addresses.len());
+    }
+
+    #[test]
     fn mixed_hosts_keep_the_successful_endpoint_for_data() {
         let home = tempfile::tempdir().unwrap();
         let host = Host {

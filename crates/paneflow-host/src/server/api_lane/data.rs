@@ -7,9 +7,9 @@ use paneflow_api::Principal;
 use paneflow_wire::Peer;
 use paneflow_wire::data::{
     CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, CLOSE_UNAVAILABLE,
-    DataProvider, Handshake, Opening, PROVIDER_CANCELED, PROVIDER_FAILED, PROVIDER_UNAVAILABLE,
-    Pull, RECONNECT_REQUIRED, RESUME_WINDOW, Reject, SURFACE_CLOSED, StreamSource,
-    TERMINAL_SUBPROTOCOL, TICKET_LIFETIME, Ticket, Token, Welcome,
+    DataProvider, Goodbye, Handshake, Opening, PROVIDER_CANCELED, PROVIDER_FAILED,
+    PROVIDER_UNAVAILABLE, Pull, RECONNECT_REQUIRED, RESUME_WINDOW, Reject, SURFACE_CLOSED,
+    StreamSource, TERMINAL_SUBPROTOCOL, TICKET_LIFETIME, Ticket, Token, Welcome,
 };
 
 use crate::HostError;
@@ -40,6 +40,9 @@ const TICKETS_PER_CALLER: usize = 64;
 const MAX_TICKETS: usize = 256;
 const STREAMS_PER_CALLER: usize = 128;
 const MAX_STREAMS: usize = 512;
+const GOODBYE_IN_TRANSIT: Duration = Duration::from_millis(250);
+const GOODBYE_LOOK: Duration = Duration::from_millis(10);
+const RESUMED_ELSEWHERE: &str = "stream resumed on another connection";
 
 struct Issued {
     client: String,
@@ -61,6 +64,11 @@ struct Prefix {
 
 struct RecordState {
     token: Token,
+    epoch: u64,
+    connection: Option<Peer>,
+    goodbye: Option<Goodbye>,
+    slot: Option<super::super::ConnectionGuard>,
+    ended: bool,
     prefix: Option<Prefix>,
     sent: u64,
     connected: bool,
@@ -89,7 +97,32 @@ struct StreamRecord {
     state: Mutex<RecordState>,
 }
 
+impl RecordState {
+    fn ended(&self) -> bool {
+        self.ended || self.goodbye.as_ref().is_some_and(Goodbye::was_said)
+    }
+
+    fn let_go(&mut self) {
+        self.connection = None;
+        self.goodbye = None;
+        self.slot = None;
+    }
+}
+
 impl StreamRecord {
+    fn wait_for_a_goodbye_in_transit(&self, token: &Token) {
+        let deadline = Instant::now() + GOODBYE_IN_TRANSIT;
+        while Instant::now() < deadline {
+            {
+                let state = self.state();
+                if state.token != *token || !state.connected || state.ended() {
+                    return;
+                }
+            }
+            std::thread::sleep(GOODBYE_LOOK);
+        }
+    }
+
     fn allowed(&self, host: &SessionHost) -> bool {
         self.opened.elapsed() < STREAM_LIFETIME
             && self.origin.active()
@@ -328,7 +361,10 @@ pub(crate) struct HostData {
 
 impl HostData {
     fn welcome(&self, record: &Arc<StreamRecord>, position: u64) -> Opening {
-        let token = record.state().token;
+        let (token, epoch) = {
+            let state = record.state();
+            (state.token, state.epoch)
+        };
         let window = u32::try_from(self.book.resume_window().as_millis()).unwrap_or(u32::MAX);
         Opening {
             welcome: Welcome {
@@ -342,6 +378,7 @@ impl HostData {
                 record: Arc::clone(record),
                 shutdown: Arc::clone(&self.shutdown),
                 position,
+                epoch,
                 closing: None,
             }),
         }
@@ -383,6 +420,11 @@ impl HostData {
             catch_up,
             state: Mutex::new(RecordState {
                 token: Token::random(),
+                epoch: 0,
+                connection: None,
+                goodbye: None,
+                slot: None,
+                ended: false,
                 prefix: None,
                 sent: 0,
                 connected: true,
@@ -417,13 +459,11 @@ impl HostData {
             return Err(Reject::WrongSubprotocol);
         }
         let fresh = Token::random();
-        {
+        record.wait_for_a_goodbye_in_transit(token);
+        let replaced = {
             let mut state = record.state();
-            if state.token != *token {
+            if state.token != *token || state.ended() {
                 return Err(Reject::Unknown);
-            }
-            if state.connected {
-                return Err(Reject::AlreadyConnected);
             }
             if state.unavailable {
                 return Err(Reject::Unavailable);
@@ -445,11 +485,21 @@ impl HostData {
                     }
                 }
             }
+            if !state.connected {
+                state.slot = self.streaming_slot()?;
+            }
             state.connected = true;
             state.dropped_at = None;
             state.token = fresh;
+            state.epoch += 1;
+            state.goodbye = None;
+            state.connection.take()
+        };
+        let rekeyed = self.book.rekey(token, fresh);
+        if let Some(replaced) = replaced {
+            replaced.break_off();
         }
-        self.book.rekey(token, fresh)?;
+        rekeyed?;
         self.host.control_shared().terminal_changed(
             &self.host,
             &record.client,
@@ -458,6 +508,17 @@ impl HostData {
             "restore",
         );
         Ok(self.welcome(record, count))
+    }
+
+    fn streaming_slot(&self) -> Result<Option<super::super::ConnectionGuard>, Reject> {
+        let streams = match &self.origin {
+            Origin::Local => self.host.streaming_connections(),
+            Origin::Remote(_) => self.host.network_streams(),
+            Origin::Pane(_) => return Ok(None),
+        };
+        super::super::streaming_slot(streams)
+            .map(Some)
+            .ok_or(Reject::Limit)
     }
 
     fn open_stream(&self, subprotocol: &str, handshake: Handshake) -> Result<Opening, Reject> {
@@ -519,33 +580,19 @@ impl DataProvider for HostData {
                 return Err(Reject::Unknown);
             }
         }
-        if !matches!(self.origin, Origin::Local) {
-            return self.open_stream(subprotocol, handshake);
+        let slot = match handshake {
+            Handshake::Hello { .. } => self.streaming_slot()?,
+            Handshake::Resume { .. } => None,
+        };
+        let opening = self.open_stream(subprotocol, handshake)?;
+        if let Some(record) = lock(&self.book.streams).get(&opening.welcome.token) {
+            let mut state = record.state();
+            state.connection = Some(peer.clone());
+            if slot.is_some() {
+                state.slot = slot;
+            }
         }
-        let slot = super::super::streaming_slot(&self.host).ok_or(Reject::Limit)?;
-        let mut opening = self.open_stream(subprotocol, handshake)?;
-        opening.source = Box::new(LocalSource {
-            inner: opening.source,
-            _slot: slot,
-        });
         Ok(opening)
-    }
-}
-
-struct LocalSource {
-    inner: Box<dyn StreamSource>,
-    _slot: super::super::ConnectionGuard,
-}
-
-impl StreamSource for LocalSource {
-    fn pull(&mut self, buffer: &mut Vec<u8>, max: usize, wait: Duration) -> Pull {
-        self.inner.pull(buffer, max, wait)
-    }
-    fn delivered(&mut self, count: u64) {
-        self.inner.delivered(count);
-    }
-    fn disconnected(&mut self, ended: bool) {
-        self.inner.disconnected(ended);
     }
 }
 
@@ -555,16 +602,33 @@ struct Source {
     record: Arc<StreamRecord>,
     shutdown: Arc<AtomicBool>,
     position: u64,
+    epoch: u64,
     closing: Option<u16>,
 }
 
 impl Source {
+    fn state(&self) -> Option<MutexGuard<'_, RecordState>> {
+        let state = self.record.state();
+        (state.epoch == self.epoch).then_some(state)
+    }
+
     fn close(&mut self, code: u16, reason: &'static str) -> Pull {
         self.closing = Some(code);
-        if code == CLOSE_RECONNECT {
-            self.record.state().unavailable = true;
+        if code == CLOSE_RECONNECT
+            && let Some(mut state) = self.state()
+        {
+            state.unavailable = true;
         }
         Pull::Close(code, reason)
+    }
+
+    fn offer(&mut self, count: usize) -> Pull {
+        let offered = self.position + count as u64;
+        if let Some(mut state) = self.state() {
+            state.sent = state.sent.max(offered);
+            return Pull::Bytes(count);
+        }
+        self.close(CLOSE_GOING_AWAY, RESUMED_ELSEWHERE)
     }
 
     fn surface_closed(&self) -> bool {
@@ -610,9 +674,10 @@ impl Source {
             bytes: Some(Arc::new(bytes)),
             log_start: checkpoint.offset,
         };
-        let mut state = self.record.state();
-        state.requests_at_snapshot = Some(checkpoint.requests.seen);
-        state.prefix = Some(prefix.clone());
+        if let Some(mut state) = self.state() {
+            state.requests_at_snapshot = Some(checkpoint.requests.seen);
+            state.prefix = Some(prefix.clone());
+        }
         prefix
     }
 
@@ -677,6 +742,9 @@ impl StreamSource for Source {
         if self.record.subprotocol != TERMINAL_SUBPROTOCOL {
             return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
         }
+        if self.state().is_none() {
+            return self.close(CLOSE_GOING_AWAY, RESUMED_ELSEWHERE);
+        }
         let Prefix {
             bytes: prefix,
             len: prefix_len,
@@ -695,7 +763,7 @@ impl StreamSource for Source {
                 return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
             }
             buffer.extend_from_slice(&prefix[start..end]);
-            return Pull::Bytes(end - start);
+            return self.offer(end - start);
         }
         let record = Arc::clone(&self.record);
         let Some(stream) = record.stream.as_ref() else {
@@ -711,7 +779,7 @@ impl StreamSource for Source {
                     }
                     let count = slice.data.len();
                     buffer.extend_from_slice(&slice.data);
-                    return Pull::Bytes(count);
+                    return self.offer(count);
                 }
                 Ok(_) => {}
                 Err(_) => return self.close(CLOSE_RECONNECT, RECONNECT_REQUIRED),
@@ -737,10 +805,10 @@ impl StreamSource for Source {
 
     fn delivered(&mut self, count: u64) {
         self.position += count;
-        let mut state = self.record.state();
-        state.sent = state.sent.max(self.position);
-        if let Some(prefix) = state.prefix.as_mut()
-            && self.position >= prefix.len
+        let position = self.position;
+        if let Some(mut state) = self.state()
+            && let Some(prefix) = state.prefix.as_mut()
+            && position >= prefix.len
         {
             prefix.bytes = None;
         }
@@ -748,12 +816,20 @@ impl StreamSource for Source {
 
     fn disconnected(&mut self, ended: bool) {
         let finished = ended && self.closing.is_none_or(|code| code != CLOSE_RECONNECT);
+        {
+            let Some(mut state) = self.state() else {
+                return;
+            };
+            state.let_go();
+            if finished {
+                state.ended = true;
+            } else {
+                state.connected = false;
+                state.dropped_at = Some(Instant::now());
+            }
+        }
         if finished {
             self.book.forget(&self.record);
-        } else {
-            let mut state = self.record.state();
-            state.connected = false;
-            state.dropped_at = Some(Instant::now());
         }
         self.host.control_shared().terminal_changed(
             &self.host,
@@ -762,6 +838,12 @@ impl StreamSource for Source {
             self.record.generation,
             if finished { "disconnect" } else { "lost" },
         );
+    }
+
+    fn served_to(&mut self, client: Goodbye) {
+        if let Some(mut state) = self.state() {
+            state.goodbye = Some(client);
+        }
     }
 }
 
@@ -1127,6 +1209,116 @@ mod tests {
         let mut next = resume(winner.welcome.token).expect("the winning token still resumes");
         next.source.disconnected(true);
         assert!(lock(&data.book.streams).is_empty());
+        let _ = host.request_shutdown(true);
+    }
+
+    struct NoWire;
+
+    impl paneflow_wire::transport::RemoteStream for NoWire {
+        fn recv(&self, _: &mut [u8], _: Duration) -> std::io::Result<usize> {
+            Ok(0)
+        }
+
+        fn send_all(&self, _: &[u8], _: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn break_off(&self) {}
+    }
+
+    fn some_peer() -> Peer {
+        paneflow_wire::Duplex::remote(NoWire).peer()
+    }
+
+    #[test]
+    fn a_resume_takes_over_a_held_stream_even_when_every_slot_is_taken() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-takeover"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let created = host
+            .create(crate::CreateSession {
+                shell: Some(shell.to_string()),
+                cwd: Some(home.path().display().to_string()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap();
+        let book = Arc::new(DataBook::default());
+        let device = |name: &str| HostData {
+            origin: Origin::Remote(super::super::RemoteAccess::authenticated_app(name.into())),
+            book: Arc::clone(&book),
+            ..host_data(&host, DataBook::default())
+        };
+        let (owner, stranger) = (device("laptop"), device("phone"));
+        let hello = || {
+            let ticket = book
+                .issue(
+                    created.manifest.session.clone(),
+                    created.manifest.generation,
+                    None,
+                    &owner.origin,
+                    (&Principal::Window, "test", None),
+                )
+                .unwrap();
+            owner.open(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket))
+        };
+        let resume = |data: &HostData, token, count| {
+            data.open(
+                &some_peer(),
+                TERMINAL_SUBPROTOCOL,
+                Handshake::Resume { token, count },
+            )
+        };
+        let pull = |opening: &mut Opening| {
+            let mut bytes = Vec::new();
+            let pulled = opening
+                .source
+                .pull(&mut bytes, 16, Duration::from_millis(10));
+            (pulled, bytes.len() as u64)
+        };
+        let mut held = hello().unwrap();
+        let _others: Vec<_> = (1..super::super::super::MAX_STREAMING_CONNECTIONS)
+            .map(|_| hello().unwrap())
+            .collect();
+        assert_eq!(hello().err(), Some(Reject::Limit));
+
+        let (_, count) = pull(&mut held);
+        assert!(count > 0);
+        let first = held.welcome.token;
+        assert_eq!(
+            resume(&stranger, first, count).err(),
+            Some(Reject::Unknown),
+            "a token opens nothing for another device"
+        );
+        assert!(matches!(pull(&mut held).0, Pull::Bytes(_)));
+
+        let mut resumed = resume(&owner, first, count).expect("the owner takes its stream over");
+        let token = resumed.welcome.token;
+        assert_eq!(
+            resume(&owner, first, count).err(),
+            Some(Reject::Unknown),
+            "the replaced token opens nothing"
+        );
+        assert!(matches!(
+            pull(&mut held).0,
+            Pull::Close(CLOSE_GOING_AWAY, _)
+        ));
+        held.source.delivered(1 << 20);
+        held.source.disconnected(true);
+        let record = Arc::clone(&lock(&book.streams)[&token]);
+        assert!(record.state().connected && record.state().sent < 1 << 20);
+        assert_eq!(
+            hello().err(),
+            Some(Reject::Limit),
+            "its slot is still in use"
+        );
+        assert!(matches!(pull(&mut resumed).0, Pull::Bytes(_)));
+        resumed.source.disconnected(true);
+        assert!(hello().is_ok(), "the slot is free once the stream ends");
         let _ = host.request_shutdown(true);
     }
 

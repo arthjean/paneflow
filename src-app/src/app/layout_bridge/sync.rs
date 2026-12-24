@@ -1,4 +1,6 @@
 mod remote;
+#[cfg(test)]
+pub(crate) use remote::DialedHost;
 pub(crate) use remote::{RemoteHost, RemoteHosts};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

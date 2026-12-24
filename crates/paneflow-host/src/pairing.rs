@@ -524,7 +524,8 @@ impl Entry {
         let addresses = address.to_owned();
         let pin = self.0.pin;
         let key = rcgen::KeyPair::try_from(self.0.key.as_slice()).map_err(io::Error::other)?;
-        paneflow_wire::Endpoint::remote("pair.invalid", move |timeout| {
+        let destination = format!("wss://{}@{addresses}", self.fingerprint());
+        paneflow_wire::Endpoint::remote_at(&destination, "pair.invalid", move |timeout| {
             transport::api(&addresses, pin, &key, timeout)
         })
     }

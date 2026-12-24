@@ -6,6 +6,7 @@ pub mod error;
 pub mod http;
 pub mod link;
 pub mod mux;
+mod silence;
 pub mod tailnet;
 pub mod transport;
 pub mod ws;
@@ -17,6 +18,7 @@ pub use control::{
 pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};
 pub use http::{FrontDoor, FrontDoorLimits};
+pub use silence::SilenceLimits;
 pub use transport::{Duplex, Peer};
 
 #[cfg(test)]

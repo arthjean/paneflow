@@ -1,15 +1,54 @@
 use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
+use crate::server::{ConnectionGuard, MAX_CONNECTIONS};
 use paneflow_wire::http::refused_by_listener;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKES: usize = 128;
+const PAIRING_REQUESTS: usize = 16;
+
+#[derive(Clone, Default)]
+struct Handshakes(Arc<Mutex<OpenHandshakes>>);
+
+#[derive(Default)]
+struct OpenHandshakes {
+    next: u64,
+    sockets: VecDeque<(u64, TcpStream)>,
+}
+
+impl Handshakes {
+    fn start(&self, socket: &TcpStream) -> io::Result<Handshake> {
+        let socket = socket.try_clone()?;
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.sockets.len() >= HANDSHAKES
+            && let Some((_, oldest)) = open.sockets.pop_front()
+        {
+            let _ = oldest.shutdown(Shutdown::Both);
+        }
+        let id = open.next;
+        open.next += 1;
+        open.sockets.push_back((id, socket));
+        Ok(Handshake(self.clone(), id))
+    }
+}
+
+struct Handshake(Handshakes, u64);
+
+impl Drop for Handshake {
+    fn drop(&mut self) {
+        let mut open = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.sockets.retain(|(id, _)| *id != self.1);
+    }
+}
 
 pub(super) struct Socket(TcpStream, Instant);
 
@@ -72,24 +111,25 @@ impl Listener {
         let accept = thread::Builder::new()
             .name("pairing".into())
             .spawn(move || {
-                let slots = Arc::new(());
+                let handshakes = Handshakes::default();
+                let (pairing, paired) = (Arc::<AtomicUsize>::default(), Arc::default());
                 loop {
                     for listener in &sockets {
                         let Ok((socket, _)) = listener.accept() else {
                             continue;
                         };
-                        if Arc::strong_count(&slots) > 16 || socket.set_nonblocking(false).is_err()
-                        {
+                        if socket.set_nonblocking(false).is_err() {
                             continue;
                         }
-                        let slot = Arc::clone(&slots);
+                        let Ok(handshake) = handshakes.start(&socket) else {
+                            continue;
+                        };
+                        let (pairing, paired) = (Arc::clone(&pairing), Arc::clone(&paired));
                         let devices = devices.clone();
                         let state = Arc::clone(&owner);
                         let config = Arc::clone(&config);
                         let _ = thread::Builder::new().name("pairing-request".into()).spawn(
                             move || {
-                                let _slot = slot;
-
                                 if let Ok(conn) = ServerConnection::new(config) {
                                     let mut stream = StreamOwned::new(
                                         conn,
@@ -104,7 +144,12 @@ impl Listener {
                                         .and_then(|chain| chain.first())
                                         .and_then(|cert| tls::public_key(cert, &[]).ok());
                                     if stream.conn.alpn_protocol() == Some(tls::PAIR) {
-                                        let _ = exchange(&mut stream, key, &state, pin);
+                                        drop(handshake);
+                                        if let Some(_request) =
+                                            ConnectionGuard::try_acquire(pairing, PAIRING_REQUESTS)
+                                        {
+                                            let _ = exchange(&mut stream, key, &state, pin);
+                                        }
                                     } else {
                                         let door =
                                             key.ok_or_else(refused_by_listener).and_then(|key| {
@@ -121,6 +166,13 @@ impl Listener {
                                         let duplex = paneflow_wire::Duplex::remote(channel);
                                         match door {
                                             Ok((door, grant)) => {
+                                                drop(handshake);
+                                                let Some(_paired) = ConnectionGuard::try_acquire(
+                                                    paired,
+                                                    MAX_CONNECTIONS,
+                                                ) else {
+                                                    return;
+                                                };
                                                 let _registered = grant.register(&duplex.peer());
                                                 door.serve(duplex)
                                             }

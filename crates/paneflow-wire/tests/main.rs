@@ -10,3 +10,4 @@ mod endpoint;
 mod frames;
 mod front_door;
 mod mux;
+mod silence;

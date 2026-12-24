@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::silence::{Dial, NetworkPath, SilenceLimits};
 use crate::transport::{Duplex, RemoteStream, TcpLink};
 
 #[derive(Clone)]
@@ -13,7 +14,9 @@ enum Target {
     Local(PathBuf),
     Remote {
         authority: String,
-        open: Box<dyn Fn(Duration) -> io::Result<Duplex> + Send + Sync>,
+        destination: String,
+        open: Arc<Dial>,
+        path: Arc<NetworkPath>,
     },
 }
 
@@ -33,7 +36,22 @@ impl Endpoint {
         }
     }
 
+    pub fn destination(&self) -> Option<&str> {
+        match self.0.as_ref() {
+            Target::Local(_) => None,
+            Target::Remote { destination, .. } => Some(destination),
+        }
+    }
+
     pub fn remote<S: RemoteStream + 'static>(
+        authority: &str,
+        open: impl Fn(Duration) -> io::Result<S> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::remote_at(authority, authority, open)
+    }
+
+    pub fn remote_at<S: RemoteStream + 'static>(
+        destination: &str,
         authority: &str,
         open: impl Fn(Duration) -> io::Result<S> + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -49,8 +67,34 @@ impl Endpoint {
         }
         Ok(Self(Arc::new(Target::Remote {
             authority: authority.to_owned(),
-            open: Box::new(move |timeout| open(timeout).map(Duplex::remote)),
+            destination: destination.to_owned(),
+            open: Arc::new(move |timeout| Ok(Box::new(open(timeout)?))),
+            path: NetworkPath::to(destination, SilenceLimits::default()),
         })))
+    }
+
+    pub fn with_silence_limits(self, limits: SilenceLimits) -> Self {
+        match self.0.as_ref() {
+            Target::Local(_) => self,
+            Target::Remote {
+                authority,
+                destination,
+                open,
+                ..
+            } => Self(Arc::new(Target::Remote {
+                authority: authority.clone(),
+                destination: destination.clone(),
+                open: Arc::clone(open),
+                path: NetworkPath::to(destination, limits),
+            })),
+        }
+    }
+
+    pub(crate) fn network_path(&self) -> Option<&Arc<NetworkPath>> {
+        match self.0.as_ref() {
+            Target::Local(_) => None,
+            Target::Remote { path, .. } => Some(path),
+        }
     }
 
     pub(crate) fn authority(&self) -> &str {
@@ -63,7 +107,7 @@ impl Endpoint {
     pub(crate) fn connect(&self, timeout: Duration) -> io::Result<Duplex> {
         match self.0.as_ref() {
             Target::Local(path) => Duplex::connect(path, timeout),
-            Target::Remote { open, .. } => open(timeout),
+            Target::Remote { open, path, .. } => path.connect(open, timeout),
         }
     }
 }

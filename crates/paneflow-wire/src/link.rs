@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::Endpoint;
 use crate::client::{Control, Opened};
 use crate::control::{MAX_PENDING_PER_CONNECTION, REASON_BUSY};
+use crate::silence::{ControlStep, ControlWatch, Listening};
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
@@ -534,8 +535,12 @@ impl Link {
     }
 
     fn read(self, mut reader: MessageReader, writer: Arc<Mutex<MessageWriter>>, generation: u64) {
+        let path = self.inner.endpoint.network_path();
+        let mut watch = path.map(ControlWatch::new);
+        let slice = path.map_or(READ_SLICE, |path| path.limits().slice());
         loop {
-            match reader.read(usize::MAX / 2, Instant::now() + READ_SLICE) {
+            let listening = Listening::during(slice);
+            match reader.read(usize::MAX / 2, Instant::now() + slice) {
                 Ok(MessageRead::Message(Message::Text(text))) => {
                     let Ok(message) = serde_json::from_str::<Value>(&text) else {
                         continue;
@@ -549,9 +554,27 @@ impl Link {
                     let _ = lock(&writer).close(1000, "", WRITE_DEADLINE);
                     break;
                 }
-                Ok(MessageRead::Message(_)) | Ok(MessageRead::Idle) => {
+                Ok(MessageRead::Message(_)) => {
                     if lock(&self.inner.state).closed {
                         return;
+                    }
+                }
+                Ok(MessageRead::Idle) => {
+                    if lock(&self.inner.state).closed {
+                        return;
+                    }
+                    if let Some(watch) = &mut watch {
+                        match watch.after_idle(reader.received_bytes(), &listening) {
+                            ControlStep::Listen => {}
+                            ControlStep::Ping => {
+                                match ping_unless_a_request_is_being_written(&writer) {
+                                    Some(Ok(())) => watch.pinged(),
+                                    Some(Err(_)) => break,
+                                    None => {}
+                                }
+                            }
+                            ControlStep::Lost => break,
+                        }
                     }
                 }
                 Ok(MessageRead::Eof) | Err(_) => break,
@@ -951,6 +974,17 @@ fn resend_while_refused(
             outcome => outcome,
         };
     }
+}
+
+fn ping_unless_a_request_is_being_written(
+    writer: &Mutex<MessageWriter>,
+) -> Option<std::io::Result<()>> {
+    let mut writer = match writer.try_lock() {
+        Ok(writer) => writer,
+        Err(TryLockError::Poisoned(writer)) => writer.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    Some(writer.ping(&[], WRITE_DEADLINE))
 }
 
 struct WeakLink(std::sync::Weak<Inner>);
