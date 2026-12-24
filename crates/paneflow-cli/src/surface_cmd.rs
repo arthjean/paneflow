@@ -37,6 +37,12 @@ pub(super) enum SurfaceCommand {
         target: Option<String>,
         #[arg(
             long,
+            value_name = "LABEL",
+            help = "Run it on this saved server; `paneflow hosts ls` lists them. It still shows in this layout"
+        )]
+        host: Option<String>,
+        #[arg(
+            long,
             value_name = "DIRECTION",
             help = "Split the pane instead of adding a pane to its group"
         )]
@@ -156,6 +162,15 @@ fn variant_lines(listed: &Value) -> String {
         .collect()
 }
 
+fn saved_host(client: &impl IpcTransport, label: &str) -> Result<String, CliError> {
+    let saved = client
+        .call("hosts.list", json!({}))
+        .map_err(CliError::runtime)?;
+    let saved = serde_json::from_value(saved)
+        .map_err(|error| CliError::runtime(format!("invalid hosts.list response: {error}")))?;
+    super::server::find_host(saved, label).map(|host| host.id)
+}
+
 pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result<i32, CliError> {
     let object = |given: Option<String>, flag: &str| {
         given
@@ -179,6 +194,7 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             options,
             label,
             target,
+            host,
             split,
             detached,
             workspace,
@@ -192,6 +208,9 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             }
             if let Some(target) = target {
                 params["surface_id"] = json!(resolve_in_layout(client, &target)?);
+            }
+            if let Some(host) = host {
+                params["host"] = saved_host(client, &host)?.into();
             }
             if let Some(split) = split {
                 params["direction"] = split.as_ipc().into();
@@ -291,6 +310,7 @@ mod tests {
                 options: Some(r#"{"path":"/a.md"}"#.into()),
                 label: Some("notes".into()),
                 target: Some("7".into()),
+                host: None,
                 split: Some(SplitDir::Vertical),
                 detached: false,
                 workspace: None,
@@ -300,6 +320,7 @@ mod tests {
                 options: None,
                 label: None,
                 target: None,
+                host: None,
                 split: None,
                 detached: true,
                 workspace: Some(3),

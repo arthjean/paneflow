@@ -6034,6 +6034,7 @@ dependencies = [
 name = "paneflow-host"
 version = "0.20.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "flate2",
  "getrandom 0.4.3",

@@ -7,9 +7,12 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::drawn;
+use paneflow_host::server::{RemoteAccess, remote_front_door};
 use paneflow_serve::Launching;
 use paneflow_serve::surface_types::{Outage, SurfaceDriver};
+use paneflow_wire::Duplex;
 use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+use paneflow_wire::transport::TcpLink;
 use serde_json::{Value, json};
 
 use crate::support;
@@ -736,4 +739,53 @@ fn a_surface_that_is_starting_keeps_no_other_request_of_the_connection_waiting()
         }
     }
     shows(&link, session, "said z");
+}
+
+#[test]
+fn a_drawn_surface_of_another_host_is_refused_and_starts_nothing_there() {
+    let (near, far) = (Bench::open(), Bench::open());
+    let door = remote_front_door(
+        Arc::clone(far.server.as_ref().unwrap().worker().core.host()),
+        Arc::default(),
+        RemoteAccess::authenticated("near".into()),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for connection in listener.incoming().flatten() {
+            let door = door.clone();
+            std::thread::spawn(move || {
+                door.serve(Duplex::remote(TcpLink::new(connection).unwrap()))
+            });
+        }
+    });
+    let (link, _events) = near.client();
+    let shown = near.show(&link, "other");
+    let host = call(
+        &link,
+        "hosts.put",
+        json!({"host": {"label": "lab", "endpoints": [format!("ws://{address}")]}}),
+    )["host"]["id"]
+        .clone();
+    let before = layout(&link);
+    for variant in ["roster", "roster.plain"] {
+        let refused = link
+            .call(
+                "surface.create",
+                json!({"variant": variant, "host": host, "surface_id": shown.terminal}),
+                WAIT,
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "bad_request", "{refused}");
+        assert!(
+            refused
+                .message
+                .contains("only a terminal can start on another machine"),
+            "{refused}"
+        );
+    }
+    assert_eq!(layout(&link), before);
+    assert_eq!(far.roster.starts.load(Ordering::Acquire), 0);
+    let there = call(&far.client().0, "session.list", json!({}));
+    assert_eq!(there["sessions"], json!([]));
 }

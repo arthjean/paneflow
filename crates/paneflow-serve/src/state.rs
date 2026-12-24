@@ -302,6 +302,7 @@ pub struct SessionEntry {
     unsettled_launch: Option<&'static str>,
     pub process: Option<ProcessIdentity>,
     pub drawn: bool,
+    on_another_host: bool,
     pub core_protocol: u32,
     pub core_build_id: String,
     pub activity: Option<AgentSummary>,
@@ -358,6 +359,7 @@ impl SessionEntry {
             lifecycle: manifest.lifecycle,
             process: manifest.process,
             drawn: manifest.launch.drawn,
+            on_another_host: manifest.launch.host.is_some(),
             core_protocol: manifest.host_protocol_version,
             core_build_id: manifest.host_build_id,
             activity: manifest
@@ -514,7 +516,7 @@ impl SessionEntry {
     }
 
     pub fn refresh_health(&mut self) {
-        if self.drawn {
+        if self.drawn || self.on_another_host {
             self.health = if self.lifecycle.is_running() {
                 Health::Live
             } else {
@@ -1383,6 +1385,9 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         unsettled_launch,
         process,
         drawn: raw["drawn"].as_bool().unwrap_or(false),
+        on_another_host: raw["on_another_host"]
+            .as_bool()
+            .unwrap_or_else(|| held.as_ref().is_some_and(|entry| entry.on_another_host)),
         core_protocol: raw["host_protocol_version"]
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
@@ -1509,6 +1514,7 @@ mod tests {
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
                 drawn: false,
+                host: None,
                 profile: Default::default(),
             },
             lifecycle: SessionLifecycle::Running,

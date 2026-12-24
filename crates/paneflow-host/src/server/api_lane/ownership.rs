@@ -76,6 +76,11 @@ pub(super) struct Size {
 
 const DISOWN: &str = "disown";
 
+fn acting_client<'a>(call: &Call<'a, Caller>) -> &'a str {
+    call.forwarded
+        .map_or(call.client_id, |forwarded| forwarded.client())
+}
+
 fn not_attached() -> ApiError {
     invalid(
         "attach this workspace with workspace.attach or open the standalone terminal stream before claiming it",
@@ -132,6 +137,7 @@ impl Size {
 pub(super) struct Claim {
     alias: Option<u64>,
     pub(super) client: String,
+    via: Option<String>,
     principal: Principal,
     source_generation: Option<u64>,
     take: bool,
@@ -163,15 +169,19 @@ fn remember_for<T>(held: &mut Vec<Remembered<T>>, by: Claim, value: impl FnOnce(
 fn remembered_follow<T>(held: &mut Vec<Remembered<T>>, client: &str, reason: &str) {
     match reason {
         "lost" | "restore" => {
-            for remembered in held.iter_mut().filter(|r| r.by.client == client) {
+            for remembered in held.iter_mut().filter(|r| r.by.connection() == client) {
                 remembered.by.connected = reason == "restore";
             }
         }
-        _ => held.retain(|r| r.by.client != client),
+        _ => held.retain(|r| r.by.connection() != client),
     }
 }
 
 impl Claim {
+    fn connection(&self) -> &str {
+        self.via.as_deref().unwrap_or(&self.client)
+    }
+
     fn authorized(&self, host: &SessionHost, session: &SessionId) -> bool {
         if let Principal::Pane {
             session: source, ..
@@ -211,8 +221,12 @@ fn eligible_owner<'a>(
     let shared = host.control_shared();
     move |claim| {
         host.data_source(session, Some(generation)).is_ok()
-            && shared.hub.connected_clients().contains(&claim.client)
-            && shared.surface_attached(&claim.client, session, generation, address)
+            && shared
+                .hub
+                .connected_clients()
+                .iter()
+                .any(|client| client == claim.connection())
+            && shared.surface_attached(claim.connection(), session, generation, address)
             && claim.authorized(host, session)
             && terminal_address(host, session) == address
     }
@@ -301,19 +315,43 @@ impl Surface {
     fn next_owner(&self, eligible: impl Fn(&Claim) -> bool) -> Option<String> {
         self.claims
             .iter()
-            .filter(|claim| claim.connected && eligible(claim))
+            .filter(|claim| claim.connected && claim.via.is_none() && eligible(claim))
             .max_by_key(|claim| claim.take)
             .map(|claim| claim.client.clone())
     }
 
     fn transition(&mut self, client: &str, reason: &str, eligible: impl Fn(&Claim) -> bool) {
-        if reason != DISOWN {
-            remembered_follow(&mut self.sizes, client, reason);
-            remembered_follow(&mut self.looks, client, reason);
+        if reason == DISOWN {
+            self.change_claim(client, reason, eligible);
+            return;
         }
+        remembered_follow(&mut self.sizes, client, reason);
+        remembered_follow(&mut self.looks, client, reason);
+        let made_through: Vec<String> = self
+            .claims
+            .iter()
+            .filter(|claim| claim.connection() == client)
+            .map(|claim| claim.client.clone())
+            .collect();
+        for client in made_through {
+            self.change_claim(&client, reason, &eligible);
+        }
+    }
+
+    fn claims_through(&self, client: &str, connection: &str) -> bool {
+        self.claims
+            .iter()
+            .any(|claim| claim.client == client && claim.connection() == connection)
+    }
+
+    fn change_claim(&mut self, client: &str, reason: &str, eligible: impl Fn(&Claim) -> bool) {
         let Some(index) = self.claims.iter().position(|c| c.client == client) else {
             return;
         };
+        if self.claims[index].via.is_some() && matches!(reason, "lost" | "restore") {
+            self.claims[index].connected = reason == "restore";
+            return;
+        }
         if reason == "restore" {
             self.claims[index].connected = true;
             if (self.restore.as_deref() == Some(client) || self.owner.is_none())
@@ -386,7 +424,7 @@ impl Surface {
         self.retain_claims(
             |claim| {
                 address.is_some()
-                    && shared.surface_attached(&claim.client, session, generation, address)
+                    && shared.surface_attached(claim.connection(), session, generation, address)
                     && claim.authorized(host, session)
             },
             eligible_owner(host, session, generation, address),
@@ -441,6 +479,7 @@ impl Surface {
         if self.owner == previous {
             return;
         }
+        host.note_far_owner(session, self.owner.as_deref());
         let size = match &self.owner {
             Some(owner) => self.size_of(owner),
             None => self.unowned_size(eligible_owner(host, session, self.generation, self.address)),
@@ -465,7 +504,7 @@ impl Surface {
         let payload = self.owner_payload(session, previous, reason);
         let mut recipients = told
             .iter()
-            .map(|c| c.client.clone())
+            .map(|c| c.connection().to_owned())
             .collect::<std::collections::HashSet<_>>();
         let shared = host.control_shared();
         for (client, attachment) in shared.attachments().iter() {
@@ -482,7 +521,7 @@ impl Surface {
 
     fn remind(&self, host: &SessionHost, session: &SessionId, client: &str) {
         let told = self.followers();
-        if told.iter().any(|c| c.client == client) {
+        if told.iter().any(|c| c.connection() == client) {
             let payload = self.owner_payload(session, self.owner.clone(), "restore");
             self.send_owner(host, &payload, [client.to_owned()], &told);
         }
@@ -517,7 +556,7 @@ impl Surface {
             if self.address.is_none() {
                 let alias = told
                     .iter()
-                    .find(|c| c.client == client)
+                    .find(|c| c.connection() == client)
                     .and_then(|c| c.alias);
                 event.surface_id = alias;
             }
@@ -589,6 +628,7 @@ impl ControlShared {
             };
             let claim = Claim {
                 alias: None,
+                via: None,
                 client: client.to_owned(),
                 principal: principal.clone(),
                 source_generation,
@@ -871,7 +911,8 @@ impl HostApi {
         call: &Call<'_, Caller>,
         params: Value,
     ) -> Result<Value, ApiError> {
-        let client = call.client_id;
+        let connection = call.client_id;
+        let client = acting_client(call);
         let authorize = |mut params: Value| {
             authorize_request(
                 &self.host,
@@ -892,7 +933,7 @@ impl HostApi {
             .cloned();
         let asked: DisownParams = serde_json::from_value(params).map_err(invalid)?;
         let mut owners = self.shared.owners(&self.host);
-        let sessions = self.named_terminals(client, &asked)?;
+        let sessions = self.named_terminals(connection, &asked)?;
         let takes = match mode.as_ref().map_or(Some("take"), Value::as_str) {
             Some("take") => true,
             Some("request") => false,
@@ -915,7 +956,7 @@ impl HostApi {
             self.follow_terminal(&mut owners, &session, generation, address);
             if !self
                 .shared
-                .surface_attached(client, &session, generation, address)
+                .surface_attached(connection, &session, generation, address)
             {
                 return Err(not_attached());
             }
@@ -953,6 +994,9 @@ impl HostApi {
                 None => {
                     let owner = owners.get_mut(&session).and_then(|surface| {
                         let previous = surface.owner.clone();
+                        if call.forwarded.is_some() && !surface.claims_through(client, connection) {
+                            return previous;
+                        }
                         surface.transition(
                             client,
                             DISOWN,
@@ -968,7 +1012,7 @@ impl HostApi {
                 }
             };
             let alias = || {
-                self.aliases_of(client)
+                self.aliases_of(connection)
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .alias_of(&session)
@@ -1033,7 +1077,9 @@ impl HostApi {
         let attached = self
             .shared
             .surface_attached(client, &session, generation, address);
-        let applies = owner.as_deref().is_none_or(|owner| owner == client);
+        let applies = owner
+            .as_deref()
+            .is_none_or(|owner| owner == acting_client(call));
         if !applies && !attached {
             return Err(ApiError::new(
                 ErrorCode::Refused,
@@ -1100,8 +1146,9 @@ impl HostApi {
         call: &Call<'_, Caller>,
         mut params: Value,
     ) -> Result<Value, ApiError> {
-        let client = call.client_id;
-        let (address, resolved) = self.named_terminal(client, call.method, &mut params);
+        let connection = call.client_id;
+        let client = acting_client(call);
+        let (address, resolved) = self.named_terminal(connection, call.method, &mut params);
         let mut owners = self.shared.owners(&self.host);
         authorize_request(
             &self.host,
@@ -1160,7 +1207,7 @@ impl HostApi {
         if !owns
             && !self
                 .shared
-                .surface_attached(client, &session, generation, address)
+                .surface_attached(connection, &session, generation, address)
         {
             return Err(ApiError::new(
                 ErrorCode::Refused,
@@ -1222,7 +1269,8 @@ impl HostApi {
         };
         let claim = Claim {
             alias,
-            client: client.to_owned(),
+            client: acting_client(call).to_owned(),
+            via: call.forwarded.map(|_| client.to_owned()),
             principal: call.principal.principal.clone(),
             source_generation,
             take,
@@ -1246,6 +1294,7 @@ mod tests {
         Claim {
             alias: None,
             client: client.to_owned(),
+            via: None,
             principal: Principal::Window,
             source_generation: None,
             take,
@@ -1270,6 +1319,37 @@ mod tests {
         s.claim(claim("b", false), None);
         s.transition("a", "restore", |_| true);
         assert_eq!(s.owner.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_client_another_server_names_owns_until_it_is_taken_or_disowned() {
+        let through = |client: &str, connection: &str| Claim {
+            via: Some(connection.to_owned()),
+            ..claim(client, true)
+        };
+        let mut surface = Surface::new(SessionGeneration::FIRST, None);
+        surface.claim(claim("here", false), None);
+        surface.claim(through("far-a", "relay"), None);
+        surface.transition("relay", "lost", |_| true);
+        assert_eq!(surface.owner.as_deref(), Some("far-a"));
+        surface.transition("relay", "restore", |_| true);
+        assert_eq!(surface.owner.as_deref(), Some("far-a"));
+        surface.claim(through("far-b", "relay"), None);
+        surface.transition("far-b", DISOWN, |_| true);
+        assert_eq!(
+            surface.owner.as_deref(),
+            Some("here"),
+            "a client that is not one of the session never inherits"
+        );
+        surface.claim(through("far-a", "relay"), None);
+        surface.transition("far-a", "disconnect", |_| true);
+        assert_eq!(
+            surface.owner.as_deref(),
+            Some("far-a"),
+            "only the connection that made the claim ends it"
+        );
+        surface.transition("relay", "disconnect", |_| true);
+        assert_eq!(surface.owner.as_deref(), Some("here"));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,13 +9,15 @@ use paneflow_api::methods::surface_type::{
     Detached, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList, SurfaceIdParams,
 };
 use paneflow_api::methods::workspace::WorkspaceIdParams;
-use paneflow_config::schema::SurfaceDefinition;
+use paneflow_config::schema::{SessionId, SurfaceDefinition};
+use paneflow_host::far::FarRequest;
 use paneflow_host::protocol::ERR_DEADLINE;
 use paneflow_host::worker_lane::ERR_NOT_FOUND;
 use paneflow_layout::{
     Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Op, Place, SlotId, State, Surface,
     SurfaceId, TabId, Workspace, WorkspaceId,
 };
+use paneflow_wire::OrderHold;
 use serde_json::{Map, Value};
 
 use super::availability::{not_running, unavailable};
@@ -23,8 +26,8 @@ use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
 use crate::server::{Worker, to_value};
 use crate::structural::{
-    anchor_slot, answer, apply, canonical_cwd, decide_split, sanitize_pane_name, tab_worktrees,
-    type_into,
+    Built, anchor_slot, answer, apply, canonical_cwd, decide_split, sanitize_pane_name,
+    tab_worktrees, type_into,
 };
 
 fn not_found(message: String) -> ServeError {
@@ -193,12 +196,109 @@ fn placement(
     })
 }
 
+impl Destination {
+    fn workspace(&self, state: &State) -> Result<WorkspaceId, ServeError> {
+        match self {
+            Self::Pane(anchor, _) => {
+                let (index, _, _) = anchor_slot(state, *anchor)?;
+                Ok(state.workspaces[index].id)
+            }
+            Self::Detached(workspace) => Ok(*workspace),
+        }
+    }
+}
+
+pub(crate) fn waits_for_a_host(method: &str, params: &Value) -> bool {
+    method == "surface.create" && !params["host"].is_null()
+}
+
+fn create_there(
+    worker: &Arc<Worker>,
+    host: &str,
+    params: CreateParams,
+    (state, destination): (&State, &Destination),
+) -> Result<Value, ServeError> {
+    let label = params.label.as_deref().and_then(sanitize_pane_name);
+    let asked = FarRequest {
+        variant: params.variant.trim().to_owned(),
+        options: params.options.unwrap_or_default(),
+        label: label.clone(),
+    };
+    let workspace = state
+        .workspace(destination.workspace(state)?)
+        .and_then(|workspace| workspace.extras.durable_id.clone());
+    let session = SessionId::new();
+    worker.layout.await_place(&session);
+    if let Some(order) = OrderHold::current() {
+        order.release();
+    }
+    paneflow_wire::step_aside();
+    let started = worker
+        .core
+        .host()
+        .create_far(host, &asked, session.clone(), workspace)
+        .map_err(|error| {
+            worker.layout.give_up_place(&session);
+            ServeError {
+                code: error.code,
+                message: error.message,
+                data: error.data,
+            }
+        })?;
+    let surface = SurfaceId(worker.layout.reserve_id());
+    let definition = SurfaceDefinition {
+        variant: asked
+            .variant
+            .split_once('.')
+            .map(|(_, short)| short.to_owned()),
+        custom_name: label,
+        session: Some(session.clone()),
+        host: Some(host.to_owned()),
+        ..SurfaceDefinition::default()
+    };
+    let built = placement(
+        worker,
+        &worker.layout.current_state(),
+        surface,
+        definition,
+        destination,
+    )
+    .and_then(|op| apply(worker, op));
+    worker.layout.give_up_place(&session);
+    let built = built.inspect_err(|_| {
+        worker.surfaces.forget(surface.get());
+        if let Err(error) = worker.core.host().stop(&session, None) {
+            log::warn!("paneflow-serve: {session} on {host} is not closed: {error}");
+        }
+    })?;
+    if !started.types_its_command
+        && let Some(created) = started.created
+    {
+        let text = |name: &str| {
+            asked
+                .options
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let created = HashMap::from([(surface, created)]);
+        type_into(worker, &created, surface, text("command"), text("prompt"));
+    }
+    answer_created(worker, &built, surface)
+}
+
 pub(crate) fn create(
     worker: &Arc<Worker>,
-    call: Call<'_, CreateParams>,
+    mut call: Call<'_, CreateParams>,
 ) -> Result<Value, ServeError> {
     let state = worker.layout.current_state();
+    if call.params.host.is_some() {
+        call.authority.refuse_in_sandbox("a surface on a host")?;
+    }
     let destination = Destination::of(&state, &call.params)?;
+    if let Some(host) = call.params.host.take() {
+        return create_there(worker, &host, call.params, (&state, &destination));
+    }
     let (known, mut definition) = defined(worker, call.params, call.authority)?;
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = (None, None);
@@ -237,6 +337,10 @@ pub(crate) fn create(
     let built = apply(worker, op).inspect_err(|_| worker.surfaces.forget(surface.get()))?;
     let (command, prompt) = typed;
     type_into(worker, &built.created, surface, command, prompt);
+    answer_created(worker, &built, surface)
+}
+
+fn answer_created(worker: &Worker, built: &Built, surface: SurfaceId) -> Result<Value, ServeError> {
     let created = built
         .state
         .surface(surface)
@@ -253,6 +357,7 @@ pub(crate) fn create(
                 type_name: facts.type_name,
                 variant: facts.variant,
                 session: shown.session().map(ToString::to_string),
+                host: shown.definition.host.clone(),
             }
         });
     let value = match created {
@@ -260,7 +365,7 @@ pub(crate) fn create(
         None if built.launch_error.is_none() => return Err(not_running(surface.get())),
         None => Value::Null,
     };
-    answer(built.launch_error, value)
+    answer(built.launch_error.clone(), value)
 }
 
 pub(crate) fn detach(
@@ -423,6 +528,11 @@ fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surfac
                 .session()
                 .and_then(|session| worker.layout.owner_of(session)),
             session: held.session().map(ToString::to_string),
+            host_id: match &held.definition.host {
+                Some(host) => worker.core.host().host_id_of(host),
+                None => paneflow_host::machine::host_id().map(str::to_owned),
+            },
+            host: held.definition.host.clone(),
         },
         facts,
         known,

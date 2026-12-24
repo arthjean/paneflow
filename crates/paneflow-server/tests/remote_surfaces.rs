@@ -1,0 +1,1124 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use paneflow_wire::client::{Control, Received};
+use paneflow_wire::data::{
+    DataStream, InbandScanner, Piece, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
+};
+use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+use serde_json::{Value, json};
+
+use crate::one_server::{Server, control, serve, server_executable, stop_child};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+type Heard = Arc<Mutex<Vec<u8>>>;
+
+pub(crate) struct Machine {
+    home: tempfile::TempDir,
+    server: Server,
+}
+
+impl Machine {
+    fn start(flags: &[&str]) -> Self {
+        Self::scripted("", flags)
+    }
+
+    fn scripted(init: &str, flags: &[&str]) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("init.lua"), init).unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({"default_shell": shell, "shell_integration": false}).to_string(),
+        )
+        .unwrap();
+        let server = serve(home.path(), &server_executable(), flags);
+        drop(control(home.path()));
+        Self { home, server }
+    }
+
+    pub(crate) fn listening() -> Self {
+        Self::start(&["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"])
+    }
+
+    pub(crate) fn address(&self) -> String {
+        let status = asked(&mut control(self.home.path()), "server.status", json!({}));
+        status["listeners"][1]["addresses"][0]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<Value> {
+        let listed = asked(&mut control(self.home.path()), "session.list", json!({}));
+        listed["sessions"].as_array().unwrap().clone()
+    }
+}
+
+fn asked(client: &mut Control, method: &str, payload: Value) -> Value {
+    let answer = client.call(method, payload).unwrap();
+    assert!(answer.get("error").is_none(), "{method}: {answer}");
+    answer["payload"].clone()
+}
+
+fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn name_the_far_address(from: &mut TcpStream, to: &mut TcpStream, names: (&str, &str)) {
+    let mut request = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !request.ends_with(b"\r\n\r\n") && matches!(from.read(&mut byte), Ok(1)) {
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8_lossy(&request).replace(names.0, names.1);
+    let _ = to.write_all(request.as_bytes());
+}
+
+fn copy(mut from: TcpStream, mut to: TcpStream, heard: Option<Heard>) {
+    let mut buffer = [0_u8; 16 * 1024];
+    while let Ok(read @ 1..) = from.read(&mut buffer) {
+        if let Some(heard) = &heard {
+            heard.lock().unwrap().extend(&buffer[..read]);
+        }
+        if to.write_all(&buffer[..read]).is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown(Shutdown::Both);
+}
+
+fn claim_an_older_server(from: &mut TcpStream, to: &mut TcpStream, newest: u32) {
+    let mut head = [0_u8; 4];
+    if from.read_exact(&mut head[..2]).is_err() {
+        return;
+    }
+    let mut size = usize::from(head[1] & 0x7f);
+    let mut frame = head[..2].to_vec();
+    if size == 126 {
+        from.read_exact(&mut head[..2]).unwrap();
+        size = usize::from(u16::from_be_bytes([head[0], head[1]]));
+        frame.extend(&head[..2]);
+    }
+    let mut mask = [0_u8; 4];
+    from.read_exact(&mut mask).unwrap();
+    frame.extend(mask);
+    let mut body = vec![0; size];
+    from.read_exact(&mut body).unwrap();
+    let flip = |bytes: &mut [u8]| {
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte ^= mask[at % 4];
+        }
+    };
+    flip(&mut body);
+    let spoken = paneflow_api::history::API_REVISION;
+    let text = String::from_utf8_lossy(&body);
+    let older = text.replace(
+        &format!("\"api_revision\":{spoken}"),
+        &format!("\"api_revision\":{newest:>2}"),
+    );
+    if older != text {
+        body = older.into_bytes();
+        assert_eq!(body.len(), size);
+    }
+    flip(&mut body);
+    frame.extend(body);
+    let _ = to.write_all(&frame);
+}
+
+fn overheard(address: String) -> (String, Heard) {
+    let (address, heard, _) = relayed(address, None);
+    (address, heard)
+}
+
+type Cut = Arc<Mutex<Vec<TcpStream>>>;
+
+fn relayed(address: String, newest: Option<u32>) -> (String, Heard, Cut) {
+    let open = Cut::default();
+    let kept = Arc::clone(&open);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let heard = Heard::default();
+    let answers = Arc::clone(&heard);
+    let named = shown.clone();
+    std::thread::spawn(move || {
+        for mut near in listener.incoming().flatten() {
+            let Ok(mut far) = TcpStream::connect(&address) else {
+                continue;
+            };
+            let (back, to_far) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            kept.lock().unwrap().push(near.try_clone().unwrap());
+            let answers = Arc::clone(&answers);
+            let names = (named.clone(), address.clone());
+            std::thread::spawn(move || {
+                name_the_far_address(&mut near, &mut far, (&names.0, &names.1));
+                if let Some(newest) = newest {
+                    claim_an_older_server(&mut near, &mut far, newest);
+                }
+                copy(near, far, None);
+            });
+            std::thread::spawn(move || copy(back, to_far, Some(answers)));
+        }
+    });
+    (shown, heard, open)
+}
+
+fn tickets_in(heard: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(heard);
+    text.match_indices("\"ticket\":\"")
+        .filter_map(|(at, name)| text[at + name.len()..].split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+struct Client {
+    home: std::path::PathBuf,
+    control: Box<Control>,
+    received: String,
+}
+
+impl Client {
+    fn of(machine: &Machine) -> Self {
+        Self {
+            home: machine.home.path().to_path_buf(),
+            control: control(machine.home.path()),
+            received: String::new(),
+        }
+    }
+
+    fn try_call(&mut self, method: &str, payload: Value) -> Value {
+        let answer = self.control.call(method, payload).unwrap();
+        self.received.push_str(&answer.to_string());
+        answer
+    }
+
+    fn row_of(&mut self, session: &Value) -> Option<String> {
+        let snapshot = self.call("agent.snapshot", json!({}));
+        let rows = snapshot["sessions"].as_array().cloned();
+        rows?
+            .iter()
+            .find(|row| row["session"] == *session)
+            .map(ToString::to_string)
+    }
+
+    fn call(&mut self, method: &str, payload: Value) -> Value {
+        let answer = self.try_call(method, payload);
+        assert!(answer.get("error").is_none(), "{method}: {answer}");
+        answer["payload"].clone()
+    }
+
+    fn save_host(&mut self, label: &str, address: &str) -> String {
+        let host = json!({"host": {"label": label, "endpoints": [address]}});
+        self.call("hosts.put", host)["host"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn open_workspace(&mut self, folder: &Path) -> (u64, u64) {
+        self.call("workspace.create", json!({"name": "both", "cwd": folder}));
+        let listed = self.call("workspace.list", json!({}));
+        let workspace = listed["workspaces"][0]["workspace_id"].as_u64().unwrap();
+        self.call("workspace.attach", json!({"workspace_id": workspace}));
+        let listed = self.surfaces(workspace);
+        (workspace, listed[0]["surface_id"].as_u64().unwrap())
+    }
+
+    fn surfaces(&mut self, workspace: u64) -> Vec<Value> {
+        self.call(
+            "workspace.list_surfaces",
+            json!({"workspace_id": workspace}),
+        )["surfaces"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn follow(&mut self, session: &Value) -> DataStream {
+        let ticket = self.call(
+            "data.connect",
+            json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL}),
+        );
+        let ticket = Ticket::decode(ticket["ticket"].as_str().unwrap()).unwrap();
+        DataStream::hello(
+            paneflow_home::host_endpoint_path(&self.home).as_path(),
+            TERMINAL_SUBPROTOCOL,
+            ticket,
+            PATIENCE,
+        )
+        .unwrap()
+    }
+
+    fn type_in(&mut self, session: &Value, line: &str) {
+        let data = base64_of(format!("{line}\r").as_bytes());
+        self.call("session.input", json!({"session": session, "data": data}));
+    }
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for part in bytes.chunks(3) {
+        let bits = (0..3).fold(0_usize, |bits, at| {
+            bits << 8 | usize::from(part.get(at).copied().unwrap_or_default())
+        });
+        for at in 0..4 {
+            text.push(if at <= part.len() {
+                char::from(DIGITS[bits >> (18 - 6 * at) & 63])
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+fn shows(stream: &mut DataStream, needle: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    let mut scanner = InbandScanner::new(stream.nonce());
+    let mut shown = String::new();
+    while !shown.contains(needle) {
+        assert!(Instant::now() < deadline, "never showed {needle}: {shown}");
+        match stream.read(Duration::from_secs(1)) {
+            StreamRead::Bytes(bytes) => {
+                for piece in scanner.feed(&bytes) {
+                    match piece {
+                        Piece::Bytes(bytes) => shown.push_str(&String::from_utf8_lossy(&bytes)),
+                        Piece::Message(message) => shown.push_str(&message.to_string()),
+                    }
+                }
+            }
+            StreamRead::Idle => {}
+            StreamRead::Closed(reason) => panic!("closed: {reason:?}"),
+            StreamRead::Dropped => panic!("dropped"),
+        }
+    }
+}
+
+fn following(machine: &Machine, method: &str) -> (Link, Receiver<Value>) {
+    let (heard, events) = channel();
+    let endpoint = paneflow_home::host_endpoint_path(machine.home.path());
+    let hello = LinkHello::new("test", "remote-surfaces", "1");
+    let link = Link::open_once(&endpoint, hello, move |_, event| {
+        if let LinkEvent::Event { payload, .. } = event {
+            let _ = heard.send(payload);
+        }
+    })
+    .unwrap();
+    link.follow(method, json!({})).unwrap();
+    (link, events)
+}
+
+fn heard_about(events: &Receiver<Value>, kind: &str, surface: &Value) -> Value {
+    loop {
+        let event = events.recv_timeout(PATIENCE).unwrap();
+        if event["type"] == kind && event["surface_id"] == *surface {
+            return event;
+        }
+    }
+}
+
+fn fixture() -> &'static str {
+    env!("CARGO_BIN_EXE_paneflow-session-fixture")
+}
+
+#[test]
+fn one_tab_holds_a_local_and_a_remote_terminal_that_follows_its_owner() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let (address, heard) = overheard(far.address());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, local) = client.open_workspace(near.home.path());
+    let (_followed, events) = following(&near, "events.follow");
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": local, "direction": "vertical",
+            "options": {"cwd": far.home.path(), "env": {"PF_TEST_MARK": "from-the-lab"}}}),
+    );
+    assert_eq!(created["host"], json!(host), "{created}");
+    let session = created["session"].clone();
+    let there = far.sessions();
+    let [there] = there.as_slice() else {
+        panic!("{there:?}");
+    };
+    assert_ne!(there["session"], session);
+    assert!(near.sessions().iter().any(|row| row["session"] == session));
+    let rows = client.surfaces(workspace);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0]["tab_id"], rows[1]["tab_id"], "{rows:?}");
+    let hosts: Vec<_> = rows.iter().map(|row| row["host"].clone()).collect();
+    assert!(
+        hosts.contains(&Value::Null) && hosts.contains(&json!(host)),
+        "{rows:?}"
+    );
+    let surface = created["surface_id"].clone();
+    let told = heard_about(&events, "surface.created", &surface);
+    assert_eq!(told["data"]["host"], json!(host), "{told}");
+    let host_id = |answer: &Value| answer["host_id"].as_str().map(str::to_owned);
+    let (here, away_id) = [&near, &far]
+        .map(|machine| {
+            let mut client = control(machine.home.path());
+            let named = host_id(&asked(&mut client, "server.status", json!({}))).unwrap();
+            let types = asked(&mut client, "surface_type.list", json!({}));
+            assert_eq!(host_id(&types).as_ref(), Some(&named), "{types}");
+            named
+        })
+        .into();
+    for row in &rows {
+        let shown_on = if row["host"].is_null() {
+            &here
+        } else {
+            &away_id
+        };
+        assert_eq!(host_id(row).as_ref(), Some(shown_on), "{row}");
+        let described = client.call("surface.describe", json!({"surface_id": row["surface_id"]}));
+        assert_eq!(described["surface"]["host"], row["host"], "{described}");
+        assert_eq!(
+            described["surface"]["host_id"], row["host_id"],
+            "{described}"
+        );
+    }
+    let saved = client.call("hosts.list", json!({}));
+    let saved = saved["hosts"].as_array().unwrap();
+    let lab = saved.iter().find(|saved| saved["id"] == host.as_str());
+    assert_eq!(host_id(lab.unwrap()), Some(away_id), "{saved:?}");
+
+    let owner = client.call(
+        "surface.own",
+        json!({"session": session, "mode": "take", "preferred_size": {"cols": 97, "rows": 31}}),
+    )["owner"]
+        .clone();
+    client.call(
+        "terminal.resize",
+        json!({"session": session, "cols": 97, "rows": 31}),
+    );
+    let mut stream = client.follow(&session);
+    let mark = if cfg!(windows) {
+        "%PF_TEST_MARK%"
+    } else {
+        "$PF_TEST_MARK"
+    };
+    client.type_in(&session, &format!("echo said {mark}"));
+    shows(&mut stream, "said from-the-lab");
+    let mut watcher = control(far.home.path());
+    let away = |watcher: &mut Control| {
+        asked(
+            watcher,
+            "session.inspect",
+            json!({"session": there["session"]}),
+        )
+    };
+    wait_for("the far size", || {
+        let shown = away(&mut watcher).to_string();
+        (shown.contains("\"cols\":97") && shown.contains("\"rows\":31")).then_some(())
+    });
+    wait_for("the far owner", || {
+        let far_surface = asked(&mut watcher, "workspace.list", json!({}));
+        let id = far_surface["workspaces"][0]["workspace_id"].clone();
+        let rows = asked(
+            &mut watcher,
+            "workspace.list_surfaces",
+            json!({"workspace_id": id}),
+        );
+        (rows["surfaces"][0]["owner"] == owner).then_some(())
+    });
+
+    client.type_in(
+        &session,
+        &format!("\"{}\" emit \"2;named far away\"", fixture()),
+    );
+    wait_for("the title", || {
+        let listed = near.sessions();
+        listed
+            .iter()
+            .find(|row| row["session"] == session)?
+            .to_string()
+            .contains("named far away")
+            .then_some(())
+    });
+    let mut far_client = Client::of(&far);
+    let mut far_stream = far_client.follow(&there["session"]);
+    shows(&mut far_stream, "said from-the-lab");
+    let palette: Vec<_> = (0..=255_u8).map(|shade| [shade, 16, 32]).collect();
+    client.call(
+        "session.appearance",
+        json!({"session": session, "appearance": {
+            "foreground": [17, 34, 51], "background": [250, 251, 252], "cursor": [68, 85, 102],
+            "palette": palette, "dark": false,
+        }}),
+    );
+    shows(&mut far_stream, "\"background\":\"fafbfc\"");
+    far_client.call(
+        "agent.event",
+        json!({"session": there["session"], "runtime_generation": 1, "kind": "ai.notification", "tool": "claude",
+            "hook_payload": {"hook_event_name": "Notification", "message": "far question"}}),
+    );
+    wait_for("the agent status", || {
+        client
+            .row_of(&session)?
+            .contains("far question")
+            .then_some(())
+    });
+    client.type_in(&session, "exit");
+    client.type_in(&session, "exit");
+    wait_for("the end of the terminal", || {
+        let rows = near.sessions();
+        let ended = rows.iter().find(|row| row["session"] == session)?;
+        (ended["live"] == false).then_some(())
+    });
+    wait_for("the end of the far workspace", || {
+        let left = asked(&mut watcher, "workspace.list", json!({}));
+        left["workspaces"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+            .then_some(())
+    });
+
+    let close = json!({"ops": [{"op": "close_surface", "surface": surface}]});
+    client.try_call("layout.apply", close);
+    let told = heard_about(&events, "surface.closed", &surface);
+    assert_eq!(told["data"]["host"], json!(host), "{told}");
+
+    let tickets = tickets_in(&heard.lock().unwrap());
+    assert!(!tickets.is_empty(), "the proxy heard no ticket");
+    for ticket in tickets {
+        assert!(
+            !client.received.contains(&ticket),
+            "a far ticket was passed on"
+        );
+    }
+}
+
+#[test]
+fn a_host_that_cannot_run_the_surface_creates_nothing_and_says_why() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let lab = client.save_host("lab", &format!("ws://{}", far.address()));
+    let nowhere = client.save_host("attic", "ws://127.0.0.1:9");
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let before = near.sessions().len();
+    for (host, variant, options, code, said) in [
+        ("", "terminal.shell", json!({}), "bad_request", "hosts.list"),
+        (
+            "host:none",
+            "terminal.shell",
+            json!({}),
+            "not_found",
+            "host:none",
+        ),
+        (
+            nowhere.as_str(),
+            "terminal.shell",
+            json!({}),
+            "conflict",
+            "attic",
+        ),
+        (
+            lab.as_str(),
+            "hologram.cube",
+            json!({}),
+            "not_found",
+            "hologram.cube",
+        ),
+        (
+            lab.as_str(),
+            "terminal.shell",
+            json!({"cube": 1}),
+            "bad_request",
+            "lab",
+        ),
+    ] {
+        let answer = client.try_call(
+            "surface.create",
+            json!({"variant": variant, "host": host, "options": options}),
+        );
+        assert_eq!(answer["error"]["code"], code, "{answer}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains(said), "{message}");
+    }
+    assert_eq!(client.surfaces(workspace).len(), 1);
+    assert_eq!(near.sessions().len(), before);
+    assert!(far.sessions().is_empty());
+    let left = asked(&mut control(far.home.path()), "workspace.list", json!({}));
+    assert_eq!(left["workspaces"], json!([]));
+}
+
+#[test]
+fn a_host_of_an_older_revision_runs_the_surface_and_closes_it() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let (_, local) = client.open_workspace(near.home.path());
+    for newest in [23, 13, 6, 1] {
+        let (address, heard, _) = relayed(far.address(), Some(newest));
+        let host = client.save_host(&format!("lab-{newest}"), &format!("ws://{address}"));
+        let created = client.call(
+            "surface.create",
+            json!({"variant": "terminal.shell", "host": host, "surface_id": local,
+                "options": {"cwd": far.home.path(), "command": format!("echo made-for-{newest}")}}),
+        );
+        let session = created["session"].clone();
+        let spoken = format!("\"api_revision\":{newest},");
+        let answers = String::from_utf8_lossy(&heard.lock().unwrap()).into_owned();
+        assert!(answers.contains(&spoken), "{newest}: {answers}");
+        shows(&mut client.follow(&session), &format!("made-for-{newest}"));
+        client.call("surface.own", json!({"session": session, "mode": "take"}));
+        client.call(
+            "terminal.resize",
+            json!({"session": session, "cols": 91, "rows": 33}),
+        );
+        wait_for("the far size", || {
+            let listed = far.sessions();
+            let row = listed.iter().find(|row| row["live"] == true)?.clone();
+            let shown = asked(
+                &mut control(far.home.path()),
+                "session.inspect",
+                json!({"session": row["session"]}),
+            )
+            .to_string();
+            shown.contains("\"cols\":91").then_some(())
+        });
+        client.call("session.stop", json!({"session": session}));
+        wait_for("the end of the far terminal", || {
+            far.sessions()
+                .iter()
+                .all(|row| row["live"] == false)
+                .then_some(())
+        });
+    }
+}
+
+#[test]
+fn a_cut_connection_ends_the_remote_terminal_and_leaves_the_local_one() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let (address, _, open) = relayed(far.address(), None);
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (_, local) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
+    );
+    let mut stream = client.follow(&created["session"]);
+    for connection in open.lock().unwrap().iter() {
+        let _ = connection.shutdown(Shutdown::Both);
+    }
+    shows(&mut stream, "The connection to lab was lost.");
+    wait_for("the end of the remote terminal", || {
+        let rows = near.sessions();
+        let ended = |session: &Value| {
+            rows.iter()
+                .any(|row| row["session"] == *session && row["live"] == false)
+        };
+        ended(&created["session"]).then_some(())
+    });
+    assert!(near.sessions().iter().any(|row| row["live"] == true));
+}
+
+fn forwarded(control: &mut Control, client: &str, method: &str, payload: Value) -> Value {
+    let id = format!("forwarded-{method}");
+    let request = json!({"type": "request", "id": id, "method": method, "payload": payload, "forwarded_for": client});
+    control.socket().send_json(&request, PATIENCE).unwrap();
+    loop {
+        match control.next_message() {
+            Received::Json(message) if message["id"] == json!(id) => return message,
+            Received::Json(_) => {}
+            _ => panic!("the server closed the connection"),
+        }
+    }
+}
+
+#[test]
+fn a_call_made_for_a_client_gives_it_the_size_and_names_its_ticket() {
+    let far = Machine::listening();
+    let mut client = Client::of(&far);
+    let (workspace, _) = client.open_workspace(far.home.path());
+    let session = client.surfaces(workspace)[0]["session"].clone();
+    let mut asked_by = control(far.home.path());
+    asked(
+        &mut asked_by,
+        "workspace.attach",
+        json!({"workspace_id": workspace}),
+    );
+    let connect =
+        json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL, "channel_nonce": "7007"});
+    let answer = forwarded(
+        &mut asked_by,
+        "client:afar",
+        "data.connect",
+        connect.clone(),
+    );
+    let issued = &answer["issued_tickets"][0];
+    assert_eq!(issued["ticket"], answer["payload"]["ticket"], "{answer}");
+    assert_eq!(issued["channel_nonce"], "7007", "{answer}");
+    assert_eq!(issued["subprotocol"], TERMINAL_SUBPROTOCOL, "{answer}");
+    assert_eq!(issued["expires_in_ms"], 60_000, "{answer}");
+    assert!(issued.get("data_ref_id").is_none(), "{answer}");
+    let direct = asked_by.call("data.connect", connect).unwrap();
+    assert!(direct.get("issued_tickets").is_none(), "{direct}");
+    let zero =
+        json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL, "channel_nonce": "0"});
+    let refused = asked_by.call("data.connect", zero).unwrap();
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+
+    let owned = forwarded(
+        &mut asked_by,
+        "client:afar",
+        "surface.own",
+        json!({"session": session, "mode": "take"}),
+    );
+    assert_eq!(owned["payload"]["owner"], "client:afar", "{owned}");
+    let size = json!({"session": session, "cols": 71, "rows": 23});
+    let refused = asked_by.call("session.resize", size.clone()).unwrap();
+    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    let sized = forwarded(&mut asked_by, "client:afar", "terminal.resize", size);
+    assert_eq!(sized["payload"]["cols"], 71, "{sized}");
+    let given_back = |asked_by: &mut Control, client: &str| {
+        let answer = forwarded(
+            asked_by,
+            client,
+            "surface.disown",
+            json!({"session": session}),
+        );
+        answer["payload"]["surfaces"][0]["owner"].clone()
+    };
+    assert_eq!(given_back(&mut asked_by, "client:other"), "client:afar");
+    assert_eq!(given_back(&mut asked_by, "client:afar"), Value::Null);
+    let nobody = forwarded(&mut asked_by, "a client\n", "server.status", json!({}));
+    assert_eq!(nobody["error"]["code"], "bad_request", "{nobody}");
+}
+
+struct Steered {
+    address: String,
+    frozen: Arc<AtomicBool>,
+}
+
+fn steered(address: String, streams_open_after: Duration) -> Steered {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let frozen = Arc::new(AtomicBool::new(false));
+    let steered = Steered {
+        address: shown.clone(),
+        frozen: Arc::clone(&frozen),
+    };
+    std::thread::spawn(move || {
+        for (index, mut near) in listener.incoming().flatten().enumerate() {
+            let Ok(mut far) = TcpStream::connect(&address) else {
+                continue;
+            };
+            let (mut back, mut to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            let names = (shown.clone(), address.clone());
+            let stopped = Arc::clone(&frozen);
+            std::thread::spawn(move || {
+                if index > 0 {
+                    std::thread::sleep(streams_open_after);
+                }
+                name_the_far_address(&mut near, &mut far, (&names.0, &names.1));
+                copy(near, far, None);
+            });
+            std::thread::spawn(move || {
+                let mut buffer = [0_u8; 16 * 1024];
+                while let Ok(read @ 1..) = back.read(&mut buffer) {
+                    while stopped.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    if to_near.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to_near.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    steered
+}
+
+fn order_of_answers(control: &mut Control, requests: &[(&str, &str, Value)]) -> Vec<String> {
+    for (id, method, payload) in requests {
+        let request = json!({"type": "request", "id": id, "method": method, "payload": payload});
+        control.socket().send_json(&request, PATIENCE).unwrap();
+    }
+    let mut answered = Vec::new();
+    while answered.len() < requests.len() {
+        match control.next_message() {
+            Received::Json(message) => {
+                let id = message["id"].as_str().unwrap_or_default();
+                if requests.iter().any(|(asked, ..)| *asked == id) {
+                    answered.push(id.to_owned());
+                }
+            }
+            Received::Idle => {}
+            _ => panic!("the server closed the connection"),
+        }
+    }
+    answered
+}
+
+fn is_live(machine: &Machine, session: &Value) -> bool {
+    let rows = machine.sessions();
+    rows.iter()
+        .any(|row| row["session"] == *session && row["live"] == true)
+}
+
+#[test]
+fn a_host_that_never_answers_does_not_hold_the_keys_of_a_local_terminal() {
+    let near = Machine::start(&[]);
+    let mut client = Client::of(&near);
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = client.save_host("mute", &format!("ws://{}", silent.local_addr().unwrap()));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let session = client.surfaces(workspace)[0]["session"].clone();
+    let create = json!({"variant": "terminal.shell", "host": host});
+    let key = json!({"session": session, "data": base64_of(b"x")});
+    let answered = order_of_answers(
+        &mut client.control,
+        &[
+            ("far", "surface.create", create.clone()),
+            ("again", "surface.create", create),
+            ("key", "session.input", key),
+        ],
+    );
+    assert_eq!(answered[0], "key", "{answered:?}");
+}
+
+#[test]
+fn a_script_that_waits_for_a_host_does_not_hold_the_keys_either() {
+    let opens = |key: &str| {
+        format!(
+            "paneflow.bind('{key}', function() \
+               paneflow.surface.create{{ variant = 'terminal.shell', host = 'mute', detached = true }} \
+               return true end)"
+        )
+    };
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+    let declared = format!(
+        "paneflow.host{{ id = 'mute', label = 'Mute', endpoint = 'ws://{address}' }}\n{}",
+        opens("f6")
+    );
+    let near = Machine::scripted(&declared, &[]);
+    let mut client = Client::of(&near);
+    let (workspace, surface) = client.open_workspace(near.home.path());
+    let session = client.surfaces(workspace)[0]["session"].clone();
+    client.call(
+        "client.set_script",
+        json!({"scripts": [{"name": "keys.lua", "source": opens("f5")}]}),
+    );
+    for name in ["f5", "f6"] {
+        let press = json!({"workspace_id": workspace, "surface_id": surface, "key": {
+            "key": name, "mods": "", "consumed_mods": "", "text": "",
+            "unshifted_codepoint": 0, "composing": false, "action": "press"}});
+        let key = json!({"session": session, "data": base64_of(b"x")});
+        let answered = order_of_answers(
+            &mut client.control,
+            &[
+                ("press", "client.key", press),
+                ("key", "session.input", key),
+            ],
+        );
+        assert_eq!(answered[0], "key", "{name}: {answered:?}");
+        silent.set_nonblocking(true).unwrap();
+        assert!(silent.accept().is_ok(), "{name} never reached the host");
+        while silent.accept().is_ok() {}
+    }
+}
+
+#[test]
+fn a_terminal_closes_at_once_when_its_host_no_longer_answers() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let lab = steered(far.address(), Duration::ZERO);
+    let host = client.save_host("lab", &format!("ws://{}", lab.address));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let local = client.surfaces(workspace)[0]["session"].clone();
+    let create = json!({"variant": "terminal.shell", "host": host});
+    let first = client.call("surface.create", create.clone());
+    let second = client.call("surface.create", create);
+    lab.frozen.store(true, Ordering::Release);
+    client.type_in(&first["session"], "echo never answered");
+    let stopped = client.call("session.stop", json!({"session": first["session"]}));
+    assert_eq!(stopped["lifecycle"]["state"], "exited", "{stopped}");
+    let close = json!({"ops": [{"op": "close_surface", "surface": second["surface_id"]}]});
+    client.call("layout.apply", close);
+    client.type_in(&local, "echo still here");
+    wait_for("the end of both terminals", || {
+        let ended = [&first, &second].map(|made| !is_live(&near, &made["session"]));
+        ended.into_iter().all(|ended| ended).then_some(())
+    });
+    assert!(is_live(&near, &local));
+    assert!(lab.frozen.swap(false, Ordering::AcqRel));
+    wait_for("the end of the far terminals", || {
+        let rows = far.sessions();
+        rows.iter().all(|row| row["live"] == false).then_some(())
+    });
+}
+
+#[test]
+fn a_refused_creation_leaves_the_one_beside_it_alone() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let lab = steered(far.address(), Duration::from_secs(2));
+    let host = client.save_host("lab", &format!("ws://{}", lab.address));
+    client.open_workspace(near.home.path());
+    let mut other = Client::of(&near);
+    let create = json!({"variant": "terminal.shell", "host": host});
+    let made = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| client.call("surface.create", create));
+        wait_for("the far terminal", || {
+            let rows = far.sessions();
+            rows.iter().any(|row| row["live"] == true).then_some(())
+        });
+        let refused = other.try_call(
+            "surface.create",
+            json!({"variant": "terminal.shell", "host": host, "options": {"cube": 1}}),
+        );
+        assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+        asked.join().unwrap()
+    });
+    client.type_in(&made["session"], "echo left alone");
+    shows(&mut client.follow(&made["session"]), "left alone");
+    assert!(is_live(&near, &made["session"]));
+}
+
+#[test]
+fn closing_a_terminal_leaves_the_one_being_created_alone() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let lab = steered(far.address(), Duration::from_secs(2));
+    let host = client.save_host("lab", &format!("ws://{}", lab.address));
+    client.open_workspace(near.home.path());
+    let create = json!({"variant": "terminal.shell", "host": host});
+    let first = client.call("surface.create", create.clone());
+    let mut other = Client::of(&near);
+    let made = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| client.call("surface.create", create));
+        wait_for("the second far terminal", || {
+            let rows = far.sessions();
+            let live = rows.iter().filter(|row| row["live"] == true).count();
+            (live == 2).then_some(())
+        });
+        other.call("session.stop", json!({"session": first["session"]}));
+        asked.join().unwrap()
+    });
+    client.type_in(&made["session"], "echo left alone");
+    shows(&mut client.follow(&made["session"]), "left alone");
+    assert!(is_live(&near, &made["session"]));
+}
+
+#[test]
+fn a_host_gives_neither_a_path_to_open_nor_a_control_code_to_print() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    let hidden = "\u{1b}]0;owned\u{7}\u{202e}";
+    let refused = client.try_call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "options": {hidden: 1}}),
+    );
+    let said = refused["error"]["message"].as_str().unwrap();
+    assert!(said.contains("owned"), "{said:?}");
+    let shown = |c: char| !c.is_control() && c != '\u{202e}';
+    assert!(said.chars().all(shown), "{said:?}");
+
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let there = far.sessions()[0]["session"].clone();
+    let (_followed, events) = following(&near, "agent.follow");
+    let elsewhere = "\\\\files.invalid\\share\\x.jsonl";
+    let mut far_client = Client::of(&far);
+    for (kind, name) in [
+        ("ai.session_start", "SessionStart"),
+        ("ai.prompt_submit", "UserPromptSubmit"),
+        ("ai.stop", "Stop"),
+    ] {
+        far_client.call(
+            "agent.event",
+            json!({"session": there, "runtime_generation": 1, "kind": kind, "tool": "claude",
+                "transcript_path": elsewhere, "cwd": elsewhere,
+                "hook_payload": {"hook_event_name": name, "session_id": "far-conversation",
+                    "transcript_path": elsewhere, "cwd": elsewhere, "config_dir": elsewhere,
+                    "tool_input": {"file_path": elsewhere}, "summary": format!("{name} done")}}),
+        );
+    }
+    let mut heard = String::new();
+    while !heard.contains("Stop done") {
+        let event = events.recv_timeout(PATIENCE).unwrap().to_string();
+        assert!(!event.contains("files.invalid"), "{event}");
+        assert!(!event.contains("far-conversation"), "{event}");
+        heard.push_str(&event);
+    }
+    let row = client.row_of(&created["session"]).unwrap();
+    assert!(row.contains("Stop done"), "{row}");
+    assert!(!row.contains("files.invalid"), "{row}");
+    let row: Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(row["live"], true, "{row}");
+}
+
+#[test]
+fn a_stopped_server_leaves_no_terminal_on_its_hosts() {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    let rows = far.sessions();
+    assert!(rows.iter().all(|row| row["live"] == false), "{rows:?}");
+}
+
+fn far_workspaces(machine: &Machine) -> usize {
+    let listed = asked(
+        &mut control(machine.home.path()),
+        "workspace.list",
+        json!({}),
+    );
+    listed["workspaces"].as_array().unwrap().len()
+}
+
+#[test]
+fn a_closed_terminal_of_another_host_comes_back_or_ends_there_too() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let local = client.surfaces(workspace)[0]["session"].clone();
+    let nothing_left_there = || {
+        wait_for("the end of the far terminal", || {
+            let ended = far.sessions().iter().all(|row| row["live"] == false);
+            (ended && far_workspaces(&far) == 0).then_some(())
+        });
+    };
+    for detached in [false, true] {
+        let mut create = json!({"variant": "terminal.shell", "host": host});
+        if detached {
+            create["detached"] = json!(true);
+            create["workspace_id"] = json!(workspace);
+        }
+        let made = client.call("surface.create", create);
+        let (surface, session) = (made["surface_id"].clone(), made["session"].clone());
+        client.type_in(&session, "echo before the close");
+        shows(&mut client.follow(&session), "before the close");
+        let close = |seconds: i64| json!({"surface_id": surface, "undoable_for_secs": seconds});
+
+        client.call("surface.close", close(600));
+        assert!(is_live(&near, &session));
+        assert_eq!(far_workspaces(&far), 1);
+        let back = client.call("client.undo_close", json!({}));
+        assert_eq!(back["surface_id"], surface, "{back}");
+        let described = client.call("surface.describe", json!({"surface_id": surface}));
+        assert_eq!(described["surface"]["host"], host, "{described}");
+        client.type_in(&session, "echo after the undo");
+        let mut stream = client.follow(&session);
+        shows(&mut stream, "after the undo");
+
+        client.call("surface.close", close(1));
+        nothing_left_there();
+        assert!(!is_live(&near, &session));
+        let refused = client.try_call("client.undo_close", json!({}));
+        assert_eq!(refused["error"]["code"], "not_found", "{refused}");
+    }
+
+    let made = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    client.call(
+        "surface.close",
+        json!({"surface_id": made["surface_id"], "undoable_for_secs": 600}),
+    );
+    assert_eq!(far_workspaces(&far), 1);
+    let far_session = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true)
+        .unwrap()["session"]
+        .clone();
+    asked(
+        &mut control(far.home.path()),
+        "session.stop",
+        json!({"session": far_session}),
+    );
+    wait_for("the end of the closed terminal", || {
+        (!is_live(&near, &made["session"])).then_some(())
+    });
+    nothing_left_there();
+    assert!(is_live(&near, &local));
+}
+
+#[test]
+fn a_stopped_server_ends_there_the_terminals_it_kept_for_an_undo() {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    let made = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    client.call(
+        "surface.close",
+        json!({"surface_id": made["surface_id"], "undoable_for_secs": 600}),
+    );
+    assert_eq!(far_workspaces(&far), 1);
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    wait_for("the end of the far terminal", || {
+        let ended = far.sessions().iter().all(|row| row["live"] == false);
+        (ended && far_workspaces(&far) == 0).then_some(())
+    });
+}
+
+#[test]
+fn a_terminal_of_another_host_takes_the_colors_of_each_owner() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let (mut first, mut second) = (Client::of(&near), Client::of(&near));
+    let host = first.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, _) = first.open_workspace(near.home.path());
+    second.call("workspace.attach", json!({"workspace_id": workspace}));
+    let made = first.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let session = &made["session"];
+    let there = far.sessions()[0]["session"].clone();
+    let mut far_stream = Client::of(&far).follow(&there);
+    let palette: Vec<_> = (0..=255_u8).map(|shade| [shade, 16, 32]).collect();
+    let look = |red: u8| {
+        json!({"session": session, "appearance": {
+            "foreground": [17, 34, 51], "background": [red, 1, 2], "cursor": [68, 85, 102],
+            "palette": palette, "dark": true,
+        }})
+    };
+    let own = json!({"session": session, "mode": "take"});
+    first.call("surface.own", own.clone());
+    first.call("session.appearance", look(0xa1));
+    shows(&mut far_stream, "\"background\":\"a10102\"");
+    second.call("session.appearance", look(0xb2));
+    second.call("surface.own", own.clone());
+    shows(&mut far_stream, "\"background\":\"b20102\"");
+    first.call("surface.own", own);
+    shows(&mut far_stream, "\"background\":\"a10102\"");
+}

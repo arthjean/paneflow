@@ -135,6 +135,11 @@ pub struct SurfaceTypeList {
     )]
     pub generation: u64,
     pub types: Vec<SurfaceType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Identifies the machine and account the surfaces run as. Servers that see the same files report the same value. Left out when it is not known"
+    )]
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -173,6 +178,11 @@ pub struct CreateParams {
         description = "The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached"
     )]
     pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host to run the surface on, as the ID of a record from hosts.list. The surface appears in this layout and the host's server runs it. Leave it out to run it on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -192,6 +202,11 @@ pub struct Created {
     pub variant: String,
     #[schemars(description = "The terminal session bound to the surface, or null")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -323,6 +338,16 @@ pub struct SurfaceDetails {
     pub owner: Option<String>,
     #[schemars(description = "The terminal session bound to the surface, or null")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server"
+    )]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Identifies the machine and account the surface runs as. When it equals the host_id of your local server, the surface sees the same files you do. Left out when it is not known"
+    )]
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -408,7 +433,8 @@ method! {
         ordered: true,
         notes: &[
             "The answer comes once the surface runs. A surface that cannot start is not created. A type whose availability says it is unavailable refuses with the code surface_unavailable.",
-            "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox.",
+            "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox. It cannot create one on a host.",
+            "With host, the variant, its options and paths are those of the host. A host that is unknown, cannot be reached or lacks the type creates nothing, and the error says why.",
         ],
         params: CreateParams,
         result: Created,

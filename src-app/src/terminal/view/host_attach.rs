@@ -169,6 +169,7 @@ impl TerminalView {
         let profile = TerminalSurfaceProfile::Normal;
         let launch = HostedLaunch {
             shell: None,
+            on_another_host: false,
             workspace_id,
             surface_id,
             profile,
@@ -821,6 +822,7 @@ impl TerminalView {
 
     fn show_a_fresh_terminal(&mut self, mut fresh: TerminalState, cx: &mut Context<Self>) {
         fresh.osc52_policy = self.terminal.osc52_policy;
+        fresh.on_another_host = self.terminal.on_another_host;
         fresh.custom_name = self.terminal.custom_name.take();
         fresh.font_size_override = self.terminal.font_size_override;
         fresh.detected_agent = self.terminal.detected_agent;

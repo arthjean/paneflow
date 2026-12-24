@@ -407,7 +407,10 @@ fn publish_scan(
     let edges = tracker.observe(ScreenView::of(&scan), observation);
     let facts = PaneFacts {
         title_owner: scan.title_owner.clone(),
-        foreground: scan.foreground.as_ref().map(described),
+        foreground: scan
+            .far_foreground
+            .clone()
+            .or_else(|| scan.foreground.as_ref().map(described)),
         program_records: scan.program_records.clone(),
     };
     let foreground_moved = tracker.facts.foreground != facts.foreground;

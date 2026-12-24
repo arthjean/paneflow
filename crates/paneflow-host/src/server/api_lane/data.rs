@@ -63,6 +63,7 @@ struct Issued {
     process: Option<ProcessKey>,
     target: Target,
     subprotocol: Option<String>,
+    nonce: u64,
     origin: Origin,
     issued: Instant,
 }
@@ -197,7 +198,7 @@ impl DataBook {
     pub(super) fn issue(
         &self,
         target: Target,
-        subprotocol: Option<String>,
+        (subprotocol, nonce): (Option<String>, u64),
         origin: &Origin,
         (caller, client, process): (&Principal, &str, Option<ProcessKey>),
     ) -> Option<Ticket> {
@@ -228,6 +229,7 @@ impl DataBook {
                 process,
                 target,
                 subprotocol,
+                nonce,
                 origin: origin.clone(),
                 issued: Instant::now(),
             },
@@ -450,7 +452,7 @@ impl HostData {
             session,
             generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
-            nonce: paneflow_wire::data::random_nonce(),
+            nonce: issued.nonce,
             origin: issued.origin,
             opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
@@ -894,6 +896,7 @@ impl StreamSource for Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paneflow_wire::data::random_nonce;
 
     fn session() -> SessionId {
         SessionId::parse("123e4567-e89b-42d3-a456-426614174000").unwrap()
@@ -925,7 +928,7 @@ mod tests {
     fn local_ticket(book: &DataBook, caller: &Principal) -> Option<Ticket> {
         book.issue(
             terminal(session(), SessionGeneration::FIRST),
-            None,
+            (None, random_nonce()),
             &Origin::Local,
             (caller, "test", None),
         )
@@ -1056,7 +1059,7 @@ mod tests {
             .book
             .issue(
                 terminal(session.clone(), generation),
-                None,
+                (None, random_nonce()),
                 &Origin::Local,
                 (&caller, "test", None),
             )
@@ -1126,7 +1129,7 @@ mod tests {
                 .book
                 .issue(
                     terminal(session.clone(), generation),
-                    None,
+                    (None, random_nonce()),
                     &Origin::Local,
                     (caller, "test", None),
                 )
@@ -1316,7 +1319,7 @@ mod tests {
                         created.manifest.session.clone(),
                         created.manifest.generation,
                     ),
-                    None,
+                    (None, random_nonce()),
                     &owner.origin,
                     (&Principal::Window, "test", None),
                 )
@@ -1593,7 +1596,7 @@ mod tests {
         let ticket = book
             .issue(
                 terminal(session(), generation),
-                Some(TERMINAL_SUBPROTOCOL.to_string()),
+                (Some(TERMINAL_SUBPROTOCOL.to_string()), random_nonce()),
                 &Origin::Local,
                 (&Principal::External, "test", None),
             )
@@ -1611,7 +1614,7 @@ mod tests {
         let foreign = book
             .issue(
                 terminal(session(), generation),
-                None,
+                (None, random_nonce()),
                 &Origin::Remote(super::super::RemoteAccess::anonymous()),
                 (&Principal::External, "test", None),
             )
@@ -1635,7 +1638,7 @@ mod tests {
             let ticket = book
                 .issue(
                     terminal(session(), generation),
-                    None,
+                    (None, random_nonce()),
                     &issued_to,
                     (&Principal::External, "test", None),
                 )
@@ -1649,7 +1652,10 @@ mod tests {
         let other = book
             .issue(
                 terminal(session(), generation),
-                Some("paneflow.data.bytes.v1".to_string()),
+                (
+                    Some("paneflow.data.bytes.v1".to_string()),
+                    paneflow_wire::data::random_nonce(),
+                ),
                 &Origin::Local,
                 (&Principal::External, "test", None),
             )

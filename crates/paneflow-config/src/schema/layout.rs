@@ -437,6 +437,8 @@ pub struct SurfaceDefinition {
     pub agent_session: Option<AgentSessionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -500,6 +502,7 @@ impl Default for SurfaceDefinition {
             session: None,
             agent_session: None,
             shell: None,
+            host: None,
         }
     }
 }

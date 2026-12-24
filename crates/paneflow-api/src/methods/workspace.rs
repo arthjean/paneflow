@@ -357,6 +357,11 @@ pub struct ViewSurface {
         description = "Why the surface cannot take calls or input now; absent while it can. Keep it in its place and show the reason"
     )]
     pub availability: Option<Availability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

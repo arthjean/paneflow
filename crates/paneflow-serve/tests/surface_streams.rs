@@ -11,7 +11,7 @@ use paneflow_serve::surface_types::{RunningSurface, Starting, SurfaceDriver, Sur
 use paneflow_wire::bytes::{
     self, BYTES_SUBPROTOCOL, ByteStream, CLOSE_POLICY, EndCode, SMALLEST_WINDOW,
 };
-use paneflow_wire::client::{Socket, call_once};
+use paneflow_wire::client::{Control, Opened, Received, Socket, call_once};
 use paneflow_wire::data::{
     DataStream, Handshake, OpenError, REJECT, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
     WELCOME_BYTES, Welcome,
@@ -328,6 +328,32 @@ fn a_ticket_says_how_long_it_lasts_and_opens_one_stream_of_its_surface() {
             .expect_err("no ticket");
         assert_eq!(error["code"], code, "{params}: {error}");
     }
+}
+
+#[test]
+fn a_ticket_issued_for_a_client_of_another_server_names_its_ref() {
+    let bench = Bench::open();
+    let pipe = bench.place(&mut bench.client()).pipe;
+    let hello = json!({"type": "hello", "api_revision": API_REVISION, "client": {"name": "relay"}});
+    let Opened::Welcome(mut relay) = Control::open(&*bench.endpoint(), &hello, WAIT).unwrap()
+    else {
+        panic!("the server refused the connection");
+    };
+    let request = json!({"type": "request", "id": "far", "method": "data.connect",
+        "forwarded_for": "client:afar",
+        "payload": {"surface_id": pipe, "ref": "echo/7", "subprotocol": BYTES_SUBPROTOCOL}});
+    relay.socket().send_json(&request, WAIT).unwrap();
+    let answer = loop {
+        match relay.next_message() {
+            Received::Json(message) if message["id"] == "far" => break message,
+            Received::Json(_) => {}
+            _ => panic!("the server closed the connection"),
+        }
+    };
+    let issued = &answer["issued_tickets"][0];
+    assert_eq!(issued["data_ref_id"], "echo/7", "{answer}");
+    assert_eq!(issued["subprotocol"], BYTES_SUBPROTOCOL, "{answer}");
+    assert_eq!(issued["ticket"], answer["payload"]["ticket"], "{answer}");
 }
 
 #[test]

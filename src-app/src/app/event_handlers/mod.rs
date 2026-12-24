@@ -205,7 +205,11 @@ impl PaneFlowApp {
                     &pane,
                     shell.clone(),
                     Box::new(move |_, ws_id, cx| {
-                        let start = crate::terminal::view::SurfaceStart { env, shell };
+                        let start = crate::terminal::view::SurfaceStart {
+                            env,
+                            shell,
+                            ..Default::default()
+                        };
                         let view = cx.new(|cx| {
                             TerminalView::with_cwd_env_and_profile(
                                 ws_id, cwd, None, start, profile, cx,

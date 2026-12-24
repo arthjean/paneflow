@@ -1727,6 +1727,61 @@ fn a_sandboxed_pane_opens_panes_only_in_its_own_folder_and_the_user_opens_them_a
     assert!(bench.folders_opened_to_sandboxes().contains(&real(&keys)));
 }
 
+#[test]
+fn a_sandboxed_pane_starts_nothing_on_another_host() {
+    let bench = Bench::open();
+    bench.needs_sandboxed_panes();
+    let pane = bench.open_sandboxed_pane();
+    let far = crate::remote_surfaces::Machine::listening();
+    let host = bench.as_window(
+        "hosts.put",
+        json!({"host": {"label": "lab", "endpoints": [format!("ws://{}", far.address())]}}),
+    )["host"]["id"]
+        .clone();
+    let created = pane.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": pane.surface}),
+    );
+    assert!(
+        said(&created).contains("not available to a sandboxed pane"),
+        "{created}"
+    );
+    let there = json!({"cwd": bench.pane_dir.path(), "host": host});
+    let one_pane = json!({"type": "pane", "surfaces": [there]});
+    for (method, params) in [
+        (
+            "workspace.create",
+            json!({"name": "far", "layout": one_pane}),
+        ),
+        (
+            "workspace.restore_layout",
+            json!({"layout": {"type": "split", "direction": "vertical", "children": [one_pane, one_pane]}}),
+        ),
+        (
+            "surface.create",
+            json!({"variant": "terminal.shell", "surface_id": pane.surface, "options": {"host": host}}),
+        ),
+        (
+            "session.create",
+            json!({"shell": shell(), "cwd": bench.pane_dir.path(), "host": host}),
+        ),
+    ] {
+        bench.show_a_workspace_with_one_pane();
+        let before = bench.sessions();
+        let answer = pane.call(method, params);
+        for started in bench.sessions().difference(&before) {
+            assert!(bench.launched_sandboxed(started), "{method}: {answer}");
+        }
+    }
+    assert!(far.sessions().is_empty());
+    let opened = bench.as_window(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    assert_eq!(opened["host"], host, "{opened}");
+    assert_eq!(far.sessions().len(), 1);
+}
+
 struct Outside<'a> {
     bench: &'a Bench,
     panes: Vec<(&'static str, Terminal, String)>,

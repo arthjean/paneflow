@@ -727,6 +727,7 @@ mod tests {
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
                 drawn: false,
+                host: None,
                 profile: Default::default(),
             },
             lifecycle: SessionLifecycle::Running,

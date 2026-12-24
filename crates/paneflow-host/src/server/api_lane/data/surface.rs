@@ -5,7 +5,7 @@ use std::time::Instant;
 use paneflow_api::Principal;
 use paneflow_wire::Peer;
 use paneflow_wire::bytes::{BytesOpening, EndCode, Keeper, ResumeTokens, StreamLink, StreamMemory};
-use paneflow_wire::data::{Handshake, Reject, Token, Welcome, random_nonce};
+use paneflow_wire::data::{Handshake, Reject, Token, Welcome};
 
 use super::super::{METHOD_DATA_CONNECT, Origin, authorize_request};
 use super::{
@@ -36,6 +36,7 @@ pub(super) struct SurfaceRecord {
     address: Address,
     subprotocol: String,
     pub(super) origin: Origin,
+    nonce: u64,
     opened: Instant,
     link: StreamLink,
     state: Mutex<Connected>,
@@ -250,6 +251,7 @@ impl HostData {
             address,
             subprotocol: subprotocol.to_string(),
             origin: issued.origin,
+            nonce: issued.nonce,
             opened: Instant::now(),
             link: link.clone(),
             state: Mutex::new(Connected {
@@ -315,7 +317,7 @@ impl HostData {
             welcome: Welcome {
                 token,
                 resume_window_ms: self.book.resume_window_ms(),
-                nonce: random_nonce(),
+                nonce: record.nonce,
             },
             link: record.link.clone(),
             attached,
@@ -374,6 +376,7 @@ mod tests {
             address: address(),
             subprotocol: BYTES_SUBPROTOCOL.into(),
             origin: origin.clone(),
+            nonce: 1,
             opened: Instant::now(),
             link,
             state: Mutex::new(Connected {
@@ -423,7 +426,7 @@ mod tests {
             let ticket = book
                 .issue(
                     Target::Surface(address()),
-                    None,
+                    (None, paneflow_wire::data::random_nonce()),
                     owner,
                     (&Principal::External, "same", None),
                 )

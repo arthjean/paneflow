@@ -994,6 +994,7 @@ function buffer.unpack(b, offset, format) end
 ---A surface was removed.
 ---Example: `{ label = "tests", payload = { label = "tests", reason = "exit", type = "terminal", variant = "terminal.shell" }, reason = "exit", seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal", variant = "terminal.shell", workspace_id = 1 }`
 ---@class paneflow.event.surface.closed: paneflow.event
+---@field host? string The host the surface ran on, as the ID of a record from hosts.list, which may no longer list it. Left out when it ran on this server
 ---@field label string The name of the surface, or the short name of its variant when it has none
 ---@field layer_id? integer The floating window that holds the pane; absent when it is tiled
 ---@field reason "request"|"exit"|"workspace"
@@ -1005,6 +1006,7 @@ function buffer.unpack(b, offset, format) end
 ---@class paneflow.event.surface.created: paneflow.event
 ---@field drag string[]
 ---@field drop string[]
+---@field host? string The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server
 ---@field label string The name of the surface, or the short name of its variant when it has none
 ---@field layer_id? integer The floating window that holds the pane; absent when it is tiled
 ---@field type string
@@ -2235,6 +2237,7 @@ paneflow.config.status = function(params) end
 paneflow.data = {}
 
 ---@class paneflow.data.connect.params
+---@field channel_nonce? string The channel nonce the data connection will have, as a decimal number from 1 to 18446744073709551615. Leave it out and the server picks one
 ---@field ref? string Stream of the surface to open, named by the surface itself: 1 to 256 bytes of text. Leave it out for the bytes of a terminal
 ---@field session? string Session to stream; give this or surface_id
 ---@field subprotocol? string Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it
@@ -2718,6 +2721,7 @@ paneflow.server.pairing.remove = function(params) end
 ---@field counters any
 ---@field endpoint string
 ---@field exit_empty boolean
+---@field host_id? string
 ---@field instance_id string
 ---@field limits? table
 ---@field listeners table[]
@@ -2814,6 +2818,7 @@ paneflow.surface.close = function(params) end
 ---@class paneflow.surface.create.params
 ---@field detached? boolean Create it outside every tab: it runs and is listed, and surface.place shows it. Exclusive with direction
 ---@field direction? "horizontal"|"vertical" Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface
+---@field host? string The host to run the surface on, as the ID of a record from hosts.list. The surface appears in this layout and the host's server runs it. Leave it out to run it on this server
 ---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused
 ---@field label? string Name of the surface, cut after 64 characters
 ---@field options? table Checked against the options_schema of the variant
@@ -2822,6 +2827,7 @@ paneflow.surface.close = function(params) end
 ---@field workspace_id? integer The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached
 
 ---@class paneflow.surface.create.result
+---@field host? string
 ---@field pane_id? integer
 ---@field revision integer
 ---@field session? string
@@ -3162,6 +3168,7 @@ paneflow.surface_type = {}
 
 ---@class paneflow.surface_type.list.result
 ---@field generation integer
+---@field host_id? string
 ---@field types table[]
 
 ---List the types of surface the server can create, with their variants, options, methods, events and interfaces.

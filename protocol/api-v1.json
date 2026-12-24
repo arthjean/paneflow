@@ -3282,6 +3282,13 @@
                 },
                 "type": "array"
               },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",
                 "type": "string"
@@ -3447,6 +3454,13 @@
           },
           "ClosedSurface": {
             "properties": {
+              "host": {
+                "description": "The host the surface ran on, as the ID of a record from hosts.list, which may no longer list it. Left out when it ran on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",
                 "type": "string"
@@ -7687,6 +7701,13 @@
           },
           "ClosedSurface": {
             "properties": {
+              "host": {
+                "description": "The host the surface ran on, as the ID of a record from hosts.list, which may no longer list it. Left out when it ran on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",
                 "type": "string"
@@ -7841,6 +7862,13 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",
@@ -13704,6 +13732,13 @@
                 },
                 "type": "array"
               },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "live": {
                 "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
@@ -14916,6 +14951,13 @@
                 },
                 "type": "array"
               },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "live": {
                 "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
@@ -15470,6 +15512,13 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "live": {
                 "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
@@ -16425,6 +16474,13 @@
                 },
                 "type": "array"
               },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "live": {
                 "description": "Whether the surface runs or is starting; absent when it is a process, whose state terminal events and agent.snapshot give",
                 "type": [
@@ -16855,6 +16911,13 @@
                 "default": false,
                 "description": "True when the surface runs outside every tab; surface.place shows it",
                 "type": "boolean"
+              },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "name": {
                 "type": "string"
@@ -21660,6 +21723,13 @@
                 },
                 "type": "array"
               },
+              "host_id": {
+                "description": "The host_id the server gave when this server last connected to it. Compare it with the host_id of a server to tell whether this record is that server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "icon": {
                 "description": "The name of an icon clients can show next to the label. The server does not interpret it",
                 "type": [
@@ -21845,6 +21915,13 @@
                 },
                 "type": "array"
               },
+              "host_id": {
+                "description": "The host_id the server gave when this server last connected to it. Compare it with the host_id of a server to tell whether this record is that server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "icon": {
                 "description": "The name of an icon clients can show next to the label. The server does not interpret it",
                 "type": [
@@ -21981,6 +22058,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "channel_nonce": {
+            "description": "The channel nonce the data connection will have, as a decimal number from 1 to 18446744073709551615. Leave it out and the server picks one",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ref": {
             "description": "Stream of the surface to open, named by the surface itself: 1 to 256 bytes of text. Leave it out for the bytes of a terminal",
             "type": [
@@ -25284,6 +25368,13 @@
             "default": false,
             "description": "Whether the server stops by itself once no program runs and no client is connected",
             "type": "boolean"
+          },
+          "host_id": {
+            "description": "Identifies the machine and account the server runs as. Servers that see the same files report the same value",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "instance_id": {
             "default": "",
@@ -29153,6 +29244,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "host_id": {
+            "description": "Identifies the machine and account the surfaces run as. Servers that see the same files report the same value. Left out when it is not known",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "types": {
             "items": {
               "$ref": "#/$defs/SurfaceType"
@@ -29229,6 +29327,13 @@
             ],
             "description": "Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface"
           },
+          "host": {
+            "description": "The host to run the surface on, as the ID of a record from hosts.list. The surface appears in this layout and the host's server runs it. Leave it out to run it on this server",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "idempotency_key": {
             "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
             "type": [
@@ -29285,6 +29390,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "host": {
+            "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pane_id": {
             "description": "The new pane; null for a detached surface",
             "format": "uint64",
@@ -29620,6 +29732,20 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host_id": {
+                "description": "Identifies the machine and account the surface runs as. When it equals the host_id of your local server, the surface sees the same files you do. Left out when it is not known",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",
@@ -30247,6 +30373,20 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "host": {
+                "description": "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host_id": {
+                "description": "Identifies the machine and account the surface runs as. When it equals the host_id of your local server, the surface sees the same files you do. Left out when it is not known",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "label": {
                 "description": "The name of the surface, or the short name of its variant when it has none",

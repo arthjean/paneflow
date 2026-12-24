@@ -401,6 +401,7 @@ fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
                 .and_then(|session| owners.get(session))
                 .cloned(),
             session: surface.session().map(ToString::to_string),
+            host: surface.definition.host.clone(),
         },
     }
 }

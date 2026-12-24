@@ -208,6 +208,11 @@ pub struct Host {
         description = "Where the configuration declares the server, such as init.lua:12. Omitted for a server hosts.put saved"
     )]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host_id the server gave when this server last connected to it. Compare it with the host_id of a server to tell whether this record is that server"
+    )]
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

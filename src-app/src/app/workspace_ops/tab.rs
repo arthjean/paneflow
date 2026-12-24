@@ -105,6 +105,7 @@ impl PaneFlowApp {
         let start = crate::terminal::view::SurfaceStart {
             env: launch.env,
             shell: launch.shell,
+            ..Default::default()
         };
         let terminal = cx
             .new(|cx| TerminalView::with_cwd_env_and_profile(ws_id, cwd, None, start, profile, cx));

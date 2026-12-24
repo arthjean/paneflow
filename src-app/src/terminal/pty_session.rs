@@ -174,6 +174,7 @@ pub(crate) enum BackendInputResult {
 pub struct TerminalState {
     pub session_id: SessionId,
     pub(crate) remote: bool,
+    pub(crate) on_another_host: bool,
     pub(crate) hosted: Option<HostedSession>,
     pub(crate) host_link: HostLinkState,
     stream_link: HostLinkState,
@@ -513,6 +514,7 @@ impl TerminalState {
         let state = Self {
             session_id: SessionId::new(),
             remote: false,
+            on_another_host: false,
             hosted: None,
             host_link: HostLinkState::Attaching,
             stream_link: HostLinkState::Attaching,
@@ -666,7 +668,7 @@ impl TerminalState {
             }
             GhosttyUiEvent::WorkingDirectory(events) => {
                 if let Some(folder) = events.take_working_directory()
-                    && !self.remote
+                    && !self.names_files_elsewhere()
                 {
                     let read_from_the_process = folder
                         .reported_in_skipped_text
@@ -1202,11 +1204,15 @@ impl TerminalState {
             .collect()
     }
 
+    pub(crate) fn names_files_elsewhere(&self) -> bool {
+        self.remote || self.on_another_host
+    }
+
     pub(crate) fn foreground_to_read(&self) -> Option<(u32, String)> {
         self.pane_facts
             .foreground
             .as_ref()
-            .filter(|_| !self.remote && self.exited.is_none())
+            .filter(|_| !self.names_files_elsewhere() && self.exited.is_none())
             .map(|foreground| (foreground.pid, foreground.name.clone()))
     }
 

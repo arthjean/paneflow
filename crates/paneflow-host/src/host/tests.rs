@@ -492,6 +492,7 @@ fn finished_manifest(
             sandbox_unix_scope: false,
             sandbox_folder: None,
             drawn: false,
+            host: None,
             profile: Default::default(),
         },
         lifecycle,
@@ -538,6 +539,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
                 drawn: false,
+                host: None,
                 profile: Default::default(),
             },
             lifecycle: if live {
@@ -1710,6 +1712,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
             sandbox_unix_scope: false,
             sandbox_folder: None,
             drawn: false,
+            host: None,
             profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Unverified {
@@ -2016,6 +2019,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         sandbox: None,
         program_resume: None,
         drawn: None,
+        far: None,
         timings: HostTimings::default(),
     };
     spec.env
@@ -2075,6 +2079,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
             sandbox_unix_scope: false,
             sandbox_folder: None,
             drawn: false,
+            host: None,
             profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Starting,

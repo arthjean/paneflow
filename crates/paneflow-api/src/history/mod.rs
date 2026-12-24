@@ -13,6 +13,7 @@ mod pairing;
 mod pointer_input;
 mod ports;
 mod program_records;
+mod remote_surfaces;
 mod retry_keys;
 mod saved_layout;
 pub mod server_surfaces;
@@ -24,11 +25,14 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
+pub const API_REVISION: u32 = remote_surfaces::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
+pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
+pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
+pub const SURFACE_TYPES_REVISION: u32 = surface_types::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
-pub const API_REVISION: u32 = pointer_input::REVISION;
 pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
@@ -231,6 +235,7 @@ impl History {
                 layout_limits::revision(),
                 undo_closes::revision(),
                 pointer_input::revision(),
+                remote_surfaces::revision(),
             ],
         }
     }

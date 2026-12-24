@@ -19,6 +19,7 @@ mod cli_mcp_tombstone;
 mod cli_ports;
 mod cli_read_scope;
 mod cli_relay;
+mod remote_surface;
 mod server_adoption;
 mod server_options;
 mod server_service;

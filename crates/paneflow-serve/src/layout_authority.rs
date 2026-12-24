@@ -854,6 +854,7 @@ impl Published<'_> {
             ui: facts.ui,
             drag: facts.drag,
             drop: facts.drop,
+            host: shown_definition(scope).host,
         }
     }
 
@@ -879,6 +880,7 @@ impl Published<'_> {
                 (false, true) => CloseReason::Workspace,
                 (false, false) => CloseReason::Request,
             },
+            host: shown_definition(scope).host,
         }
     }
 }
@@ -1711,6 +1713,9 @@ impl LayoutAuthority {
                 })
             })?;
         offers_the_new_types(&self.surfaces, trial.state(), kind, op)?;
+        if let Some(cause) = self.misplaced_host(trial.state(), op) {
+            return Err(op_refused(kind, OpError::Invalid, Some(cause)));
+        }
         if ids.is_overdrawn() {
             return Err(op_refused(
                 kind,
@@ -1915,6 +1920,18 @@ impl LayoutAuthority {
         };
         let before = launch_of();
         let existed = before.is_some();
+        let far = self
+            .lock()
+            .model
+            .state()
+            .surface(surface)
+            .and_then(|known| known.definition.host.clone());
+        if let Some(host) = far.filter(|_| !existed) {
+            return Err(HostError::InvalidRequest(format!(
+                "surface {} runs on {host}: close it and create a new one",
+                surface.get()
+            )));
+        }
         if existed {
             let place = (surface, workspace);
             self.show_started(place, session, replaced.clone(), None, log_events)
@@ -2074,6 +2091,37 @@ impl LayoutAuthority {
         Self::install(&mut self.lock(), trial, Vec::new(), &[], events, log_events);
     }
 
+    fn runs_on(&self, session: &SessionId) -> Option<String> {
+        self.host
+            .host()
+            .inspect(session)
+            .ok()
+            .and_then(|known| known.manifest.launch.host)
+    }
+
+    fn misplaced_host(&self, state: &paneflow_layout::State, op: &Op) -> Option<String> {
+        op.new_ids().into_iter().find_map(|id| {
+            let definition = &state.surface(SurfaceId(id))?.definition;
+            let host = definition.host.as_ref()?;
+            let runs_there = definition
+                .session
+                .as_ref()
+                .and_then(|session| self.runs_on(session))
+                .is_some_and(|runs_on| runs_on == *host);
+            (!runs_there).then(|| {
+                format!("surface {id} does not run on {host}: surface.create starts one there")
+            })
+        })
+    }
+
+    pub(crate) fn await_place(&self, session: &SessionId) {
+        self.lock().unplaced.insert(session.clone());
+    }
+
+    pub(crate) fn give_up_place(&self, session: &SessionId) {
+        self.lock().settle_launch(session);
+    }
+
     fn create_session(
         &self,
         link: &mut dyn SessionLink,
@@ -2100,6 +2148,9 @@ impl LayoutAuthority {
         let drawn = state
             .surface(surface)
             .and_then(|known| self.surfaces.drawing(known));
+        let far = state
+            .surface(surface)
+            .and_then(|known| known.definition.host.clone());
         self.lock()
             .launching
             .insert(session.clone(), Instant::now());
@@ -2108,6 +2159,11 @@ impl LayoutAuthority {
             .and_then(|known| {
                 if known {
                     Ok(None)
+                } else if let Some(host) = &far {
+                    Err(LaunchError::Refused(format!(
+                        "surface {} ran on {host} and its terminal is gone; create a new one",
+                        surface.get()
+                    )))
                 } else {
                     link.create(&prepared.request, drawn)
                 }

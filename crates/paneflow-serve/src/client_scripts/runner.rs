@@ -142,6 +142,18 @@ impl Backend for ServerBackend {
         })
     }
 
+    fn call_granted(
+        &self,
+        method: &str,
+        params: Value,
+        grant: Option<&str>,
+    ) -> Result<Value, CallError> {
+        if crate::surface_types::methods::waits_for_a_host(method, &params) {
+            return self.ask(method, params, grant);
+        }
+        self.call(method, params)
+    }
+
     fn ask(&self, method: &str, params: Value, grant: Option<&str>) -> Result<Value, CallError> {
         self.server.ask(Asked::Prompt {
             method: method.to_string(),

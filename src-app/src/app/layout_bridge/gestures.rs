@@ -131,6 +131,7 @@ impl PaneFlowApp {
         let start = crate::terminal::view::SurfaceStart {
             env: launch.env,
             shell: launch.shell,
+            ..Default::default()
         };
         self.layout.reserve_pane(
             terminal_definition_in(start.shell.clone()),

@@ -206,6 +206,7 @@ logged_events! {
             ui: vec!["terminal".into()],
             drag: Vec::new(),
             drop: vec!["file".into(), "directory".into()],
+            host: None,
         };
     SurfaceClosed(ClosedSurface) = "surface.closed", Layout, Surface,
         "A surface was removed.",
@@ -215,6 +216,7 @@ logged_events! {
             label: "tests".into(),
             layer_id: None,
             reason: CloseReason::Exit,
+            host: None,
         };
     SurfaceEmitted(EmittedEvent) = "surface.emitted", Surface, Surface,
         "A surface sent one of the events its type declares.",
@@ -440,6 +442,11 @@ pub struct CreatedSurface {
     pub ui: Vec<String>,
     pub drag: Vec<String>,
     pub drop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -467,6 +474,11 @@ pub struct ClosedSurface {
     #[schemars(description = "The floating window that holds the pane; absent when it is tiled")]
     pub layer_id: Option<u64>,
     pub reason: CloseReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface ran on, as the ID of a record from hosts.list, which may no longer list it. Left out when it ran on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

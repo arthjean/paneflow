@@ -242,6 +242,9 @@ impl Backend for WorkerBackend {
                 paneflow_host::control::answer_about_surface(answer, params["surface_id"].clone())
             });
         }
+        if crate::surface_types::methods::waits_for_a_host(method, &params) {
+            self.worker()?.acting.release_order(grant);
+        }
         if descriptor.spec.owner == Owner::Worker {
             return self.call_worker(method, &params, &acting);
         }

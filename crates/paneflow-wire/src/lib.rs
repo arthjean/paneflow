@@ -19,7 +19,7 @@ pub mod ws;
 
 pub use control::{
     Api, CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Call, ClientCard, ClientInfo,
-    ConnectedClient, ControlLimits, Delivery, Hub, Service,
+    ConnectedClient, ControlLimits, Delivery, Forwarded, Hub, Service,
 };
 pub use deflate::COMPRESSION_THRESHOLD;
 pub use endpoint::Endpoint;

@@ -8694,6 +8694,26 @@ paneflow.bind('y','broken')
         );
     }
 
+    #[test]
+    fn a_folder_reported_by_another_host_is_no_folder_of_this_one() {
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let mut events = state.take_backend_events();
+        let inner = state.ghostty_session().inner.clone();
+        state.on_another_host = true;
+        state.current_cwd = Some("/here".into());
+        let facts = data_stream::CurrentFacts {
+            title: Some("moved".into()),
+            cwd: Some("//files.invalid/share".into()),
+            ..Default::default()
+        };
+        show_program_facts(&inner, facts, Instant::now());
+        take_events(&mut state, &mut events);
+        assert_eq!(state.title, "moved");
+        assert_eq!(state.reported_cwd, None);
+        assert_eq!(state.current_cwd.as_deref(), Some("/here"));
+    }
+
     fn a_window_catches_up_with_facts(
         cx: &mut gpui::TestAppContext,
         skipped: &str,

@@ -40,7 +40,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
 use paneflow_wire::bytes;
 use paneflow_wire::{
-    Api, ApiError, Call, ClientInfo, ControlLimits, Delivery, ErrorCode, FrontDoor,
+    Api, ApiError, Call, ClientInfo, ControlLimits, Delivery, ErrorCode, Forwarded, FrontDoor,
     FrontDoorLimits, Hub, Peer, Service,
 };
 use serde_json::Value;
@@ -1188,6 +1188,7 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_SURFACE_TAKEN => Some("surface_taken"),
         ERR_SURFACE_GONE => Some("surface_gone"),
         crate::protocol::ERR_IN_USE => Some("in_use"),
+        crate::protocol::ERR_HOST_UNREACHABLE => Some("host_unreachable"),
         paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => {
             Some(paneflow_api::methods::layout::UNSAVED)
         }
@@ -1210,6 +1211,8 @@ fn api_error(envelope: &Value) -> ApiError {
         | ERR_OUTPUT_EVICTED
         | ERR_SURFACE_TAKEN
         | crate::protocol::ERR_IN_USE
+        | crate::protocol::ERR_HOST_UNREACHABLE
+        | crate::protocol::ERR_CONFLICT
         | paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => ErrorCode::Conflict,
         crate::protocol::ERR_SURFACE_UNAVAILABLE => ErrorCode::SurfaceUnavailable,
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
@@ -1899,6 +1902,7 @@ impl HostApi {
                     payload: serde_json::json!({"session":session,"generation":generation}),
                     revision: desk.revision,
                     ordered_after: None,
+                    forwarded: None,
                 })
                 .map_err(action_failed)?;
             }
@@ -1941,8 +1945,10 @@ impl HostApi {
         client_id: &str,
         caller: &Caller,
         payload: Value,
+        forwarded: Option<&Forwarded>,
     ) -> Result<Value, ApiError> {
         let principal = &caller.principal;
+        let nonce = chosen_nonce(&payload["channel_nonce"])?;
         let asked = if ["ref", "workspace_id"]
             .iter()
             .any(|field| !payload[field].is_null())
@@ -1977,7 +1983,11 @@ impl HostApi {
                 (client_id, caller),
                 asked.workspace_id,
                 address,
-                subprotocol,
+                Channel {
+                    subprotocol,
+                    nonce,
+                    forwarded,
+                },
             );
         }
         let resolved = {
@@ -2039,7 +2049,11 @@ impl HostApi {
                 session,
                 generation,
             },
-            subprotocol,
+            Channel {
+                subprotocol,
+                nonce,
+                forwarded,
+            },
         )
     }
 
@@ -2048,7 +2062,7 @@ impl HostApi {
         (client_id, caller): (&str, &Caller),
         workspace: Option<u64>,
         address: data::Address,
-        subprotocol: Option<String>,
+        channel: Channel<'_>,
     ) -> Result<Value, ApiError> {
         if address.reference.is_empty() || address.reference.len() > MAX_REF_BYTES {
             return Err(ApiError::new(
@@ -2094,7 +2108,7 @@ impl HostApi {
             (client_id, caller),
             Some(holder),
             data::Target::Surface(address),
-            subprotocol,
+            channel,
         )
     }
 
@@ -2103,23 +2117,40 @@ impl HostApi {
         (client_id, caller): (&str, &Caller),
         workspace_id: Option<u64>,
         target: data::Target,
-        subprotocol: Option<String>,
+        channel: Channel<'_>,
     ) -> Result<Value, ApiError> {
+        let data_ref_id = match &target {
+            data::Target::Surface(address) => Some(address.reference.clone()),
+            data::Target::Terminal { .. } => None,
+        };
+        let nonce = channel
+            .nonce
+            .unwrap_or_else(paneflow_wire::data::random_nonce);
         let ticket = self
             .shared
             .data
             .issue(
                 target,
-                subprotocol,
+                (channel.subprotocol.clone(), nonce),
                 &self.origin,
                 (&caller.principal, client_id, caller.process()),
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
         let lifetime = self.shared.data.ticket_lifetime();
+        let expires_in_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
+        if let Some(forwarded) = channel.forwarded {
+            forwarded.issued(paneflow_api::methods::host::IssuedTicket {
+                ticket: ticket.encode(),
+                data_ref_id,
+                subprotocol: channel.subprotocol,
+                expires_in_ms,
+                channel_nonce: nonce.to_string(),
+            });
+        }
         serde_json::to_value(DataTicket {
             workspace_id,
             ticket: ticket.encode(),
-            expires_in_ms: u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX),
+            expires_in_ms,
         })
         .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
     }
@@ -2254,6 +2285,7 @@ impl HostApi {
             payload,
             revision: call.revision,
             ordered_after: None,
+            forwarded: None,
         })
     }
 
@@ -2420,6 +2452,7 @@ impl HostApi {
                         call.client_id,
                         call.principal,
                         serde_json::json!({"session": session, "subprotocol": kind.subprotocol}),
+                        None,
                     ) {
                         Ok(issued) => tickets.push(serde_json::json!({
                             "workspace_id": view["workspace_id"],
@@ -2461,6 +2494,29 @@ impl HostApi {
                 .or_default(),
         )
     }
+}
+
+struct Channel<'a> {
+    subprotocol: Option<String>,
+    nonce: Option<u64>,
+    forwarded: Option<&'a Forwarded>,
+}
+
+fn chosen_nonce(given: &Value) -> Result<Option<u64>, ApiError> {
+    if given.is_null() {
+        return Ok(None);
+    }
+    given
+        .as_str()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()) && !text.starts_with('0'))
+        .and_then(|text| text.parse::<std::num::NonZeroU64>().ok())
+        .map(|nonce| Some(nonce.get()))
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                "channel_nonce must be a decimal number from 1 to 18446744073709551615",
+            )
+        })
 }
 
 impl Service for HostApi {
@@ -2737,6 +2793,7 @@ impl HostApi {
                 payload,
                 revision: paneflow_api::history::API_REVISION,
                 ordered_after: None,
+                forwarded: None,
             })
             .map_err(lane_error)
         })
@@ -2867,7 +2924,7 @@ impl HostApi {
             return self.client_key(call);
         }
         if method == METHOD_DATA_CONNECT {
-            return self.data_connect(call.client_id, call.principal, call.payload);
+            return self.data_connect(call.client_id, call.principal, call.payload, call.forwarded);
         }
         let mut params = std::mem::take(&mut call.payload);
         if matches!(method, "surface.own" | "surface.disown") {
@@ -3043,6 +3100,7 @@ impl HostApi {
                     uptime_ms: u64::try_from(self.shared.started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
                     instance_id: identity.host_instance.as_str().to_owned(),
+                    host_id: crate::machine::host_id().map(str::to_owned),
                     started_at: paneflow_api::time::rfc3339(identity.started_at_ms / 1000),
                     exit_empty: self
                         .shared
@@ -3079,6 +3137,7 @@ impl HostApi {
                 client: &call.principal.client,
                 local_owner,
                 revision: call.revision,
+                host: Some(host),
             };
             return self.shared.hosts(host.home(), method, params, &asker);
         }
@@ -3148,6 +3207,7 @@ impl HostApi {
                         payload: serde_json::json!({"workspace_id": asked.workspace_id}),
                         revision: call.revision,
                         ordered_after: None,
+                        forwarded: None,
                     })?;
                     Ok(serde_json::json!(
                         self.shared.clients_of(asked.workspace_id, &reader)
@@ -3387,6 +3447,7 @@ mod tests {
                 }),
                 revision: 1,
                 ordered_after: None,
+                forwarded: None,
             })
         };
         let counters = perform("counters").expect_err("no such client");
@@ -3513,6 +3574,7 @@ mod tests {
                     payload,
                     revision: 1,
                     ordered_after: None,
+                    forwarded: None,
                 });
                 let expected = if fields[3].starts_with("allowed") {
                     "allowed"
@@ -3586,6 +3648,7 @@ mod tests {
             payload,
             revision: 1,
             ordered_after: None,
+            forwarded: None,
         })
     }
 
@@ -3789,6 +3852,7 @@ mod tests {
                     }),
                     revision: 1,
                     ordered_after: None,
+                    forwarded: None,
                 })
             });
             let event = recorder.event().unwrap();
@@ -3906,6 +3970,7 @@ mod tests {
                     payload: serde_json::json!({}),
                     revision: server_surfaces::REVISION,
                     ordered_after: None,
+                    forwarded: None,
                 })
                 .unwrap()
         };
@@ -3990,6 +4055,7 @@ mod tests {
                 payload: serde_json::json!({}),
                 revision: server_surfaces::REVISION,
                 ordered_after: None,
+                forwarded: None,
             });
             let error = answer.expect_err("only the local endpoint stops the server");
             assert_eq!(error.code, ErrorCode::Refused);
@@ -4096,6 +4162,7 @@ mod tests {
                 }),
                 revision: 1,
                 ordered_after: None,
+                forwarded: None,
             })
         };
         let forged = read(serde_json::json!({"surface_id": 3, "scope_session": "s-forged"}))
@@ -4212,6 +4279,7 @@ mod tests {
                     payload,
                     revision: 1,
                     ordered_after: None,
+                    forwarded: None,
                 })
                 .expect_err("the silent client never answers");
             assert_eq!(refused.code, ErrorCode::Timeout, "{refused:?}");

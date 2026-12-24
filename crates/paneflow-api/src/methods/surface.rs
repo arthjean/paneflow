@@ -43,6 +43,11 @@ pub struct SurfaceRow {
         description = "True when the surface runs outside every tab; surface.place shows it"
     )]
     pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The host the surface runs on, as the ID of a record from hosts.list. Left out when it runs on this server"
+    )]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

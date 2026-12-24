@@ -42,6 +42,11 @@ pub struct ServerStatusResult {
         description = "The paired devices and the open pairing link. Left out for a caller that may not manage pairing"
     )]
     pub pairing: Option<PairingStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Identifies the machine and account the server runs as. Servers that see the same files report the same value"
+    )]
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -328,6 +333,29 @@ pub struct DataConnectParams {
         description = "Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it"
     )]
     pub subprotocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The channel nonce the data connection will have, as a decimal number from 1 to 18446744073709551615. Leave it out and the server picks one"
+    )]
+    pub channel_nonce: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssuedTicket {
+    #[schemars(description = "The ticket, which is also in the result")]
+    pub ticket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The ref the ticket opens; left out for the bytes of a terminal")]
+    pub data_ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The subprotocol the ticket is bound to, if any")]
+    pub subprotocol: Option<String>,
+    pub expires_in_ms: u64,
+    #[schemars(
+        description = "The channel nonce the data connection opened with the ticket will have, as a decimal number from 1 to 18446744073709551615"
+    )]
+    pub channel_nonce: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

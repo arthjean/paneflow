@@ -112,7 +112,7 @@ pub fn surface_name(summary: &SessionSummary) -> String {
 }
 
 fn surface_value(alias: u64, summary: &SessionSummary, detached: bool) -> Value {
-    json!({
+    let mut row = json!({
         "surface_id": alias,
         "session": summary.manifest.session,
         "generation": summary.manifest.generation,
@@ -129,7 +129,11 @@ fn surface_value(alias: u64, summary: &SessionSummary, detached: bool) -> Value 
         "tab_title": Value::Null,
         "sandboxed": summary.manifest.launch.sandbox,
         "detached": detached,
-    })
+    });
+    if let Some(host) = &summary.manifest.launch.host {
+        row["host"] = json!(host);
+    }
+    row
 }
 
 fn current_hook(
@@ -682,6 +686,7 @@ mod tests {
                     sandbox_unix_scope: false,
                     sandbox_folder: None,
                     drawn: false,
+                    host: None,
                     profile: Default::default(),
                 },
                 lifecycle: SessionLifecycle::Running,

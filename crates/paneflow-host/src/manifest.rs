@@ -41,6 +41,8 @@ pub struct SessionLaunch {
     pub sandbox_folder: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(default, skip_serializing_if = "TerminalSurfaceProfile::is_normal")]
     pub profile: TerminalSurfaceProfile,
 }
@@ -433,6 +435,7 @@ mod tests {
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
                 drawn: false,
+                host: None,
                 profile: Default::default(),
             },
             lifecycle: SessionLifecycle::Running,

@@ -328,6 +328,7 @@ mod tests {
                             scrollback: Some("previous output".to_string()),
                             agent: Some("claude_code".to_string()),
                             font_size: Some(13.0),
+                            host: None,
                             session: Some(SessionId::new()),
                             agent_session: Some(AgentSessionRef {
                                 runtime: "com.anthropic.claude-code".to_string(),

@@ -5,8 +5,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use paneflow_api::history::{ErrorMessage, EventMessage, History, Layouts, RETRY_KEYS_REVISION};
+use paneflow_api::history::{
+    ErrorMessage, EventMessage, History, Layouts, REMOTE_SURFACES_REVISION, RETRY_KEYS_REVISION,
+};
 use paneflow_api::methods::events::EventDropped;
+use paneflow_api::methods::host::IssuedTicket;
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -173,6 +176,52 @@ pub struct Call<'a, P> {
     pub payload: Value,
     pub revision: u32,
     pub ordered_after: Option<&'a str>,
+    pub forwarded: Option<&'a Forwarded>,
+}
+
+const CLIENT_ID_BYTES: usize = 128;
+
+#[derive(Debug, Default)]
+pub struct Forwarded {
+    client: String,
+    issued: Mutex<Vec<IssuedTicket>>,
+}
+
+impl Forwarded {
+    pub fn named(client: &str) -> Option<Self> {
+        let valid = !client.is_empty()
+            && client.len() <= CLIENT_ID_BYTES
+            && client
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_:.".contains(&byte));
+        valid.then(|| Self {
+            client: client.to_owned(),
+            issued: Mutex::default(),
+        })
+    }
+
+    pub fn client(&self) -> &str {
+        &self.client
+    }
+
+    pub fn issued(&self, ticket: IssuedTicket) {
+        lock(&self.issued).push(ticket);
+    }
+
+    fn take_issued(&self) -> Vec<IssuedTicket> {
+        std::mem::take(&mut lock(&self.issued))
+    }
+}
+
+fn forwarded_in(named: Option<&RawValue>) -> Result<Option<Forwarded>, ApiError> {
+    let Some(raw) = named.filter(|raw| raw.get() != "null") else {
+        return Ok(None);
+    };
+    serde_json::from_str::<String>(raw.get())
+        .ok()
+        .and_then(|client| Forwarded::named(&client))
+        .map(Some)
+        .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "forwarded_for is not a client ID"))
 }
 
 pub trait Service: Send + Sync + 'static {
@@ -848,14 +897,25 @@ struct PendingCall<S: Service> {
 }
 
 impl<S: Service> PendingCall<S> {
-    fn answer(&mut self, method: &str, request: Unparsed, kept: usize, seq: u64) -> String {
+    fn answer(
+        &mut self,
+        method: &str,
+        request: Unparsed,
+        forwarded: Result<Option<Forwarded>, ApiError>,
+        kept: usize,
+        seq: u64,
+    ) -> String {
+        let forwarded = match forwarded {
+            Ok(forwarded) => forwarded,
+            Err(error) => return error_response(&self.id, seq, &error),
+        };
         let connection = Arc::clone(&self.connection);
         let (payload, _unfolding) = match connection.api.unfold(connection.owner, method, request) {
             Ok(unfolded) => unfolded,
             Err(error) => return error_response(&self.id, seq, &error),
         };
         self.holds_only(kept);
-        connection.response(&self.id, method, payload, seq)
+        connection.response(&self.id, method, payload, forwarded.as_ref(), seq)
     }
 
     fn holds_only(&mut self, bytes: usize) {
@@ -879,6 +939,7 @@ struct Envelope<'a> {
     payload: Option<&'a RawValue>,
     api_revision: Option<&'a RawValue>,
     api_min_revision: Option<&'a RawValue>,
+    forwarded_for: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -890,6 +951,7 @@ enum EnvelopeField {
     Payload,
     ApiRevision,
     ApiMinRevision,
+    ForwardedFor,
     #[serde(other)]
     Other,
 }
@@ -912,6 +974,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Envelope<'a> {
                     payload: None,
                     api_revision: None,
                     api_min_revision: None,
+                    forwarded_for: None,
                 };
                 while let Some(field) = map.next_key()? {
                     let slot = match field {
@@ -921,6 +984,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Envelope<'a> {
                         EnvelopeField::Payload => &mut envelope.payload,
                         EnvelopeField::ApiRevision => &mut envelope.api_revision,
                         EnvelopeField::ApiMinRevision => &mut envelope.api_min_revision,
+                        EnvelopeField::ForwardedFor => &mut envelope.forwarded_for,
                         EnvelopeField::Other => {
                             map.next_value::<IgnoredAny>()?;
                             continue;
@@ -1652,6 +1716,7 @@ impl<S: Service> Api<S> {
                     payload,
                     revision,
                     ordered_after: None,
+                    forwarded: None,
                 },
             )
         });
@@ -1971,6 +2036,11 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: String) -> Re
         .ok_or(CLOSE_PROTOCOL)?;
     let method: String = read_as(envelope.method).ok_or(CLOSE_PROTOCOL)?;
     let (payload, cost) = Unparsed::payload_of(envelope.payload, &text);
+    let forwarded = if connection.revision < REMOTE_SURFACES_REVISION {
+        Ok(None)
+    } else {
+        forwarded_in(envelope.forwarded_for)
+    };
     let seq = connection.outbox.last_seq();
     let bytes = text.len();
     let kept = 2 * id.len() + method.len() + WAITING_REQUEST_COST;
@@ -2003,7 +2073,7 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: String) -> Re
             }
             let text = connection
                 .departure
-                .while_answering(|| call.answer(&method, request, kept, seq));
+                .while_answering(|| call.answer(&method, request, forwarded, kept, seq));
             let outbox = Arc::clone(&connection.outbox);
             drop(call);
             room.hold_answer(&text);
@@ -2194,7 +2264,15 @@ impl<S: Service> Connection<S> {
         }
     }
 
-    fn response(&self, id: &str, method: &str, payload: Value, seq: u64) -> String {
+    fn response(
+        &self,
+        id: &str,
+        method: &str,
+        payload: Value,
+        forwarded: Option<&Forwarded>,
+        seq: u64,
+    ) -> String {
+        let forwarded = forwarded.filter(|forwarded| forwarded.client != self.client_id);
         let ordered_after = if self.api.service.ordered(method) {
             lock(&self.last_ordered).replace(id.to_owned())
         } else {
@@ -2209,13 +2287,19 @@ impl<S: Service> Connection<S> {
                 payload,
                 revision: self.revision,
                 ordered_after: ordered_after.as_deref(),
+                forwarded,
             },
         );
         let limit = self.outbox.max_message;
         match answered {
             Ok(result) => {
-                let text = json!({"type": "response", "id": id, "seq": seq, "payload": result})
-                    .to_string();
+                let mut frame =
+                    json!({"type": "response", "id": id, "seq": seq, "payload": result});
+                let issued = forwarded.map(Forwarded::take_issued).unwrap_or_default();
+                if !issued.is_empty() {
+                    frame["issued_tickets"] = json!(issued);
+                }
+                let text = frame.to_string();
                 if text.len() > limit {
                     error_response(
                         id,

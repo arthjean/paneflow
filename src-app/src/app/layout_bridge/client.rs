@@ -23,6 +23,7 @@ use crate::terminal::host_link::LaunchedProgram;
 
 const RETRY: Duration = Duration::from_millis(500);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
+const REACH_DEADLINE: Duration = Duration::from_secs(90);
 const IDLE_CHECK: Duration = Duration::from_millis(500);
 pub(crate) const VIEW_EVENTS: [&str; 6] = [
     "hosts_changed",
@@ -51,6 +52,10 @@ pub(crate) enum Request {
     },
     List,
     Hosts,
+    TerminalOn {
+        host: String,
+        beside: Option<u64>,
+    },
     Keymap,
     Ports {
         sessions: Vec<String>,
@@ -72,9 +77,12 @@ impl Request {
                 let kind = bounds.map_or("release_layer", |_| "hold_layer");
                 Some(kind.to_string())
             }
-            Self::View { .. } | Self::List | Self::Hosts | Self::Keymap | Self::Ports { .. } => {
-                None
-            }
+            Self::View { .. }
+            | Self::List
+            | Self::Hosts
+            | Self::TerminalOn { .. }
+            | Self::Keymap
+            | Self::Ports { .. } => None,
         }
     }
 }
@@ -115,6 +123,7 @@ pub(crate) enum Incoming {
     HostsChanged,
     Hosts(HostList),
     RemoteError(String),
+    TerminalNotOpened(String),
     AccessRemoved,
     RemoteAction {
         target: u64,
@@ -695,6 +704,10 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     continue;
                 }
             },
+            Request::TerminalOn { host, beside } => {
+                open_terminal_on(link, &host, beside, inbox);
+                continue;
+            }
             Request::Keymap => match read_keymap(link) {
                 Ok(keymap) => Incoming::Keymap {
                     generation: shared.generation,
@@ -726,6 +739,24 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
         if !inbox.send(incoming) {
             return false;
         }
+    }
+}
+
+fn open_terminal_on(link: &Link, host: &str, beside: Option<u64>, inbox: &Inbox) {
+    let mut params = json!({"variant": "terminal.shell", "host": host});
+    if let Some(surface) = beside {
+        params["surface_id"] = json!(surface);
+    }
+    let (link, answers) = (link.clone(), inbox.clone());
+    let spawned = std::thread::Builder::new()
+        .name("paneflow-terminal-on-host".into())
+        .spawn(move || {
+            if let Err(error) = link.call("surface.create", params, REACH_DEADLINE) {
+                let _ = answers.send(Incoming::TerminalNotOpened(error.message));
+            }
+        });
+    if let Err(error) = spawned {
+        let _ = inbox.send(Incoming::TerminalNotOpened(error.to_string()));
     }
 }
 
@@ -816,6 +847,86 @@ mod tests {
             relayed(&json!({"event": "tab.created", "payload": {}})),
             None
         );
+    }
+
+    #[test]
+    fn a_terminal_asked_on_a_saved_machine_opens_in_the_local_layout_or_says_why() {
+        use crate::test_server::{Network, TestServer, call, pair_through, pairing_address};
+
+        const PATIENCE: Duration = Duration::from_secs(60);
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let home = |more: Value| {
+            let home = tempfile::tempdir().unwrap();
+            let mut config = json!({"default_shell": shell, "shell_integration": false});
+            config
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+            home
+        };
+        let address = pairing_address();
+        let network = Network::to(address);
+        let far_home = home(json!({"server": {"pairing": {"listen": [address.to_string()]}}}));
+        let near_home = home(json!({}));
+        let far = TestServer::start(far_home.path());
+        let near = TestServer::start(near_home.path());
+        let (entry, _) = pair_through(&network, &far, near_home.path());
+        let own = crate::control_link::link(&near.endpoint).unwrap();
+        entry.register(&own, "Studio").unwrap();
+        let host = network.saved_as_a_host(&entry).id;
+        let folder = json!({"name": "here", "cwd": near_home.path()});
+        let workspace =
+            call(&near.endpoint, "workspace.create", folder, PATIENCE)["workspace_id"].clone();
+        let shown = || {
+            let asked = json!({"workspace_id": workspace});
+            let view = call(&near.endpoint, "workspace.view", asked, PATIENCE);
+            view["tabs"][0]["panes"].as_array().unwrap().clone()
+        };
+        let first = shown()[0]["surface"]["surface_id"].as_u64();
+        assert!(first.is_some(), "{:?}", shown());
+
+        let link = LayoutLink::start(near.endpoint.clone(), None, None).unwrap();
+        while !matches!(
+            link.incoming
+                .recv_timeout(PATIENCE)
+                .expect("the link opens"),
+            Incoming::Connected(_)
+        ) {}
+        link.send(Request::TerminalOn {
+            host: "nowhere".into(),
+            beside: first,
+        });
+        let refused = loop {
+            let incoming = link.incoming.recv_timeout(PATIENCE);
+            if let Incoming::TerminalNotOpened(message) = incoming.expect("the reason comes") {
+                break message;
+            }
+        };
+        assert!(refused.contains("nowhere"), "{refused}");
+        assert_eq!(shown().len(), 1);
+
+        link.send(Request::TerminalOn {
+            host: host.clone(),
+            beside: first,
+        });
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while shown().len() < 2 {
+            for incoming in link.incoming.try_iter() {
+                assert!(
+                    !matches!(incoming, Incoming::TerminalNotOpened(_)),
+                    "{incoming:?}"
+                );
+            }
+            assert!(std::time::Instant::now() < deadline, "{:?}", shown());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hosts: Vec<Value> = shown()
+            .iter()
+            .map(|pane| pane["surface"]["host"].clone())
+            .collect();
+        assert_eq!(hosts, [Value::Null, json!(host)]);
+        drop(link);
     }
 
     #[test]

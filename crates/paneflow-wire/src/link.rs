@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
-use paneflow_api::history::{History, RETRY_KEYS_REVISION};
+use paneflow_api::history::{History, REMOTE_SURFACES_REVISION, RETRY_KEYS_REVISION};
 use paneflow_api::retry;
 use serde_json::{Value, json};
 
@@ -288,6 +288,7 @@ struct Request<'a> {
     encoded: String,
     key: Option<String>,
     required: u32,
+    forwarded_for: Option<&'a str>,
 }
 
 impl Request<'_> {
@@ -295,8 +296,12 @@ impl Request<'_> {
         let keyed = self.key.as_ref().map(|key| {
             retry::with_key(self.method, revision, self.payload.clone(), key).to_string()
         });
+        let forwarded = self
+            .forwarded_for
+            .map(|client| format!(r#""forwarded_for":{},"#, Value::from(client)))
+            .unwrap_or_default();
         format!(
-            r#"{{"type":"request","id":{},"method":{},"payload":{}}}"#,
+            r#"{{"type":"request","id":{},"method":{},{forwarded}"payload":{}}}"#,
             Value::from(id),
             Value::from(self.method),
             keyed.as_ref().unwrap_or(&self.encoded),
@@ -572,6 +577,13 @@ impl Link {
 
     pub fn client_id(&self) -> String {
         lock(&self.inner.state).client_id.clone()
+    }
+
+    pub fn revision(&self) -> Option<u32> {
+        lock(&self.inner.state)
+            .connection
+            .as_ref()
+            .map(|connection| connection.revision)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -921,12 +933,25 @@ impl Link {
         timeout: Duration,
     ) -> Result<Value, LinkError> {
         let required = self.required_revision(method, &payload);
-        self.send_request(method, payload, timeout, None, required)
+        self.send_request(method, payload, timeout, None, required, None)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
                     self.emit(LinkEvent::RevisionTooLow { required });
                 }
             })
+    }
+
+    pub fn call_for(
+        &self,
+        client: &str,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        let required = self
+            .required_revision(method, &payload)
+            .max(REMOTE_SURFACES_REVISION);
+        self.send_request(method, payload, timeout, None, required, Some(client))
     }
 
     pub fn call_sent_by(
@@ -937,7 +962,7 @@ impl Link {
         timeout: Duration,
     ) -> Result<Value, LinkError> {
         let required = self.required_revision(method, &payload);
-        self.send_request(method, payload, timeout, Some(send_by), required)
+        self.send_request(method, payload, timeout, Some(send_by), required, None)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
                     self.emit(LinkEvent::RevisionTooLow { required });
@@ -962,7 +987,7 @@ impl Link {
         timeout: Duration,
     ) -> Result<Option<Value>, LinkError> {
         let required = self.required_revision(method, &payload);
-        match self.send_request(method, payload, timeout, send_by, required) {
+        match self.send_request(method, payload, timeout, send_by, required, None) {
             Err(error)
                 if matches!(error.code.as_str(), "revision_too_low" | "method_not_found") =>
             {
@@ -991,6 +1016,7 @@ impl Link {
         timeout: Duration,
         send_by: Option<Instant>,
         required: u32,
+        forwarded_for: Option<&str>,
     ) -> Reply {
         let deadline = Instant::now() + timeout;
         let send_by = send_by.map_or(deadline, |send_by| send_by.min(deadline));
@@ -1001,6 +1027,7 @@ impl Link {
             key: retry::creates(method, &payload).then(|| uuid::Uuid::new_v4().to_string()),
             payload,
             required,
+            forwarded_for,
         };
         resend_while_refused(
             send_by,
@@ -1521,6 +1548,7 @@ mod tests {
             encoded: String::new(),
             key: None,
             required: 0,
+            forwarded_for: None,
         };
         let first = {
             let link = link.clone();

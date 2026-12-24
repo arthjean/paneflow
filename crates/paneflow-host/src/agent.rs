@@ -188,6 +188,8 @@ pub struct AgentSnapshotEntry {
     pub lifecycle: SessionLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<crate::process::ProcessIdentity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_another_host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<paneflow_config::schema::WorkspaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

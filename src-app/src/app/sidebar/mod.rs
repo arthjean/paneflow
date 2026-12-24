@@ -607,21 +607,33 @@ impl PaneFlowApp {
             let id = item.host.id.clone();
             let action = item.action();
             let label = &item.host.label;
-            let toggle = div()
-                .id(SharedString::from(format!("remote-{id}")))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{action} {label}")))
-                .flex_none()
-                .rounded(rail_row_radius())
-                .px(px(6.))
-                .py(px(3.))
-                .text_color(ui.text_muted_color)
-                .hover(|style| {
-                    style
-                        .bg(crate::app::constants::sidebar_tab_hover_background())
-                        .text_color(ui.text_color)
-                })
-                .cursor_pointer()
+            let button = |name: String, spoken: String| {
+                div()
+                    .id(SharedString::from(name))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(spoken))
+                    .flex_none()
+                    .rounded(rail_row_radius())
+                    .px(px(6.))
+                    .py(px(3.))
+                    .text_color(ui.text_muted_color)
+                    .hover(|style| {
+                        style
+                            .bg(crate::app::constants::sidebar_tab_hover_background())
+                            .text_color(ui.text_color)
+                    })
+                    .cursor_pointer()
+            };
+            let host = id.clone();
+            let new_terminal = button(
+                format!("remote-terminal-{id}"),
+                format!("New Terminal on {label}"),
+            )
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_terminal_on(&host, cx);
+            }))
+            .child("New Terminal");
+            let toggle = button(format!("remote-{id}"), format!("{action} {label}"))
                 .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remote_hosts.toggle(&id, this.app_wake.clone());
                     cx.notify();
@@ -649,7 +661,7 @@ impl PaneFlowApp {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(label.clone()),
                         )
-                        .child(toggle),
+                        .child(div().flex().flex_none().child(new_terminal).child(toggle)),
                 )
                 .when(item.reconnecting(), |list| {
                     list.child(

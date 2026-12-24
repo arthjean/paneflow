@@ -67,6 +67,13 @@ pub(super) struct Asker<'a> {
     pub client: &'a str,
     pub local_owner: bool,
     pub revision: u32,
+    pub host: Option<&'a crate::host::SessionHost>,
+}
+
+impl Asker<'_> {
+    fn host_id_of(&self, record: &str) -> Option<String> {
+        self.host?.host_id_of(record)
+    }
 }
 
 fn invalid(field: &str, message: impl std::fmt::Display) -> ApiError {
@@ -348,6 +355,7 @@ impl Book {
                 .filter(|name| !name.is_empty()),
             updated_at: held.updated_at,
             source: held.source,
+            host_id: None,
         };
         if previous.as_ref() == Some(&host) {
             return Ok((host, false));
@@ -449,7 +457,33 @@ fn dated(mut declared: DeclaredHosts, held: &DeclaredHosts) -> DeclaredHosts {
     declared
 }
 
+const RECORD_ID_MAX_BYTES: usize = 256;
+
 impl ControlShared {
+    pub(crate) fn known_host(&self, home: &Path, id: &str) -> Result<Host, ApiError> {
+        if id.trim().is_empty()
+            || id.len() > RECORD_ID_MAX_BYTES
+            || id.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "host",
+                "expected the id of a server hosts.list gives",
+            ));
+        }
+        let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        Book::open(home)?
+            .shown()
+            .0
+            .into_iter()
+            .find(|host| host.id == id)
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no server is saved as {id}: read hosts.list"),
+                )
+            })
+    }
+
     pub(super) fn hosts(
         &self,
         home: &Path,
@@ -462,7 +496,11 @@ impl ControlShared {
         let before = book.hash()?;
         let (mut result, changed) = match method {
             "hosts.list" => {
-                return serde_json::to_value(book.list(asker.revision)?).map_err(storage_error);
+                let mut list = book.list(asker.revision)?;
+                for host in &mut list.hosts {
+                    host.host_id = asker.host_id_of(&host.id);
+                }
+                return serde_json::to_value(list).map_err(storage_error);
             }
             "hosts.put" => {
                 let PutParams { host } =

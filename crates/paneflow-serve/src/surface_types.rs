@@ -314,6 +314,7 @@ impl Surfaces {
                     ..SurfaceType::clone(&known.described)
                 })
                 .collect(),
+            host_id: paneflow_host::machine::host_id().map(str::to_owned),
         }
     }
 

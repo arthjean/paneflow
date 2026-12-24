@@ -477,7 +477,11 @@ impl TerminalView {
         profile: TerminalSurfaceProfile,
         cx: &mut Context<Self>,
     ) -> Self {
-        let SurfaceStart { env, shell } = start.into();
+        let SurfaceStart {
+            env,
+            shell,
+            on_another_host,
+        } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
@@ -490,6 +494,7 @@ impl TerminalView {
                 space_env: None,
                 surface_id: 0,
                 shell,
+                on_another_host,
             },
             SessionIntent::Create,
             None,
@@ -504,7 +509,11 @@ impl TerminalView {
         profile: TerminalSurfaceProfile,
         cx: &mut Context<Self>,
     ) -> Self {
-        let SurfaceStart { env, shell } = start.into();
+        let SurfaceStart {
+            env,
+            shell,
+            on_another_host,
+        } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
@@ -517,6 +526,7 @@ impl TerminalView {
                 space_env: None,
                 surface_id: 0,
                 shell,
+                on_another_host,
             },
             SessionIntent::Create,
             None,
@@ -531,7 +541,11 @@ impl TerminalView {
         session: paneflow_config::schema::SessionId,
         cx: &mut Context<Self>,
     ) -> Self {
-        let SurfaceStart { env, shell } = start.into();
+        let SurfaceStart {
+            env,
+            shell,
+            on_another_host,
+        } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
@@ -544,6 +558,7 @@ impl TerminalView {
                 space_env: None,
                 surface_id: 0,
                 shell,
+                on_another_host,
             },
             SessionIntent::Reattach,
             Some(session),
@@ -774,6 +789,7 @@ impl TerminalView {
         mut terminal: TerminalState,
         cx: &mut Context<Self>,
     ) -> Self {
+        terminal.on_another_host = launch.on_another_host;
         let focus_handle = cx.focus_handle();
 
         let search_input = cx.new(|cx| {
@@ -1035,6 +1051,7 @@ impl TerminalView {
                 space_env: None,
                 surface_id: crate::layout_ids::allocate(),
                 shell: None,
+                on_another_host: false,
             },
             terminal,
             cx,
@@ -1060,11 +1077,15 @@ impl gpui::Global for DisplayOnlyTerminals {}
 pub(crate) struct SurfaceStart {
     pub(crate) env: Option<std::collections::HashMap<String, String>>,
     pub(crate) shell: Option<String>,
+    pub(crate) on_another_host: bool,
 }
 
 impl From<Option<std::collections::HashMap<String, String>>> for SurfaceStart {
     fn from(env: Option<std::collections::HashMap<String, String>>) -> Self {
-        Self { env, shell: None }
+        Self {
+            env,
+            ..Self::default()
+        }
     }
 }
 
@@ -1073,6 +1094,7 @@ impl From<&paneflow_config::schema::SurfaceDefinition> for SurfaceStart {
         Self {
             env: definition.env.clone(),
             shell: definition.shell.clone(),
+            on_another_host: definition.host.is_some(),
         }
     }
 }
@@ -1089,6 +1111,7 @@ struct HostedLaunch {
     space_env: Option<std::collections::HashMap<String, String>>,
     surface_id: u64,
     shell: Option<String>,
+    on_another_host: bool,
 }
 
 impl HostedLaunch {
@@ -1418,7 +1441,7 @@ impl TerminalView {
     }
 
     pub(super) fn resolve_links_at_hover(&mut self, hover_point: Point, cx: &mut Context<Self>) {
-        if self.terminal.remote {
+        if self.terminal.names_files_elsewhere() {
             return;
         }
         let Some((line, mut line_text, mut char_to_col)) = self.hovered_line_text() else {
@@ -1626,7 +1649,7 @@ impl TerminalView {
 
 impl TerminalView {
     fn open_path_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal.remote {
+        if self.terminal.names_files_elsewhere() {
             return;
         }
         if self.path_picker.is_some() {
@@ -2346,6 +2369,7 @@ mod tests {
             fallback_to: None,
             surface_id: 1,
             shell: None,
+            on_another_host: false,
             space_env: Some(std::collections::HashMap::from([
                 (
                     "CLAUDE_CONFIG_DIR".to_string(),
@@ -6592,6 +6616,39 @@ mod tests {
             cx,
         );
         assert_eq!(*events.borrow(), vec!["open-alternate:main.rs".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn a_path_shown_by_another_host_is_never_looked_for_on_this_one(cx: &mut gpui::TestAppContext) {
+        fn look_here(
+            _line_text: &str,
+            _line: Line,
+            _char_to_column: &[usize],
+            _cwd: Option<&std::path::Path>,
+        ) -> Vec<HyperlinkZone> {
+            panic!("a path of another host was looked for here");
+        }
+        let there = paneflow_config::schema::SurfaceDefinition {
+            host: Some("host:lab".to_owned()),
+            ..Default::default()
+        };
+        assert!(SurfaceStart::from(&there).on_another_host);
+        let (terminal, _host, cx) = link_test_terminal(cx);
+        terminal.update(cx, |view, _cx| {
+            view.terminal.on_another_host = true;
+            view.hover_link_resolver = look_here;
+            view.hover_link_cache = None;
+        });
+        terminal.update(cx, |view, cx| {
+            view.link_modifier_held = true;
+            view.resolve_links_at_hover(Point::new(0, 5), cx);
+        });
+        cx.run_until_parked();
+        terminal.update_in(cx, |view, window, cx| {
+            view.open_path_picker(window, cx);
+            assert!(view.path_picker.is_none());
+            assert!(view.ctrl_hovered_link.is_none());
+        });
     }
 
     #[gpui::test]

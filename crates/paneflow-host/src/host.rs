@@ -190,6 +190,7 @@ struct SessionRecord {
     ancestors: Vec<crate::pane_facts::ProcessRef>,
     drawn: Option<crate::drawn::DrawnProgram>,
     resume_attempt: Option<ResumeAttemptReport>,
+    far: Option<Arc<crate::far::Far>>,
 }
 
 impl SessionRecord {
@@ -211,6 +212,7 @@ impl SessionRecord {
             ancestors: Vec::new(),
             drawn: None,
             resume_attempt: None,
+            far: None,
         }
     }
 
@@ -356,6 +358,7 @@ pub struct SessionHost {
     sessions: Mutex<BTreeMap<SessionId, SessionRecord>>,
     program_feeds: Mutex<BTreeMap<SessionId, ProgramFeed>>,
     launch_slots: std::sync::Condvar,
+    machines: crate::far::Machines,
     completed_records: std::sync::Condvar,
     shutdown_attempts: AtomicU64,
     agent_bus: AgentBus,
@@ -548,6 +551,7 @@ impl SessionHost {
             program_feeds: Mutex::new(BTreeMap::new()),
             resume_notices: resume_notices::ResumeNotices::default(),
             launch_slots: std::sync::Condvar::new(),
+            machines: crate::far::Machines::default(),
             completed_records: std::sync::Condvar::new(),
             shutdown_attempts: AtomicU64::new(0),
             agent_bus: AgentBus::new(),
@@ -1407,6 +1411,7 @@ impl SessionHost {
                     account_env: crate::agent::account_env(&summary.manifest.launch.env),
                     lifecycle: summary.manifest.lifecycle,
                     process: summary.manifest.process,
+                    on_another_host: summary.manifest.launch.host.is_some(),
                     workspace: summary.manifest.workspace,
                     title: summary.manifest.title,
                     cwd: Some(summary.manifest.current_cwd.unwrap_or(summary.manifest.cwd)),
@@ -1921,9 +1926,63 @@ impl SessionHost {
 
     pub fn create_noting(
         &self,
+        request: CreateSession,
+        drawn: Option<crate::drawn::DrawnProgram>,
+        created_as: &mut Option<CreatedSession>,
+    ) -> Result<SessionSummary, HostError> {
+        self.create_with(request, drawn, created_as, None)
+    }
+
+    pub fn create_far(
+        &self,
+        host: &str,
+        asked: &crate::far::FarRequest,
+        session: SessionId,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<crate::far::FarSession, crate::far::FarError> {
+        let record = self.control_shared().known_host(self.home(), host)?;
+        let opened = crate::far::Far::open(&self.machines, &record, self.home(), asked)?;
+        opened.terminal.shown_by(self.weak_self(), session.clone());
+        let request = CreateSession {
+            session: Some(session),
+            workspace,
+            title: asked.label.clone(),
+            ..CreateSession::default()
+        };
+        let mut created = None;
+        self.create_with(
+            request,
+            None,
+            &mut created,
+            Some(Arc::clone(&opened.terminal)),
+        )
+        .inspect_err(|_| opened.terminal.end())?;
+        Ok(crate::far::FarSession {
+            created,
+            types_its_command: opened.types_its_command,
+        })
+    }
+
+    pub fn host_id_of(&self, record: &str) -> Option<String> {
+        self.machines.host_id_of(record)
+    }
+
+    pub(crate) fn note_far_owner(&self, session: &SessionId, owner: Option<&str>) {
+        let far = self
+            .lock_sessions()
+            .get(session)
+            .and_then(|record| record.far.clone());
+        if let Some(far) = far {
+            far.owned_by(owner.map(str::to_owned));
+        }
+    }
+
+    fn create_with(
+        &self,
         mut request: CreateSession,
         drawn: Option<crate::drawn::DrawnProgram>,
         created_as: &mut Option<CreatedSession>,
+        far: Option<Arc<crate::far::Far>>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
@@ -1980,6 +2039,7 @@ impl SessionHost {
             .filter(|s| !s.is_empty())
         {
             Some(shell) => shell.to_string(),
+            None if far.is_some() => String::new(),
             None => {
                 let (shell, args) = default_shell();
                 if request.args.is_empty() {
@@ -2019,6 +2079,7 @@ impl SessionHost {
             sandbox_unix_scope: request.sandbox && request.sandbox_unix_scope,
             sandbox_folder,
             drawn: drawn.is_some(),
+            host: far.as_ref().map(|far| far.record().to_owned()),
             profile: request.profile,
         };
         let created = now_ms();
@@ -2068,6 +2129,7 @@ impl SessionHost {
             )?;
             let mut record = SessionRecord::fresh(Arc::clone(&manifest));
             record.appearance = request.appearance.clone();
+            record.far.clone_from(&far);
             record.cell = request.cell;
             record.drawn.clone_from(&drawn);
             record.launch = Some(PendingLaunch {
@@ -2183,6 +2245,7 @@ impl SessionHost {
             sandbox,
             program_resume: None,
             drawn: drawn.clone(),
+            far,
             timings: self.timings,
         };
         let created = self.launch(
@@ -2513,6 +2576,7 @@ impl SessionHost {
                 xt_checksum: settings.xt_checksum,
                 session: Some(guard.session.clone()),
                 program_resume: None,
+                far: None,
                 sandbox,
                 drawn: drawn.clone(),
                 timings: self.timings,
@@ -2594,6 +2658,11 @@ impl SessionHost {
         if record.launch.is_some() {
             return Err(HostError::LaunchPending(session.clone()));
         }
+        if current.launch.host.is_some() && !record.is_live() {
+            return Err(HostError::InvalidRequest(
+                "a terminal of another machine does not start again here; create a new one".into(),
+            ));
+        }
         if record.is_live() || current.lifecycle == SessionLifecycle::Starting {
             return Err(HostError::SessionLive(session.clone()));
         }
@@ -2661,7 +2730,8 @@ impl SessionHost {
             }
         }
         let settings = self.current_spawn_settings();
-        let token = (settings.advertises_program_resume
+        let token = (spec.far.is_none()
+            && settings.advertises_program_resume
             && crate::program_resume::token_allowed(
                 self.elevated.load(Ordering::Acquire),
                 settings.accept_elevated,
@@ -4316,6 +4386,7 @@ impl SessionHost {
             })
             .collect();
         if remaining.is_empty() {
+            self.machines.wait_for_closed_terminals(deadline);
             if let Err(error) = self.wait_for_completed_records(deadline) {
                 self.shutting_down.store(false, Ordering::Release);
                 return Err(error);

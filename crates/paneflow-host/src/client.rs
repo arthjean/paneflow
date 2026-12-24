@@ -860,7 +860,7 @@ fn expect_id(value: &Value, id: u64) -> Result<(), HostClientError> {
     }
 }
 
-fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
+pub(crate) fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
     let by_reason = match error.reason() {
         Some("busy") => Some(protocol::ERR_BUSY),
         Some("generation_mismatch") => Some(protocol::ERR_GENERATION_MISMATCH),

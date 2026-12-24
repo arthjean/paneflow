@@ -824,6 +824,23 @@ impl PaneFlowApp {
         self.pending_pane_focus = self.focused_layout_pane();
     }
 
+    pub(crate) fn open_terminal_on(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.remote_hosts.local();
+        let state = self.layout.model.state();
+        let beside = model_focus(state)
+            .and_then(|(_, slot)| state.slot(slot))
+            .and_then(|slot| slot.active_surface())
+            .map(|surface| surface.id.0);
+        let asked = self.layout.sync.push(Request::TerminalOn {
+            host: host.to_owned(),
+            beside,
+        });
+        if !asked {
+            self.show_toast("The Paneflow server is not connected.", cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn focused_layout_pane(&self) -> Option<gpui::Entity<crate::pane::Pane>> {
         model_focus(self.layout.model.state()).and_then(|(_, pane)| self.layout.pane(pane))
     }
@@ -845,6 +862,7 @@ impl PaneFlowApp {
             Incoming::HostsChanged => {
                 self.layout.sync.push(Request::Hosts);
             }
+            Incoming::TerminalNotOpened(message) => self.show_toast(message, cx),
             Incoming::Hosts(list) => {
                 self.remote_hosts.replace(list);
                 cx.notify();
@@ -1409,6 +1427,7 @@ mod tests {
                         drop: Vec::new(),
                         live: None,
                         availability: None,
+                        host: None,
                     },
                 })
                 .collect(),

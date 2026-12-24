@@ -75,6 +75,7 @@ pub struct SpawnSpec {
     pub sandbox: Option<crate::sandbox::SandboxPlan>,
     pub program_resume: Option<crate::program_resume::PaneToken>,
     pub drawn: Option<DrawnProgram>,
+    pub far: Option<Arc<crate::far::Far>>,
     pub timings: crate::timings::HostTimings,
 }
 
@@ -139,6 +140,7 @@ pub struct ViewportScan {
     pub title_sequence: u64,
     pub foreground: Option<crate::pane_facts::ProcessRef>,
     pub job: Option<Foreground>,
+    pub far_foreground: Option<paneflow_api::methods::facts::ForegroundProcess>,
     pub progress: Option<&'static str>,
     pub program_status: Option<ghostty::ProgramStatusReport>,
     pub program_records: Vec<crate::pane_facts::ProgramRecord>,
@@ -1081,6 +1083,7 @@ struct Session {
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child_pid: u32,
     process_tree: OwnedTree,
+    far: Option<Arc<crate::far::Far>>,
     cols: u16,
     rows: u16,
     cell: CellSize,
@@ -1330,14 +1333,29 @@ fn window_size(cols: u16, rows: u16, cell: CellSize) -> Result<ghostty::WindowSi
 }
 
 fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
-    let size = window_size(spec.cols, spec.rows, spec.cell.unwrap_or(DEFAULT_CELL))
+    let cell = spec.cell.unwrap_or(DEFAULT_CELL);
+    let size = window_size(spec.cols, spec.rows, cell)
         .map_err(|e| format!("invalid terminal size: {e}"))?;
-    let mut terminal = ghostty::DisplayTerminal::new(
-        size,
-        spec.scrollback_lines,
-        ghostty::TerminalAppearance::default(),
-    )
-    .map_err(|e| format!("terminal engine initialization failed: {e}"))?;
+    let mut terminal = match &spec.far {
+        Some(far) => {
+            let mut shown = crate::data_stream::restore_snapshot(
+                far.snapshot(),
+                cell,
+                spec.scrollback_lines,
+                ghostty::TerminalAppearance::default(),
+            )?;
+            shown
+                .resize(size)
+                .map_err(|e| format!("invalid terminal size: {e}"))?;
+            shown
+        }
+        None => ghostty::DisplayTerminal::new(
+            size,
+            spec.scrollback_lines,
+            ghostty::TerminalAppearance::default(),
+        )
+        .map_err(|e| format!("terminal engine initialization failed: {e}"))?,
+    };
     if let Some(appearance) = &spec.appearance {
         apply_appearance(&mut terminal, appearance)
             .map_err(|e| format!("terminal appearance could not be applied: {e}"))?;
@@ -1373,7 +1391,13 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     {
         log::warn!("paneflow-host: checksum reports could not be configured: {error}");
     }
-    if let Err(error) = terminal.set_resize_pull_scrollback(crate::pty::RESIZE_PULLS_SCROLLBACK) {
+    let pulls_scrollback = spec
+        .far
+        .as_ref()
+        .map_or(crate::pty::RESIZE_PULLS_SCROLLBACK, |far| {
+            !far.is_on_windows()
+        });
+    if let Err(error) = terminal.set_resize_pull_scrollback(pulls_scrollback) {
         log::warn!("paneflow-host: the resize scrollback policy could not be configured: {error}");
     }
     let scrollback_bytes = spec
@@ -1386,27 +1410,40 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     Ok(terminal)
 }
 
-fn start(
-    spec: SpawnSpec,
-    generation: SessionGeneration,
-    tx: SyncSender<Message>,
-    listing_wake: Weak<SyncSender<Message>>,
-    shared: &Arc<Shared>,
-    observer: RuntimeObserver,
-) -> Result<Session, String> {
-    if let Some(program) = spec.drawn.clone() {
-        return start_drawn(
-            &spec,
-            program,
-            generation,
-            tx,
-            listing_wake,
-            shared,
-            observer,
-        );
-    }
-    let terminal = new_terminal(&spec)?;
+struct Started {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    child_pid: u32,
+    sandbox_hold: Option<crate::sandbox::FolderHold>,
+}
 
+fn start_far(spec: &SpawnSpec, far: &Arc<crate::far::Far>, observer: &RuntimeObserver) -> Started {
+    observer(RuntimeNotice::ChildStarting);
+    let started = Started {
+        master: Box::new(crate::far::FarPty(Arc::clone(far))),
+        child: Box::new(crate::far::FarChild(Arc::clone(far))),
+        child_pid: 0,
+        sandbox_hold: None,
+    };
+    if let Err(error) = started.master.resize(pty_size(
+        spec.cols,
+        spec.rows,
+        spec.cell.unwrap_or(DEFAULT_CELL),
+    )) {
+        log::warn!("paneflow-host: a remote terminal keeps its first size: {error}");
+    }
+    if let Some(appearance) = &spec.appearance {
+        far.paint(appearance.clone());
+    }
+    started
+}
+
+fn start_child(
+    spec: &SpawnSpec,
+    generation: SessionGeneration,
+    shared: &Arc<Shared>,
+    observer: &RuntimeObserver,
+) -> Result<Started, String> {
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
@@ -1495,19 +1532,64 @@ fn start(
         }));
     }
     drop(pair.slave);
+    Ok(Started {
+        master: pair.master,
+        child,
+        child_pid,
+        sandbox_hold: hold,
+    })
+}
+
+fn start(
+    spec: SpawnSpec,
+    generation: SessionGeneration,
+    tx: SyncSender<Message>,
+    listing_wake: Weak<SyncSender<Message>>,
+    shared: &Arc<Shared>,
+    observer: RuntimeObserver,
+) -> Result<Session, String> {
+    if let Some(program) = spec.drawn.clone() {
+        return start_drawn(
+            &spec,
+            program,
+            generation,
+            tx,
+            listing_wake,
+            shared,
+            observer,
+        );
+    }
+    let terminal = new_terminal(&spec)?;
+
+    let Started {
+        master,
+        child,
+        child_pid,
+        sandbox_hold,
+    } = match &spec.far {
+        Some(far) => start_far(&spec, far, &observer),
+        None => start_child(&spec, generation, shared, &observer)?,
+    };
     let resume_origin = resume_origin(&spec, child_pid, shared);
     let resume_unavailable = (spec.program_resume.is_some() && resume_origin.is_none())
         .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
-        master: Some(pair.master),
+        image_sources: Arc::new(match &spec.far {
+            Some(_) => ImageSources::only_in(Vec::new()),
+            None => ImageSources::of(spec.sandbox.as_ref()),
+        }),
+        far: spec.far.clone(),
+        master: Some(master),
         child_pid,
-        process_tree: OwnedTree(Some(ProcessTreeOwner::new(ProcessIdentity::capture(
-            child_pid,
-        )))),
+        process_tree: OwnedTree(
+            spec.far
+                .is_none()
+                .then(|| ProcessTreeOwner::new(ProcessIdentity::capture(child_pid))),
+        ),
         resume_origin,
         resume_token: spec.program_resume.clone(),
         resume_unavailable,
-        sandbox_hold: hold,
+        sandbox_hold,
         ..Session::around(&spec, terminal, generation, listing_wake, shared, observer)
     };
     session.request_listing(Instant::now());
@@ -1539,10 +1621,12 @@ fn start(
             .master
             .as_ref()
             .ok_or_else(|| "the PTY master is missing".to_string())
-            .and_then(|master| wire_pty(master.as_ref(), tx, Arc::clone(shared)))
+            .and_then(|master| {
+                wire_pty(master.as_ref(), tx, Arc::clone(shared), spec.far.is_some())
+            })
     }))
     .unwrap_or_else(|_| Err("PTY wiring panicked after child creation".into()));
-    if ProcessIdentity::capture(child_pid).started_at.is_none() {
+    if session.far.is_none() && ProcessIdentity::capture(child_pid).started_at.is_none() {
         session.mark_unverified("the spawned child identity could not be captured".into());
     }
     match wired {
@@ -1578,6 +1662,7 @@ impl Session {
             pending_ground: Vec::new(),
             writer: None,
             drawn: None,
+            far: None,
             master: None,
             child_pid: 0,
             process_tree: OwnedTree(None),
@@ -1700,7 +1785,7 @@ fn spawn_child_waiter(
                 return;
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if crate::process::await_exit_unreaped(child_pid) {
+            if child_pid != 0 && crate::process::await_exit_unreaped(child_pid) {
                 let (ack_tx, ack_rx) = sync_channel::<()>(1);
                 if tx.send(Message::RootExiting(ack_tx)).is_ok() {
                     let _ = ack_rx.recv_timeout(root_exit_discovery_deadline);
@@ -1722,6 +1807,7 @@ fn wire_pty(
     master: &(dyn portable_pty::MasterPty + Send),
     tx: SyncSender<Message>,
     shared: Arc<Shared>,
+    far: bool,
 ) -> Result<SyncSender<Vec<u8>>, String> {
     let reader = master
         .try_clone_reader()
@@ -1738,7 +1824,7 @@ fn wire_pty(
     let (input_tx, input_rx) = sync_channel::<Vec<u8>>(INPUT_QUEUE_SLOTS);
     std::thread::Builder::new()
         .name("paneflow-host-pty-writer".into())
-        .spawn(move || write_pty_queue(writer, input_rx, accounting))
+        .spawn(move || write_pty_queue(writer, input_rx, accounting, far))
         .map_err(|e| format!("failed to start the PTY writer: {e}"))?;
     Ok(input_tx)
 }
@@ -1763,11 +1849,19 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: SyncSender<Message>, shared: A
     let _ = tx.send(Message::Eof);
 }
 
-fn write_pty_queue(mut writer: Box<dyn Write + Send>, rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
+fn write_pty_queue(
+    mut writer: Box<dyn Write + Send>,
+    rx: Receiver<Vec<u8>>,
+    shared: Arc<Shared>,
+    far: bool,
+) {
     while let Ok(bytes) = rx.recv() {
-        let written = writer
-            .write_all(&crate::pty::program_input(&bytes))
-            .and_then(|()| writer.flush());
+        let input = if far {
+            std::borrow::Cow::Borrowed(bytes.as_slice())
+        } else {
+            crate::pty::program_input(&bytes)
+        };
+        let written = writer.write_all(&input).and_then(|()| writer.flush());
         shared
             .input_queued_bytes
             .fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -2032,6 +2126,9 @@ impl Session {
             }
             GroundOp::Appearance(appearance) => {
                 apply_appearance(terminal, &appearance)?;
+                if let Some(far) = &self.far {
+                    far.paint(appearance.clone());
+                }
                 let message = crate::data_stream::theme_message(&appearance);
                 if let Some(line) = &self.drawn {
                     line.recolor(appearance.clone());
@@ -2046,10 +2143,16 @@ impl Session {
                 if let Some(line) = &self.drawn {
                     line.ask_redraw();
                 }
+                if let Some(far) = &self.far {
+                    far.clear();
+                }
                 serde_json::json!({"type": "clear"})
             }
             GroundOp::Reset => {
                 terminal.reset();
+                if let Some(far) = &self.far {
+                    far.reset();
+                }
                 self.images.terminal_was_reset();
                 self.shared.resets.fetch_add(1, Ordering::AcqRel);
                 if let Some(line) = &self.drawn {
@@ -2069,6 +2172,8 @@ impl Session {
         };
         for event in terminal.drain_events() {
             match event {
+                ghostty::BackendEvent::WritePty(_) if self.far.is_some() => {}
+                ghostty::BackendEvent::WorkingDirectory(_) if self.far.is_some() => {}
                 ghostty::BackendEvent::WritePty(bytes) => {
                     let bytes = without_names_given_here(bytes);
                     if let Some(line) = &self.drawn {
@@ -2333,12 +2438,13 @@ impl Session {
             }
             Command::EncodeKey(input, option, reply) => {
                 let result = match option {
-                    Some(meta) => encode_client_key(
-                        terminal,
-                        &input,
-                        meta,
-                        cfg!(windows) && self.drawn.is_none(),
-                    ),
+                    Some(meta) => {
+                        let behind_conpty = match &self.far {
+                            Some(far) => far.is_on_windows(),
+                            None => cfg!(windows) && self.drawn.is_none(),
+                        };
+                        encode_client_key(terminal, &input, meta, behind_conpty)
+                    }
                     None => terminal.encode_key(&input),
                 };
                 let _ = reply.send(result.map_err(|e| RuntimeError::Engine(e.to_string())));
@@ -2467,6 +2573,7 @@ impl Session {
             title_owner: self.title_owner.clone(),
             title_sequence: self.shared.title_sequence.load(Ordering::Acquire),
             foreground,
+            far_foreground: self.far.as_ref().and_then(|far| far.foreground()),
             job,
             progress: self.progress.filter(|_| !records.has_reported()),
             program_status: records.published(),
@@ -2856,7 +2963,7 @@ impl Session {
     fn begin_stop(&mut self, reply: Option<SyncSender<StopReport>>, deadline: Instant) {
         self.writer = None;
         self.close_drawing();
-        if !self.process_tree.is_owned() && self.exit.is_none() {
+        if self.far.is_none() && !self.process_tree.is_owned() && self.exit.is_none() {
             self.reader_eof = true;
             self.record_exit(ExitOutcome {
                 code: 0,
@@ -2881,6 +2988,10 @@ impl Session {
     }
 
     fn signal_tree(&mut self, force: bool, deadline: Instant) {
+        if let Some(far) = &self.far {
+            far.end();
+            return;
+        }
         let Some(tree) = &mut self.process_tree.0 else {
             return;
         };
@@ -3466,6 +3577,7 @@ pub(crate) mod tests {
             sandbox: None,
             drawn: None,
             program_resume: None,
+            far: None,
             timings: crate::timings::HostTimings::default(),
         }
     }
