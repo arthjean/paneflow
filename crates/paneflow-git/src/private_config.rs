@@ -21,7 +21,7 @@ const LINKED_DIRECTORIES: &[&str] = &[
 
 const COPIED_FILE_CAP: u64 = 256 * 1024 * 1024;
 
-const CONFIG_DEADLINE: Duration = Duration::from_secs(5);
+const CONFIG_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
 const CONFIG_STDOUT_CAP: u64 = 1024 * 1024;
 

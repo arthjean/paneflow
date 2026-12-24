@@ -141,6 +141,10 @@ fn the_first_large_message_of_every_connection_counts_too() {
     let server = serve_api_holding(MemoryLimits {
         unread_requests: 2 * MIB,
         unread_first_requests: 2 * MIB,
+        payloads: PayloadLimits {
+            at_once: 8 * MIB,
+            largest: 8 * MIB,
+        },
         ..MemoryLimits::default()
     });
     let text = format!(

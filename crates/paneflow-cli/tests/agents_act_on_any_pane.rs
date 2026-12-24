@@ -140,8 +140,8 @@ impl Machine {
         );
     }
 
-    fn starts_sandboxed_panes(&self) -> bool {
-        let started = self.try_call(
+    fn needs_sandboxed_panes(&self) {
+        self.call(
             "session.create",
             json!({
                 "shell": crate::paneflow_executable(),
@@ -150,16 +150,6 @@ impl Machine {
                 "sandbox": true,
             }),
         );
-        if let Err(reason) = &started {
-            assert!(
-                reason.contains("bwrap")
-                    && std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                        .is_none_or(|required| required != "1"),
-                "{reason}"
-            );
-            eprintln!("skipped: this machine starts no sandboxed pane: {reason}");
-        }
-        started.is_ok()
     }
 }
 
@@ -210,8 +200,8 @@ fn acts_on(machine: &Machine, target: &Target, act: impl Fn(&str, Value)) {
 
 fn acts_through_the_cli_and_lua(sandbox: bool) {
     let machine = Machine::start();
-    if sandbox && !machine.starts_sandboxed_panes() {
-        return;
+    if sandbox {
+        machine.needs_sandboxed_panes();
     }
     let folder = tempfile::tempdir().unwrap();
 

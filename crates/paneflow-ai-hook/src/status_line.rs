@@ -40,8 +40,21 @@ pub(crate) fn relay(endpoint: &Path, session: &str, generation: Option<u64>) {
         received_at_ms: paneflow_ipc_client::ai_hook::epoch_millis().unwrap_or(0),
     };
     if let Some(params) = relay_params(input, &context) {
-        let _ = crate::transport::send_event_params(endpoint, params, STATUS_LINE_DEADLINE);
+        let _ = crate::transport::send_event_params(endpoint, params, deadline());
     }
+}
+
+#[cfg(not(debug_assertions))]
+fn deadline() -> Duration {
+    STATUS_LINE_DEADLINE
+}
+
+#[cfg(debug_assertions)]
+fn deadline() -> Duration {
+    env::var("PANEFLOW_TEST_STATUS_LINE_DEADLINE_MS")
+        .ok()
+        .and_then(|millis| millis.parse().ok())
+        .map_or(STATUS_LINE_DEADLINE, Duration::from_millis)
 }
 
 pub(crate) fn parse_input(bytes: &[u8]) -> Option<Value> {

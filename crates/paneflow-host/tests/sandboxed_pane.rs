@@ -158,7 +158,7 @@ impl Drop for Fixture {
     }
 }
 
-fn run_probe(fixture: &Fixture, unix_scope: bool) -> Option<(String, Value)> {
+fn run_probe(fixture: &Fixture, unix_scope: bool) -> (String, Value) {
     let abstract_name = format!("paneflow-sandbox-test-{}-{unix_scope}", std::process::id());
     let _abstract =
         UnixListener::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
@@ -179,7 +179,7 @@ fn run_probe(fixture: &Fixture, unix_scope: bool) -> Option<(String, Value)> {
     .into_iter()
     .map(|(key, value)| (key.to_string(), value))
     .collect();
-    let created = fixture.host.create(CreateSession {
+    let summary = fixture.host.create(CreateSession {
         cwd: Some(fixture.cwd.path().display().to_string()),
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
         args: vec![
@@ -195,33 +195,16 @@ fn run_probe(fixture: &Fixture, unix_scope: bool) -> Option<(String, Value)> {
         sandbox_unix_scope: unix_scope,
         ..CreateSession::default()
     });
-    let summary = match created {
-        Ok(summary) => summary,
-        Err(HostError::SpawnFailed { reason, .. }) => {
-            assert!(
-                std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                    .is_none_or(|required| required != "1"),
-                "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-            );
-            assert!(
-                reason.contains("bwrap"),
-                "a pane this machine cannot sandbox fails naming bwrap: {reason}"
-            );
-            return None;
-        }
-        Err(other) => panic!("unexpected launch error: {other}"),
-    };
+    let summary = summary.unwrap();
     assert!(summary.manifest.launch.sandbox);
     assert_eq!(summary.manifest.launch.sandbox_unix_scope, unix_scope);
-    Some((summary.manifest.session.to_string(), wait_for(&out)))
+    (summary.manifest.session.to_string(), wait_for(&out))
 }
 
 #[test]
 fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
     let fixture = Fixture::open();
-    let Some((session, report)) = run_probe(&fixture, false) else {
-        return;
-    };
+    let (session, report) = run_probe(&fixture, false);
     let session = paneflow_host::SessionId::parse(&session).unwrap();
     assert_eq!(report["whoami"]["principal"], "pane", "{report}");
     assert_eq!(report["whoami"]["session"], session.as_str(), "{report}");
@@ -281,9 +264,7 @@ fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
 #[test]
 fn the_unix_scope_opt_in_refuses_a_socket_created_outside_the_sandbox() {
     let fixture = Fixture::open();
-    let Some((_, report)) = run_probe(&fixture, true) else {
-        return;
-    };
+    let (_, report) = run_probe(&fixture, true);
     assert_eq!(report["whoami"]["principal"], "pane", "{report}");
     if paneflow_host::sandbox::landlock_abi() >= 9 {
         assert_eq!(report["outside_socket"], json!(libc::EACCES), "{report}");
@@ -313,19 +294,7 @@ fn a_launch_env_request_sandboxes_the_pane_across_a_restart_and_an_unknown_one_i
         }
         other => panic!("an unknown sandbox must refuse the launch: {other:?}"),
     }
-    let summary = match launch(paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE) {
-        Ok(summary) => summary,
-        Err(HostError::SpawnFailed { reason, .. }) => {
-            assert!(
-                std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                    .is_none_or(|required| required != "1"),
-                "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-            );
-            assert!(reason.contains("bwrap"), "{reason}");
-            return;
-        }
-        Err(other) => panic!("unexpected launch error: {other}"),
-    };
+    let summary = launch(paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE).unwrap();
     let launched = &summary.manifest.launch;
     assert!(launched.sandbox && launched.sandbox_unix_scope);
     assert!(

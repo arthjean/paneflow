@@ -18,8 +18,8 @@ use crate::snapshot::{COPIED_ENTRY, write_private_file};
 use crate::work_tree::{WorkTreeHold, is_a_plain_name, shown};
 use crate::worktree::{
     ADD_DEADLINE, GIT_DEADLINE, HOW_TO_CLEAR_IT, INCLUDE_FILE, IncludeCopy, OWNER_MARKER_FILE,
-    copy_into_new_file, ensure_real_dirs, included_by_default, probe_git, resolve_base_commit,
-    retry_while_held,
+    answer, copy_into_new_file, ensure_real_dirs, included_by_default, probe_git,
+    resolve_base_commit, retry_while_held,
 };
 use crate::worktree_content::path_from_bytes;
 use paneflow_home::held::{Folder, NewFile};
@@ -106,10 +106,13 @@ impl Start {
             repo,
             &["rev-parse", "--symbolic-full-name", &named],
             GIT_DEADLINE,
-        )
-        .ok()
-        .filter(|name| name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"));
-        Ok(Self { commit, reference })
+        )?;
+        let is_a_branch =
+            reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/");
+        Ok(Self {
+            commit,
+            reference: is_a_branch.then_some(reference),
+        })
     }
 }
 
@@ -250,18 +253,20 @@ fn add_undoing(
     a_step_is_done();
     make_it_usable(&registered, &entry, undo)?;
     let (used, commit) = (checkout.to_path_buf(), start.commit.clone());
+    let (of, its_entry) = (repo.to_path_buf(), registered.path().to_path_buf());
     let lock = branch
         .as_ref()
         .map(|branch| (Rc::clone(&branch.folder), Rc::clone(&branch.lock)));
     undo.unless(move || {
-        let has_a_commit = resolve_base_commit(&used, None).is_ok_and(|now| now != commit);
-        if !has_a_commit {
-            return None;
-        }
+        let why = match commit_registered_in(&of, &its_entry) {
+            Ok(now) if now == commit => return None,
+            Ok(_) => "it is already on another commit".to_string(),
+            Err(error) => format!("Paneflow cannot tell whether it has a new commit: {error}"),
+        };
         let unlocked = lock.map_or(Ok(()), |(folder, lock)| release(&folder, &lock));
         let left = unlocked.err().map(|left| format!(", and {left}"));
         Some(format!(
-            "The worktree at {} is left, because it is already on another commit{}",
+            "The worktree at {} is left, because {why}{}",
             shown(&used),
             left.unwrap_or_default()
         ))
@@ -279,6 +284,18 @@ fn add_undoing(
         );
     }
     Ok(start.commit)
+}
+
+fn commit_registered_in(repo: &Path, entry: &Path) -> Result<String, String> {
+    let mut git_dir = OsString::from("--git-dir=");
+    git_dir.push(entry);
+    let asked = ["rev-parse", "--verify", "HEAD"];
+    let mut command = git(
+        GitProfile::Probe,
+        [git_dir].into_iter().chain(asked.map(Into::into)),
+    );
+    command.current_dir(repo);
+    answer(command, &asked, GIT_DEADLINE)
 }
 
 #[cfg(not(test))]

@@ -152,7 +152,11 @@ pub(crate) fn on_instructions(lua: &Lua, shared: &Shared) {
         return;
     };
     if let Some(recording) = recording.as_mut() {
-        recording.sample(lua, shared.executor.now(), shared.executor.slice_started());
+        recording.sample(
+            lua,
+            shared.executor.now(),
+            shared.executor.slice_started().unwrap_or_default(),
+        );
     }
 }
 

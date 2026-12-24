@@ -18,7 +18,7 @@ use crate::pointers::{
 use crate::private_config::{Layout, PrivateConfig, Setting};
 use crate::work_tree::Hidden;
 
-const CONFIG_QUERY_DEADLINE: Duration = Duration::from_secs(5);
+const CONFIG_QUERY_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
 const CONFIG_QUERY_STDOUT_CAP: u64 = 1024 * 1024;
 

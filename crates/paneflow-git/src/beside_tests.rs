@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -638,7 +638,7 @@ fn what_a_pane_keeps_paneflow_from_undoing_is_named() {
     let _root = scoped_root(bench.at("worktrees"));
     let repo = bench.repo("repo");
     let _pane = open_a_pane_in(&bench, &repo);
-    let git_dir = repo.join(".git");
+    let (git_dir, checkouts) = (repo.join(".git"), bench.at("worktrees"));
     let kept_open = std::cell::RefCell::new(None);
     let refused = {
         let _at_work = at_each_step(move |step| {
@@ -649,7 +649,9 @@ fn what_a_pane_keeps_paneflow_from_undoing_is_named() {
                     .share_mode(0)
                     .open(index);
                 kept_open.replace(Some(opened.unwrap()));
-                std::fs::write(git_dir.join("refs/heads/feat/x"), "planted\n").unwrap();
+                for checkout in checkouts_in(&checkouts) {
+                    std::fs::remove_file(checkout.join(".git")).unwrap();
+                }
             }
         });
         worktree::create_branch_checkout(&repo, "feat/x", None).unwrap_err()
@@ -1418,6 +1420,92 @@ fn a_commit_the_user_made_in_the_new_worktree_is_never_undone() {
     assert_eq!(fixture::run(&place, &["status", "--porcelain"]), "");
     let subject = fixture::run(&repo, &["log", "-1", "--format=%s", "feat/x"]);
     assert_eq!(subject.trim(), "by the user");
+}
+
+#[test]
+fn a_git_that_runs_out_of_time_is_never_taken_for_an_answer() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let _slow = crate::command::OutOfTime::from_now();
+    for refused in [
+        worktree::validate_branch_name(&repo, "feat/x").unwrap_err(),
+        worktree::resolve_base_commit(&repo, None).unwrap_err(),
+        worktree::branch_exists(&repo, "main").unwrap_err(),
+    ] {
+        assert!(refused.contains("exceeded its deadline"), "{refused}");
+    }
+}
+
+#[test]
+fn a_commit_the_user_made_is_kept_when_git_runs_out_of_time() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let place = bench.at("place");
+    let refused = {
+        let (users, made) = (repo.clone(), place.clone());
+        let slow = std::cell::RefCell::new(None);
+        let _user = PaneAtWork::on(move |moment| {
+            let is_usable = users.join(".git/worktrees/place/HEAD").exists();
+            if moment == Moment::BetweenSteps && is_usable && slow.borrow().is_none() {
+                std::fs::write(made.join("b.txt"), "b\n").unwrap();
+                fixture::commit_all(&made, "by the user");
+                *slow.borrow_mut() = Some(crate::command::OutOfTime::from_now());
+            }
+        });
+        worktree::add_worktree(&repo, &place, "feat/x", true, None).unwrap_err()
+    };
+
+    assert!(refused.contains("cannot tell whether"), "{refused}");
+    assert_eq!(fixture::run(&place, &["status", "--porcelain"]), "");
+    let subject = fixture::run(&repo, &["log", "-1", "--format=%s", "feat/x"]);
+    assert_eq!(subject.trim(), "by the user");
+}
+
+#[test]
+fn a_commit_the_user_made_is_kept_when_git_cannot_read_it() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let aside = bench.at("aside");
+    let made = Rc::new(RefCell::new(None));
+    let refused = {
+        let (users, aside, made) = (repo.clone(), aside.clone(), Rc::clone(&made));
+        let slow = RefCell::new(None);
+        let _user = PaneAtWork::on(move |moment| {
+            if moment != Moment::BetweenSteps || slow.borrow().is_some() {
+                return;
+            }
+            let Some(entry) = std::fs::read_dir(users.join(".git/worktrees"))
+                .ok()
+                .and_then(|mut entries| entries.next())
+                .map(|entry| entry.unwrap().path())
+                .filter(|entry| entry.join("HEAD").exists())
+            else {
+                return;
+            };
+            let pointer = std::fs::read_to_string(entry.join("gitdir")).unwrap();
+            let place = Path::new(pointer.trim()).parent().unwrap().to_path_buf();
+            std::fs::write(place.join("b.txt"), "b\n").unwrap();
+            fixture::commit_all(&place, "by the user");
+            let commit = fixture::run(&place, &["rev-parse", "HEAD"]);
+            let (folder, file) = commit.trim().split_at(2);
+            let object = users.join(".git/objects").join(folder).join(file);
+            std::fs::rename(&object, &aside).unwrap();
+            *made.borrow_mut() = Some((place, object));
+            *slow.borrow_mut() = Some(crate::command::OutOfTime::once_after(0));
+        });
+        worktree::create_detached_checkout(&repo, None).unwrap_err()
+    };
+    let (place, object) = made.take().unwrap();
+    std::fs::rename(&aside, &object).unwrap();
+
+    assert!(refused.contains("exceeded its deadline"), "{refused}");
+    let kept = fixture::run(&repo, &["log", "--all", "--format=%s"]);
+    assert!(kept.contains("by the user"), "{kept}{refused}");
+    assert_eq!(fixture::run(&place, &["status", "--porcelain"]), "");
+    assert!(refused.contains("already on another commit"), "{refused}");
 }
 
 #[test]

@@ -314,3 +314,22 @@ fn an_agy_that_exits_on_its_own_leaves_no_record_to_resume() {
     assert!(!lost.live);
     assert!(lost.resume_candidate.is_none(), "{lost:?}");
 }
+
+#[test]
+fn an_agy_that_ended_just_before_its_server_was_killed_is_still_offered() {
+    let mut bench = Bench::new(CONVERSATION, false, Some(OUTCOME_DEADLINE * 120));
+    let session = bench.create();
+    bench.type_line(&session, "agy");
+    let Some(record) = bench.reported(&session) else {
+        return;
+    };
+    bench.type_line(&session, "");
+    let agy = libc::pid_t::try_from(record.owner.pid).unwrap();
+    wait_for("the end of agy", || {
+        (unsafe { libc::kill(agy, 0) } != 0).then_some(())
+    });
+    bench.kill_host();
+    bench.start_host();
+    let candidate = bench.summary(&session).resume_candidate.unwrap();
+    assert_eq!(candidate.argv, record.argv);
+}

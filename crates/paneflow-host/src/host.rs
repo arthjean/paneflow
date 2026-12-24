@@ -24,7 +24,7 @@ use crate::persistence::{
 use crate::protocol::{HOST_PROTOCOL_VERSION, HostIdentity, InputOrigin, local_engine_identity};
 use crate::runtime::{
     Checkpoint, CompletedRecord, LaunchCancel, LaunchWait, OutputSlice, RuntimeError,
-    RuntimeNotice, RuntimeObserver, STARTUP_DEADLINE, SessionRuntime, SpawnSpec, StopReport,
+    RuntimeNotice, RuntimeObserver, SessionRuntime, SpawnSpec, StopReport,
 };
 use crate::timings::HostTimings;
 use paneflow_api::methods::events::TerminalSizeChange;
@@ -2663,9 +2663,7 @@ impl SessionHost {
                 }
             }
         }
-        let startup_wait = respond_by
-            .saturating_duration_since(Instant::now())
-            .min(STARTUP_DEADLINE);
+        let startup_wait = respond_by.saturating_duration_since(Instant::now());
         match handle.wait(startup_wait) {
             LaunchWait::Ready(runtime) | LaunchWait::Recovery(runtime) => {
                 self.commit_launch(&session, operation, runtime, respond_by)

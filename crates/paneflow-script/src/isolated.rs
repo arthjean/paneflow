@@ -68,11 +68,8 @@ fn stop_reason(shared: &Shared) -> Option<&'static CStr> {
     if crate::config::expired_limit(shared).is_some() {
         return Some(c"timeout: the function ran for too long");
     }
-    let ran = shared
-        .executor
-        .now()
-        .saturating_sub(shared.executor.slice_started());
-    (ran > SLICE_LIMIT).then_some(c"timeout: the Lua code ran for more than 2 s without waiting")
+    (shared.executor.ran_without_waiting() > SLICE_LIMIT)
+        .then_some(c"timeout: the Lua code ran for more than 2 s without waiting")
 }
 
 pub(crate) fn within_limits(lua: &Lua) -> mlua::Result<()> {

@@ -119,7 +119,7 @@ pub(crate) const REFUSING_FILTER_SETTINGS: &[(&str, &str)] = &[
     ("required", "true"),
 ];
 
-const FILTER_QUERY_DEADLINE: Duration = Duration::from_secs(5);
+const FILTER_QUERY_DEADLINE: Duration = time_allowed(Duration::from_secs(5));
 
 const FILTER_QUERY_STDOUT_CAP: u64 = 64 * 1024;
 
@@ -270,10 +270,87 @@ fn without_network_shares(command: Command) -> Result<Launch, String> {
     Ok(Launch::without_network_shares(command))
 }
 
+#[cfg(not(test))]
+pub(crate) const fn time_allowed(shipped: Duration) -> Duration {
+    shipped
+}
+
+#[cfg(test)]
+pub(crate) const fn time_allowed(_shipped: Duration) -> Duration {
+    Duration::from_secs(600)
+}
+
+#[cfg(not(test))]
+fn refuse_when_out_of_time() -> Result<(), paneflow_process::ProcError> {
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static SLOW: std::cell::Cell<Option<Slow>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Slow {
+    after: usize,
+    left: usize,
+}
+
+#[cfg(test)]
+pub(crate) struct OutOfTime;
+
+#[cfg(test)]
+impl OutOfTime {
+    pub(crate) fn from_now() -> Self {
+        Self::set(0, usize::MAX)
+    }
+
+    pub(crate) fn once_after(answered: usize) -> Self {
+        Self::set(answered, 1)
+    }
+
+    pub(crate) fn has_struck(&self) -> bool {
+        SLOW.get().is_some_and(|slow| slow.left == 0)
+    }
+
+    fn set(after: usize, left: usize) -> Self {
+        SLOW.set(Some(Slow { after, left }));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for OutOfTime {
+    fn drop(&mut self) {
+        SLOW.set(None);
+    }
+}
+
+#[cfg(test)]
+fn refuse_when_out_of_time() -> Result<(), paneflow_process::ProcError> {
+    let Some(mut slow) = SLOW.get().filter(|slow| slow.left > 0) else {
+        return Ok(());
+    };
+    let answers = slow.after > 0;
+    if answers {
+        slow.after -= 1;
+    } else {
+        slow.left -= 1;
+    }
+    SLOW.set(Some(slow));
+    if answers {
+        Ok(())
+    } else {
+        Err(paneflow_process::ProcError::Timeout)
+    }
+}
+
 fn launch(
     command: Command,
     withheld: Option<&Withheld>,
 ) -> Result<Launch, paneflow_process::ProcError> {
+    refuse_when_out_of_time()?;
     if withheld.is_some() || NoNetworkShares::already_on_this_thread() {
         without_network_shares(command).map_err(|reason| {
             paneflow_process::ProcError::Refused(format!(

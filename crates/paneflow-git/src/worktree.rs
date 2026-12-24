@@ -18,8 +18,8 @@ use crate::unsaved::{Removed, refuse_what_no_snapshot_saves};
 use crate::work_tree::{self, WorkTreeHold};
 use crate::worktree_content::path_from_bytes;
 
-pub(crate) const GIT_DEADLINE: Duration = Duration::from_secs(10);
-pub(crate) const ADD_DEADLINE: Duration = Duration::from_secs(120);
+pub(crate) const GIT_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(10));
+pub(crate) const ADD_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(120));
 pub(crate) const STDOUT_CAP: u64 = 256 * 1024;
 const LISTING_STDOUT_CAP: u64 = 512 * 1024 * 1024;
 const REMOVE_ATTEMPTS: usize = 6;
@@ -330,12 +330,12 @@ impl Checkout<'_> {
 
     fn head_to_save(&self) -> Result<String, String> {
         self.head().map_err(|error| match self.branch() {
-            Some(branch) => format!(
+            Ok(Some(branch)) => format!(
                 "its branch {branch} has no commit, or was deleted, so a snapshot has nothing to \
                  build on. Commit the files in a terminal, or bring the branch back with: git \
                  update-ref refs/heads/<branch> <commit>, then try again"
             ),
-            None => error,
+            Ok(None) | Err(_) => error,
         })
     }
 
@@ -415,11 +415,9 @@ impl Checkout<'_> {
             .collect())
     }
 
-    fn branch(&self) -> Option<String> {
+    fn branch(&self) -> Result<Option<String>, String> {
         let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
-        answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
-            .ok()
-            .filter(|branch| !branch.is_empty())
+        found(self.git(GitProfile::Probe, &args), &args)
     }
 }
 
@@ -543,7 +541,7 @@ fn succeeded(out: &paneflow_process::BoundedOutput, what: &str) -> Result<(), St
     ))
 }
 
-fn is_held_by_a_reference(repo_root: &Path, commit: &str) -> bool {
+fn is_held_by_a_reference(repo_root: &Path, commit: &str) -> Result<bool, String> {
     let list = [
         "for-each-ref",
         "--count=1",
@@ -553,7 +551,7 @@ fn is_held_by_a_reference(repo_root: &Path, commit: &str) -> bool {
         "refs/remotes",
         "refs/tags",
     ];
-    probe_git(repo_root, &list, GIT_DEADLINE).is_ok_and(|found| !found.is_empty())
+    Ok(!probe_git(repo_root, &list, GIT_DEADLINE)?.is_empty())
 }
 
 fn holds_nothing_to_save(
@@ -570,7 +568,7 @@ fn holds_nothing_to_save(
         && !hides_files_from_status(worktree_path, GIT_DEADLINE)?
         && checkout.edits_set_aside()?.is_empty()
         && checkout.commits_left_behind()?.is_empty()
-        && (checkout.branch().is_some() || is_held_by_a_reference(repo_root, &checkout.head()?)))
+        && (checkout.branch()?.is_some() || is_held_by_a_reference(repo_root, &checkout.head()?)?))
 }
 
 fn snapshot_worktree(
@@ -585,7 +583,7 @@ fn snapshot_worktree(
         git_dir: registered_git_dir(repo_root, worktree_path)?,
     };
     let head = checkout.head_to_save()?;
-    let branch = checkout.branch();
+    let branch = checkout.branch()?;
     let set_aside = checkout.edits_set_aside()?;
     let left_behind = checkout.commits_left_behind()?;
     let kept_out: Vec<String> = ways_out
@@ -670,7 +668,7 @@ fn snapshot_worktree(
         && left_behind.is_empty()
         && staged == head_tree
         && ways_out.is_empty()
-        && (branch.is_some() || is_held_by_a_reference(repo_root, &head));
+        && (branch.is_some() || is_held_by_a_reference(repo_root, &head)?);
     if nothing_to_save {
         return Ok(None);
     }
@@ -734,11 +732,16 @@ fn record_snapshot(repo_root: &Path, name: &str, commit: &str) -> Result<String,
             _ => format!("{SNAPSHOT_REF_PREFIX}{name}-{attempt}"),
         };
         let create = ["update-ref", &reference, commit, ONLY_IF_ABSENT];
-        match run_git(repo_root, &create, GIT_DEADLINE) {
-            Ok(_) => return Ok(reference),
-            Err(error) if attempt == SNAPSHOT_NAMES_TO_TRY => return Err(error),
-            Err(_) => attempt += 1,
+        let Err(error) = run_git(repo_root, &create, GIT_DEADLINE) else {
+            return Ok(reference);
+        };
+        if reference_at(repo_root, &reference)?.as_deref() == Some(commit) {
+            return Ok(reference);
         }
+        if attempt == SNAPSHOT_NAMES_TO_TRY {
+            return Err(error);
+        }
+        attempt += 1;
     }
 }
 
@@ -852,26 +855,17 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             && !entries
                 .iter()
                 .any(|entry| entry.branch.as_deref() == Some(branch))
-            && probe_git(
-                held_repo,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}"),
-                ],
-                GIT_DEADLINE,
-            )
-            .is_ok_and(|sha| sha == snapshot.head)
+            && reference_at(held_repo, &format!("refs/heads/{branch}"))?.as_ref()
+                == Some(&snapshot.head)
         {
             run_deep_git(held_path, &["switch", "--quiet", branch], ADD_DEADLINE)?;
         }
         let tree = format!("{}^{{tree}}", snapshot.commit);
         run_deep_git(held_path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
         write_files_a_sparse_checkout_skips(held_path, snapshot)?;
-        let staged = format!("{}^2^{{tree}}", snapshot.commit);
-        let find = ["rev-parse", "--verify", "--quiet", &staged];
-        let staged = probe_git(held_repo, &find, GIT_DEADLINE).ok();
+        let staged = parents_of(held_repo, &snapshot.commit)?
+            .get(1)
+            .map(|staged| format!("{staged}^{{tree}}"));
         let reset = ["reset", "--quiet"].into_iter();
         let reset = reset.chain(staged.as_deref()).chain(["--", "."]);
         run_deep_git(held_path, &reset.collect::<Vec<_>>(), ADD_DEADLINE)?;
@@ -889,21 +883,23 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
     Ok(path)
 }
 
+fn parents_of(repo: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let list = ["rev-list", "--parents", "--max-count=1", commit];
+    let listed = probe_git(repo, &list, GIT_DEADLINE)?;
+    Ok(listed.split(' ').skip(1).map(str::to_string).collect())
+}
+
 fn log_commits_left_behind(checkout: &Path, snapshot: &Snapshot) -> Result<(), String> {
-    let parents_of = |commit: &str| {
-        let list = ["rev-list", "--parents", "--max-count=1", commit];
-        probe_git(checkout, &list, GIT_DEADLINE)
-    };
-    let parents = parents_of(&snapshot.commit)?;
-    let Some(staged) = parents.split(' ').nth(2) else {
+    let parents = parents_of(checkout, &snapshot.commit)?;
+    let Some(staged) = parents.get(1) else {
         return Ok(());
     };
-    let parents = parents_of(staged)?;
-    let left_behind: Vec<&str> = parents.split(' ').skip(2).collect();
+    let parents = parents_of(checkout, staged)?;
+    let left_behind = parents.get(1..).unwrap_or_default();
     if left_behind.is_empty() {
         return Ok(());
     }
-    for commit in left_behind.into_iter().chain([snapshot.head.as_str()]) {
+    for commit in left_behind.iter().chain([&snapshot.head]) {
         let log = [
             "update-ref",
             "--no-deref",
@@ -918,9 +914,7 @@ fn log_commits_left_behind(checkout: &Path, snapshot: &Snapshot) -> Result<(), S
 }
 
 fn give_back_edits_set_aside(repo_root: &Path, snapshot: &Snapshot) -> Result<(), String> {
-    let list = ["rev-list", "--parents", "--max-count=1", &snapshot.commit];
-    let parents = probe_git(repo_root, &list, GIT_DEADLINE)?;
-    for commit in parents.split(' ').skip(3) {
+    for commit in parents_of(repo_root, &snapshot.commit)?.iter().skip(2) {
         let message = format!("autostash of {}", snapshot.label());
         let store = ["stash", "store", "--quiet", "-m", &message, commit];
         run_git(
@@ -1342,7 +1336,49 @@ fn what_git_was_asked(args: &[&str]) -> String {
         .join(" ")
 }
 
-fn answer(
+fn what_git_accepts(repo: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let mut command = git(GitProfile::Probe, args);
+    command.current_dir(repo);
+    let what = what_git_was_asked(args);
+    let out =
+        crate::command::run(command, GIT_DEADLINE, STDOUT_CAP).map_err(|error| error.of(&what))?;
+    if out.status.code().is_none() {
+        succeeded(&out, &what)?;
+    }
+    let accepted = out.status.success();
+    Ok(accepted.then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+}
+
+fn found(command: std::process::Command, args: &[&str]) -> Result<Option<String>, String> {
+    let what = what_git_was_asked(args);
+    let out =
+        crate::command::run(command, GIT_DEADLINE, STDOUT_CAP).map_err(|error| error.of(&what))?;
+    if says_no(&out) {
+        return Ok(None);
+    }
+    succeeded(&out, &what)?;
+    Ok(Some(
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    ))
+}
+
+pub(crate) fn says_no(quiet: &paneflow_process::BoundedOutput) -> bool {
+    const FATAL: i32 = 128;
+    match quiet.status.code() {
+        Some(1) => true,
+        Some(FATAL) => quiet.stderr.is_empty(),
+        _ => false,
+    }
+}
+
+fn reference_at(repo: &Path, reference: &str) -> Result<Option<String>, String> {
+    let args = ["rev-parse", "--verify", "--quiet", reference];
+    let mut command = git(GitProfile::Probe, args);
+    command.current_dir(repo);
+    found(command, &args)
+}
+
+pub(crate) fn answer(
     command: std::process::Command,
     args: &[&str],
     deadline: Duration,
@@ -1399,18 +1435,8 @@ pub fn parse_worktree_porcelain(stdout: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
-pub fn branch_exists(repo_root: &Path, branch: &str) -> bool {
-    probe_git(
-        repo_root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-        GIT_DEADLINE,
-    )
-    .is_ok()
+pub fn branch_exists(repo_root: &Path, branch: &str) -> Result<bool, String> {
+    Ok(reference_at(repo_root, &format!("refs/heads/{branch}"))?.is_some())
 }
 
 pub fn list_branches(repo_root: &Path) -> Result<Vec<String>, String> {
@@ -1509,24 +1535,14 @@ pub fn validate_branch_name(repo_root: &Path, branch: &str) -> Result<(), String
     if branch.is_empty() {
         return Err("Branch name is empty".to_string());
     }
-    probe_git(
-        repo_root,
-        &["check-ref-format", "--branch", branch],
-        GIT_DEADLINE,
-    )
-    .map(|_| ())
-    .map_err(|error| {
-        if error.contains(crate::hardening::SANDBOX_REACHES_IT) {
-            error
-        } else {
-            format!("'{branch}' is not a valid branch name")
-        }
-    })
+    what_git_accepts(repo_root, &["check-ref-format", "--branch", branch])?
+        .map(|_| ())
+        .ok_or_else(|| format!("'{branch}' is not a valid branch name"))
 }
 
 pub fn validate_new_branch_name(repo_root: &Path, branch: &str) -> Result<(), String> {
     validate_branch_name(repo_root, branch)?;
-    if branch_exists(repo_root, branch) {
+    if branch_exists(repo_root, branch)? {
         return Err(format!("branch '{branch}' already exists"));
     }
     Ok(())
@@ -1538,7 +1554,7 @@ pub fn create_branch_checkout(
     base: Option<&str>,
 ) -> Result<PreparedCheckout, String> {
     validate_branch_name(repo_root, branch)?;
-    if branch_exists(repo_root, branch) {
+    if branch_exists(repo_root, branch)? {
         return prepare_branch_checkout(repo_root, branch);
     }
     let entries = list_worktrees(repo_root)?;
@@ -1564,18 +1580,20 @@ pub fn resolve_base_commit(repo_root: &Path, base: Option<&str>) -> Result<Strin
     if base.starts_with('-') {
         return Err(format!("'{base}' is not a valid base"));
     }
-    probe_git(
-        repo_root,
+    commit_named(repo_root, base)?.ok_or_else(|| format!("'{base}' does not name a commit"))
+}
+
+fn commit_named(repo: &Path, name: &str) -> Result<Option<String>, String> {
+    what_git_accepts(
+        repo,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
             "--end-of-options",
-            &format!("{base}^{{commit}}"),
+            &format!("{name}^{{commit}}"),
         ],
-        GIT_DEADLINE,
     )
-    .map_err(|_| format!("'{base}' does not name a commit"))
 }
 
 pub fn detached_checkout_label(base: Option<&str>, sha: &str) -> String {
@@ -1647,7 +1665,7 @@ pub fn switch_checkout(repo_root: &Path, branch: &str, base: Option<&str>) -> Re
         return switch(repo_root, &commit, &["--detach", &commit]);
     }
     validate_branch_name(repo_root, branch)?;
-    if branch_exists(repo_root, branch) {
+    if branch_exists(repo_root, branch)? {
         return switch(repo_root, branch, &[branch]);
     }
     let commit = resolve_base_commit(repo_root, base)?;
@@ -2993,7 +3011,7 @@ mod tests {
         assert_eq!(remove_worktree(&repo_root, &path), Ok(()));
         assert!(!path.exists());
         assert!(
-            branch_exists(&repo_root, "feat/clean"),
+            branch_exists(&repo_root, "feat/clean").unwrap(),
             "removing the checkout never deletes the branch"
         );
     }
@@ -3496,7 +3514,7 @@ mod tests {
             .expect("a dirty worktree leaves a snapshot");
         assert!(!path.exists());
         assert_eq!(snapshot.branch.as_deref(), Some("feat/snap"));
-        assert!(branch_exists(&repo_root, "feat/snap"));
+        assert!(branch_exists(&repo_root, "feat/snap").unwrap());
         let listed = list_snapshots(&repo_root).expect("list");
         assert_eq!(listed, vec![snapshot.clone()]);
 
@@ -3537,6 +3555,100 @@ mod tests {
             !repo_dir.exists(),
             "the per-repository directory goes with its last worktree"
         );
+    }
+
+    struct WorkInProgress {
+        _tmp: tempfile::TempDir,
+        _root: test_support::RootGuard,
+        repo_root: PathBuf,
+        path: PathBuf,
+    }
+
+    impl WorkInProgress {
+        fn on_its_branch() -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = test_support::scoped_root(tmp.path().join("worktrees"));
+            let repo_root = tmp.path().join("repo");
+            init_test_repo(&repo_root);
+            let path = create_branch_checkout(&repo_root, "feat/slow", None)
+                .expect("create")
+                .path;
+            std::fs::write(path.join("README.md"), "staged\n").expect("staged edit");
+            crate::fixture::run(&path, &["add", "README.md"]);
+            std::fs::write(path.join("README.md"), "edited\n").expect("tracked edit");
+            std::fs::write(path.join("notes.txt"), "untracked\n").expect("untracked file");
+            Self {
+                _tmp: tmp,
+                _root: root,
+                repo_root,
+                path,
+            }
+        }
+
+        fn is_whole(&self, when: &str) {
+            let read = |name: &str| std::fs::read_to_string(self.path.join(name)).ok();
+            assert_eq!(read("README.md").as_deref(), Some("edited\n"), "{when}");
+            assert_eq!(read("notes.txt").as_deref(), Some("untracked\n"), "{when}");
+            let staged = crate::fixture::run(&self.path, &["show", ":README.md"]);
+            assert_eq!(staged, "staged\n", "{when}");
+            let branch = current_branch(&self.path);
+            assert_eq!(branch.as_deref(), Some("feat/slow"), "{when}");
+        }
+
+        fn remove(&self) -> Snapshot {
+            snapshot_and_remove(&self.repo_root, &self.path)
+                .expect("remove")
+                .expect("a dirty worktree leaves a snapshot")
+        }
+
+        fn when_one_call_is_slow<T>(
+            &self,
+            answered: usize,
+            act: impl FnOnce() -> Result<T, String>,
+        ) -> Option<Result<T, String>> {
+            let slow = crate::command::OutOfTime::once_after(answered);
+            let outcome = act();
+            slow.has_struck().then_some(outcome)
+        }
+    }
+
+    #[test]
+    fn a_slow_git_call_during_a_restore_loses_neither_the_work_nor_the_snapshot() {
+        let work = WorkInProgress::on_its_branch();
+        let mut snapshot = work.remove();
+        for answered in 0.. {
+            let restore = || restore_snapshot(&work.repo_root, &snapshot);
+            let Some(restored) = work.when_one_call_is_slow(answered, restore) else {
+                break;
+            };
+            let when = format!("slow after {answered} calls: {restored:?}");
+            if restored.is_ok() {
+                work.is_whole(&when);
+                snapshot = work.remove();
+            } else {
+                let kept = list_snapshots(&work.repo_root).expect("list");
+                assert!(kept.contains(&snapshot), "{when}");
+            }
+        }
+        work.is_whole("no call was slow");
+    }
+
+    #[test]
+    fn a_slow_git_call_during_a_removal_loses_none_of_the_work() {
+        let work = WorkInProgress::on_its_branch();
+        for answered in 0.. {
+            let remove = || snapshot_and_remove(&work.repo_root, &work.path);
+            let Some(removed) = work.when_one_call_is_slow(answered, remove) else {
+                break;
+            };
+            let when = format!("slow after {answered} calls: {removed:?}");
+            if let Ok(snapshot) = removed {
+                let snapshot = snapshot.expect(&when);
+                restore_snapshot(&work.repo_root, &snapshot).expect(&when);
+            }
+            work.is_whole(&when);
+        }
+        assert!(!work.path.exists());
     }
 
     #[test]
@@ -3716,7 +3828,7 @@ mod tests {
 
         switch_checkout(&repo_root, "feat/local", None).expect("create in place");
         assert_eq!(current_branch(&repo_root).as_deref(), Some("feat/local"));
-        assert!(branch_exists(&repo_root, "feat/local"));
+        assert!(branch_exists(&repo_root, "feat/local").unwrap());
 
         std::fs::write(repo_root.join("wip.txt"), "wip\n").expect("dirty file");
         switch_checkout(&repo_root, "main", None).expect("existing branch carries the change");

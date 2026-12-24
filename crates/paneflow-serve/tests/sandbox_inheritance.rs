@@ -129,6 +129,15 @@ impl Bench {
         self.launch_as(SessionId::new(), sandbox, unix_scope)
     }
 
+    fn launch_in_a_sandbox(&self, unix_scope: bool) -> SessionId {
+        let session = self.launch(true, unix_scope);
+        assert!(
+            self.running().contains(&session),
+            "this needs a sandbox: on Linux, install bubblewrap"
+        );
+        session
+    }
+
     fn launch_as(&self, session: SessionId, sandbox: bool, unix_scope: bool) -> SessionId {
         let launched = self.core().create(CreateSession {
             session: Some(session.clone()),
@@ -253,7 +262,7 @@ fn pane(session: &SessionId) -> Principal {
 fn a_sandboxed_pane_whose_endpoint_is_closed_still_starts_only_sandboxed_panes() {
     let mut bench = Bench::new();
     for unix_scope in [false, true] {
-        let parent = bench.launch(true, unix_scope);
+        let parent = bench.launch_in_a_sandbox(unix_scope);
         bench.core().close_pane_endpoint(&parent);
         bench.open_worker_with_a_plain_workspace();
         let child = bench.pane_split_by(&parent);
@@ -308,15 +317,17 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
     let mut bench = Bench::new();
     bench.open_worker_with_a_plain_workspace();
     let before = bench.sessions();
-    let _ = bench.call(
-        &Principal::Window,
-        "surface.split",
-        json!({
-            "direction": "vertical",
-            "cwd": bench.tools.path(),
-            "env": {SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW}
-        }),
-    );
+    bench
+        .call(
+            &Principal::Window,
+            "surface.split",
+            json!({
+                "direction": "vertical",
+                "cwd": bench.tools.path(),
+                "env": {SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW}
+            }),
+        )
+        .unwrap();
     let parent = bench.sessions().difference(&before).next().unwrap().clone();
     assert!(bench.launched_with(&parent).sandbox);
     let view = bench
@@ -333,9 +344,12 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
             opened["env"][SANDBOX_REQUEST_ENV] == SANDBOX_REQUEST_PANEFLOW
         })
         .unwrap_or_else(|| panic!("the sandboxed pane is in {view}"));
-    let has_started = bench.running().contains(&parent);
+    assert!(
+        bench.running().contains(&parent),
+        "this needs a sandbox: on Linux, install bubblewrap"
+    );
     let shown = &held["surface"]["definition"]["session"];
-    assert_eq!(*shown, json!(has_started.then_some(&parent)), "{view}");
+    assert_eq!(*shown, json!(parent), "{view}");
     bench
         .call(
             &Principal::Window,
@@ -473,7 +487,7 @@ impl SurfaceDriver for Gauge {
 #[test]
 fn a_surface_created_by_a_sandboxed_pane_stays_in_the_sandbox_or_is_refused() {
     let mut bench = Bench::new();
-    let parent = bench.launch(true, true);
+    let parent = bench.launch_in_a_sandbox(true);
     bench.open_worker_with_a_plain_workspace();
     let worker = bench.server.as_ref().unwrap().worker();
     for (name, sandbox, confines) in [
@@ -692,7 +706,7 @@ fn surface_showing(value: &Value, session: &SessionId) -> Value {
 #[test]
 fn a_sandboxed_pane_resumed_by_a_new_server_still_starts_only_sandboxed_panes() {
     let mut bench = Bench::new();
-    let parent = bench.launch(true, true);
+    let parent = bench.launch_in_a_sandbox(true);
     bench.close_core();
     bench.open_core();
     bench.open_worker_with_a_plain_workspace();

@@ -235,11 +235,16 @@ fn the_host_binary_reads_each_caller_through_the_kernel_peer_source() {
         line_value(&screen, "whoami workspace="),
         Some(workspace.as_str())
     );
-    let outside = host
+    let mut outside = host
         .client(&ClientHello::control("paneflow-cli"))
         .call("system.whoami", json!({}))
         .unwrap();
-    assert_eq!(outside, json!({"principal": "external"}));
+    assert_eq!(outside["identity"].take()["pid"], std::process::id());
+    assert!(outside["account"].take().is_string());
+    assert_eq!(
+        outside,
+        json!({"principal": "external", "identity": null, "account": null})
+    );
 
     let expected = format!("({})", expected_peer_source());
     let pane_line = host.classification_of(host.leader(&session), "pane");

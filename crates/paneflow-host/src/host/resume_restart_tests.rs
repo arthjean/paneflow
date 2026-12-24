@@ -10,6 +10,7 @@ use super::*;
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
 const UNHURRIED: HostTimings = HostTimings {
     stop_action_budget: OUTCOME_DEADLINE,
+    launch_response_budget: OUTCOME_DEADLINE,
     ..HostTimings::DEFAULT
 };
 const HELD_WRITE: Duration = Duration::from_secs(1);
@@ -929,7 +930,13 @@ fn a_stop_between_the_admission_of_a_program_and_its_record(
 }
 
 fn a_pane_running_two_programs() -> (Pane, Program, Program) {
-    let pane = Pane::that_ran("first");
+    let pane = Pane::with_timings(
+        "first",
+        HostTimings {
+            viewport_scan_interval: OUTCOME_DEADLINE * 120,
+            ..UNHURRIED
+        },
+    );
     pane.host().restart(&pane.session, None).unwrap();
     pane.change(|manifest| {
         let _ = manifest.program_resume.discard_all();

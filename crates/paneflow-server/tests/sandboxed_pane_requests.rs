@@ -515,9 +515,7 @@ fn change_the_configuration_from_the_sandbox() {
 #[test]
 fn a_sandboxed_pane_changes_no_file_the_server_accepts_as_its_configuration() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let home = bench.home.path();
     let lua = home.join(paneflow_home::LUA_DIR_NAME);
     std::fs::create_dir_all(&lua).unwrap();
@@ -587,7 +585,7 @@ mod runtime_dirs {
         chosen: &Path,
         session: &Path,
         sockets: &[&Path],
-    ) -> Option<(PathBuf, Value)> {
+    ) -> (PathBuf, Value) {
         let bench = Bench::open_with(
             |server, _| {
                 server
@@ -599,11 +597,9 @@ mod runtime_dirs {
                 chosen.join(usual.file_name().unwrap())
             },
         );
-        if !bench.starts_sandboxed_panes() {
-            return None;
-        }
+        bench.needs_sandboxed_panes();
         let reached = attempts_of_a_sandboxed_pane(&bench, sockets);
-        Some((bench.endpoint.clone(), reached))
+        (bench.endpoint.clone(), reached)
     }
 
     fn attempts_of_a_sandboxed_pane(bench: &Bench, sockets: &[&Path]) -> Value {
@@ -649,9 +645,7 @@ mod runtime_dirs {
         ];
         for place in places {
             let bench = bench_listening_at(place);
-            if !bench.starts_sandboxed_panes() {
-                return;
-            }
+            bench.needs_sandboxed_panes();
             assert_eq!(
                 attempts_of_a_sandboxed_pane(&bench, &[]),
                 json!([false]),
@@ -663,9 +657,7 @@ mod runtime_dirs {
 
     #[test]
     fn a_server_whose_endpoint_lies_in_its_home_refuses_sandboxed_panes() {
-        if !Bench::open().starts_sandboxed_panes() {
-            return;
-        }
+        Bench::open().needs_sandboxed_panes();
         let bench = bench_listening_at(|home| home.join("server.sock"));
         let refused = bench
             .try_as_window(
@@ -713,11 +705,8 @@ mod runtime_dirs {
             ];
             let sockets = expected.map(|(name, _)| inside(name));
             let sockets = sockets.each_ref().map(PathBuf::as_path);
-            let Some((_, reached)) =
-                reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets)
-            else {
-                return;
-            };
+            let (_, reached) =
+                reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets);
             let mut wanted = expected.map(|(_, reached)| reached).to_vec();
             wanted.push(false);
             assert_eq!(reached, json!(wanted), "{sockets:?}");
@@ -746,11 +735,8 @@ mod runtime_dirs {
             .chain([&kept])
             .map(|socket| socket.0.as_path())
             .collect();
-        let Some((endpoint, reached)) =
-            reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets)
-        else {
-            return;
-        };
+        let (endpoint, reached) =
+            reached_from_a_sandboxed_pane(chosen.path(), session.path(), &sockets);
         sockets.push(&endpoint);
         let expected: Vec<bool> = sockets
             .iter()
@@ -948,24 +934,11 @@ impl Bench {
             .unwrap_or_else(|error| panic!("{method}: {error}"))
     }
 
-    fn starts_sandboxed_panes(&self) -> bool {
-        let started = self.try_as_window(
+    fn needs_sandboxed_panes(&self) {
+        self.as_window(
             "session.create",
             json!({"shell": shell(), "cwd": self.pane_dir.path(), "sandbox": true}),
         );
-        match started {
-            Ok(_) => true,
-            Err(reason) => {
-                assert!(
-                    std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                        .is_none_or(|required| required != "1"),
-                    "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-                );
-                assert!(reason.contains("bwrap"), "{reason}");
-                eprintln!("skipped: this machine starts no sandboxed pane: {reason}");
-                false
-            }
-        }
     }
 
     fn open_sandboxed_pane(&self) -> SandboxedPane<'_> {
@@ -1376,9 +1349,7 @@ fn refused_as(answer: &Value, expected: &str) -> bool {
 #[test]
 fn only_the_window_trusts_a_folder_and_only_once_no_sandboxed_pane_is_open_there() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let restricted = bench.folders_opened_to_sandboxes();
     let folder = real(bench.pane_dir.path());
@@ -1409,9 +1380,7 @@ fn only_the_window_trusts_a_folder_and_only_once_no_sandboxed_pane_is_open_there
 #[test]
 fn a_folder_is_trusted_after_a_crash_only_once_the_programs_of_its_sandboxed_pane_ended() {
     let mut bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let sandboxed = bench.detach_a_program_from_a_pane(true);
     let ordinary = bench.detach_a_program_from_a_pane(false);
 
@@ -1521,9 +1490,7 @@ fn a_hidden_token_of_a_sandboxed_pane_keeps_the_folder_closed() {
 #[test]
 fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_array() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let cwd = text_of(bench.pane_dir.path());
     let named = json!({"cwd": cwd, "shell": shell(), "title": "by name"});
@@ -1550,9 +1517,7 @@ fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_a
 #[test]
 fn a_sandboxed_pane_keeps_its_rights_and_its_sandbox_through_the_anonymous_listener() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let own = json!({"cwd": bench.pane_dir.path(), "shell": shell(), "title": "by network"});
     let created = pane.call_over_the_network("session.create", own);
@@ -1582,9 +1547,7 @@ fn a_sandboxed_pane_keeps_its_rights_and_its_sandbox_through_the_anonymous_liste
 #[test]
 fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let answers = [
         pane.call("client.key", pane.shortcut()),
@@ -1623,9 +1586,7 @@ fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program
 #[test]
 fn the_script_of_a_sandboxed_program_runs_with_the_authority_of_that_program_only() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let script = format!(
         "paneflow.bind('f5', function(ctx)\n\
@@ -1712,9 +1673,7 @@ fn said(answer: &Value) -> String {
 #[test]
 fn a_sandboxed_pane_opens_panes_only_in_its_own_folder_and_the_user_opens_them_anywhere() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let keys = bench.outside.path().join("keys");
     std::fs::create_dir(&keys).unwrap();
@@ -1899,24 +1858,28 @@ fn acts_on_any_pane_of_any_workspace(bench: &Bench, agent: &SandboxedPane<'_>) {
     }
 }
 
+fn window_pid(pane: &SandboxedPane<'_>) -> Vec<Value> {
+    let answer = pane.call("client.list", json!({}));
+    let clients = answer["result"]["clients"].as_array().unwrap();
+    clients
+        .iter()
+        .filter(|client| client["info"]["kind"] == "app")
+        .map(|client| client["pid"].clone())
+        .collect()
+}
+
 #[test]
-fn only_a_pane_outside_every_sandbox_reads_the_process_of_the_other_clients() {
+fn a_pane_outside_every_sandbox_reads_the_process_of_the_other_clients() {
     let bench = Bench::open();
-    let window_pid = |pane: &SandboxedPane<'_>| {
-        let answer = pane.call("client.list", json!({}));
-        let clients = answer["result"]["clients"].as_array().unwrap();
-        clients
-            .iter()
-            .filter(|client| client["info"]["kind"] == "app")
-            .map(|client| client["pid"].clone())
-            .collect::<Vec<_>>()
-    };
     let ordinary = bench.open_ordinary_pane();
     assert_eq!(window_pid(&ordinary), [json!(std::process::id())]);
+}
+
+#[test]
+fn a_sandboxed_pane_reads_no_process_of_the_other_clients() {
     let bench = Bench::open();
-    if bench.starts_sandboxed_panes() {
-        assert_eq!(window_pid(&bench.open_sandboxed_pane()), [Value::Null]);
-    }
+    bench.needs_sandboxed_panes();
+    assert_eq!(window_pid(&bench.open_sandboxed_pane()), [Value::Null]);
 }
 
 #[test]
@@ -1928,18 +1891,14 @@ fn an_ordinary_agent_acts_on_any_pane_of_any_workspace() {
 #[test]
 fn a_sandboxed_agent_acts_on_any_pane_of_any_workspace() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     acts_on_any_pane_of_any_workspace(&bench, &bench.open_sandboxed_pane());
 }
 
 #[test]
 fn a_sandboxed_pane_reads_the_ports_of_a_pane_outside_its_sandbox() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let target = bench.open_shell("a shell", bench.outside.path(), None);
     let listen = format!(
@@ -1964,9 +1923,7 @@ fn a_sandboxed_pane_reads_the_ports_of_a_pane_outside_its_sandbox() {
 #[test]
 fn a_sandboxed_pane_types_by_every_way_into_panes_outside_its_sandbox() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     Outside::open(&bench).receive("aabcdefg", |target| {
         let session = &target.session;
@@ -2006,9 +1963,7 @@ fn a_sandboxed_pane_types_by_every_way_into_panes_outside_its_sandbox() {
 #[test]
 fn a_pane_sends_the_keys_for_its_own_team_pane_to_itself() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let first_in_order = "00000000-0000-4000-8000-000000000001";
     let own = bench.as_window("session.inspect", json!({"session": pane.session}));
@@ -2043,9 +1998,7 @@ fn a_pane_sends_the_keys_for_its_own_team_pane_to_itself() {
 fn a_launch_command_never_reaches_the_session_that_replaced_its_pane() {
     const LEAKED: &str = "leaked-out-of-the-sandbox";
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let command = format!("echo {LEAKED}");
     let layout = json!({"type": "pane", "surfaces": [{"command": command}]});
@@ -2168,9 +2121,7 @@ fn a_launch_command_keeps_the_sandbox_of_the_pane_that_asked_when_both_are_repla
     const PANES: usize = 30;
     const LEAKED: &str = "leaked-out-of-the-sandbox";
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let before = bench.sessions();
     let panes = vec![json!({"command": format!("echo {LEAKED}")}); PANES];
@@ -2203,9 +2154,7 @@ fn a_launch_command_keeps_the_sandbox_of_the_pane_that_asked_when_both_are_repla
 #[test]
 fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let target = bench.open_shell(
         "the same sandbox",
@@ -2236,9 +2185,7 @@ fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
 #[test]
 fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let target = bench.open_shell(
         "the same sandbox",
@@ -2268,9 +2215,7 @@ fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
 #[test]
 fn a_sandboxed_pane_never_comes_back_in_a_folder_that_was_swapped_for_a_link() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let keys = bench.outside.path().join("keys");
     std::fs::create_dir(&keys).unwrap();
@@ -2329,9 +2274,7 @@ fn a_sandboxed_pane_never_comes_back_in_a_folder_that_was_swapped_for_a_link() {
 #[test]
 fn a_sandboxed_pane_comes_back_in_a_folder_the_user_renamed_only_by_case() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let folder = bench.outside.path().join("app");
     std::fs::create_dir(&folder).unwrap();
     let created = bench.as_window(
@@ -2366,9 +2309,7 @@ fn git(dir: &Path, args: &[&str]) {
 #[test]
 fn a_sandboxed_pane_cannot_have_the_server_prepare_a_worktree_for_it() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let repo = bench.pane_dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -2411,9 +2352,7 @@ fn a_sandboxed_pane_cannot_have_the_server_prepare_a_worktree_for_it() {
 #[test]
 fn the_server_never_starts_an_agent_on_a_folder_a_sandboxed_pane_supplied() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let folder = |parent: &Path, name: &str| {
         let folder = parent.join(name);
@@ -2479,9 +2418,7 @@ fn the_server_never_starts_an_agent_on_a_folder_a_sandboxed_pane_supplied() {
 #[test]
 fn closing_a_workspace_never_runs_a_command_the_sandboxed_pane_planted_in_its_worktree() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     bench.as_window(
         "workspace.create",
         json!({"name": "stays", "cwd": bench.outside.path()}),
@@ -2545,9 +2482,7 @@ fn closing_a_workspace_never_runs_a_command_the_sandboxed_pane_planted_in_its_wo
 #[test]
 fn a_link_a_sandboxed_pane_makes_never_leads_git_out_of_its_folder() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let repo = bench.pane_dir.path().join("repo");
     let hook = repo.join("sub").join("post-checkout");
     std::fs::create_dir_all(&repo).unwrap();
@@ -2593,9 +2528,7 @@ fn a_link_a_sandboxed_pane_makes_never_leads_git_out_of_its_folder() {
 #[test]
 fn a_server_given_its_home_runs_no_hook_of_a_repository_a_sandboxed_pane_can_write() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let repo = bench.pane_dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -2628,9 +2561,7 @@ fn a_server_given_its_home_runs_no_hook_of_a_repository_a_sandboxed_pane_can_wri
 #[test]
 fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwhile() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let repo = bench.pane_dir.path().join("repo");
     let git_dir = repo.join(".git");
     std::fs::create_dir(&repo).unwrap();
@@ -2723,9 +2654,7 @@ fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwh
 #[test]
 fn a_sandboxed_pane_that_asks_for_a_terminal_it_does_not_show_leaves_its_owner() {
     let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
+    bench.needs_sandboxed_panes();
     let pane = bench.open_sandboxed_pane();
     let target = bench.open_shell("a shell", bench.outside.path(), None);
     let whole = json!({"workspace_id": target.workspace});

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::support::Client as HostControl;
-use paneflow_host::{CreateSession, HostError};
+use paneflow_host::CreateSession;
 use serde_json::json;
 
 const SETTLE: Duration = Duration::from_secs(60);
@@ -49,28 +49,17 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         sandbox: true,
         ..CreateSession::default()
     });
-    let session = match created {
-        Ok(summary) => summary.manifest.session,
-        Err(HostError::SpawnFailed { reason, .. }) => {
-            assert!(
-                std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                    .is_none_or(|required| required != "1"),
-                "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-            );
-            assert!(reason.contains("bwrap"), "{reason}");
-            worker.stop();
-            let _ = core.request_shutdown(true);
-            core_server.stop().unwrap();
-            return;
-        }
-        Err(other) => panic!("unexpected launch error: {other}"),
-    };
+    let session = created.unwrap().manifest.session;
     let endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
     assert!(endpoint.exists());
     let mut pane = HostControl::connect(&endpoint, "sandboxed-pane").unwrap();
+    let mut seen = pane.request("system.whoami", json!({})).unwrap();
+    assert_eq!(seen["identity"].take()["pid"], std::process::id());
+    assert!(seen["account"].take().is_string());
     assert_eq!(
-        pane.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "pane", "session": session.as_str(), "workspace": workspace.to_string()})
+        seen,
+        json!({"principal": "pane", "session": session.as_str(),
+            "workspace": workspace.to_string(), "identity": null, "account": null})
     );
     pane.request("layout.attach", json!({"client": "window"}))
         .unwrap_or_default();
@@ -111,9 +100,12 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
     );
     let shared = paneflow_home::host_endpoint_path(home.path());
     let mut outside = HostControl::connect(&shared, "outside").unwrap();
+    let mut seen = outside.request("system.whoami", json!({})).unwrap();
+    assert_eq!(seen["identity"].take()["pid"], std::process::id());
+    assert!(seen["account"].take().is_string());
     assert_eq!(
-        outside.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "external"})
+        seen,
+        json!({"principal": "external", "identity": null, "account": null})
     );
     core.stop(&session, None).unwrap();
     wait_until("the server kept the endpoint of an ended pane", || {

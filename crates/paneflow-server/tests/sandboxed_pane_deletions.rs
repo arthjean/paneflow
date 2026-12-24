@@ -299,16 +299,6 @@ impl Panes {
     }
 }
 
-fn starts_no_sandbox_here(reason: &str) -> bool {
-    assert!(
-        std::env::var_os("PANEFLOW_SANDBOX_REQUIRED").is_none_or(|required| required != "1"),
-        "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-    );
-    assert!(reason.contains("bwrap"), "{reason}");
-    eprintln!("skipped: this machine starts no sandboxed pane: {reason}");
-    true
-}
-
 #[test]
 fn a_sandboxed_pane_deletes_and_moves_only_what_its_own_folders_hold() {
     let temp = |prefix: &str| tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
@@ -323,15 +313,10 @@ fn a_sandboxed_pane_deletes_and_moves_only_what_its_own_folders_hold() {
         client: control(home.path()),
     };
     let idle = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-    let opened = panes.open(neighbor.path(), Path::new(idle), &[], json!({}));
-    let beside = match opened {
-        Ok(created) => created["session"].as_str().unwrap().to_string(),
-        Err(reason) if starts_no_sandbox_here(&reason) => {
-            panes.ask("server.stop", json!({})).unwrap();
-            return;
-        }
-        Err(reason) => panic!("{reason}"),
-    };
+    let opened = panes
+        .open(neighbor.path(), Path::new(idle), &[], json!({}))
+        .unwrap();
+    let beside = opened["session"].as_str().unwrap().to_string();
     let lua = home.path().join(paneflow_home::LUA_DIR_NAME);
     fs::create_dir_all(&lua).unwrap();
     let data = paneflow_home::host_session_data_dir_in(home.path(), &beside);

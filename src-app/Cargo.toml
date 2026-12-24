@@ -12,10 +12,16 @@ keywords.workspace = true
 categories.workspace = true
 readme = "../README.md"
 autotests = false
+default-run = "paneflow"
 
 [[bin]]
 name = "paneflow"
 path = "src/main.rs"
+
+[[bin]]
+name = "paneflow-app-ssh-fixture"
+path = "../crates/paneflow-cli/src/bin/paneflow-ssh-fixture.rs"
+test = false
 
 [[test]]
 name = "integration"

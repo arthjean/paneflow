@@ -82,7 +82,7 @@ pub struct Executor {
     done: RefCell<std::collections::HashSet<TaskId>>,
     end_hooks: RefCell<Vec<EndHook>>,
     spawn_hooks: RefCell<Vec<SpawnHook>>,
-    slice_started: Cell<Duration>,
+    slice_started: Cell<Option<Duration>>,
     last_slice: Cell<(Duration, Duration)>,
 }
 
@@ -107,7 +107,7 @@ impl Executor {
             done: RefCell::new(std::collections::HashSet::new()),
             end_hooks: RefCell::new(Vec::new()),
             spawn_hooks: RefCell::new(Vec::new()),
-            slice_started: Cell::new(Duration::ZERO),
+            slice_started: Cell::new(None),
             last_slice: Cell::default(),
         })
     }
@@ -124,8 +124,13 @@ impl Executor {
         self.queue.wake.clone()
     }
 
-    pub fn slice_started(&self) -> Duration {
+    pub fn slice_started(&self) -> Option<Duration> {
         self.slice_started.get()
+    }
+
+    pub(crate) fn ran_without_waiting(&self) -> Duration {
+        self.slice_started()
+            .map_or(Duration::ZERO, |started| self.now().saturating_sub(started))
     }
 
     pub(crate) fn last_slice(&self) -> (Duration, Duration) {
@@ -260,10 +265,10 @@ impl Executor {
         }));
         let mut context = Context::from_waker(&waker);
         let previous = self.current.replace(Some((id, task.kind)));
-        self.slice_started.set(self.clock.now());
+        let started = self.clock.now();
+        self.slice_started.set(Some(started));
         let polled = task.future.as_mut().poll(&mut context);
-        self.last_slice
-            .set((self.slice_started.get(), self.clock.now()));
+        self.last_slice.set((started, self.clock.now()));
         self.current.set(previous);
         match polled {
             Poll::Pending => {

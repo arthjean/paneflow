@@ -394,17 +394,13 @@ fn overrun(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
     if let Some(limit) = crate::config::expired_limit(shared) {
         return Err(crate::config::deadline_error_after(lua, limit));
     }
-    if let Some(limit) = shared.deadline {
-        let ran = shared
-            .executor
-            .now()
-            .saturating_sub(shared.executor.slice_started());
-        if ran > limit {
-            return Err(mlua::Error::RuntimeError(format!(
-                "timeout: the Lua code ran for more than {} s without waiting",
-                crate::timers::seconds_label(limit)
-            )));
-        }
+    if let Some(limit) = shared.deadline
+        && shared.executor.ran_without_waiting() > limit
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "timeout: the Lua code ran for more than {} s without waiting",
+            crate::timers::seconds_label(limit)
+        )));
     }
     Ok(())
 }

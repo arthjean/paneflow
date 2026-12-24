@@ -130,6 +130,7 @@ fn serve(home: &Path, inherited: &[(&str, &str)], options: &[&str]) -> Server {
         .arg(home)
         .arg("serve")
         .args(options)
+        .env("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "25000")
         .envs(inherited.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1936,6 +1937,15 @@ fn a_program_that_hears_releases_hears_none_for_a_shortcut() {
     let command = format!("{} replay {}", fixture(), modes.display());
     let workspace = create_workspace(&link, "keys", Some(command));
     let session = bound_session(&link, workspace);
+    let shown = || call(&link, "session.text", json!({"session":session,"from":0}));
+    let deadline = Instant::now() + PATIENCE;
+    while !shown()["text"]
+        .as_str()
+        .is_some_and(|text| text.lines().any(|line| line == "fixture replay"))
+    {
+        assert!(Instant::now() < deadline, "it never started: {}", shown());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let surface = first_surface(&view(&link, workspace));
     let type_keys = |keys: Vec<Value>| {
         call(
@@ -1951,7 +1961,7 @@ fn a_program_that_hears_releases_hears_none_for_a_shortcut() {
         assert!(
             Instant::now() < deadline,
             "the program never asked for releases: {}",
-            call(&link, "session.text", json!({"session":session,"from":0}))
+            shown()
         );
         call(
             &link,

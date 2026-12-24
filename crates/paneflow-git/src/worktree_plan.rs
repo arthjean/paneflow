@@ -70,7 +70,9 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
     let mut path = legacy_path.clone();
 
     let entries = worktree::list_worktrees(&repo_root).map_err(|e| format!("pane {idx}: {e}"))?;
-    let mut create: Option<bool> = Some(!worktree::branch_exists(&repo_root, branch));
+    let exists =
+        worktree::branch_exists(&repo_root, branch).map_err(|e| format!("pane {idx}: {e}"))?;
+    let mut create: Option<bool> = Some(!exists);
     for entry in &entries {
         if entry.branch.as_deref() == Some(branch) {
             if worktree::is_owned_worktree(&repo_root, &entry.path) {

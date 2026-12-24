@@ -93,12 +93,8 @@ fn worker_identity(home: &Path) -> paneflow_serve::protocol::WorkerIdentity {
 }
 
 pub(crate) fn control(home: &Path) -> Box<Control> {
-    control_within(home, Duration::from_secs(10))
-}
-
-fn control_within(home: &Path, patience: Duration) -> Box<Control> {
     let endpoint = paneflow_home::host_endpoint_path(home);
-    let deadline = Instant::now() + patience;
+    let deadline = Instant::now() + PATIENCE;
     let opened = loop {
         match Control::open(
             &endpoint,
@@ -107,7 +103,7 @@ fn control_within(home: &Path, patience: Duration) -> Box<Control> {
                 paneflow_api::history::API_MIN_REVISION,
                 None,
             ),
-            patience,
+            PATIENCE,
         ) {
             Err(error)
                 if matches!(
@@ -1274,10 +1270,10 @@ fn a_replay_its_client_perform_cannot_wait_for_is_refused_before_it_reaches_the_
     let home = plain_home();
     let server = start_server(home.path());
     worker_identity(home.path());
-    let window = control_within(home.path(), PATIENCE);
+    let window = control(home.path());
     let window_id = window.client_id().to_string();
     let answered = answering_window(window, 1);
-    let mut caller = control_within(home.path(), PATIENCE);
+    let mut caller = control(home.path());
     let mut replay = |span_us: u64, timeout_ms: u64| {
         caller
             .call(
@@ -1333,7 +1329,7 @@ fn a_window_action_a_pane_asks_for_reaches_the_window_and_a_read_names_the_pane(
     let server = start_server(home.path());
     worker_identity(home.path());
     let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let window = control_within(home.path(), PATIENCE);
+    let window = control(home.path());
     let performs = [
         json!({"client_id": window.client_id(), "action": "scroll_replay",
                "args": {"surface_id": 1, "events": []}}),
@@ -1391,7 +1387,7 @@ fn client_perform_reaches_the_named_client_and_returns_its_reply() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
     worker_identity(home.path());
-    let mut target = control_within(home.path(), PATIENCE);
+    let mut target = control(home.path());
     let target_id = target.client_id().to_string();
     let answering = std::thread::spawn(move || {
         let event = target.event().expect("the perform event arrives");
@@ -1408,7 +1404,7 @@ fn client_perform_reaches_the_named_client_and_returns_its_reply() {
         target
     });
 
-    let mut caller = control_within(home.path(), PATIENCE);
+    let mut caller = control(home.path());
     let performed = caller
         .call(
             "client.perform",
@@ -1444,8 +1440,8 @@ fn a_client_that_never_answers_times_out_at_the_wait_its_caller_asked() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
     worker_identity(home.path());
-    let silent = control_within(home.path(), PATIENCE);
-    let mut caller = control_within(home.path(), PATIENCE);
+    let silent = control(home.path());
+    let mut caller = control(home.path());
     let reply = caller
         .call(
             "client.perform",

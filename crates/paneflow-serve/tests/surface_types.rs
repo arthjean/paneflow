@@ -941,10 +941,19 @@ fn a_surface_in_a_floating_window_names_it_when_described_and_when_closed() {
     assert_eq!(closed["data"]["layer_id"], layer, "{closed}");
 }
 
+fn wait_for_init_lua(client: &mut Client) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ok(client, "config.status", json!({}))["loaded_at_ms"].is_u64() {
+        assert!(Instant::now() < deadline, "init.lua never loaded");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_lua_action_holds_a_surface_of_any_type() {
     let bench = Bench::open();
     let mut client = bench.client();
+    wait_for_init_lua(&mut client);
     let (_, terminal) = bench.workspace(&mut client);
     let counter = ok(
         &mut client,

@@ -43,6 +43,21 @@ fn a_deadline_stops_only_the_coroutine_that_overran_it() {
 }
 
 #[test]
+fn the_deadline_leaves_out_the_time_paneflow_takes_before_the_script_starts() {
+    for isolated in [false, true] {
+        let harness = harness_with(FakeBackend::new(), |options| {
+            let clock = FakeClock::default();
+            clock.advance(Duration::from_secs(3600));
+            options.clock = Arc::new(clock);
+            options.deadline = Some(Duration::from_millis(50));
+            options.isolated = isolated;
+        });
+        let value = returned(harness.run("return 'ran'"));
+        assert_eq!(value, json!("ran"));
+    }
+}
+
+#[test]
 fn a_memory_limit_fails_the_chunk_and_leaves_the_runtime_usable() {
     let harness = harness_with(FakeBackend::new(), |options| {
         options.memory_limit = Some(8 * 1024 * 1024);

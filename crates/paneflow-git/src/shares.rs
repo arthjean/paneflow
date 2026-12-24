@@ -10,7 +10,7 @@ use paneflow_process::{BoundedOutput, Launch, NoNetworkShares, ProcError};
 use crate::command::{GitProfile, git};
 use crate::pointers::{is_absent, is_on_a_share};
 
-const QUESTION_DEADLINE: Duration = Duration::from_secs(5);
+const QUESTION_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
 const SETTINGS_CAP: u64 = 4 * 1024 * 1024;
 

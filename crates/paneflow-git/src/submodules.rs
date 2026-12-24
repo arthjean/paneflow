@@ -300,10 +300,18 @@ pub(crate) fn checked_out_commit(
     command.current_dir(submodule);
     let output = crate::command::run(command, remaining(deadline)?, 4096)
         .map_err(|error| error.of("git rev-parse"))?;
-    Ok(output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+    if crate::worktree::says_no(&output) {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+    ))
 }
 
 pub(crate) fn is_dirty(

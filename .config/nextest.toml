@@ -1,3 +1,8 @@
+experimental = ["wrapper-scripts"]
+
+[scripts.wrapper.list-tests]
+command = { command-line = "scripts/list-tests.sh", relative-to = "workspace-root" }
+
 [profile.default]
 default-filter = """
 not (
@@ -9,6 +14,11 @@ not (
 )
 """
 
+[[profile.default.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
+list-wrapper = "list-tests"
+
 [profile.ci]
 default-filter = "all()"
 retries = 1
@@ -18,6 +28,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"
+
+[[profile.ci.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
+list-wrapper = "list-tests"
 
 [[profile.default.overrides]]
 filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane)"

@@ -388,26 +388,6 @@ struct Replay<'a> {
     read_at: Instant,
 }
 
-fn still_starting(answer: &Value) -> bool {
-    answer["error"]["data"]["reason"] == "launch_pending"
-}
-
-fn session_once_started(control: &mut Control, pending: &Value) -> Value {
-    let message = pending["error"]["message"].as_str().unwrap();
-    let session = message.split_whitespace().nth(1).unwrap();
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let shown = control
-            .call("session.inspect", json!({"session": session}))
-            .unwrap();
-        if shown["payload"]["live"] == true {
-            return shown;
-        }
-        assert!(Instant::now() < deadline, "it never started: {shown}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 impl Replay<'_> {
     fn new<'a>(server: &'a Server, project: &'a Path) -> Replay<'a> {
         let recording: Value = serde_json::from_str(RECORDING).unwrap();
@@ -605,12 +585,9 @@ impl Replay<'_> {
         }
         let id = step["answer"].as_u64().unwrap();
         let method = self.methods[&id].clone();
-        let mut answer = control
+        let answer = control
             .response(&id.to_string())
             .unwrap_or_else(|error| panic!("{method} {id} has no answer: {error}"));
-        if method == "session.restart" && still_starting(&answer) {
-            answer = session_once_started(control, &answer);
-        }
         let caller = format!("{client} {id}");
         if step["error"].is_null() && answer["error"].is_null() {
             self.compare(&method, &caller, &step["shape"], &answer["payload"]);
@@ -815,7 +792,14 @@ fn recorded_stage() -> Stage {
     write_codex_limits(&codex);
     let server = start_server_with(
         home.path(),
-        &[("CODEX_HOME", &codex), ("CLAUDE_CONFIG_DIR", &claude)],
+        &[
+            ("CODEX_HOME", &codex),
+            ("CLAUDE_CONFIG_DIR", &claude),
+            (
+                "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS",
+                Path::new("25000"),
+            ),
+        ],
     );
     wait_for_the_configuration(&server);
     Stage {

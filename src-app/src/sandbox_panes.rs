@@ -417,17 +417,6 @@ mod tests {
                 remember_sandboxed(rows);
                 assert!(sandbox_request_of(&session).is_some());
             }
-            Err(paneflow_host::HostError::SpawnFailed { reason, .. }) => {
-                assert!(
-                    std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                        .is_none_or(|required| required != "1"),
-                    "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-                );
-                assert!(reason.contains("bwrap"), "{reason}");
-                eprintln!(
-                    "skipped the sandboxed pane check: bwrap could not start the sandbox here; PANEFLOW_SANDBOX_REQUIRED=1 makes this a failure"
-                );
-            }
             Err(other) => panic!("unexpected launch error: {other}"),
         }
         let _ = host.request_shutdown(true);

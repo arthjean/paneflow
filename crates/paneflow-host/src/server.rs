@@ -5479,21 +5479,7 @@ pub(crate) mod tests {
         request["sandbox"] = json!(true);
         request["cwd"] = json!(tools.path());
         let request: crate::CreateSession = serde_json::from_value(request).unwrap();
-        match host.create(request.clone()) {
-            Ok(_) => {}
-            Err(crate::HostError::SpawnFailed { reason, .. }) if cfg!(target_os = "linux") => {
-                assert!(
-                    std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
-                        .is_none_or(|required| required != "1"),
-                    "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
-                );
-                assert!(reason.contains("bwrap"), "{reason}");
-                eprintln!("skipped: bwrap could not start the sandbox here: {reason}");
-                server.stop().unwrap();
-                return;
-            }
-            Err(error) => panic!("unexpected launch error: {error}"),
-        }
+        host.create(request.clone()).unwrap();
         let gate = Arc::new(HeldExitNotice::default());
         gate.hold_the_exit_of(&host, &session);
         host.input(&session, None, b"exit\r\n".to_vec()).unwrap();
