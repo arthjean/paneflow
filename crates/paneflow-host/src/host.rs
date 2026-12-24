@@ -582,6 +582,7 @@ impl SessionHost {
         });
         crate::pane_endpoint::remove_stale_pane_dirs(home);
         host.adopt_previous_records();
+        crate::sandbox::close_folders_soon(home, true);
         host.trim_terminated_records();
         host.write_instance_record()?;
         crate::viewport_scan::spawn(&host);
@@ -602,6 +603,7 @@ impl SessionHost {
     }
 
     pub fn run_maintenance(&self) {
+        crate::sandbox::close_folders_soon(&self.home, false);
         self.trim_terminated_records();
         if let Some(shared) = self.control_shared.get() {
             shared.sweep_streams();

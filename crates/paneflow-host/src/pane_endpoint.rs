@@ -319,10 +319,10 @@ fn bind_pane_endpoint(session: &str, endpoint: &Path) -> io::Result<Listener> {
 
 #[cfg(windows)]
 pub fn pane_pipe_sddl(session: &str) -> Result<String, String> {
-    crate::server::private_pipe_sddl(&format!(
-        "(A;;GRGW;;;{})",
-        paneflow_home::pane_sandbox_sid(session)
-    ))
+    crate::server::private_pipe_sddl(
+        &format!("(A;;GRGW;;;{})", paneflow_home::pane_sandbox_sid(session)),
+        Some(crate::sandbox::PANE_INTEGRITY),
+    )
 }
 
 struct OpenEndpoint {

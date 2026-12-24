@@ -33,14 +33,6 @@ fn spellings(path: &Path) -> Vec<PathBuf> {
 
 pub fn profile(plan: &SandboxPlan) -> String {
     let mut rules = vec!["(version 1)".to_string(), "(allow default)".to_string()];
-    for endpoint in &plan.shared_endpoints {
-        for form in spellings(endpoint) {
-            rules.push(format!(
-                "(deny network-outbound (remote unix-socket (path-literal {})))",
-                quoted(&form)
-            ));
-        }
-    }
     let panes = paneflow_home::panes_dir_in(&plan.home);
     for form in spellings(&panes) {
         rules.push(format!(
@@ -53,6 +45,14 @@ pub fn profile(plan: &SandboxPlan) -> String {
             "(allow network-outbound (remote unix-socket (subpath {})))",
             quoted(&form)
         ));
+    }
+    for endpoint in &plan.shared_endpoints {
+        for form in spellings(endpoint) {
+            rules.push(format!(
+                "(deny network-outbound (remote unix-socket (path-literal {})))",
+                quoted(&form)
+            ));
+        }
     }
     for form in spellings(&plan.home) {
         rules.push(format!("(deny file-write* (subpath {}))", quoted(&form)));
@@ -168,6 +168,39 @@ mod tests {
             profile.contains("(deny process-info*)\n(allow process-info* (target same-sandbox))")
         );
         assert!(profile.starts_with("(version 1)\n(allow default)"));
+    }
+
+    #[test]
+    fn a_shared_socket_stays_denied_wherever_it_lies() {
+        let home = PathBuf::from("/Users/u/.paneflow-dev");
+        let own = paneflow_home::pane_dir_in(&home, "s-1");
+        for dir in [&home, &own] {
+            let socket = dir.join("server.sock");
+            let plan = SandboxPlan::new(
+                &home,
+                "s-1",
+                Path::new("/Users/u/project"),
+                [socket.clone()],
+            );
+            let profile = profile(&plan);
+            let connect = profile
+                .find(&format!(
+                    "(deny network-outbound (remote unix-socket (path-literal {})))",
+                    quoted(&socket)
+                ))
+                .unwrap();
+            let change = profile
+                .find(&format!("(deny file-write* (literal {}))", quoted(&socket)))
+                .unwrap();
+            assert!(
+                connect > profile.rfind("(allow network-outbound").unwrap(),
+                "{profile}"
+            );
+            assert!(
+                change > profile.rfind("(allow file-write*").unwrap(),
+                "{profile}"
+            );
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ mod recorded_client;
 mod restore_burst;
 #[path = "../../paneflow-host/tests/sandboxed_pane.rs"]
 mod sandboxed_pane;
+mod sandboxed_pane_deletions;
 #[path = "../../paneflow-host/tests/sandboxed_pane_macos.rs"]
 mod sandboxed_pane_macos;
 mod sandboxed_pane_requests;

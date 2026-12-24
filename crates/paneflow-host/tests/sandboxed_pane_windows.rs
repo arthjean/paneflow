@@ -283,6 +283,7 @@ fn probe_inside_the_windows_sandbox() {
         .map_err(|error| error.raw_os_error());
     let report = json!({
         "restricted_sids": restricted_sids(),
+        "cwd_access": access_list(&cwd, ""),
         "whoami": whoami.unwrap_or_else(|error| json!({"error": error})),
         "host_endpoint_env": std::env::var("PANEFLOW_HOST_ENDPOINT").ok(),
         "endpoint_env": endpoint_env(),
@@ -333,6 +334,10 @@ fn link_its_own_session_folder_from_the_windows_sandbox() {
     let linked = paneflow_home::links::turn_into_a_link(&folder, Path::new(&outside));
     let out = std::env::var_os(PROBE_OUT).unwrap();
     std::fs::write(out, json!({"linked": outcome(linked)}).to_string()).unwrap();
+    let deadline = Instant::now() + OUTCOME_DEADLINE;
+    while std::fs::read_link(&folder).is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn wait_for(path: &Path, host: &SessionHost, session: &str) -> Value {
@@ -562,7 +567,7 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     );
     let folder_sid = restricting[1].as_str().unwrap();
     assert!(
-        access_list(fixture.cwd.path(), "").contains(folder_sid),
+        report["cwd_access"].as_str().unwrap().contains(folder_sid),
         "the second is the pane's own folder: {report}"
     );
     assert!(
@@ -659,11 +664,11 @@ fn a_sandboxed_windows_pane_that_links_its_session_folder_leads_the_server_nowhe
         .manifest
         .session;
     let report = wait_for(&out, &fixture.host, session.as_str());
-    assert_eq!(
-        report["linked"],
-        json!("ok"),
-        "a pane can turn its own folder into a link"
-    );
+    if report["linked"] != json!("ok") {
+        assert_eq!(report["linked"], json!(ERROR_ACCESS_DENIED), "{report}");
+        let folder = paneflow_home::host_session_data_dir_in(fixture.home.path(), session.as_str());
+        paneflow_home::links::turn_into_a_link(&folder, &outside).unwrap();
+    }
     let deadline = Instant::now() + OUTCOME_DEADLINE;
     while fixture
         .host
@@ -791,7 +796,15 @@ fn a_sandboxed_windows_pane_never_opens_the_home_folder_or_paneflow_to_its_progr
     );
     let worktree = fixture.home.path().join("worktrees").join("app").join("w");
     std::fs::create_dir_all(&worktree).unwrap();
-    fixture.create_in(Some(&worktree), BTreeMap::new()).unwrap();
+    fixture
+        .host
+        .create(CreateSession {
+            cwd: Some(worktree.display().to_string()),
+            shell: Some("cmd.exe".into()),
+            sandbox: true,
+            ..CreateSession::default()
+        })
+        .unwrap();
     assert!(is_open_to_a_sandbox(&worktree));
     assert_eq!(
         paneflow_home::sandboxed_folders_in(fixture.home.path()).unwrap(),

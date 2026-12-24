@@ -367,23 +367,25 @@ pub fn serve_with(
 
 #[cfg(windows)]
 pub fn bind_owner_only(endpoint: &Path, label: &str) -> io::Result<Listener> {
-    let sddl = private_pipe_sddl("").map_err(io::Error::other)?;
+    let sddl = private_pipe_sddl("", None).map_err(io::Error::other)?;
     bind_with_sddl(endpoint, label, &sddl)
 }
 
 #[cfg(windows)]
-pub fn private_pipe_sddl(also: &str) -> Result<String, String> {
+pub(crate) fn private_pipe_sddl(also: &str, lowered: Option<u32>) -> Result<String, String> {
     let integrity = paneflow_process::rights::integrity_of_this_process()
         .map_err(|error| format!("cannot read the integrity level of this process: {error}"))?;
     let user = crate::sandbox::current_user_sid()?;
-    Ok(pipe_sddl(&user, also, integrity))
+    Ok(pipe_sddl(&user, also, integrity, lowered))
 }
 
 #[cfg(windows)]
-fn pipe_sddl(user: &str, also: &str, integrity: u32) -> String {
+fn pipe_sddl(user: &str, also: &str, integrity: u32, lowered: Option<u32>) -> String {
     let access = format!("D:P(A;;GA;;;{user}){also}");
     if integrity > paneflow_process::rights::ORDINARY_INTEGRITY {
         format!("{access}S:(ML;;NWNR;;;S-1-16-{integrity})")
+    } else if let Some(lowered) = lowered {
+        format!("{access}S:(ML;;NW;;;S-1-16-{lowered})")
     } else {
         access
     }
@@ -5015,11 +5017,15 @@ pub(crate) mod tests {
     fn a_pipe_made_with_administrator_rights_is_closed_to_ordinary_programs() {
         let ordinary = paneflow_process::rights::ORDINARY_INTEGRITY;
         assert_eq!(
-            pipe_sddl("S-1-5-21-1", "", ordinary),
+            pipe_sddl("S-1-5-21-1", "", ordinary, None),
             "D:P(A;;GA;;;S-1-5-21-1)"
         );
         assert_eq!(
-            pipe_sddl("S-1-5-21-1", "(A;;GRGW;;;S-1-5-21-2)", 0x3000),
+            pipe_sddl("S-1-5-21-1", "", ordinary, Some(0x1800)),
+            "D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NW;;;S-1-16-6144)"
+        );
+        assert_eq!(
+            pipe_sddl("S-1-5-21-1", "(A;;GRGW;;;S-1-5-21-2)", 0x3000, Some(0x1800)),
             "D:P(A;;GA;;;S-1-5-21-1)(A;;GRGW;;;S-1-5-21-2)S:(ML;;NWNR;;;S-1-16-12288)"
         );
     }
@@ -5439,7 +5445,8 @@ pub(crate) mod tests {
             json!({"shell_integration": false}).to_string(),
         )
         .unwrap();
-        let endpoint = test_endpoint(home.path());
+        let sockets = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(sockets.path());
         let host =
             SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();

@@ -5,6 +5,12 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
+mod marks;
+#[cfg(windows)]
+mod neighbors;
+#[cfg(windows)]
+mod objects;
+#[cfg(windows)]
 mod windows;
 mod workdir;
 
@@ -119,31 +125,61 @@ impl SandboxPlan {
         writable.unwrap_or_else(|| folder.to_path_buf())
     }
 
-    pub(crate) fn keep_git_actions_out_of(
+    pub(crate) fn hold_folder(&self, wrapped: &Wrapped) -> Result<FolderHold, String> {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut hold = FolderHold {
+            claim: Some(self.keep_git_actions_out_of(wrapped)?),
+            #[cfg(windows)]
+            presence: None,
+            #[cfg(windows)]
+            home: self.home.clone(),
+        };
+        #[cfg(windows)]
+        {
+            let workdir = workdir::admit(self)?;
+            if wrapped.folder_sid.as_deref() != Some(workdir.sid()) {
+                return Err(format!(
+                    "a sandboxed pane cannot start: {} was replaced meanwhile. Try again",
+                    self.cwd.display()
+                ));
+            }
+            hold.presence = Some(marks::open_to_the_sandbox(&self.home, &workdir)?);
+        }
+        Ok(hold)
+    }
+
+    fn keep_git_actions_out_of(
         &self,
         wrapped: &Wrapped,
     ) -> Result<paneflow_home::FolderClaim, String> {
+        let folder = self.writable_from(&wrapped.folder);
+        #[cfg(windows)]
+        let claimed = loop {
+            marks::wait_for_the_release_of(&folder);
+            match self.claim(wrapped, &folder) {
+                Err(paneflow_home::ClaimError::Held(_)) if marks::is_being_released(&folder) => {}
+                claimed => break claimed,
+            }
+        };
+        #[cfg(not(windows))]
+        let claimed = self.claim(wrapped, &folder);
+        claimed.map_err(why_not_claimed)
+    }
+
+    fn claim(
+        &self,
+        wrapped: &Wrapped,
+        folder: &Path,
+    ) -> Result<paneflow_home::FolderClaim, paneflow_home::ClaimError> {
         paneflow_home::claim_folders(
             &self.home,
             paneflow_home::Claimant::SandboxedPane {
                 session: &self.session,
                 folder_sid: wrapped.folder_sid.as_deref(),
             },
-            &[self.writable_from(&wrapped.folder)],
+            &[folder.to_path_buf()],
             GIT_ACTION_PATIENCE,
         )
-        .map_err(|error| match error {
-            paneflow_home::ClaimError::Held(changed) => format!(
-                "a sandboxed pane cannot start while Paneflow changes files in {}. Try again when it is done",
-                changed.display()
-            ),
-            paneflow_home::ClaimError::LeftBehind(left) => {
-                format!("a sandboxed pane cannot start: {left}")
-            }
-            paneflow_home::ClaimError::Io(error) => {
-                format!("a sandboxed pane cannot start: {error}")
-            }
-        })
     }
 
     fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {
@@ -184,6 +220,51 @@ impl SandboxPlan {
         }
     }
 }
+
+fn why_not_claimed(error: paneflow_home::ClaimError) -> String {
+    match error {
+        paneflow_home::ClaimError::Held(changed) => format!(
+            "a sandboxed pane cannot start while Paneflow changes files in {}. Try again when it is done",
+            changed.display()
+        ),
+        paneflow_home::ClaimError::LeftBehind(left) => {
+            format!("a sandboxed pane cannot start: {left}")
+        }
+        paneflow_home::ClaimError::Io(error) => {
+            format!("a sandboxed pane cannot start: {error}")
+        }
+    }
+}
+
+pub(crate) struct FolderHold {
+    claim: Option<paneflow_home::FolderClaim>,
+    #[cfg(windows)]
+    presence: Option<neighbors::Presence>,
+    #[cfg(windows)]
+    home: PathBuf,
+}
+
+impl Drop for FolderHold {
+    fn drop(&mut self) {
+        drop(self.claim.take());
+        #[cfg(windows)]
+        drop(self.presence.take());
+        #[cfg(windows)]
+        marks::close_folders_unless_a_pane_follows(&self.home);
+    }
+}
+
+#[cfg(windows)]
+pub use marks::{close_folders, close_folders_soon};
+
+#[cfg(not(windows))]
+pub fn close_folders(_home: &Path) {}
+
+#[cfg(not(windows))]
+pub fn close_folders_soon(_home: &Path, _earlier_versions: bool) {}
+
+#[cfg(windows)]
+pub(crate) use windows::PANE_INTEGRITY;
 
 #[cfg(windows)]
 pub fn current_user_sid() -> Result<String, String> {

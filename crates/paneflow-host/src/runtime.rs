@@ -1065,7 +1065,7 @@ struct Session {
     reader_eof: bool,
     exit: Option<ExitOutcome>,
     exit_published: bool,
-    sandbox_claim: Option<paneflow_home::FolderClaim>,
+    sandbox_hold: Option<crate::sandbox::FolderHold>,
     descendants_unresolved: usize,
     generation: SessionGeneration,
     observer: RuntimeObserver,
@@ -1363,7 +1363,7 @@ fn start(
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
-    let mut claim = None;
+    let mut hold = None;
     let (program, args, sandbox_env, cwd) = match &spec.sandbox {
         Some(plan) => {
             let wrapped = plan.wrap(&spec.shell, &spec.args)?;
@@ -1372,7 +1372,7 @@ fn start(
                 plan.session,
                 plan.describe()
             );
-            claim = Some(plan.keep_git_actions_out_of(&wrapped)?);
+            hold = Some(plan.hold_folder(&wrapped)?);
             observer(RuntimeNotice::SandboxFolderOpened(wrapped.folder.clone()));
             let cwd = if cfg!(unix) {
                 wrapped.folder
@@ -1484,7 +1484,7 @@ fn start(
         reader_eof: false,
         exit: None,
         exit_published: false,
-        sandbox_claim: claim,
+        sandbox_hold: hold,
         descendants_unresolved: 0,
         generation,
         observer,
@@ -2549,7 +2549,7 @@ impl Session {
     }
 
     fn leave_the_sandbox(&mut self) {
-        let was_sandboxed = self.sandbox_claim.take().is_some();
+        let was_sandboxed = self.sandbox_hold.take().is_some();
         #[cfg(not(windows))]
         let _ = was_sandboxed;
         #[cfg(windows)]

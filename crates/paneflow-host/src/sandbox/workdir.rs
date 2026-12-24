@@ -214,9 +214,9 @@ fn unopened(asked: &Path, error: &std::io::Error) -> String {
 }
 
 #[cfg(windows)]
-pub(super) use pinned::Workdir;
-#[cfg(windows)]
 use pinned::resolve;
+#[cfg(windows)]
+pub(super) use pinned::{Workdir, find_again, reopen, volume_of};
 
 #[cfg(unix)]
 pub(super) struct Workdir(PathBuf);
@@ -247,9 +247,8 @@ mod pinned {
     use std::path::{Path, PathBuf};
 
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
     };
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{
@@ -259,10 +258,12 @@ mod pinned {
     };
     use windows_sys::core::GUID;
 
+    use super::super::objects::{FileId, Volume, identity_of, is_gone, open_folder};
     use super::{Place, SandboxPlan, refusal, refused, unopened};
 
     pub(in crate::sandbox) struct Workdir {
         path: PathBuf,
+        identity: Vec<u8>,
         sid: String,
         _kept_from_moving: File,
     }
@@ -270,6 +271,10 @@ mod pinned {
     impl Workdir {
         pub(in crate::sandbox) fn path(&self) -> &Path {
             &self.path
+        }
+
+        pub(in crate::sandbox) fn identity(&self) -> &[u8] {
+            &self.identity
         }
 
         pub(in crate::sandbox) fn sid(&self) -> &str {
@@ -292,9 +297,47 @@ mod pinned {
             .unwrap_or_else(|_| path.as_os_str().as_encoded_bytes().to_ascii_lowercase());
         Ok(Workdir {
             sid: paneflow_home::folder_sandbox_sid(&identity),
+            identity,
             path,
             _kept_from_moving: folder,
         })
+    }
+
+    pub(in crate::sandbox) fn reopen(folder: &Path) -> Result<Workdir, String> {
+        admit_outside(folder, &[])
+    }
+
+    fn ids_of(identity: &[u8]) -> Option<(u64, FileId)> {
+        let (volume, id) = identity.split_at_checked(std::mem::size_of::<u64>())?;
+        Some((
+            u64::from_le_bytes(volume.try_into().ok()?),
+            FileId::from_le_bytes(id.try_into().ok()?),
+        ))
+    }
+
+    pub(in crate::sandbox) fn volume_of(folder: &Path, identity: &[u8]) -> Option<Volume> {
+        let (volume, _) = ids_of(identity)?;
+        folder.ancestors().find_map(|folder| {
+            let folder = open_folder(folder, FILE_READ_ATTRIBUTES).ok()?;
+            let (found, _) = identity_of(&folder).ok()?;
+            (found == volume).then_some(Volume(folder))
+        })
+    }
+
+    pub(in crate::sandbox) fn find_again(
+        volume: &Volume,
+        identity: &[u8],
+    ) -> IoResult<Option<Workdir>> {
+        let Some((_, id)) = ids_of(identity) else {
+            return Ok(None);
+        };
+        let found = match volume.open(id, FILE_READ_ATTRIBUTES) {
+            Err(error) if is_gone(&error) => return Ok(None),
+            found => found?,
+        };
+        let path = final_path(&found)?;
+        drop(found);
+        reopen(&path).map(Some).map_err(Error::other)
     }
 
     fn open_without_letting_it_move(folder: &Path) -> IoResult<File> {
@@ -333,21 +376,8 @@ mod pinned {
     }
 
     fn file_identity(folder: &File) -> IoResult<Vec<u8>> {
-        let mut identity: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-        let read = unsafe {
-            GetFileInformationByHandleEx(
-                folder.as_raw_handle(),
-                FileIdInfo,
-                (&raw mut identity).cast(),
-                std::mem::size_of::<FILE_ID_INFO>() as u32,
-            )
-        };
-        if read == 0 {
-            return Err(Error::last_os_error());
-        }
-        let mut bytes = identity.VolumeSerialNumber.to_le_bytes().to_vec();
-        bytes.extend(identity.FileId.Identifier);
-        Ok(bytes)
+        let (volume, id) = identity_of(folder)?;
+        Ok([volume.to_le_bytes().as_slice(), &id.to_le_bytes()].concat())
     }
 
     fn known_folder(id: &GUID) -> Option<PathBuf> {

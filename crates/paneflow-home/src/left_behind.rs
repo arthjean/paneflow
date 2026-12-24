@@ -58,6 +58,14 @@ pub(crate) fn programs_left_by(home: &Path, traces: &[&Trace]) -> io::Result<Vec
     system::programs_left_by(home, traces)
 }
 
+pub fn program_of_a_sandboxed_folder(home: &Path, folder_sid: &str) -> io::Result<Option<Program>> {
+    let trace = Trace {
+        session: String::new(),
+        folder_sid: Some(folder_sid.into()),
+    };
+    Ok(programs_left_by(home, &[&trace])?.pop().flatten())
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn settled(mut look: impl FnMut() -> io::Result<Listing>) -> io::Result<Vec<Option<Program>>> {
     let mut ended_before = Vec::new();

@@ -18,10 +18,10 @@ pub(crate) fn ordinary() -> bool {
     integrity_of_this_process().unwrap() <= ORDINARY_INTEGRITY
 }
 
-struct Reduced(OwnedHandle, u32);
+pub(crate) struct Reduced(OwnedHandle, u32);
 
 impl Reduced {
-    fn serve(home: &Path) -> Self {
+    pub(crate) fn serve(home: &Path) -> Self {
         let line = format!(
             "\"{}\" --home \"{}\" serve --reduced-rights",
             server_executable().display(),
@@ -60,7 +60,7 @@ impl Reduced {
         )
     }
 
-    fn ended_within(&self, patience: Duration) -> bool {
+    pub(crate) fn ended_within(&self, patience: Duration) -> bool {
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), patience.as_millis() as u32) == 0 }
     }
 }

@@ -130,7 +130,11 @@ fn real(path: &Path) -> PathBuf {
 }
 
 fn comes_back(plan: &SandboxPlan, entry: &Path, name: &std::ffi::OsStr) -> bool {
-    if is_paneflow_entry(name) {
+    let is_shared = |endpoint: &PathBuf| {
+        endpoint.file_name() == Some(name)
+            && endpoint.parent().map(real).as_deref() == entry.parent()
+    };
+    if is_paneflow_entry(name) || plan.shared_endpoints.iter().any(is_shared) {
         return false;
     }
     is_kept_entry(name)
@@ -282,6 +286,40 @@ pub fn wrap(plan: &SandboxPlan, shell: &str, args: &[String]) -> Result<Wrapped,
     )
 }
 
+fn stays_in_reach(plan: &SandboxPlan, dir: &Path) -> bool {
+    let dir = real(dir);
+    dir.parent().is_none()
+        || dir == real(&plan.home)
+        || worktree_holding(&plan.home, &plan.cwd).is_some_and(|worktree| dir == real(&worktree))
+        || [&plan.pane_dir, &plan.session_data_dir]
+            .into_iter()
+            .any(|bound| dir.starts_with(real(bound)))
+}
+
+fn refuse_sockets_in_reach(plan: &SandboxPlan) -> Result<(), String> {
+    let refused = |what: &str, place: &Path| {
+        Err(format!(
+            "a sandboxed pane cannot start while {what} is {}: its sockets would stay in reach. Choose another folder",
+            place.display()
+        ))
+    };
+    if let Some(dir) = plan
+        .runtime_dirs
+        .iter()
+        .find(|dir| stays_in_reach(plan, dir))
+    {
+        return refused(paneflow_home::RUNTIME_DIR_ENV, dir);
+    }
+    match plan.shared_endpoints.iter().find(|endpoint| {
+        endpoint
+            .parent()
+            .is_some_and(|dir| stays_in_reach(plan, dir))
+    }) {
+        Some(endpoint) => refused("the server's --endpoint", endpoint),
+        None => Ok(()),
+    }
+}
+
 fn wrap_with(
     plan: &SandboxPlan,
     bwrap: Result<PathBuf, String>,
@@ -292,14 +330,7 @@ fn wrap_with(
         format!("the sandbox needs bwrap (bubblewrap), which cannot be found: {error}")
     })?;
     let helper = plan.helper.clone()?;
-    let home = real(&plan.home);
-    if plan.runtime_dirs.iter().any(|dir| real(dir) == home) {
-        return Err(format!(
-            "a sandboxed pane cannot start while {} is {}, the state home: its sockets would stay in reach. Choose another folder",
-            paneflow_home::RUNTIME_DIR_ENV,
-            home.display()
-        ));
-    }
+    refuse_sockets_in_reach(plan)?;
     preflight(&bwrap)?;
     plan.session_data()?;
     Ok(Wrapped {
@@ -567,6 +598,53 @@ mod tests {
         let refused =
             wrap_with(&in_place_of_the_home, Ok("bwrap".into()), "/bin/sh", &[]).unwrap_err();
         assert!(refused.contains("PANEFLOW_RUNTIME_DIR"), "{refused}");
+    }
+
+    #[test]
+    fn a_server_socket_in_a_folder_the_pane_sees_refuses_the_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let base = plan(&root);
+        std::fs::create_dir_all(&base.cwd).unwrap();
+        let linked_home = root.join("linked-home");
+        std::os::unix::fs::symlink(&base.home, &linked_home).unwrap();
+        let refused = |endpoint: PathBuf| {
+            let plan = SandboxPlan {
+                shared_endpoints: vec![endpoint],
+                ..base.clone()
+            };
+            refuse_sockets_in_reach(&plan).err()
+        };
+        for dir in [
+            base.home.as_path(),
+            &linked_home,
+            &base.cwd,
+            &base.pane_dir,
+            &base.session_data_dir,
+            Path::new("/"),
+        ] {
+            let refused = refused(dir.join("server.sock")).unwrap_or_default();
+            assert!(refused.contains("--endpoint"), "{dir:?}: {refused}");
+        }
+        for dir in [&base.home.join("sockets"), &base.cwd.join("sockets"), &root] {
+            assert_eq!(refused(dir.join("server.sock")), None, "{dir:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_socket_named_like_a_kept_entry_stays_hidden() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let run = root.join("run");
+        let plan = SandboxPlan {
+            shared_endpoints: vec![run.join("wayland-0")],
+            ..plan(&root)
+        };
+        let back = layout(&plan).reexposed;
+        assert!(
+            back.iter().all(|(path, _)| *path != run.join("wayland-0")),
+            "{back:?}"
+        );
     }
 
     #[test]

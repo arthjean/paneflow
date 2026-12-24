@@ -1,50 +1,47 @@
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use paneflow_process::rights::{ORDINARY_INTEGRITY, integrity_of_this_process};
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, GENERIC_ALL, HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
-    SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
-};
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION, AclSizeInformation,
-    AddAccessAllowedAce, CONTAINER_INHERIT_ACE, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
-    DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetTokenInformation,
-    INHERIT_ONLY_ACE, InitializeAcl, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
-    SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenLogonSid, TokenUser,
-    WRITE_RESTRICTED,
+    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, CreateRestrictedToken,
+    DISABLE_MAX_PRIVILEGE, GetLengthSid, GetTokenInformation, InitializeAcl, PSID,
+    SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenIntegrityLevel,
+    TokenLogonSid, TokenUser, WRITE_RESTRICTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW, READ_CONTROL,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::JobObjects::{
     IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
     QueryInformationJobObject,
 };
+use windows_sys::Win32::System::SystemServices::{FILE_PERSISTENT_ACLS, SE_GROUP_INTEGRITY};
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
+use super::objects::{
+    Entry, FileId, Rights, Sandbox, Volume, entries_in, identity_of, open_folder,
+};
 use super::workdir::{Workdir, without_verbatim_prefix};
 use super::{ExecArgs, SandboxPlan, Wrapped};
 
 const JOB_WAIT: Duration = Duration::from_secs(5);
 
-const SANDBOX_FILE_ACCESS: u32 =
-    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
-
-const INHERITED_BY_FILES_AND_DIRECTORIES: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
-
-const ACCESS_ALLOWED_ACE_TYPE: u32 = 0;
-
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+
+const INTEGRITY_SID_PREFIX: &str = "S-1-16-";
+
+pub(crate) const PANE_INTEGRITY: u32 = 0x1800;
 
 const EVERYONE_SID: &str = "S-1-1-0";
 
@@ -90,117 +87,105 @@ fn last_error(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
-fn grants_sandbox_access(acl: *const ACL, sid: PSID) -> bool {
-    if acl.is_null() {
-        return true;
-    }
-    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe {
-        GetAclInformation(
-            acl,
-            (&raw mut info).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
+fn sid_bytes(sid: PSID) -> Vec<u8> {
+    unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize) }.to_vec()
+}
+
+fn keeps_access_lists(dir: &Path, folder: &std::fs::File) -> Result<bool, String> {
+    let mut flags = 0_u32;
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            folder.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
         )
-    } == 0
-    {
-        return false;
+    };
+    if read == 0 {
+        return Err(last_error(&format!(
+            "cannot read the drive of {}",
+            dir.display()
+        )));
     }
-    (0..info.AceCount).any(|index| {
-        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-        if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
-            return false;
-        }
-        let header = unsafe { &*ace.cast::<ACE_HEADER>() };
-        let flags = u32::from(header.AceFlags);
-        if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-            || flags & INHERIT_ONLY_ACE != 0
-            || flags & INHERITED_BY_FILES_AND_DIRECTORIES != INHERITED_BY_FILES_AND_DIRECTORIES
-        {
-            return false;
-        }
-        let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
-        let mask = unsafe { (*allowed).Mask };
-        let ace_sid = unsafe { (&raw mut (*allowed).SidStart).cast::<core::ffi::c_void>() };
-        mask & SANDBOX_FILE_ACCESS == SANDBOX_FILE_ACCESS && unsafe { EqualSid(ace_sid, sid) } != 0
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+pub(super) fn sandbox_of(sid: &str) -> Result<Sandbox, String> {
+    sandbox_at(sid, lowered_integrity()?)
+}
+
+fn sandbox_at(sid: &str, integrity: Option<u32>) -> Result<Sandbox, String> {
+    let own = open_own_token(TOKEN_QUERY)?;
+    Ok(Sandbox {
+        sid: sid_bytes(LocalSid::parse(sid)?.0),
+        everyone: sid_bytes(LocalSid::parse(EVERYONE_SID)?.0),
+        user: sid_bytes(TokenInformation::user(own.0)?.user_sid()),
+        level: sid_bytes(integrity_sid(PANE_INTEGRITY)?.0),
+        integrity,
+        default_access: TokenInformation::read(own.0, TokenDefaultDacl, "the default access")?
+            .default_access(),
     })
 }
 
-fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
-    let sid = LocalSid::parse(sid)?;
-    let name = wide(dir.as_os_str());
-    let mut current: *mut ACL = std::ptr::null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    let read = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut current,
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if read != 0 {
-        return Err(format!(
-            "cannot read the access list of {}: {}",
-            dir.display(),
-            std::io::Error::from_raw_os_error(read as i32)
-        ));
+pub(super) struct Folder {
+    pub(super) volume: Volume,
+    pub(super) id: FileId,
+    pub(super) rights: Rights,
+}
+
+pub(super) fn rights_above(dir: &Path) -> Option<Rights> {
+    let folder = open_folder(dir.parent()?, READ_CONTROL).ok()?;
+    Rights::of(&folder).ok()
+}
+
+pub(super) fn folder_with_rights(dir: &Path) -> Result<Option<Folder>, String> {
+    let failed = |error| format!("cannot read the permissions of {}: {error}", dir.display());
+    let folder = open_folder(dir, FILE_READ_ATTRIBUTES).map_err(failed)?;
+    if !keeps_access_lists(dir, &folder)? {
+        return Ok(None);
     }
-    if grants_sandbox_access(current, sid.0) {
-        unsafe { LocalFree(descriptor) };
+    let (_, id) = identity_of(&folder).map_err(failed)?;
+    let rights = open_folder(dir, READ_CONTROL)
+        .and_then(|folder| Rights::of(&folder))
+        .map_err(failed)?;
+    Ok(Some(Folder {
+        volume: Volume(folder),
+        id,
+        rights,
+    }))
+}
+
+pub(super) fn refused_marks(dir: &Path, error: &std::io::Error) -> String {
+    format!(
+        "cannot change the rights of the sandbox on {}: {error}",
+        dir.display()
+    )
+}
+
+fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
+    grant_access(dir, &sandbox_of(sid)?)
+}
+
+pub(super) fn grant_access(dir: &Path, sandbox: &Sandbox) -> Result<bool, String> {
+    let Some(folder) = folder_with_rights(dir)? else {
+        return Ok(false);
+    };
+    if sandbox.is_complete_on(&folder.rights) {
         return Ok(false);
     }
-    let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: SANDBOX_FILE_ACCESS,
-        grfAccessMode: GRANT_ACCESS,
-        grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        Trustee: TRUSTEE_W {
-            pMultipleTrustee: std::ptr::null_mut(),
-            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
-            ptstrName: sid.0.cast(),
-        },
-    };
-    let mut updated: *mut ACL = std::ptr::null_mut();
-    let merged = unsafe { SetEntriesInAclW(1, &entry, current, &mut updated) };
-    let outcome = if merged != 0 {
-        Err(format!(
-            "cannot extend the access list of {}: {}",
-            dir.display(),
-            std::io::Error::from_raw_os_error(merged as i32)
-        ))
-    } else {
-        let written = unsafe {
-            SetNamedSecurityInfoW(
-                name.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                updated,
-                std::ptr::null(),
-            )
-        };
-        if written == 0 {
-            Ok(true)
-        } else {
-            Err(format!(
-                "cannot let the sandbox write {}: {}",
-                dir.display(),
-                std::io::Error::from_raw_os_error(written as i32)
-            ))
-        }
-    };
-    unsafe {
-        LocalFree(updated.cast());
-        LocalFree(descriptor);
-    }
-    outcome
+    sandbox
+        .open_tree(&folder, rights_above(dir).as_ref())
+        .map_err(|error| refused_marks(dir, &error))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+fn grant_access_at(dir: &Path, sid: &str, integrity: Option<u32>) -> Result<bool, String> {
+    grant_access(dir, &sandbox_at(sid, integrity)?)
 }
 
 fn prepare_session_data(plan: &SandboxPlan) -> Result<PathBuf, String> {
@@ -232,8 +217,13 @@ pub(super) fn wrap(
     args: &[String],
 ) -> Result<Wrapped, String> {
     let helper = plan.helper.clone()?;
+    if integrity_of_this_process().is_ok_and(|own| own > ORDINARY_INTEGRITY) {
+        log::warn!(
+            "paneflow-host: the sandboxed pane {} can delete files outside its folder, because this server keeps administrator rights",
+            plan.session
+        );
+    }
     restricted_token(&plan.pane_sid, workdir.sid())?;
-    grant_sandbox_access(workdir.path(), workdir.sid())?;
     let temp = prepare_session_data(plan)?;
     let exec = ExecArgs {
         scope_pathname_unix: false,
@@ -384,6 +374,15 @@ impl TokenInformation {
         unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
     }
 
+    fn default_access(&self) -> Vec<Entry> {
+        let list = unsafe { (*self.0.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
+        if list.is_null() {
+            Vec::new()
+        } else {
+            entries_in(list)
+        }
+    }
+
     fn first_group_sid(&self) -> PSID {
         unsafe { (*self.0.as_ptr().cast::<TOKEN_GROUPS>()).Groups[0].Sid }
     }
@@ -440,6 +439,41 @@ fn pane_default_dacl(user: PSID, pane: PSID) -> Result<Vec<u64>, String> {
     Ok(acl)
 }
 
+fn integrity_sid(integrity: u32) -> Result<LocalSid, String> {
+    LocalSid::parse(&format!("{INTEGRITY_SID_PREFIX}{integrity}"))
+}
+
+fn lowered_integrity() -> Result<Option<u32>, String> {
+    let own = integrity_of_this_process()
+        .map_err(|error| format!("cannot read the integrity level of this process: {error}"))?;
+    Ok((PANE_INTEGRITY..=ORDINARY_INTEGRITY)
+        .contains(&own)
+        .then_some(PANE_INTEGRITY))
+}
+
+fn lower_integrity(token: &OwnedHandle, integrity: u32) -> Result<(), String> {
+    let level = integrity_sid(integrity)?;
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: level.0,
+            Attributes: SE_GROUP_INTEGRITY as u32,
+        },
+    };
+    let size = std::mem::size_of_val(&label) as u32 + unsafe { GetLengthSid(level.0) };
+    if unsafe {
+        SetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            (&raw const label).cast(),
+            size,
+        )
+    } == 0
+    {
+        return Err(last_error("cannot lower the integrity of the sandbox"));
+    }
+    Ok(())
+}
+
 fn restricted_token(pane_sid: &str, folder_sid: &str) -> Result<OwnedHandle, String> {
     let own = open_own_token(
         TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT,
@@ -488,6 +522,9 @@ fn restricted_token(pane_sid: &str, folder_sid: &str) -> Result<OwnedHandle, Str
         return Err(last_error(
             "cannot set the default access list of the sandbox",
         ));
+    }
+    if let Some(integrity) = lowered_integrity()? {
+        lower_integrity(&token, integrity)?;
     }
     Ok(token)
 }
@@ -556,6 +593,7 @@ pub fn exec(args: ExecArgs) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
 
     #[test]
     fn a_directory_that_already_grants_the_sandbox_is_left_as_it_is() {
@@ -570,6 +608,51 @@ mod tests {
             Ok(false),
             "a directory inheriting the grant needs no rewrite of its tree"
         );
+    }
+
+    fn give(folder: &Path, changes: &[&str]) {
+        let user = current_user_sid().unwrap();
+        let given = std::process::Command::new("icacls.exe")
+            .arg(folder)
+            .args(changes.iter().map(|change| change.replace("USER", &user)))
+            .output()
+            .unwrap();
+        assert!(given.status.success(), "{given:?}");
+    }
+
+    #[test]
+    fn a_folder_its_user_may_only_modify_opens_to_the_sandbox_whatever_it_holds() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("app");
+        let (inside, closed) = (folder.join("inside"), folder.join("closed"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(closed.join("file"), "").unwrap();
+        for folder in [&folder, &closed] {
+            give(folder, &["/inheritance:r", "/grant", "*USER:(OI)(CI)M"]);
+        }
+        assert!(open_folder(&folder, WRITE_OWNER).is_err());
+        let sid = &paneflow_home::folder_sandbox_sid(b"folder");
+        let lowered = Some(PANE_INTEGRITY);
+        assert_eq!(grant_access_at(&folder, sid, lowered), Ok(true));
+        for open in [&folder, &inside] {
+            assert_eq!(grant_access_at(open, sid, lowered), Ok(false));
+        }
+        assert!(std::fs::read(closed.join("file")).is_ok());
+        for folder in [&closed, &folder] {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_an_earlier_version_opened_is_lowered_and_closed_to_other_sandboxes() {
+        let root = tempfile::tempdir().unwrap();
+        let sid = &paneflow_home::folder_sandbox_sid(b"folder");
+        assert_eq!(grant_access_at(root.path(), sid, None), Ok(true));
+        assert_eq!(grant_access_at(root.path(), sid, None), Ok(false));
+        let lowered = Some(PANE_INTEGRITY);
+        assert_eq!(grant_access_at(root.path(), sid, lowered), Ok(true));
+        assert_eq!(grant_access_at(root.path(), sid, lowered), Ok(false));
     }
 
     #[test]

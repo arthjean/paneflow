@@ -23,7 +23,7 @@ pub use endpoint::{
 #[cfg(unix)]
 pub use endpoint::{RUNTIME_DIR_ENV, runtime_dir};
 
-pub use left_behind::{LeftBehind, Program};
+pub use left_behind::{LeftBehind, Program, program_of_a_sandboxed_folder};
 pub use pane::{
     PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SID_PREFIX,
     folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,

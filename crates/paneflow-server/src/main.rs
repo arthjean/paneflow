@@ -465,6 +465,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         });
     worker.stop();
     host.retire();
+    paneflow_host::sandbox::close_folders(home);
     match served {
         Ok(()) => {
             log::info!("paneflow-server: stopped serving {}", endpoint.display());

@@ -59,8 +59,12 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + PATIENCE;
+fn wait_for<T>(what: &str, ready: impl FnMut() -> Option<T>) -> T {
+    wait_at_most(PATIENCE, what, ready)
+}
+
+fn wait_at_most<T>(patience: Duration, what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + patience;
     loop {
         if let Some(value) = ready() {
             return value;
@@ -264,7 +268,7 @@ fn relay_from_inside_the_sandbox() {
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::control("sandbox-requests")).unwrap();
     for round in 0.. {
-        let asked = wait_for("the next request", || {
+        let asked = wait_at_most(LONGEST_BEATING, "the next request", || {
             read_json(&dir.join(format!("request-{round}.json")))
         });
         let method = asked["method"].as_str().unwrap();
@@ -276,11 +280,11 @@ fn relay_from_inside_the_sandbox() {
             .unwrap();
             json!({"result": {}})
         } else if method == LINK_FROM_INSIDE {
-            link_folder(
+            let linked = try_to_link_folder(
                 Path::new(asked["params"]["link"].as_str().unwrap()),
                 Path::new(asked["params"]["target"].as_str().unwrap()),
             );
-            json!({"result": {}})
+            json!({"result": {"linked": linked}})
         } else if method == SWAP_FROM_INSIDE {
             let git_dir = PathBuf::from(asked["params"]["git_dir"].as_str().unwrap());
             let target = PathBuf::from(asked["params"]["target"].as_str().unwrap());
@@ -585,7 +589,7 @@ mod runtime_dirs {
         sockets: &[&Path],
     ) -> Option<(PathBuf, Value)> {
         let bench = Bench::open_with(
-            |server| {
+            |server, _| {
                 server
                     .env(paneflow_home::RUNTIME_DIR_ENV, chosen)
                     .env("XDG_RUNTIME_DIR", session);
@@ -598,6 +602,11 @@ mod runtime_dirs {
         if !bench.starts_sandboxed_panes() {
             return None;
         }
+        let reached = attempts_of_a_sandboxed_pane(&bench, sockets);
+        Some((bench.endpoint.clone(), reached))
+    }
+
+    fn attempts_of_a_sandboxed_pane(bench: &Bench, sockets: &[&Path]) -> Value {
         let asked = sockets.iter().copied().chain([bench.endpoint.as_path()]);
         let folder = temp("pfm");
         bench.as_window(
@@ -610,10 +619,61 @@ mod runtime_dirs {
                 "sandbox": true,
             }),
         );
-        let reached = wait_for("the pane's attempts", || {
+        wait_for("the pane's attempts", || {
             read_json(&folder.path().join(REACHED))
-        });
-        Some((bench.endpoint.clone(), reached))
+        })
+    }
+
+    fn bench_listening_at(endpoint_of: impl FnOnce(&Path) -> PathBuf) -> Bench {
+        Bench::open_with(
+            |server, endpoint| {
+                server.arg("--endpoint").arg(endpoint);
+            },
+            |home| {
+                let endpoint = endpoint_of(home);
+                let folder = endpoint.parent().unwrap();
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+                endpoint
+            },
+        )
+    }
+
+    #[test]
+    fn a_sandboxed_pane_never_reaches_the_socket_of_a_server_given_an_endpoint() {
+        let chosen = temp("pfe");
+        let places: [&dyn Fn(&Path) -> PathBuf; 3] = [
+            &|_| chosen.path().join("server.sock"),
+            &|_| chosen.path().join("wayland-server"),
+            &|home| home.join("sockets").join("server.sock"),
+        ];
+        for place in places {
+            let bench = bench_listening_at(place);
+            if !bench.starts_sandboxed_panes() {
+                return;
+            }
+            assert_eq!(
+                attempts_of_a_sandboxed_pane(&bench, &[]),
+                json!([false]),
+                "{:?}",
+                bench.endpoint
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_whose_endpoint_lies_in_its_home_refuses_sandboxed_panes() {
+        if !Bench::open().starts_sandboxed_panes() {
+            return;
+        }
+        let bench = bench_listening_at(|home| home.join("server.sock"));
+        let refused = bench
+            .try_as_window(
+                "session.create",
+                json!({"shell": shell(), "cwd": bench.pane_dir.path(), "sandbox": true}),
+            )
+            .unwrap_err();
+        assert!(refused.contains("--endpoint"), "{refused}");
     }
 
     #[test]
@@ -724,11 +784,11 @@ fn started(server: &mut Command, endpoint: &Path) -> (Child, Link) {
 
 impl Bench {
     fn open() -> Self {
-        Self::open_with(|_| {}, paneflow_home::host_endpoint_path)
+        Self::open_with(|_, _| {}, paneflow_home::host_endpoint_path)
     }
 
     fn open_with(
-        configure: impl FnOnce(&mut Command),
+        configure: impl FnOnce(&mut Command, &Path),
         endpoint_of: impl FnOnce(&Path) -> PathBuf,
     ) -> Self {
         let home = temp("pfs");
@@ -781,7 +841,7 @@ impl Bench {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap());
-        configure(&mut server);
+        configure(&mut server, &endpoint);
         let (child, window) = started(&mut server, &endpoint);
         let address = wait_for("the listener's address", || logged_address(&log));
         let bench = Self {
@@ -1246,6 +1306,14 @@ struct SandboxedPane<'a> {
 }
 
 impl SandboxedPane<'_> {
+    fn links(&self, link: &Path, target: &Path) -> bool {
+        let answer = self.call(LINK_FROM_INSIDE, json!({"link": link, "target": target}));
+        let linked = answer["result"]["linked"].as_bool().unwrap();
+        assert!(linked || cfg!(windows), "{answer}");
+        assert_eq!(linked, link.exists(), "{answer}");
+        linked
+    }
+
     fn call(&self, method: &str, params: Value) -> Value {
         self.ask(method, json!({"method": method, "params": params}))
     }
@@ -2455,8 +2523,9 @@ fn a_link_a_sandboxed_pane_makes_never_leads_git_out_of_its_folder() {
     let is_empty = || std::fs::read_dir(&target).unwrap().next().is_none();
     let pane = bench.open_sandboxed_pane();
     let link = repo.join("sub");
-    let linked = pane.call(LINK_FROM_INSIDE, json!({"link": link, "target": target}));
-    assert!(linked["result"].is_object(), "{linked}");
+    if !pane.links(&link, &target) {
+        link_folder(&link, &target);
+    }
     assert!(!rights_were_granted_on(&target));
 
     let while_open = bench.switch_to_the_other_branch(&repo);
@@ -2554,11 +2623,18 @@ fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwh
         )
     };
 
-    let swapping = pane.call(
-        SWAP_FROM_INSIDE,
-        json!({"git_dir": git_dir, "target": target}),
-    );
-    assert!(swapping["result"].is_object(), "{swapping}");
+    let probe = pane.dir.join("probe");
+    if pane.links(&probe, &target) {
+        unlink_folder(&probe);
+        let swapping = pane.call(
+            SWAP_FROM_INSIDE,
+            json!({"git_dir": git_dir, "target": target}),
+        );
+        assert!(swapping["result"].is_object(), "{swapping}");
+    } else {
+        let (git_dir, target, dir) = (git_dir.clone(), target.clone(), pane.dir.clone());
+        std::thread::spawn(move || swap_folders_for_links(&git_dir, &target, &dir));
+    }
     let raced: Vec<_> = (0..6)
         .map(|number| create(&format!("feat/{number}")).map_err(|error| error.to_string()))
         .collect();
@@ -2570,7 +2646,7 @@ fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwh
             .ok()
     });
     let made = raced.iter().filter(|made| made.is_ok()).count();
-    eprintln!("{swaps} swaps by the pane, {made} of 6 created: {raced:?}");
+    eprintln!("{swaps} swaps, {made} of 6 created: {raced:?}");
 
     assert!(swaps > 0);
     assert_eq!(files_in(&target), untouched);
