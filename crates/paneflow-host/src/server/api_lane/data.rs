@@ -1,3 +1,5 @@
+mod surface;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -5,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::Principal;
 use paneflow_wire::Peer;
+use paneflow_wire::bytes::StreamMemory;
 use paneflow_wire::data::{
     CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, CLOSE_UNAVAILABLE,
     DataProvider, Goodbye, Handshake, Opening, PROVIDER_CANCELED, PROVIDER_FAILED,
-    PROVIDER_UNAVAILABLE, Pull, RECONNECT_REQUIRED, RESUME_WINDOW, Reject, SURFACE_CLOSED,
-    StreamSource, TERMINAL_SUBPROTOCOL, TICKET_LIFETIME, Ticket, Token, Welcome,
+    PROVIDER_UNAVAILABLE, Pull, RECONNECT_REQUIRED, RESUME_WINDOW, RESUMED_ELSEWHERE, Reject,
+    SURFACE_CLOSED, Served, StreamSource, TERMINAL_SUBPROTOCOL, TICKET_LIFETIME, Ticket, Token,
+    Welcome,
 };
 
 use crate::HostError;
@@ -19,6 +23,8 @@ use crate::stream::{OutputStream, StreamFollower, StreamWait};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 
 use super::Origin;
+pub(super) use surface::Address;
+use surface::SurfaceBook;
 
 const STREAM_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -42,14 +48,20 @@ const STREAMS_PER_CALLER: usize = 128;
 const MAX_STREAMS: usize = 512;
 const GOODBYE_IN_TRANSIT: Duration = Duration::from_millis(250);
 const GOODBYE_LOOK: Duration = Duration::from_millis(10);
-const RESUMED_ELSEWHERE: &str = "stream resumed on another connection";
+
+pub(super) enum Target {
+    Terminal {
+        session: SessionId,
+        generation: SessionGeneration,
+    },
+    Surface(Address),
+}
 
 struct Issued {
     client: String,
     caller: Principal,
     process: Option<ProcessKey>,
-    session: SessionId,
-    generation: SessionGeneration,
+    target: Target,
     subprotocol: Option<String>,
     origin: Origin,
     issued: Instant,
@@ -138,6 +150,7 @@ impl StreamRecord {
 pub(crate) struct DataBook {
     tickets: Mutex<HashMap<Ticket, Issued>>,
     streams: Mutex<HashMap<Token, Arc<StreamRecord>>>,
+    surfaces: SurfaceBook,
     lifetime: Option<Duration>,
 }
 
@@ -162,7 +175,14 @@ impl DataBook {
         })
     }
 
-    fn ticket_lifetime(&self) -> Duration {
+    pub(super) fn within(memory: &Arc<StreamMemory>) -> Self {
+        Self {
+            surfaces: SurfaceBook::within(memory),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn ticket_lifetime(&self) -> Duration {
         self.lifetime.unwrap_or(TICKET_LIFETIME)
     }
 
@@ -170,10 +190,13 @@ impl DataBook {
         self.lifetime.unwrap_or(RESUME_WINDOW)
     }
 
-    pub(crate) fn issue(
+    fn resume_window_ms(&self) -> u32 {
+        u32::try_from(self.resume_window().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn issue(
         &self,
-        session: SessionId,
-        generation: SessionGeneration,
+        target: Target,
         subprotocol: Option<String>,
         origin: &Origin,
         (caller, client, process): (&Principal, &str, Option<ProcessKey>),
@@ -203,8 +226,7 @@ impl DataBook {
                 client: client.to_owned(),
                 caller: caller.clone(),
                 process,
-                session,
-                generation,
+                target,
                 subprotocol,
                 origin: origin.clone(),
                 issued: Instant::now(),
@@ -277,12 +299,17 @@ impl DataBook {
         })
     }
 
-    fn catch_up(&self, behind: &Token, issued: &Issued) -> CatchUp {
+    fn catch_up(
+        &self,
+        behind: &Token,
+        issued: &Issued,
+        (session, generation): (&SessionId, SessionGeneration),
+    ) -> CatchUp {
         let requests_seen = lock(&self.streams)
             .get(behind)
             .filter(|record| {
-                record.session == issued.session
-                    && record.generation == issued.generation
+                record.session == *session
+                    && record.generation == generation
                     && record.caller == issued.caller
                     && record.origin.same_grant(&issued.origin)
             })
@@ -295,6 +322,7 @@ impl DataBook {
     }
 
     pub(super) fn sweep(&self) {
+        self.surfaces.sweep();
         let window = self.resume_window();
         lock(&self.streams).retain(|_, record| {
             if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
@@ -313,16 +341,18 @@ impl DataBook {
 
     fn insert(&self, record: Arc<StreamRecord>) -> Result<(), Reject> {
         let token = record.state().token;
+        let (elsewhere, same_elsewhere) = self.surfaces.count(&record.origin, &record.caller);
         let mut streams = lock(&self.streams);
-        if streams.len() >= MAX_STREAMS
-            || streams
-                .values()
-                .filter(|stream| {
-                    stream
-                        .origin
-                        .same_quota(&record.origin, &stream.caller, &record.caller)
-                })
-                .count()
+        if elsewhere + streams.len() >= MAX_STREAMS
+            || same_elsewhere
+                + streams
+                    .values()
+                    .filter(|stream| {
+                        stream
+                            .origin
+                            .same_quota(&record.origin, &stream.caller, &record.caller)
+                    })
+                    .count()
                 >= STREAMS_PER_CALLER
         {
             return Err(Reject::Limit);
@@ -365,11 +395,10 @@ impl HostData {
             let state = record.state();
             (state.token, state.epoch)
         };
-        let window = u32::try_from(self.book.resume_window().as_millis()).unwrap_or(u32::MAX);
         Opening {
             welcome: Welcome {
                 token,
-                resume_window_ms: window,
+                resume_window_ms: self.book.resume_window_ms(),
                 nonce: record.nonce,
             },
             source: Box::new(Source {
@@ -391,26 +420,35 @@ impl HostData {
         subprotocol: &str,
     ) -> Result<Opening, Reject> {
         let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
-        if !permitted(&self.host, &issued.caller, &issued.session) {
+        let Target::Terminal {
+            session,
+            generation,
+        } = &issued.target
+        else {
+            return Err(Reject::Unknown);
+        };
+        let (session, generation) = (session.clone(), *generation);
+        if !permitted(&self.host, &issued.caller, &session) {
             return Err(Reject::Unknown);
         }
         let source = self
             .book
             .source_for(
                 &self.host,
-                &issued.session,
-                Some(issued.generation),
+                &session,
+                Some(generation),
                 &issued.origin,
                 &issued.caller,
             )
             .ok();
-        let catch_up = behind.map(|behind| self.book.catch_up(behind, &issued));
+        let catch_up =
+            behind.map(|behind| self.book.catch_up(behind, &issued, (&session, generation)));
         let record = Arc::new(StreamRecord {
             client: issued.client,
             caller: issued.caller,
             process: issued.process,
-            session: issued.session,
-            generation: issued.generation,
+            session,
+            generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
             nonce: paneflow_wire::data::random_nonce(),
             origin: issued.origin,
@@ -533,12 +571,7 @@ impl HostData {
 }
 
 impl DataProvider for HostData {
-    fn open(
-        &self,
-        peer: &Peer,
-        subprotocol: &str,
-        handshake: Handshake,
-    ) -> Result<Opening, Reject> {
+    fn open(&self, peer: &Peer, subprotocol: &str, handshake: Handshake) -> Result<Served, Reject> {
         if matches!(&self.origin, Origin::Remote(access) if access.is_undecided()) {
             self.book.forget_ticket(&handshake);
             return Err(Reject::Undecided);
@@ -550,7 +583,13 @@ impl DataProvider for HostData {
                     .map(|issued| (issued.caller.clone(), issued.process)),
                 Handshake::Resume { token, .. } => lock(&self.book.streams)
                     .get(token)
-                    .map(|record| (record.caller.clone(), record.process)),
+                    .map(|record| (record.caller.clone(), record.process))
+                    .or_else(|| {
+                        self.book
+                            .surfaces
+                            .get(token)
+                            .map(|record| (record.caller.clone(), record.process))
+                    }),
             }
             .ok_or(Reject::Unknown)?;
             let claim = if caller == Principal::Window {
@@ -584,6 +623,11 @@ impl DataProvider for HostData {
             Handshake::Hello { .. } => self.streaming_slot()?,
             Handshake::Resume { .. } => None,
         };
+        if self.book.is_for_a_surface(&handshake) {
+            return self
+                .open_surface_stream(peer, subprotocol, handshake, slot)
+                .map(Served::Bytes);
+        }
         let opening = self.open_stream(subprotocol, handshake)?;
         if let Some(record) = lock(&self.book.streams).get(&opening.welcome.token) {
             let mut state = record.state();
@@ -592,7 +636,7 @@ impl DataProvider for HostData {
                 state.slot = slot;
             }
         }
-        Ok(opening)
+        Ok(opening.into())
     }
 }
 
@@ -855,6 +899,20 @@ mod tests {
         SessionId::parse("123e4567-e89b-42d3-a456-426614174000").unwrap()
     }
 
+    fn terminal(session: SessionId, generation: SessionGeneration) -> Target {
+        Target::Terminal {
+            session,
+            generation,
+        }
+    }
+
+    fn output(served: Served) -> Opening {
+        match served {
+            Served::Output(opening) => opening,
+            Served::Bytes(_) => panic!("a terminal streams one way"),
+        }
+    }
+
     fn host_data(host: &Arc<SessionHost>, book: DataBook) -> HostData {
         HostData {
             host: Arc::clone(host),
@@ -866,8 +924,7 @@ mod tests {
 
     fn local_ticket(book: &DataBook, caller: &Principal) -> Option<Ticket> {
         book.issue(
-            session(),
-            SessionGeneration::FIRST,
+            terminal(session(), SessionGeneration::FIRST),
             None,
             &Origin::Local,
             (caller, "test", None),
@@ -998,8 +1055,7 @@ mod tests {
         let ticket = data
             .book
             .issue(
-                session.clone(),
-                generation,
+                terminal(session.clone(), generation),
                 None,
                 &Origin::Local,
                 (&caller, "test", None),
@@ -1069,8 +1125,7 @@ mod tests {
             let ticket = data
                 .book
                 .issue(
-                    session.clone(),
-                    generation,
+                    terminal(session.clone(), generation),
                     None,
                     &Origin::Local,
                     (caller, "test", None),
@@ -1257,14 +1312,18 @@ mod tests {
         let hello = || {
             let ticket = book
                 .issue(
-                    created.manifest.session.clone(),
-                    created.manifest.generation,
+                    terminal(
+                        created.manifest.session.clone(),
+                        created.manifest.generation,
+                    ),
                     None,
                     &owner.origin,
                     (&Principal::Window, "test", None),
                 )
                 .unwrap();
-            owner.open(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket))
+            owner
+                .open(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket))
+                .map(output)
         };
         let resume = |data: &HostData, token, count| {
             data.open(
@@ -1272,6 +1331,7 @@ mod tests {
                 TERMINAL_SUBPROTOCOL,
                 Handshake::Resume { token, count },
             )
+            .map(output)
         };
         let pull = |opening: &mut Opening| {
             let mut bytes = Vec::new();
@@ -1532,8 +1592,7 @@ mod tests {
         let generation = SessionGeneration::FIRST;
         let ticket = book
             .issue(
-                session(),
-                generation,
+                terminal(session(), generation),
                 Some(TERMINAL_SUBPROTOCOL.to_string()),
                 &Origin::Local,
                 (&Principal::External, "test", None),
@@ -1551,8 +1610,7 @@ mod tests {
         );
         let foreign = book
             .issue(
-                session(),
-                generation,
+                terminal(session(), generation),
                 None,
                 &Origin::Remote(super::super::RemoteAccess::anonymous()),
                 (&Principal::External, "test", None),
@@ -1576,8 +1634,7 @@ mod tests {
         ] {
             let ticket = book
                 .issue(
-                    session(),
-                    generation,
+                    terminal(session(), generation),
                     None,
                     &issued_to,
                     (&Principal::External, "test", None),
@@ -1591,8 +1648,7 @@ mod tests {
         }
         let other = book
             .issue(
-                session(),
-                generation,
+                terminal(session(), generation),
                 Some("paneflow.data.bytes.v1".to_string()),
                 &Origin::Local,
                 (&Principal::External, "test", None),

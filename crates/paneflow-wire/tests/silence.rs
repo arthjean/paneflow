@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use paneflow_api::history::History;
 use paneflow_wire::data::{
     self, DATA_PATH, DataLimits, DataProvider, DataStream, Handshake, Opening, Pull, Reject,
-    StreamRead, StreamSource, TICKET_BYTES, Ticket, Welcome,
+    Served, StreamRead, StreamSource, TICKET_BYTES, Ticket, Welcome,
 };
 use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf, is_timeout};
@@ -168,7 +168,7 @@ impl StreamSource for Quiet {
 struct QuietStreams;
 
 impl DataProvider for QuietStreams {
-    fn open(&self, _: &paneflow_wire::Peer, _: &str, _: Handshake) -> Result<Opening, Reject> {
+    fn open(&self, _: &paneflow_wire::Peer, _: &str, _: Handshake) -> Result<Served, Reject> {
         Ok(Opening {
             welcome: Welcome {
                 token: Ticket([3; TICKET_BYTES]),
@@ -176,7 +176,8 @@ impl DataProvider for QuietStreams {
                 nonce: 7,
             },
             source: Box::new(Quiet),
-        })
+        }
+        .into())
     }
 }
 

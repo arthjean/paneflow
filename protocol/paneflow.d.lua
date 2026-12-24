@@ -2013,15 +2013,18 @@ paneflow.config.status = function(params) end
 paneflow.data = {}
 
 ---@class paneflow.data.connect.params
+---@field ref? string Stream of the surface to open, named by the surface itself: 1 to 256 bytes of text. Leave it out for the bytes of a terminal
 ---@field session? string Session to stream; give this or surface_id
 ---@field subprotocol? string Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it
----@field surface_id? integer Connection-local surface alias from surface.list
+---@field surface_id? integer Surface to stream. With ref, its id in the layout; without ref, a terminal's connection-local alias from surface.list
+---@field workspace_id? integer Workspace the surface must be in; a surface anywhere else is not_found
 
 ---@class paneflow.data.connect.result
+---@field expires_in_ms integer
 ---@field ticket string
 ---@field workspace_id? integer
 
----Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.
+---Get a one-time ticket for a data connection at /api/data: the bytes of a terminal, or, with ref, a two-way byte stream with another surface.
 ---@param params paneflow.data.connect.params?
 ---@return paneflow.data.connect.result? result
 ---@return string? message

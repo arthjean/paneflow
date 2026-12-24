@@ -384,6 +384,27 @@ impl WorkerLane for ControlLane {
         Some(running.event(event.clone()).map_err(lane_error))
     }
 
+    fn streaming_workspace(&self, surface: u64) -> Option<u64> {
+        let worker = self.worker.upgrade()?;
+        worker.surfaces.running(surface)?;
+        worker
+            .layout
+            .surface_ids(paneflow_layout::SurfaceId(surface))?
+            .workspace_id
+    }
+
+    fn serve_stream(
+        &self,
+        surface: u64,
+        link: paneflow_wire::bytes::StreamLink,
+        stream: paneflow_host::worker_lane::SurfaceStream,
+    ) {
+        match self.worker.upgrade() {
+            Some(worker) => worker.surfaces.serve_stream(surface, link, stream),
+            None => link.end(paneflow_wire::bytes::EndCode::Aborted),
+        }
+    }
+
     fn surface_in_front(&self, workspace: u64) -> Option<u64> {
         builtin::shown_surface(
             &*self.worker.upgrade()?,

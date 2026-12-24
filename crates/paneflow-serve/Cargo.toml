@@ -37,6 +37,7 @@ paneflow-agent-integrations.workspace = true
 paneflow-peer.workspace = true
 paneflow-process.workspace = true
 paneflow-script.workspace = true
+paneflow-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -45,7 +46,6 @@ thiserror.workspace = true
 which.workspace = true
 
 [dev-dependencies]
-paneflow-wire.workspace = true
 paneflow-git = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

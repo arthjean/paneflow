@@ -3,6 +3,9 @@
 #[path = "../../test_support/child.rs"]
 mod child;
 mod common;
+#[allow(clippy::unwrap_in_result)]
+#[path = "../../test_support/cutting_link.rs"]
+mod cutting_link;
 mod pane;
 mod support;
 
@@ -18,6 +21,7 @@ mod prompt_tokens;
 mod revision_translation;
 mod sandbox_inheritance;
 mod sandboxed_pane_endpoint;
+mod surface_streams;
 mod surface_types;
 mod worker_agent_actions;
 mod worker_agent_prompts;

@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use paneflow_api::history::{History, server_surfaces};
 use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
-    PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
+    DataConnectParams, DataTicket, PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS,
+    PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
 };
 use paneflow_api::methods::server::{
     Admission, CallerIdentity, ListenerStatus, SERVER_STOP, SERVER_VERSION, ServerStopParams,
@@ -28,6 +29,7 @@ use paneflow_api::methods::surface_type;
 use paneflow_api::{Method, Owner, Principal};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
+use paneflow_wire::bytes;
 use paneflow_wire::{
     Api, ApiError, Call, ClientInfo, ControlLimits, Delivery, ErrorCode, FrontDoor,
     FrontDoorLimits, Hub, Peer, Service,
@@ -65,6 +67,14 @@ fn key_clock_ms() -> u64 {
     static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let elapsed = STARTED.get_or_init(Instant::now).elapsed();
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn outside_the_workspace(surface: &str, workspace: Option<u64>) -> ApiError {
+    let workspace = workspace.unwrap_or_default();
+    ApiError::new(
+        ErrorCode::NotFound,
+        format!("{surface} is not in workspace {workspace}"),
+    )
 }
 
 fn no_matching_surface() -> ApiError {
@@ -117,6 +127,7 @@ const CONTROL_CLAIM: &str = "paneflow-control";
 const DATA_STREAMS: &[&str] = &["session.attach", "session.output"];
 
 const METHOD_DATA_CONNECT: &str = crate::worker_lane::DATA_INSTEAD;
+const MAX_REF_BYTES: usize = 256;
 
 const SERVER_WORKSPACE_READS: &[&str] = &["workspace.list", "workspace.current"];
 
@@ -286,16 +297,17 @@ impl ControlShared {
     }
 
     pub(crate) fn speaking(history: History) -> Self {
+        let hub = Hub::new(history, events::check_event);
         Self {
+            data: Arc::new(data::DataBook::within(hub.stream_memory())),
             owners: Mutex::default(),
-            hub: Hub::new(history, events::check_event),
+            hub,
             started: Instant::now(),
             presence: Arc::default(),
             listeners: Mutex::default(),
             facts: std::sync::OnceLock::new(),
             pairing: Default::default(),
             hosts: Mutex::new(()),
-            data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
             next_request: AtomicU64::new(1),
@@ -1085,6 +1097,25 @@ fn protocol_value() -> Value {
             "ticket_lifetime_s": paneflow_wire::data::TICKET_LIFETIME.as_secs(),
             "handshake_deadline_s": data.handshake_deadline.as_secs(),
             "resume_window_s": paneflow_wire::data::RESUME_WINDOW.as_secs(),
+            "surfaces": {
+                "subprotocol": bytes::BYTES_SUBPROTOCOL,
+                "first_window_bytes": bytes::SMALLEST_WINDOW,
+                "largest_window_bytes": bytes::LARGEST_WINDOW,
+                "shared_window_bytes": memory.stream_windows,
+                "ref_bytes": MAX_REF_BYTES,
+                "ends": bytes::EndCode::ALL
+                    .iter()
+                    .map(|end| {
+                        let (code, reason) = end.close_frame();
+                        serde_json::json!({
+                            "name": end,
+                            "close_code": code,
+                            "close_reason": reason,
+                            "meaning": end.meaning(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            },
         },
         "call": {
             "path": paneflow_wire::CALL_PATH,
@@ -1633,6 +1664,19 @@ impl HostApi {
         payload: Value,
     ) -> Result<Value, ApiError> {
         let principal = &caller.principal;
+        let asked = if ["ref", "workspace_id"]
+            .iter()
+            .any(|field| !payload[field].is_null())
+        {
+            serde_json::from_value(payload.clone()).map_err(|error| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("invalid {METHOD_DATA_CONNECT} params: {error}"),
+                )
+            })?
+        } else {
+            DataConnectParams::default()
+        };
         let subprotocol = match payload.get("subprotocol") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) if paneflow_wire::http::well_formed_subprotocol(text) => {
@@ -1645,6 +1689,26 @@ impl HostApi {
                 ));
             }
         };
+        if let Some(reference) = asked.reference {
+            let address = data::Address {
+                surface: asked
+                    .surface_id
+                    .filter(|_| asked.session.is_none())
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::BadRequest,
+                            "a ref belongs to a surface: give surface_id, and no session",
+                        )
+                    })?,
+                reference,
+            };
+            return self.surface_connect(
+                (client_id, caller),
+                asked.workspace_id,
+                address,
+                subprotocol,
+            );
+        }
         let resolved = {
             let aliases = self.aliases_of(client_id);
             let aliases = aliases.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1690,22 +1754,100 @@ impl HostApi {
             .host
             .worker_lane()
             .and_then(|lane| lane.terminal_address(session.as_str()));
+        let workspace = address.map(|(workspace, _)| workspace);
+        if asked.workspace_id.is_some() && asked.workspace_id != workspace {
+            return Err(outside_the_workspace(
+                &format!("surface {session}"),
+                asked.workspace_id,
+            ));
+        }
+        self.ticket_for(
+            (client_id, caller),
+            workspace,
+            data::Target::Terminal {
+                session,
+                generation,
+            },
+            subprotocol,
+        )
+    }
+
+    fn surface_connect(
+        &self,
+        (client_id, caller): (&str, &Caller),
+        workspace: Option<u64>,
+        address: data::Address,
+        subprotocol: Option<String>,
+    ) -> Result<Value, ApiError> {
+        if address.reference.is_empty() || address.reference.len() > MAX_REF_BYTES {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("ref must be 1 to {MAX_REF_BYTES} bytes of text"),
+            ));
+        }
+        authorize_request(
+            &self.host,
+            &caller.principal,
+            &Value::Null,
+            METHOD_DATA_CONNECT,
+            &mut serde_json::json!({
+                "surface_id": address.surface,
+                "ref": address.reference,
+            }),
+        )
+        .map_err(|envelope| {
+            let error = api_error(&envelope);
+            ApiError::new(ErrorCode::Refused, error.message).with_data(error.data)
+        })?;
+        let surface = address.surface;
+        let holder = self
+            .host
+            .worker_lane()
+            .and_then(|lane| lane.streaming_workspace(surface))
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no surface {surface} serves data streams with a ref"),
+                )
+            })?;
+        if workspace.is_some_and(|asked| asked != holder) {
+            return Err(outside_the_workspace(
+                &format!("surface {surface}"),
+                workspace,
+            ));
+        }
+        self.ticket_for(
+            (client_id, caller),
+            Some(holder),
+            data::Target::Surface(address),
+            subprotocol,
+        )
+    }
+
+    fn ticket_for(
+        &self,
+        (client_id, caller): (&str, &Caller),
+        workspace_id: Option<u64>,
+        target: data::Target,
+        subprotocol: Option<String>,
+    ) -> Result<Value, ApiError> {
         let ticket = self
             .shared
             .data
             .issue(
-                session,
-                generation,
+                target,
                 subprotocol,
                 &self.origin,
-                (principal, client_id, caller.process()),
+                (&caller.principal, client_id, caller.process()),
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
-        let mut reply = serde_json::json!({"ticket": ticket.encode()});
-        if let Some((workspace, _)) = address {
-            reply["workspace_id"] = Value::from(workspace);
-        }
-        Ok(reply)
+        let lifetime = self.shared.data.ticket_lifetime();
+        serde_json::to_value(DataTicket {
+            workspace_id,
+            ticket: ticket.encode(),
+            expires_in_ms: u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX),
+        })
+        .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
     }
 
     fn follow(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {

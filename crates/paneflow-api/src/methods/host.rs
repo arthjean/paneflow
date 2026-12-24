@@ -201,8 +201,19 @@ method! {
 pub struct DataConnectParams {
     #[schemars(description = "Session to stream; give this or surface_id")]
     pub session: Option<String>,
-    #[schemars(description = "Connection-local surface alias from surface.list")]
+    #[schemars(
+        description = "Surface to stream. With ref, its id in the layout; without ref, a terminal's connection-local alias from surface.list"
+    )]
     pub surface_id: Option<u64>,
+    #[schemars(
+        description = "Workspace the surface must be in; a surface anywhere else is not_found"
+    )]
+    pub workspace_id: Option<u64>,
+    #[serde(rename = "ref")]
+    #[schemars(
+        description = "Stream of the surface to open, named by the surface itself: 1 to 256 bytes of text. Leave it out for the bytes of a terminal"
+    )]
+    pub reference: Option<String>,
     #[schemars(
         description = "Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it"
     )]
@@ -214,25 +225,28 @@ pub struct DataTicket {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<u64>,
     #[schemars(
-        description = "One-time ticket: 16 bytes as 22 base64url characters, valid for 60 s"
+        description = "One-time ticket: 16 bytes as 22 base64url characters. It opens one data connection, for the caller that asked"
     )]
     pub ticket: String,
+    #[schemars(description = "How long the ticket stays valid, in milliseconds")]
+    pub expires_in_ms: u64,
 }
 
 method! {
     DataConnect {
         name: "data.connect",
-        summary: "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.",
+        summary: "Get a one-time ticket for a data connection at /api/data: the bytes of a terminal, or, with ref, a two-way byte stream with another surface.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         notes: &[
-            "Give session or surface_id.",
+            "Give session or surface_id. Give surface_id and ref for a two-way stream.",
+            "An unknown ref is told on the data connection, which closes with 1008.",
         ],
         params: DataConnectParams,
         result: DataTicket,
-        examples: [({"surface_id": 1, "subprotocol": "paneflow.data.terminal.v1"} => {"ticket": "q2l0LWEtZGF0YS10aWNrZXQ"})],
+        examples: [({"surface_id": 1, "subprotocol": "paneflow.data.terminal.v1"} => {"ticket": "q2l0LWEtZGF0YS10aWNrZXQ", "expires_in_ms": 60000})],
     }
 }
 

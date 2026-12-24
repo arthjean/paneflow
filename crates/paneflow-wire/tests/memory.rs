@@ -10,7 +10,7 @@ use crate::load::{everything_sent_was_read, open};
 
 struct Counted;
 
-static LIVE: AtomicUsize = AtomicUsize::new(0);
+pub static LIVE: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
 
 fn grew(by: usize) {

@@ -6,14 +6,16 @@ use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{AvailableAction, SurfaceType};
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_layout::{Op, SurfaceId};
+use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
 
+use super::streams::OpenStreams;
 use super::{Registered, RunningSurface, Starting, Surfaces};
 use crate::layout_authority::{ConnectionId, WantedSurface};
 use crate::registry::ServeError;
 use crate::server::Worker;
 
-enum Stage {
+pub(super) enum Stage {
     Starting,
     Running(Running),
     Ended,
@@ -22,7 +24,8 @@ enum Stage {
 #[derive(Clone)]
 pub(crate) struct Running {
     registered: Arc<Registered>,
-    surface: Arc<dyn RunningSurface>,
+    pub(super) surface: Arc<dyn RunningSurface>,
+    pub(super) streams: OpenStreams,
 }
 
 impl Running {
@@ -56,6 +59,11 @@ impl Running {
     }
 
     fn stop(&self) {
+        self.stop_with(EndCode::SurfaceClosed);
+    }
+
+    fn stop_with(&self, end_of_streams: EndCode) {
+        self.streams.close(end_of_streams);
         self.surface.stop();
     }
 }
@@ -67,7 +75,7 @@ type Differences = (
 );
 
 pub(super) struct Instance {
-    stage: Stage,
+    pub(super) stage: Stage,
     placed: bool,
     waiting: Vec<EventData>,
 }
@@ -123,7 +131,7 @@ impl SurfaceHandle {
 }
 
 impl Surfaces {
-    fn live(&self) -> MutexGuard<'_, HashMap<u64, Instance>> {
+    pub(super) fn live(&self) -> MutexGuard<'_, HashMap<u64, Instance>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -153,7 +161,9 @@ impl Surfaces {
             return false;
         };
         let first = !matches!(instance.stage, Stage::Ended);
-        instance.stage = Stage::Ended;
+        if let Stage::Running(running) = std::mem::replace(&mut instance.stage, Stage::Ended) {
+            running.streams.close(EndCode::SurfaceClosed);
+        }
         first && instance.placed
     }
 
@@ -208,6 +218,7 @@ impl Worker {
             .map(|surface| Running {
                 registered: Arc::clone(registered),
                 surface,
+                streams: OpenStreams::default(),
             });
         let mut live = self.surfaces.live();
         let Some(instance) = live.get_mut(&surface) else {
@@ -352,7 +363,7 @@ impl Worker {
             })
             .collect();
         for surface in running {
-            surface.stop();
+            surface.stop_with(EndCode::Aborted);
         }
     }
 }

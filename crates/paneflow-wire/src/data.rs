@@ -7,6 +7,7 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use crate::Endpoint;
+use crate::bytes::BytesOpening;
 use crate::client::{HttpResponse, Socket, Upgraded, upgrade};
 use crate::http::Upgrade;
 use crate::silence::{Listening, StreamWatch};
@@ -51,10 +52,11 @@ pub const HANDSHAKE_REJECTED: &str = "data handshake rejected";
 pub const RECONNECT_REQUIRED: &str = "data reconnect required";
 pub const SURFACE_CLOSED: &str = "surface closed";
 pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
-const LINGER_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const LINGER_BYTES: usize = 4 * 1024 * 1024;
 pub const PROVIDER_CANCELED: &str = "data provider canceled";
 pub const PROVIDER_UNAVAILABLE: &str = "data provider unavailable";
 pub const PROVIDER_FAILED: &str = "data provider failed";
+pub const RESUMED_ELSEWHERE: &str = "stream resumed on another connection";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ticket(pub [u8; TICKET_BYTES]);
@@ -352,9 +354,19 @@ pub struct Opening {
     pub source: Box<dyn StreamSource>,
 }
 
+pub enum Served {
+    Output(Opening),
+    Bytes(BytesOpening),
+}
+
+impl From<Opening> for Served {
+    fn from(opening: Opening) -> Self {
+        Self::Output(opening)
+    }
+}
+
 pub trait DataProvider: Send + Sync + 'static {
-    fn open(&self, peer: &Peer, subprotocol: &str, handshake: Handshake)
-    -> Result<Opening, Reject>;
+    fn open(&self, peer: &Peer, subprotocol: &str, handshake: Handshake) -> Result<Served, Reject>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,7 +513,11 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
         welcome,
         mut source,
     } = match provider.open(&peer, &subprotocol, handshake) {
-        Ok(opening) => opening,
+        Ok(Served::Output(opening)) => opening,
+        Ok(Served::Bytes(opening)) => {
+            crate::bytes::serve(opening, reader, writer, &peer, &limits);
+            return;
+        }
         Err(reason) => {
             reject(&mut writer, &mut reader, reason, &limits);
             peer.break_off();
@@ -673,6 +689,44 @@ pub struct DataStream {
     watch: Option<Box<StreamWatch>>,
 }
 
+pub(crate) fn shake_hands(
+    endpoint: &Endpoint,
+    subprotocol: &str,
+    handshake: Handshake,
+    timeout: Duration,
+) -> Result<(Socket, Vec<u8>), OpenError> {
+    let mut socket = DataStream::open_raw(endpoint, subprotocol, &handshake.encode(), timeout)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match socket.reader().read(MAX_STREAM_MESSAGE, deadline) {
+            Ok(MessageRead::Message(Message::Binary(bytes))) => {
+                if bytes.first() == Some(&REJECT) {
+                    let raw = bytes.get(1).copied();
+                    let reason = raw.and_then(Reject::from_byte).unwrap_or(Reject::Failed);
+                    return Err(OpenError::Rejected(reason, raw));
+                }
+                return Ok((socket, bytes));
+            }
+            Ok(MessageRead::Message(Message::Ping(payload))) => {
+                let _ = socket.writer().pong(&payload, timeout);
+            }
+            Ok(MessageRead::Message(Message::Close(reason))) => {
+                return Err(OpenError::Closed(reason));
+            }
+            Ok(MessageRead::Message(_)) => {}
+            Ok(MessageRead::Idle) if Instant::now() < deadline => {}
+            Ok(MessageRead::Idle) => {
+                return Err(OpenError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "no WELCOME arrived",
+                )));
+            }
+            Ok(MessageRead::Eof) => return Err(OpenError::Closed(None)),
+            Err(error) => return Err(OpenError::Malformed(error.to_string())),
+        }
+    }
+}
+
 impl DataStream {
     pub fn hello(
         endpoint: impl Into<Endpoint>,
@@ -743,46 +797,18 @@ impl DataStream {
         timeout: Duration,
     ) -> Result<Self, OpenError> {
         let endpoint = endpoint.into();
-        let mut socket = Self::open_raw(&endpoint, subprotocol, &handshake.encode(), timeout)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            match socket.reader().read(MAX_STREAM_MESSAGE, deadline) {
-                Ok(MessageRead::Message(Message::Binary(bytes))) => {
-                    if bytes.first() == Some(&REJECT) {
-                        let raw = bytes.get(1).copied();
-                        let reason = raw.and_then(Reject::from_byte).unwrap_or(Reject::Failed);
-                        return Err(OpenError::Rejected(reason, raw));
-                    }
-                    let welcome = Welcome::decode(&bytes).ok_or_else(|| {
-                        OpenError::Malformed(format!("{} bytes that are no WELCOME", bytes.len()))
-                    })?;
-                    let path = endpoint.network_path();
-                    return Ok(Self {
-                        socket,
-                        welcome,
-                        received,
-                        timeout,
-                        watch: path.map(|path| Box::new(StreamWatch::new(path))),
-                    });
-                }
-                Ok(MessageRead::Message(Message::Ping(payload))) => {
-                    let _ = socket.writer().pong(&payload, timeout);
-                }
-                Ok(MessageRead::Message(Message::Close(reason))) => {
-                    return Err(OpenError::Closed(reason));
-                }
-                Ok(MessageRead::Message(_)) => {}
-                Ok(MessageRead::Idle) if Instant::now() < deadline => {}
-                Ok(MessageRead::Idle) => {
-                    return Err(OpenError::Io(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "no WELCOME arrived",
-                    )));
-                }
-                Ok(MessageRead::Eof) => return Err(OpenError::Closed(None)),
-                Err(error) => return Err(OpenError::Malformed(error.to_string())),
-            }
-        }
+        let (socket, greeting) = shake_hands(&endpoint, subprotocol, handshake, timeout)?;
+        let welcome = Welcome::decode(&greeting).ok_or_else(|| {
+            OpenError::Malformed(format!("{} bytes that are no WELCOME", greeting.len()))
+        })?;
+        let path = endpoint.network_path();
+        Ok(Self {
+            socket,
+            welcome,
+            received,
+            timeout,
+            watch: path.map(|path| Box::new(StreamWatch::new(path))),
+        })
     }
 
     pub fn received(&self) -> u64 {

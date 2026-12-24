@@ -2,6 +2,7 @@ mod bounded;
 mod document;
 mod live;
 pub(crate) mod methods;
+mod streams;
 mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
@@ -18,6 +19,7 @@ use paneflow_config::schema::{
     ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SurfaceDefinition, TERMINAL_SURFACE,
 };
 use paneflow_host::host::InheritedSandbox;
+use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
 
 use crate::authority::Authority;
@@ -26,6 +28,7 @@ use crate::server::Worker;
 use crate::structural::inherit_sandbox;
 use live::Instance;
 pub use live::SurfaceHandle;
+pub use paneflow_host::worker_lane::SurfaceStream;
 
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -49,6 +52,10 @@ pub trait RunningSurface: Send + Sync {
 
     fn actions(&self, declared: Vec<AvailableAction>) -> Vec<AvailableAction> {
         declared
+    }
+
+    fn stream(&self, stream: SurfaceStream) {
+        stream.bytes.end(EndCode::RefNotFound);
     }
 
     fn stop(&self) {}
@@ -182,6 +189,7 @@ pub struct Surfaces {
     types: Mutex<Types>,
     live: Mutex<HashMap<u64, Instance>>,
     settling: Mutex<()>,
+    streaming: Arc<AtomicUsize>,
 }
 
 fn check(described: &SurfaceType) -> Result<(), String> {

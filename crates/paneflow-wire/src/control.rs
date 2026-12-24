@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::bytes::StreamMemory;
 use crate::departure::Departure;
 use crate::error::{ApiError, ErrorCode};
 use crate::http::{FrontDoor, FrontDoorLimits, Post, Reply, Upgrade, error_body};
@@ -552,6 +553,10 @@ impl Hub {
 
     pub(crate) fn room_for_a_body(&self, bytes: usize) -> Body {
         self.memory.room_for_a_body(bytes)
+    }
+
+    pub fn stream_memory(&self) -> &Arc<StreamMemory> {
+        &self.memory.streams
     }
 
     pub fn history(&self) -> &History {

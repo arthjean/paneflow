@@ -6,6 +6,7 @@ use paneflow_api::history::Layouts;
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::SurfaceTypeList;
 use paneflow_peer::PeerIdentity;
+use paneflow_wire::bytes::{ByteStream, StreamLink};
 use serde_json::Value;
 
 use crate::client_key::Chord;
@@ -92,6 +93,13 @@ pub enum BindingRequest<'a> {
     Action(&'a paneflow_api::methods::host::ClientActionParams),
 }
 
+pub struct SurfaceStream {
+    pub reference: String,
+    pub subprotocol: String,
+    pub client_id: String,
+    pub bytes: ByteStream,
+}
+
 pub trait WorkerLane: Send + Sync {
     fn save_layout(&self) -> Result<(), String>;
 
@@ -123,6 +131,10 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
         event: &SurfaceEvent,
     ) -> Option<Result<bool, LaneError>>;
+
+    fn streaming_workspace(&self, surface: u64) -> Option<u64>;
+
+    fn serve_stream(&self, surface: u64, link: StreamLink, stream: SurfaceStream);
 
     fn surface_in_front(&self, workspace: u64) -> Option<u64>;
 

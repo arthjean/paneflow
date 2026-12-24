@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde_json::{Map, Value};
 
+use crate::bytes::{SHARED_WINDOWS, StreamMemory};
 use crate::departure;
 
 const MIB: usize = 1024 * 1024;
@@ -23,6 +24,7 @@ pub struct MemoryLimits {
     pub payloads: PayloadLimits,
     pub payloads_that_wait_for_someone: PayloadLimits,
     pub payloads_someone_waits_for: PayloadLimits,
+    pub stream_windows: usize,
 }
 
 impl Default for MemoryLimits {
@@ -44,6 +46,7 @@ impl Default for MemoryLimits {
                 at_once: 32 * MIB,
                 largest: 32 * MIB,
             },
+            stream_windows: SHARED_WINDOWS,
         }
     }
 }
@@ -65,6 +68,7 @@ pub(crate) struct Memory {
     payloads: Arc<Payloads>,
     waiting_for_someone: Arc<Payloads>,
     waited_for: Arc<Payloads>,
+    pub(crate) streams: Arc<StreamMemory>,
     owners: AtomicU64,
 }
 
@@ -79,6 +83,7 @@ impl Memory {
             payloads: Payloads::new(limits.payloads),
             waiting_for_someone: Payloads::new(limits.payloads_that_wait_for_someone),
             waited_for: Payloads::new(limits.payloads_someone_waits_for),
+            streams: StreamMemory::new(limits.stream_windows),
             owners: AtomicU64::new(0),
         }
     }

@@ -2,7 +2,12 @@
 
 #[allow(clippy::unwrap_in_result)]
 mod common;
+#[allow(clippy::unwrap_in_result)]
+#[path = "../../test_support/cutting_link.rs"]
+mod cutting_link;
 
+#[allow(clippy::unwrap_in_result)]
+mod bytes;
 mod call;
 mod control;
 mod data_stream;

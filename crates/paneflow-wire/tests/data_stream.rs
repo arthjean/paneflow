@@ -15,7 +15,7 @@ use std::time::Duration;
 use common::{TIMEOUT, endpoint, listen};
 use paneflow_wire::data::{
     self, CLOSE_STREAM_ENDED, DATA_PATH, DataLimits, DataProvider, DataStream, Handshake, Opening,
-    Pull, Reject, StreamSource, TICKET_BYTES, Ticket, Welcome,
+    Pull, Reject, Served, StreamSource, TICKET_BYTES, Ticket, Welcome,
 };
 use paneflow_wire::{Duplex, FrontDoor, FrontDoorLimits, Peer};
 
@@ -68,7 +68,7 @@ impl DataProvider for OneStream {
         _peer: &Peer,
         _subprotocol: &str,
         _handshake: Handshake,
-    ) -> Result<Opening, Reject> {
+    ) -> Result<Served, Reject> {
         let source = self
             .0
             .lock()
@@ -82,7 +82,8 @@ impl DataProvider for OneStream {
                 nonce: 7,
             },
             source,
-        })
+        }
+        .into())
     }
 }
 

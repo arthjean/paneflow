@@ -160,6 +160,22 @@ pub fn llms_txt(help: &Value) -> String {
         text(&data["inband_prefix"]),
         text(&data["resume_window_s"]),
     ));
+    let surfaces = &data["surfaces"];
+    out.push_str(&format!(
+        "- Two-way data: `data.connect` with `surface_id` and `ref` returns a ticket for a stream of bytes that another surface serves, with the subprotocol `{}` unless the surface names another. Its WELCOME ends with 8 more bytes: how many bytes of yours the server has received, little-endian. A binary message carries 1 to {} bytes; an empty one closes its direction and leaves the other open. A text message is `{{\"taken\":T,\"until\":U}}`: its sender has taken T bytes and accepts bytes up to position U, counted from the start of the stream. Each side sends one as soon as the connection opens, starts with U = {}, and never sends past the U it was given. Keep the bytes you sent until they are taken: after a cut, RESUME with the count of bytes you received, then send again from the position in WELCOME, and close your direction again if you had closed it. Close with 1000 to leave the stream. The server ends a stream with one of these WebSocket closes:\n",
+        text(&surfaces["subprotocol"]),
+        text(&data["max_message_bytes"]),
+        text(&surfaces["first_window_bytes"]),
+    ));
+    for end in surfaces["ends"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  - `{}`: {} \"{}\". {}\n",
+            text(&end["name"]),
+            text(&end["close_code"]),
+            text(&end["close_reason"]),
+            text(&end["meaning"])
+        ));
+    }
     let call = &protocol["call"];
     out.push_str(&format!(
         "- One-shot: `POST {}` with `{{\"api_revision\",\"method\",\"payload\"}}` answers `{{\"payload\"}}` or `{{\"error\"}}`, with the same authorization as the control connection.\n",
@@ -210,6 +226,19 @@ pub fn llms_txt(help: &Value) -> String {
         ("data message size", &data["max_message_bytes"]),
         ("data ticket lifetime (s)", &data["ticket_lifetime_s"]),
         ("data handshake deadline (s)", &data["handshake_deadline_s"]),
+        (
+            "first window of each direction of a two-way stream",
+            &surfaces["first_window_bytes"],
+        ),
+        (
+            "largest window of each direction of a two-way stream",
+            &surfaces["largest_window_bytes"],
+        ),
+        (
+            "windows past the first, shared by all two-way streams",
+            &surfaces["shared_window_bytes"],
+        ),
+        ("data ref size", &surfaces["ref_bytes"]),
         ("one-shot body size", &call["body_bytes"]),
     ] {
         out.push_str(&format!("- {name}: {}\n", text(value)));
