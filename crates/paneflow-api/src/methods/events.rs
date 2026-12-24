@@ -800,7 +800,7 @@ fn server_events() -> Vec<ClientEvent> {
     vec![
         ClientEvent::sent(
             HOSTS_CHANGED,
-            "The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.",
+            "The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.",
             &HostsChanged {
                 hash: "3f1c0e9a-2b7d-4c3e-8f5a-1b2c3d4e5f60".into(),
             },

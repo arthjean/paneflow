@@ -8,6 +8,7 @@ mod events;
 mod exec;
 mod exec_session;
 mod fs;
+mod hosts;
 mod library;
 mod limits;
 mod lock;

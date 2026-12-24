@@ -769,7 +769,7 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
     assert_eq!(list["hosts"].as_array().unwrap().len(), 2);
     assert!(!list.to_string().contains("paneflow://"));
     let host: paneflow_api::methods::hosts::Host =
-        serde_json::from_value(list["hosts"][0].clone()).unwrap();
+        serde_json::from_value(list["hosts"][1].clone()).unwrap();
     let replaced = json!({"host":{"id":host.id,"label":host.label,"endpoints":["ssh://lab"]}});
     assert_eq!(
         control(local.path())

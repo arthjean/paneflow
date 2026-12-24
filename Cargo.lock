@@ -6127,6 +6127,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "uuid",
  "which",
  "windows-sys 0.59.0",
 ]

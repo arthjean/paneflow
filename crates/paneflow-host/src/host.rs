@@ -801,6 +801,10 @@ impl SessionHost {
         )
     }
 
+    pub fn declare_hosts(&self, declared: crate::server::DeclaredHosts) -> std::io::Result<()> {
+        self.control_shared().declare_hosts(self.home(), declared)
+    }
+
     pub fn speak(&self, history: paneflow_api::history::History) -> bool {
         self.control_shared
             .set(Arc::new(crate::server::api_lane::ControlShared::speaking(

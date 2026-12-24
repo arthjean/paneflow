@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::schema::PROGRAM_RESUME_RULES_KEY;
 
 pub const FILE_NAME: &str = "init-settings.json";
+pub const HOSTS_FILE_NAME: &str = "init-hosts.json";
 
 pub fn path_in(home: &Path) -> PathBuf {
     home.join(FILE_NAME)
@@ -28,32 +29,47 @@ pub fn merge(into: &mut Value, over: Value) {
 }
 
 pub fn save_resume_rules(home: &Path, rules: Option<&Value>) -> io::Result<()> {
-    let path = path_in(home);
-    let Some(rules) = rules else {
-        return match std::fs::remove_file(&path) {
+    let held = rules.map(|rules| json!({PROGRAM_RESUME_RULES_KEY: rules}));
+    save(&path_in(home), held.as_ref())
+}
+
+pub fn save_hosts(home: &Path, hosts: Option<&Value>) -> io::Result<()> {
+    save(&home.join(HOSTS_FILE_NAME), hosts)
+}
+
+pub fn load_hosts(home: &Path) -> io::Result<Option<Value>> {
+    read(&home.join(HOSTS_FILE_NAME))
+}
+
+fn save(path: &Path, held: Option<&Value>) -> io::Result<()> {
+    let Some(held) = held else {
+        return match std::fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         };
     };
-    let text = serde_json::to_vec_pretty(&json!({PROGRAM_RESUME_RULES_KEY: rules}))?;
-    if std::fs::read(&path).is_ok_and(|held| held == text) {
+    let text = serde_json::to_vec_pretty(held)?;
+    if std::fs::read(path).is_ok_and(|held| held == text) {
         return Ok(());
     }
-    paneflow_home::write_atomically(&path, &text)
+    paneflow_home::write_atomically(path, &text)
+}
+
+fn read(path: &Path) -> io::Result<Option<Value>> {
+    match std::fs::read(path) {
+        Ok(text) => Ok(Some(serde_json::from_slice(&text)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn load_resume_rules(home: &Path) -> io::Result<Option<Value>> {
     if !paneflow_home::init_lua_path_in(home).exists() {
         return Ok(None);
     }
-    let text = match std::fs::read(path_in(home)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut held: Value = serde_json::from_slice(&text)?;
-    Ok(held
-        .get_mut(PROGRAM_RESUME_RULES_KEY)
+    Ok(read(&path_in(home))?
+        .as_mut()
+        .and_then(|held| held.get_mut(PROGRAM_RESUME_RULES_KEY))
         .map(Value::take)
         .filter(Value::is_object))
 }

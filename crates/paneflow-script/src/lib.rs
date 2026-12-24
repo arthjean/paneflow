@@ -7,6 +7,7 @@ pub mod exec;
 pub mod executor;
 pub mod fs;
 mod guard;
+pub mod hosts;
 pub mod json;
 mod layout;
 mod library;

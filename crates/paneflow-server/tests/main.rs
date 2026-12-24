@@ -28,6 +28,7 @@ mod hook_program_resume_windows;
 mod lifecycle;
 #[path = "../../paneflow-host/tests/linux_kernel_matrix.rs"]
 mod linux_kernel_matrix;
+mod machines;
 mod msi_upgrade;
 mod one_server;
 mod own_agent_events;

@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+uuid = { workspace = true, features = ["v5"] }
 which.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -520,6 +520,18 @@ function paneflow.exec.login_path() end
 ---@return boolean?
 function paneflow.set(name, value) end
 
+---@class paneflow.host.options
+---@field label string The name to show for the server: 1 to 64 characters, unique ignoring case
+---@field endpoint string? Its address: ssh://user@studio, wss://studio, studio:8080, unix:///run/paneflow.sock or npipe://name
+---@field endpoints string[]? Several addresses in the order to try them, instead of endpoint
+---@field id string? A stable ID, made from the label by default
+---@field icon string? The name of an icon for clients to show next to the label
+
+---Declare a server to list in hosts.list while init.lua loads. An invalid declaration is left out and reported with its line. A server saved with the same id or label wins.
+---@param host paneflow.host.options
+---@return boolean?
+function paneflow.host(host) end
+
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"
 ---@field prefix string?
@@ -1194,7 +1206,7 @@ function paneflow.on(event, fn) end
 ---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
----The payload a connected client receives; a script does not hear it. The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.
+---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
 ---Example: `{ hash = "3f1c0e9a-2b7d-4c3e-8f5a-1b2c3d4e5f60" }`
 ---@class paneflow.sent.hosts_changed
 ---@field hash string The hash hosts.list now returns
@@ -1880,10 +1892,11 @@ paneflow.hosts = {}
 ---@class paneflow.hosts.list.params
 
 ---@class paneflow.hosts.list.result
+---@field diagnostics? table[]
 ---@field hash string
 ---@field hosts table[]
 
----List saved servers and their endpoints in connection order.
+---List the servers saved with hosts.put and the ones init.lua declares with paneflow.host, with their endpoints in connection order. Each server keeps its own list.
 ---@param params paneflow.hosts.list.params?
 ---@return paneflow.hosts.list.result? result
 ---@return string? message
@@ -1897,7 +1910,7 @@ paneflow.hosts.list = function(params) end
 ---@field hash string
 ---@field host table
 
----Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing.
+---Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain :// or control characters. Supply at least one SSH or WebSocket address; a bare name such as studio:8080 means ws://studio:8080, and port 80 when it gives none. IDs starting with paired: require local control and the exact TLS addresses saved during pairing.
 ---@param params paneflow.hosts.put.params
 ---@return paneflow.hosts.put.result? result
 ---@return string? message

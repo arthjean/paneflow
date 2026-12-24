@@ -36,7 +36,7 @@ use paneflow_api::{Decision, Principal, Refusal};
 use paneflow_peer::{Membership, PeerRead};
 
 pub(crate) mod api_lane;
-pub use api_lane::{RemoteAccess, remote_front_door};
+pub use api_lane::{DeclaredHosts, RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
 #[cfg(windows)]
 pub(crate) mod open_pipes;

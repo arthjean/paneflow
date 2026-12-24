@@ -256,6 +256,18 @@ function paneflow.exec.login_path() end
 ---@return boolean?
 function paneflow.set(name, value) end
 
+---@class paneflow.host.options
+---@field label string The name to show for the server: 1 to 64 characters, unique ignoring case
+---@field endpoint string? Its address: ssh://user@studio, wss://studio, studio:8080, unix:///run/paneflow.sock or npipe://name
+---@field endpoints string[]? Several addresses in the order to try them, instead of endpoint
+---@field id string? A stable ID, made from the label by default
+---@field icon string? The name of an icon for clients to show next to the label
+
+---Declare a server to list in hosts.list while init.lua loads. An invalid declaration is left out and reported with its line. A server saved with the same id or label wins.
+---@param host paneflow.host.options
+---@return boolean?
+function paneflow.host(host) end
+
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"
 ---@field prefix string?

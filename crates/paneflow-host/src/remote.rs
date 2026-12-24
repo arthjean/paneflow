@@ -1,6 +1,6 @@
 use crate::pairing::Entry;
 use crate::ssh::Questions;
-use paneflow_api::methods::hosts::{Host, PAIRED_PREFIX, remote_endpoint};
+use paneflow_api::methods::hosts::{Host, PAIRED_PREFIX, local_address, remote_endpoint};
 use paneflow_wire::Endpoint;
 use std::path::Path;
 
@@ -42,6 +42,13 @@ pub fn connect<'a, T>(
 pub fn address_endpoint(address: &str, questions: &Questions) -> Result<Endpoint, String> {
     if address.starts_with("ssh://") {
         return crate::ssh::endpoint(address, questions.clone()).map_err(|error| error.to_string());
+    }
+    if local_address(address) {
+        let native = address.starts_with("npipe://") == cfg!(windows);
+        return paneflow_home::server_endpoint_from_url(address)
+            .filter(|_| native)
+            .map(|path| Endpoint::from(&path))
+            .ok_or_else(|| "this address works only on another operating system".into());
     }
     if !remote_endpoint(address) {
         return Err("invalid remote server address".into());
@@ -95,6 +102,21 @@ mod tests {
             "lab.tail.ts.net:8080"
         );
         assert!(address_endpoint("tcp://127.0.0.1:8080", &unattended).is_err());
+    }
+
+    #[test]
+    fn a_local_address_opens_only_where_its_transport_exists() {
+        let unattended = Questions::unattended();
+        let socket = "unix:///run/lab.sock";
+        let pipe = "npipe://lab";
+        let (native, foreign, path) = if cfg!(windows) {
+            (pipe, socket, r"\\.\pipe\lab")
+        } else {
+            (socket, pipe, "/run/lab.sock")
+        };
+        let endpoint = address_endpoint(native, &unattended).unwrap();
+        assert_eq!(endpoint.local_path(), Some(Path::new(path)));
+        assert!(address_endpoint(foreign, &unattended).is_err());
     }
 
     #[test]

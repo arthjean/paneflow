@@ -874,8 +874,10 @@ mod tests {
                     id: "lab".into(),
                     label: "Lab".into(),
                     endpoints: vec!["ssh://lab".into()],
+                    ..Default::default()
                 }],
                 hash: String::new(),
+                ..Default::default()
             });
             let endpoint = server.endpoint.clone();
             hosts.toggle_with("lab", wake.clone(), move |_, open| open((&endpoint).into()));
@@ -961,8 +963,10 @@ mod tests {
                 id: "lab".into(),
                 label: "Lab".into(),
                 endpoints: vec!["ssh://lab".into()],
+                ..Default::default()
             }],
             hash: String::new(),
+            ..Default::default()
         });
         let (wake, _rx) = AppWake::channel();
         let endpoint = server.endpoint.clone();

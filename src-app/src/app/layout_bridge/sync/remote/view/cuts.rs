@@ -124,8 +124,10 @@ impl<'a> Lab<'a> {
                     id: LAB.into(),
                     label: "Lab".into(),
                     endpoints: vec!["ssh://lab".into()],
+                    ..Default::default()
                 }],
                 hash: String::new(),
+                ..Default::default()
             });
             app.remote_hosts
                 .toggle_with(LAB, wake, move |_, open| open(tunnel.clone()));

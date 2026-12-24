@@ -224,6 +224,7 @@ fn a_misused_function_names_the_file_and_the_line() {
         "paneflow.match.any('x')",
         "paneflow.match.under(1)",
         "paneflow.set('terminal.program_resume.rules', {})",
+        "paneflow.host{ label = 'lab', endpoint = 'ssh://lab' }",
         "paneflow.exec.session({})",
         "paneflow.exec.session({ 'ls' }, { timeout = 'x' })",
         "paneflow.exec.session({ 'ls' }, { max_bytes = 0 })",

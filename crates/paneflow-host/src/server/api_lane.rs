@@ -7,6 +7,7 @@ mod tmux;
 
 use access::Origin;
 pub use access::RemoteAccess;
+pub use hosts::DeclaredHosts;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2007,7 +2008,12 @@ impl HostApi {
             ));
         }
         if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
-            return self.shared.hosts(host.home(), method, params, local_owner);
+            let asker = hosts::Asker {
+                client: &call.principal.client,
+                local_owner,
+                revision: call.revision,
+            };
+            return self.shared.hosts(host.home(), method, params, &asker);
         }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);

@@ -235,6 +235,7 @@ pub(crate) struct Shared {
     pub file_operations: Arc<std::sync::atomic::AtomicUsize>,
     pub profile: crate::profile::Profile,
     pub settings: crate::settings::Settings,
+    pub hosts: crate::hosts::Hosts,
 }
 
 impl Shared {
@@ -398,6 +399,7 @@ impl Runtime {
             file_operations: Arc::default(),
             profile: crate::profile::Profile::default(),
             settings: crate::settings::Settings::default(),
+            hosts: crate::hosts::Hosts::default(),
         });
         lua.set_app_data(shared.clone());
         let setup = || -> mlua::Result<()> {
@@ -421,6 +423,7 @@ impl Runtime {
             crate::lock::install(&lua, &paneflow)?;
             crate::profile::install(&lua, &paneflow)?;
             crate::settings::install(&lua, &paneflow)?;
+            crate::hosts::install(&lua, &paneflow)?;
             crate::layout::install(&lua, &paneflow)?;
             install_log(&lua, &paneflow)?;
             install_stop(&lua, &paneflow)?;

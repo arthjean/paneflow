@@ -11,6 +11,7 @@ pub mod methods;
 pub mod params;
 pub mod principal;
 pub mod schema;
+pub mod time;
 
 pub use authorize::{Decision, Refusal, Scope, authorize};
 pub use descriptor::{Audience, Descriptor, Example, Method, Owner, Reply, ScopeRule, Spec};

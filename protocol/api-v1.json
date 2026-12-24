@@ -3,7 +3,7 @@
   "description": "Every Paneflow method and event, generated from crates/paneflow-api. A test fails when this file and the declarations differ; regenerate it with PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-api snapshot.",
   "events": [
     {
-      "description": "The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.",
+      "description": "The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.",
       "examples": [
         {
           "hash": "3f1c0e9a-2b7d-4c3e-8f5a-1b2c3d4e5f60"
@@ -14025,14 +14025,35 @@
         {
           "params": {},
           "result": {
+            "diagnostics": [
+              {
+                "file": "init.lua",
+                "line": 9,
+                "message": "paneflow.host: endpoint is missing, so this server is left out",
+                "severity": "warning"
+              }
+            ],
             "hash": "v1",
             "hosts": [
               {
                 "endpoints": [
+                  "ssh://lab"
+                ],
+                "icon": "flask",
+                "id": "host:lab",
+                "label": "lab",
+                "source": "init.lua:4",
+                "updated_at": "2026-12-24T09:30:00Z"
+              },
+              {
+                "added_from": "laptop",
+                "endpoints": [
                   "ssh://studio"
                 ],
+                "icon": "server",
                 "id": "host:1",
-                "label": "studio"
+                "label": "studio",
+                "updated_at": "2026-12-24T09:30:00Z"
               }
             ]
           }
@@ -14051,19 +14072,80 @@
       "reply": "inline",
       "result": {
         "$defs": {
+          "ConfigProblem": {
+            "properties": {
+              "file": {
+                "description": "The file the problem is in, such as init.lua or lua/dev.lua",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "severity": {
+                "$ref": "#/$defs/Severity"
+              }
+            },
+            "required": [
+              "severity",
+              "message"
+            ],
+            "type": "object"
+          },
           "Host": {
             "properties": {
+              "added_from": {
+                "description": "The device or client that added the server. For display only: the client chooses it. Omitted for a server init.lua declares, which has a source instead",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "endpoints": {
+                "description": "The addresses of the server, in the order to try them",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
+              "icon": {
+                "description": "The name of an icon clients can show next to the label. The server does not interpret it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "id": {
+                "description": "A stable ID the server chooses when hosts.put or init.lua gives none",
                 "type": "string"
               },
               "label": {
+                "description": "The name shown for the server, unique ignoring case",
                 "type": "string"
+              },
+              "source": {
+                "description": "Where the configuration declares the server, such as init.lua:12. Omitted for a server hosts.put saved",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "When the server saved this entry or last saw its declaration change, as an RFC 3339 date in UTC. Omitted for an entry last saved before this field existed",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -14072,14 +14154,30 @@
               "endpoints"
             ],
             "type": "object"
+          },
+          "Severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "diagnostics": {
+            "description": "Why a server init.lua declares is missing from hosts. Omitted when there is nothing to report",
+            "items": {
+              "$ref": "#/$defs/ConfigProblem"
+            },
+            "type": "array"
+          },
           "hash": {
+            "description": "Changes whenever hosts changes. It does not cover diagnostics",
             "type": "string"
           },
           "hosts": {
+            "description": "Saved and declared servers, sorted by label ignoring case, then by ID",
             "items": {
               "$ref": "#/$defs/Host"
             },
@@ -14096,7 +14194,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "List saved servers and their endpoints in connection order."
+      "summary": "List the servers saved with hosts.put and the ones init.lua declares with paneflow.host, with their endpoints in connection order. Each server keeps its own list."
     },
     {
       "audience": "not_pane",
@@ -14104,9 +14202,11 @@
         {
           "params": {
             "host": {
+              "added_from": "laptop",
               "endpoints": [
                 "ssh://studio"
               ],
+              "icon": "server",
               "id": "host:1",
               "label": "studio"
             }
@@ -14114,11 +14214,14 @@
           "result": {
             "hash": "v1",
             "host": {
+              "added_from": "laptop",
               "endpoints": [
                 "ssh://studio"
               ],
+              "icon": "server",
               "id": "host:1",
-              "label": "studio"
+              "label": "studio",
+              "updated_at": "2026-12-24T09:30:00Z"
             }
           }
         }
@@ -14132,11 +14235,25 @@
         "$defs": {
           "HostInput": {
             "properties": {
+              "added_from": {
+                "description": "The device or client adding the server, for display. Omit it to keep the saved one; a new server then gets the name of the calling client",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "endpoints": {
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "icon": {
+                "description": "The name of an icon to show next to the label. Omit it to keep the saved one, or send an empty string to remove it",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "id": {
                 "type": [
@@ -14172,17 +14289,48 @@
         "$defs": {
           "Host": {
             "properties": {
+              "added_from": {
+                "description": "The device or client that added the server. For display only: the client chooses it. Omitted for a server init.lua declares, which has a source instead",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "endpoints": {
+                "description": "The addresses of the server, in the order to try them",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
+              "icon": {
+                "description": "The name of an icon clients can show next to the label. The server does not interpret it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "id": {
+                "description": "A stable ID the server chooses when hosts.put or init.lua gives none",
                 "type": "string"
               },
               "label": {
+                "description": "The name shown for the server, unique ignoring case",
                 "type": "string"
+              },
+              "source": {
+                "description": "Where the configuration declares the server, such as init.lua:12. Omitted for a server hosts.put saved",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "When the server saved this entry or last saw its declaration change, as an RFC 3339 date in UTC. Omitted for an entry last saved before this field existed",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -14212,7 +14360,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing."
+      "summary": "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain :// or control characters. Supply at least one SSH or WebSocket address; a bare name such as studio:8080 means ws://studio:8080, and port 80 when it gives none. IDs starting with paired: require local control and the exact TLS addresses saved during pairing."
     },
     {
       "audience": "not_pane",

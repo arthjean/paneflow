@@ -1,12 +1,14 @@
 mod event_schemas;
 mod groups;
 mod layouts;
+mod machines;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = PRIVATE_PROMPTS_REVISION;
+pub const API_REVISION: u32 = MACHINES_REVISION;
+pub const MACHINES_REVISION: u32 = machines::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const PRIVATE_PROMPTS_REVISION: u32 = 5;
@@ -182,6 +184,7 @@ impl History {
                     requires: uses_private_prompts,
                     ..Revision::new(PRIVATE_PROMPTS_REVISION)
                 },
+                machines::revision(),
             ],
         }
     }

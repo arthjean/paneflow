@@ -406,9 +406,11 @@ impl RemoteHosts {
                     id: (*label).into(),
                     label: (*label).into(),
                     endpoints: vec![format!("ssh://{label}")],
+                    ..Default::default()
                 })
                 .collect(),
             hash: String::new(),
+            ..Default::default()
         });
         for (label, endpoint, online) in servers {
             self.toggle_with(label, wake.clone(), move |_, open| {
@@ -491,8 +493,10 @@ mod tests {
                 id: "lab".into(),
                 label: "Lab".into(),
                 endpoints: vec!["ssh://lab".into()],
+                ..Default::default()
             }],
             hash: String::new(),
+            ..Default::default()
         });
         let (wake, _rx) = AppWake::channel();
         let create = |i: usize, title| {
@@ -656,8 +660,10 @@ mod tests {
                 id: "lab".into(),
                 label: "Lab".into(),
                 endpoints: vec!["ssh://lab".into()],
+                ..Default::default()
             }],
             hash: String::new(),
+            ..Default::default()
         });
         let (wake, _rx) = AppWake::channel();
         let dials = Arc::new(AtomicUsize::new(0));
@@ -762,8 +768,10 @@ mod tests {
                 id: "lab".into(),
                 label: "Lab".into(),
                 endpoints: vec!["ssh://lab".into()],
+                ..Default::default()
             }],
             hash: String::new(),
+            ..Default::default()
         });
         let (wake, _rx) = AppWake::channel();
         let (events, seen) = mpsc::channel();
@@ -815,9 +823,11 @@ mod tests {
                     id: label.into(),
                     label: label.into(),
                     endpoints: vec![format!("ssh://{label}")],
+                    ..Default::default()
                 })
                 .to_vec(),
             hash: String::new(),
+            ..Default::default()
         };
         hosts.replace(saved.clone());
         for (index, server) in servers.iter().enumerate() {
@@ -933,8 +943,10 @@ mod tests {
                 id: "lab".into(),
                 label: "Lab".into(),
                 endpoints: vec!["wss://lab".into()],
+                ..Default::default()
             }],
             hash: String::new(),
+            ..Default::default()
         });
         let (wake, _rx) = AppWake::channel();
         let failed = Arc::new(AtomicBool::new(false));

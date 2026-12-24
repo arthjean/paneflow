@@ -15,6 +15,7 @@ use paneflow_api::methods::config::{
 };
 use paneflow_api::methods::events::{ChangedRevision, EventData, EventIds};
 use paneflow_script::config::problem_from_message;
+use paneflow_script::hosts::DeclaredHosts;
 use paneflow_script::settings::{declared_at, resume_rules};
 use paneflow_script::{
     ActionFailure, Interrupter, Level, LoadReport, Mailbox, Options, Runtime, Sink, Stats,
@@ -401,6 +402,7 @@ impl ConfigRuntime {
         )
         .shortcuts;
         if !self.path.exists() {
+            self.declare_hosts(worker, DeclaredHosts::default());
             let had_config = {
                 let mut active = self.lock();
                 let had_config = active.loaded || active.status.found;
@@ -432,6 +434,10 @@ impl ConfigRuntime {
         }
         let (generation, mut report) = self.start(worker);
         check_settings(&mut report);
+        if generation.is_some() {
+            let declared = std::mem::take(&mut report.hosts);
+            report.problems.extend(self.declare_hosts(worker, declared));
+        }
         {
             let mut active = self.lock();
             match generation {
@@ -500,6 +506,20 @@ impl ConfigRuntime {
             "the settings of paneflow.set could not be saved to {}: {error}",
             paneflow_config::declared::path_in(&self.home).display()
         );
+        log::warn!("paneflow-serve: {message}");
+        Some(problem_from_message(Severity::Error, &message))
+    }
+
+    fn declare_hosts(&self, worker: &Worker, declared: DeclaredHosts) -> Option<ConfigProblem> {
+        let error = worker
+            .core
+            .host()
+            .declare_hosts(paneflow_host::server::DeclaredHosts {
+                hosts: declared.hosts,
+                problems: declared.problems,
+            })
+            .err()?;
+        let message = format!("the servers of paneflow.host could not be saved: {error}");
         log::warn!("paneflow-serve: {message}");
         Some(problem_from_message(Severity::Error, &message))
     }
@@ -642,6 +662,7 @@ impl ConfigRuntime {
         if self.path.exists() {
             self.reload_as(worker, true);
         } else {
+            self.declare_hosts(worker, DeclaredHosts::default());
             self.lock().shortcuts.report(worker);
         }
     }

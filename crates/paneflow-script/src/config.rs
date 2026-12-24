@@ -1172,6 +1172,7 @@ pub struct LoadReport {
     pub timers: usize,
     pub required: Vec<PathBuf>,
     pub settings: Vec<crate::settings::DeclaredSetting>,
+    pub hosts: crate::hosts::DeclaredHosts,
 }
 
 impl LoadReport {
@@ -1184,6 +1185,7 @@ impl LoadReport {
 
 pub(crate) fn report(shared: &Shared, error: Option<String>) -> LoadReport {
     shared.config.finalize();
+    shared.hosts.summarize(&shared.config);
     let mut problems = shared.config.problems();
     if let Some(message) = &error {
         problems.push(problem_from_message(Severity::Error, message));
@@ -1198,6 +1200,7 @@ pub(crate) fn report(shared: &Shared, error: Option<String>) -> LoadReport {
         timers: shared.timers.active(),
         required: shared.required.borrow().clone(),
         settings: shared.settings.declared(),
+        hosts: shared.hosts.declared(),
     }
 }
 
