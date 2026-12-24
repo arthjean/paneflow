@@ -1,7 +1,16 @@
+use std::borrow::Cow;
+
 #[cfg(windows)]
 mod windows;
 
 pub const RESIZE_PULLS_SCROLLBACK: bool = !cfg!(windows);
+
+pub(crate) fn program_input(bytes: &[u8]) -> Cow<'_, [u8]> {
+    #[cfg(windows)]
+    return windows::application_commands_as_keys(bytes);
+    #[cfg(not(windows))]
+    Cow::Borrowed(bytes)
+}
 
 pub fn open(size: portable_pty::PtySize) -> Result<portable_pty::PtyPair, String> {
     #[cfg(windows)]

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
@@ -30,6 +31,33 @@ pub(super) fn deliver_ctrl_c_to_children() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn application_commands_as_keys(bytes: &[u8]) -> Cow<'_, [u8]> {
+    const START: &[u8] = b"\x1b_";
+    const END: &[u8] = b"\x1b\\";
+    let find = |from: usize, sequence: &[u8]| {
+        bytes[from..]
+            .windows(sequence.len())
+            .position(|window| window == sequence)
+            .map(|at| from + at)
+    };
+    let mut kept = Vec::new();
+    let mut done = 0;
+    while let Some(start) = find(done, START)
+        && let Some(end) = find(start + START.len(), END).map(|at| at + END.len())
+    {
+        kept.extend_from_slice(&bytes[done..start]);
+        for unit in String::from_utf8_lossy(&bytes[start..end]).encode_utf16() {
+            kept.extend_from_slice(format!("\x1b[0;0;{unit};1;0;1_").as_bytes());
+        }
+        done = end;
+    }
+    if done == 0 {
+        return Cow::Borrowed(bytes);
+    }
+    kept.extend_from_slice(&bytes[done..]);
+    Cow::Owned(kept)
 }
 
 fn load() -> Result<(), String> {
@@ -108,8 +136,46 @@ fn install_file(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+mod program_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_application_command_becomes_keys() {
+        let keys = |text: &str| -> String {
+            text.encode_utf16()
+                .map(|unit| format!("\x1b[0;0;{unit};1;0;1_"))
+                .collect()
+        };
+        let reply = "\x1b_Gi=1;OK\x1b\\";
+        for (input, expected) in [
+            (
+                format!("\x1b[0n{reply}\x1b[?62;22c{reply}x"),
+                format!("\x1b[0n{}\x1b[?62;22c{}x", keys(reply), keys(reply)),
+            ),
+            ("\x1b_é😀\x1b\\".to_owned(), keys("\x1b_é😀\x1b\\")),
+        ] {
+            assert_eq!(
+                application_commands_as_keys(input.as_bytes()),
+                expected.as_bytes()
+            );
+        }
+        for untouched in [
+            "",
+            "ls\r",
+            "\x1b_",
+            "\x1b_Gi=1;OK",
+            "\x1bP>|x\x1b\\",
+            "\x1b\\",
+        ] {
+            assert!(matches!(
+                application_commands_as_keys(untouched.as_bytes()),
+                Cow::Borrowed(kept) if kept == untouched.as_bytes()
+            ));
+        }
+    }
 
     #[test]
     fn installation_restores_incomplete_files_and_reuses_complete_files() {

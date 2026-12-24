@@ -1612,7 +1612,9 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: SyncSender<Message>, shared: A
 
 fn write_pty_queue(mut writer: Box<dyn Write + Send>, rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
     while let Ok(bytes) = rx.recv() {
-        let written = writer.write_all(&bytes).and_then(|()| writer.flush());
+        let written = writer
+            .write_all(&crate::pty::program_input(&bytes))
+            .and_then(|()| writer.flush());
         shared
             .input_queued_bytes
             .fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -2945,7 +2947,7 @@ fn hold_test_child_start(env: &BTreeMap<String, String>) {
 fn hold_test_child_start(_env: &BTreeMap<String, String>) {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::image_relay::IMAGE_BYTES;
     #[test]

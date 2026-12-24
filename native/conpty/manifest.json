@@ -1,16 +1,16 @@
 {
-  "version": "1.24.260710001",
-  "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.24.260710001/microsoft.windows.console.conpty.1.24.260710001.nupkg",
-  "sha256": "175640566a3b59c4b132070ee96c2c77e5ab7edd2e92732a5eb3610bbf63d90e",
+  "version": "1.25.261221001",
+  "url": "https://github.com/microsoft/terminal/releases/download/v1.25.3551.0/Microsoft.Windows.Console.ConPTY.1.25.261221001.nupkg",
+  "sha256": "96fed34fb8bc8b48eca8b092ca5a11ea39235938ad92827490a108877dcff237",
   "targets": {
     "x86_64-pc-windows-msvc": {
       "conpty.dll": {
         "entry": "runtimes/win-x64/native/conpty.dll",
-        "sha256": "39fba2713e2495117b1591ae8c32a3b904bea7aa66069cf7815e2844c76d75d8"
+        "sha256": "e8df1f6736d612ce87e98f297df525886cd2e084c63957fef9788c514e3b4eed"
       },
       "OpenConsole.exe": {
         "entry": "build/native/runtimes/x64/OpenConsole.exe",
-        "sha256": "b7fd936c2668b87b9ecf7b3366dc6568afc1c6f981874cba3e955a1c35cf8160"
+        "sha256": "2e5cc8d417a065b55815b5ad8e9ade134a7fe6f964025f4ca7a81f32fd67d952"
       }
     }
   }

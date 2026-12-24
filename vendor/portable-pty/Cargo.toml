@@ -1,11 +1,14 @@
 # portable-pty 0.9.0 from crates.io (wezterm/wezterm f8921727a11b9f8b073e8c24821d72fd41283500,
-# path pty/), applied through the root `[patch.crates-io]`. The only change to
-# the published sources is `openpty` in src/unix.rs: the master and the slave
-# are opened with O_CLOEXEC instead of `libc::openpty` followed by fcntl, so a
+# path pty/), applied through the root `[patch.crates-io]`. Two changes to the
+# published sources. `openpty` in src/unix.rs: the master and the slave are
+# opened with O_CLOEXEC instead of `libc::openpty` followed by fcntl, so a
 # process forked by another thread in that window cannot inherit them and hold
-# the slave open (https://github.com/arthjean/paneflow/issues/117). The
-# published examples and dev-dependencies are left out. Drop this copy once a
-# crates.io release opens the PTY atomically.
+# the slave open (https://github.com/arthjean/paneflow/issues/117).
+# `CreatePseudoConsole` in src/win/psuedocon.rs: no PSEUDOCONSOLE_INHERIT_CURSOR,
+# because a Paneflow terminal always starts empty, and ConPTY 1.25 types a
+# cursor answer that takes more than a second into the program. The published
+# examples and dev-dependencies are left out. Drop this copy once a crates.io
+# release opens the PTY atomically and lets the caller choose the ConPTY flags.
 
 [package]
 edition = "2018"

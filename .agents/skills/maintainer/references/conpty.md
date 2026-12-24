@@ -1,7 +1,10 @@
 # Windows PTY runtime
 
 Paneflow embeds the Microsoft `conpty.dll` and `OpenConsole.exe` pair from
-the stable [Microsoft.Windows.Console.ConPTY NuGet package](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.24.260710001).
+the stable Microsoft.Windows.Console.ConPTY package 1.25.261221001, attached to
+the [Windows Terminal 1.25.3551.0 release](https://github.com/microsoft/terminal/releases/tag/v1.25.3551.0).
+nuget.org stops at 1.25.261218001, whose `OpenConsole.exe` crashes on
+processors without AVX ([#21082](https://github.com/microsoft/terminal/issues/21082)).
 The package supports Windows 10 build 17763 and later. The currently shipping
 Windows target is x86_64 MSVC, matching the libghostty archive manifest.
 
@@ -27,6 +30,19 @@ The regression test `cargo nextest run --locked -p paneflow-host --test integrat
 runs a real child in the production PTY and checks the libghostty cursor at the
 exact end of the synchronized update, regardless of how pipe reads are split.
 It does not exercise GPU presentation.
+
+ConPTY 1.25 asks the terminal for its cursor (`CSI 6 n`) after a resize or a
+sequence it does not know, the next time a program reads the console state. It
+waits up to 500 ms, so the host must keep answering. Text written after an image
+lands below it for this reason. `vendor/portable-pty` opens the console without
+`PSEUDOCONSOLE_INHERIT_CURSOR`: with it, 1.25 types a first answer that takes
+more than a second into the program.
+
+ConPTY 1.25 drops an APC string sent to a program that reads keys, such as the
+Kitty graphics reply. `application_commands_as_keys` sends these strings as
+Win32 key records, which reach every program. The upstream fix
+([#20953](https://github.com/microsoft/terminal/pull/20953)) is not in 1.25.
+`cargo nextest run --locked -p paneflow-host --lib pty::` covers these cases.
 
 The upstream sources are [microsoft/terminal](https://github.com/microsoft/terminal),
 particularly `src/host/_stream.cpp` (`WriteCharsVT`) and
