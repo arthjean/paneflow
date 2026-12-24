@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_api::history::{EventMessage, History, Layouts, Revision};
@@ -694,6 +694,21 @@ fn write_declare_script(project: &Path) {
     std::fs::write(project.join("declare.sh"), script).unwrap();
 }
 
+#[cfg(windows)]
+fn shell_that_names_its_terminal(_: &Path) -> PathBuf {
+    "cmd.exe".into()
+}
+
+#[cfg(unix)]
+fn shell_that_names_its_terminal(tools: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = tools.join("sh");
+    let script = "#!/bin/sh\nprintf '\\033]0;/bin/sh\\007'\nexec /bin/sh \"$@\"\n";
+    std::fs::write(&shell, script).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
 fn wait_for_the_configuration(server: &Server) {
     let hello = paneflow_wire::client::hello(2, 1, None);
     let Opened::Welcome(mut control) = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap()
@@ -738,7 +753,8 @@ struct Stage {
 fn recorded_stage() -> Stage {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
-    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let tools = tempfile::tempdir().unwrap();
+    let shell = shell_that_names_its_terminal(tools.path());
     let config = json!({
         "default_shell": shell,
         "shell_integration": false,
