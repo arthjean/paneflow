@@ -136,6 +136,17 @@ pub fn verified_process_group(child_pid: u32) -> Option<i32> {
 }
 
 #[cfg(unix)]
+fn session_of(pid: u32) -> Option<i32> {
+    let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    Some(unsafe { libc::getsid(pid) }).filter(|session| *session > 0)
+}
+
+#[cfg(unix)]
+fn verified_session(root_pid: u32) -> Option<i32> {
+    session_of(root_pid).filter(|session| u32::try_from(*session) == Ok(root_pid))
+}
+
+#[cfg(unix)]
 pub(crate) type SystemEntries = Vec<(ProcessIdentity, u32, i32)>;
 
 #[cfg(windows)]
@@ -180,6 +191,7 @@ pub(crate) struct UnixProcessTreeOwner {
     root: ProcessIdentity,
     quiet: Quiet,
     group: Option<i32>,
+    session: Option<i32>,
     descendants: Vec<ProcessIdentity>,
     snapshot_failed: bool,
     #[cfg(target_os = "macos")]
@@ -285,6 +297,7 @@ impl UnixProcessTreeOwner {
             root,
             quiet: Quiet::default(),
             group: verified_process_group(root.pid),
+            session: verified_session(root.pid),
             descendants: Vec::new(),
             snapshot_failed: false,
             #[cfg(target_os = "macos")]
@@ -328,28 +341,39 @@ impl UnixProcessTreeOwner {
         let known = self.descendants.len();
         let root_retained = self.root.started_at.is_some()
             && process_start_time(self.root.pid) == self.root.started_at;
-        let group_retained = root_retained
-            || self.descendants.iter().any(|known| {
-                known.verify() == ProcessVerdict::Live
-                    && self.group == Some(unsafe { libc::getpgid(known.pid as i32) })
-            });
+        let is_held_by = |belongs: &dyn Fn(&ProcessIdentity) -> bool| {
+            root_retained
+                || self
+                    .descendants
+                    .iter()
+                    .any(|known| known.verify() == ProcessVerdict::Live && belongs(known))
+        };
+        let group_retained =
+            is_held_by(&|known| self.group == Some(unsafe { libc::getpgid(known.pid as i32) }));
+        let session_retained = is_held_by(&|known| self.session == session_of(known.pid));
         if !group_retained {
             self.group = None;
+        }
+        if !session_retained {
+            self.session = None;
         }
         loop {
             let before = self.descendants.len();
             for (identity, parent, group) in entries {
-                if identity.pid == self.root.pid || self.descendants.contains(identity) {
+                let is_older_than_the_root = matches!((self.root.started_at, identity.started_at), (Some(root), Some(child)) if child < root);
+                if identity.pid == self.root.pid
+                    || is_older_than_the_root
+                    || self.descendants.contains(identity)
+                {
                     continue;
                 }
                 let related = (root_retained && *parent == self.root.pid)
                     || self.group == Some(*group)
+                    || (self.session.is_some() && self.session == session_of(identity.pid))
                     || self.descendants.iter().any(|known| {
                         known.pid == *parent && known.verify() == ProcessVerdict::Live
                     });
-                if related
-                    && !matches!((self.root.started_at, identity.started_at), (Some(root), Some(child)) if child < root)
-                {
+                if related {
                     self.descendants.push(*identity);
                 }
             }
