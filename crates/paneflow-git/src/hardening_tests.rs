@@ -953,6 +953,8 @@ fn repo_with_a_hook_on_another_branch(bench: &Bench, folder: &str) -> PathBuf {
         format!("#!/bin/sh\n{}\n", bench.command("written-hook", ":")),
     )
     .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     fixture::commit_all(&repo, "other");
     fixture::run(
         &repo,
