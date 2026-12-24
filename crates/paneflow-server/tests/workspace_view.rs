@@ -24,8 +24,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use paneflow_host::HostClient;
 use paneflow_host::protocol::ClientHello;
+use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
 use serde_json::{Value, json};
@@ -43,13 +43,26 @@ impl Server {
         paneflow_home::host_endpoint_path(&self.home)
     }
 
+    fn answering_client(&self) -> Result<HostClient, HostClientError> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let hello = ClientHello::local("workspace-view-test");
+            match HostClient::connect(&self.endpoint(), &hello) {
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                connected => return connected,
+            }
+        }
+    }
+
     fn stop(&mut self) {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let shutdown =
-            HostClient::connect(&self.endpoint(), &ClientHello::local("workspace-view-test"))
-                .and_then(|mut client| client.call("host.shutdown", json!({"force": true})));
+        let shutdown = self
+            .answering_client()
+            .and_then(|mut client| client.shut_down(json!({"force": true})));
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -123,16 +136,9 @@ fn serve(home: &Path, inherited: &[(&str, &str)], options: &[&str]) -> Server {
         home: home.to_path_buf(),
         child: Some(child),
     };
-    let deadline = Instant::now() + PATIENCE;
-    while HostClient::connect(
-        &server.endpoint(),
-        &ClientHello::local("workspace-view-test"),
-    )
-    .is_err()
-    {
-        assert!(Instant::now() < deadline, "the server never answered");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    server
+        .answering_client()
+        .unwrap_or_else(|error| panic!("the server never answered: {error}"));
     server
 }
 
@@ -1640,6 +1646,7 @@ paneflow.bind('g','finalize')"#;
     std::fs::write(home.path().join("init.lua"), source).unwrap();
     let server = start_server(home.path());
     let (link, events) = open_link(&server, "app");
+    wait_for_init_lua(&link);
     call(&link, "workspace.attach_all", json!({}));
     let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
     let session = bound_session(&link, workspace);
@@ -1856,6 +1863,7 @@ paneflow.bind('y','broken')";
     set_shortcuts(home.path(), json!({"x":"open_settings"}));
     let server = start_server(home.path());
     let (link, events) = open_link(&server, "app");
+    wait_for_init_lua(&link);
     let described = call(&link, "system.describe", json!({"method":"client.keys"}));
     assert_eq!(described["ordered"], true, "{described}");
     let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
@@ -2046,6 +2054,7 @@ paneflow.bind('x','zoom_later')"#;
     std::fs::write(home.path().join("init.lua"), source).unwrap();
     let server = start_server(home.path());
     let (link, events) = open_link(&server, "app");
+    wait_for_init_lua(&link);
     let (cli, _) = open_link(&server, "cli");
     let workspace = create_workspace(&link, "queue", Some(format!("{} idle", fixture())));
     let surface = first_surface(&view(&link, workspace));
@@ -2179,6 +2188,7 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
     .unwrap();
     let server = start_server(home.path());
     let (link, events) = open_link(&server, "app");
+    wait_for_init_lua(&link);
     let (other, second) = open_link(&server, "app");
     let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
     let surface = first_surface(&view(&other, workspace));

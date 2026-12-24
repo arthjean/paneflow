@@ -38,6 +38,13 @@ mod dependency_source_policy;
 mod vendored_wgsl_shaders;
 mod worker_layout;
 
+fn ssh_fixture_executable() -> std::path::PathBuf {
+    std::path::Path::new(paneflow_executable()).with_file_name(format!(
+        "paneflow-ssh-fixture{}",
+        std::env::consts::EXE_SUFFIX
+    ))
+}
+
 fn paneflow_executable() -> &'static str {
     env!("CARGO_BIN_EXE_paneflow")
 }

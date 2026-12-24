@@ -1373,7 +1373,6 @@ fn spawn_detached_host(
         std::ffi::OsStr::new("--home"),
         home.as_os_str(),
         std::ffi::OsStr::new("serve"),
-        std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG),
         std::ffi::OsStr::new("--ready-stdout"),
         std::ffi::OsStr::new(DETACHED_LOG_LIMIT),
     ];
@@ -1384,6 +1383,8 @@ fn spawn_detached_host(
     if start.lifetime == HostLifetime::EndsWithCaller {
         arguments.push(std::ffi::OsStr::new("--exit-with"));
         arguments.push(std::ffi::OsStr::new(&caller));
+    } else {
+        arguments.push(std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG));
     }
     #[cfg(windows)]
     {
@@ -2160,6 +2161,42 @@ mod tests {
         );
         stop_incompatible_host(home.path(), &endpoint, |_| {}).unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_server_that_leaves_the_first_hello_unanswered_is_asked_again() {
+        use interprocess::local_socket::traits::Listener as _;
+        use paneflow_wire::control::{CONTROL_PATH, CONTROL_SUBPROTOCOL};
+        use paneflow_wire::http::{FrontDoor, FrontDoorLimits};
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = host_endpoint_path(home.path());
+        let host = crate::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+            .unwrap();
+        let instance = host.identity().host_instance.clone();
+        let listener = crate::server::bind_owner_only(&endpoint, "slow-server").unwrap();
+        let server = std::thread::spawn(move || {
+            let accepted =
+                || paneflow_wire::Duplex::accepted(listener.accept().unwrap(), Vec::new()).unwrap();
+            let busy = FrontDoor::new(FrontDoorLimits::default()).websocket(
+                CONTROL_PATH,
+                CONTROL_SUBPROTOCOL,
+                std::sync::Arc::new(|mut upgrade| {
+                    let deadline = Instant::now() + PROBE_PATIENCE;
+                    upgrade.reader.discard(deadline, usize::MAX);
+                }),
+            );
+            busy.serve(accepted());
+            let caller = paneflow_api::Principal::External;
+            crate::server::serve_pane_connection(host, accepted(), caller);
+        });
+
+        let outcome = probe(home.path(), &endpoint, &ClientHello::local("patient"));
+
+        assert!(
+            matches!(&outcome, Probe::Running(identity) if identity.host_instance == instance),
+            "{outcome:?}"
+        );
+        server.join().unwrap();
     }
 
     fn first_step_seen_by_a_waiter(home: &Path) -> StartupStep {

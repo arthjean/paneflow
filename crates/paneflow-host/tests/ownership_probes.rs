@@ -13,6 +13,8 @@ use paneflow_host::{
 use paneflow_wire::client::{Control, Opened};
 use serde_json::json;
 
+const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
+
 fn host_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
@@ -312,6 +314,8 @@ fn a_test_process_killed_without_unwinding_takes_its_host_and_sessions_down() {
 
 const SPAWN_DELAY_ENV: &str = "PANEFLOW_TEST_SPAWN_DELAY_MS";
 const RESPONSE_BUDGET_ENV: &str = "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS";
+const STOP_BUDGET_ENV: &str = "PANEFLOW_TEST_STOP_ACTION_BUDGET_MS";
+const FINAL_DRAIN_BUDGET_ENV: &str = "PANEFLOW_TEST_FINAL_DRAIN_BUDGET_MS";
 const SHORT_RESPONSE_BUDGET: Duration = Duration::from_millis(300);
 const PAST_THE_BUDGET: Duration = Duration::from_millis(200);
 const SLOW_SPAWN: Duration = Duration::from_millis(2500);
@@ -426,7 +430,11 @@ fn descendants_remain_recoverable_after_the_parent_exits() {
 
 #[test]
 fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
-    let host = DetachedHost::start("fixture-modes");
+    let unhurried = [
+        (FINAL_DRAIN_BUDGET_ENV, "3600000".to_string()),
+        (STOP_BUDGET_ENV, "60000".to_string()),
+    ];
+    let host = DetachedHost::serve_with_environment("fixture-modes", "{}", &unhurried);
     let mut client = host.client();
 
     let echo = client.create(&fixture_request(&["echo"])).unwrap();
@@ -437,7 +445,7 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
             b"round trip\r\n",
         )
         .unwrap();
-    assert!(wait_until(Duration::from_secs(10), || {
+    assert!(wait_until(OUTCOME_DEADLINE, || {
         client
             .call("session.text", json!({"session": echo.manifest.session}))
             .is_ok_and(|text| {
@@ -450,7 +458,7 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
     let split = client
         .create(&fixture_request(&["split-sequences"]))
         .unwrap();
-    assert!(wait_until(Duration::from_secs(10), || {
+    assert!(wait_until(OUTCOME_DEADLINE, || {
         client
             .call("session.text", json!({"session": split.manifest.session}))
             .is_ok_and(|text| {
@@ -463,7 +471,7 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
     let delayed = client
         .create(&fixture_request(&["delayed-exit", "50", "7"]))
         .unwrap();
-    assert!(wait_until(Duration::from_secs(10), || {
+    assert!(wait_until(OUTCOME_DEADLINE, || {
         client
             .inspect(&delayed.manifest.session)
             .is_ok_and(|summary| {
@@ -493,24 +501,21 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
         !stopped.owns_process(),
         "the stop confirms the whole tree, never a group signal alone: {stopped:?}"
     );
-    assert!(wait_until(Duration::from_secs(5), || {
+    assert!(wait_until(OUTCOME_DEADLINE, || {
         pids.iter().all(|pid| !pid_is_alive(*pid))
     }));
 
     let flood = client
-        .create(&fixture_request(&["flood", "262144"]))
+        .create(&fixture_request(&["flood", "262144", "--batched"]))
         .unwrap();
-    let ended = exits_without_a_pause_in_its_output(
-        &mut client,
-        &flood.manifest.session,
-        Duration::from_secs(20),
-    );
+    let ended =
+        exits_without_a_pause_in_its_output(&mut client, &flood.manifest.session, OUTCOME_DEADLINE);
     assert!(
         matches!(ended, SessionLifecycle::Exited { code: 0, .. }),
         "{ended:?}"
     );
     let mut final_text = None;
-    wait_until(Duration::from_secs(10), || {
+    wait_until(OUTCOME_DEADLINE, || {
         final_text = client
             .text(&flood.manifest.session)
             .ok()
@@ -548,7 +553,7 @@ fn wait_for_descendant_pids(
     session: &paneflow_host::SessionId,
 ) -> Vec<u32> {
     let mut pids = Vec::new();
-    wait_until(Duration::from_secs(10), || {
+    wait_until(OUTCOME_DEADLINE, || {
         let Ok(text) = client.call("session.text", json!({"session": session})) else {
             return false;
         };

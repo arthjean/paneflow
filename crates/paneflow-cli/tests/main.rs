@@ -23,6 +23,10 @@ mod server_options;
 mod ssh_questions;
 mod worker_executable_lock;
 
+fn ssh_fixture_executable() -> std::path::PathBuf {
+    env!("CARGO_BIN_EXE_paneflow-ssh-fixture").into()
+}
+
 fn paneflow_executable() -> &'static str {
     static INSTALLED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         install::as_paneflow(std::path::Path::new(env!("CARGO_BIN_EXE_paneflow-cli")))

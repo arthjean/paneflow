@@ -1665,6 +1665,13 @@ mod tests {
     }
 
     #[test]
+    fn the_installed_reporter_script_has_unix_line_ends_whatever_the_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let script = write_unix_reporter(&home.path().join("paneflow-ai-hook")).unwrap();
+        assert!(!std::fs::read(script).unwrap().contains(&b'\r'));
+    }
+
+    #[test]
     fn only_claude_code_codex_grok_vibe_goose_fx_and_antigravity_have_an_installer() {
         let installers: Vec<_> = RUNTIMES
             .iter()

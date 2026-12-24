@@ -115,7 +115,7 @@ impl Worker {
                 &paneflow_peer::LiveLineage,
                 &crate::agent_caller::LiveProcesses,
                 (identity.pid(), identity.started_at()),
-                crate::agent_caller::leader_of_session(&self.home, session),
+                crate::agent_caller::leader_of_session(self.core.host(), session),
             );
             log::debug!(
                 "paneflow-serve: the caller {} in pane session {session} is {verdict:?}",

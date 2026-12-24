@@ -466,7 +466,13 @@ impl Control {
                 return Err(invalid(format!("expected a welcome, got {other}")));
             }
             Received::Closed(reason) => Opened::Closed(reason),
-            Received::Dropped | Received::Idle => Opened::Dropped,
+            Received::Dropped => Opened::Dropped,
+            Received::Idle => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the server did not answer the hello in time",
+                ));
+            }
         })
     }
 

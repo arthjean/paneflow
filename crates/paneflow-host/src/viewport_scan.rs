@@ -1050,17 +1050,17 @@ mod tests {
             std::fs::copy(
                 std::path::Path::new(&system_root)
                     .join("System32")
-                    .join("CHOICE.EXE"),
+                    .join("sort.exe"),
                 &claude,
             )
             .unwrap();
         }
-        format!("\"{}\" /C q /N\r\n", claude.display()).into_bytes()
+        format!("\"{}\"\r\n", claude.display()).into_bytes()
     }
 
     #[cfg(windows)]
     fn fake_agent_exit_keys() -> Vec<u8> {
-        b"q".to_vec()
+        b"\x1a\r".to_vec()
     }
 
     #[cfg(unix)]
@@ -1128,7 +1128,7 @@ mod tests {
         fake_agent_command(folder);
         std::fs::write(
             folder.join("silent.cmd"),
-            "@echo off\r\ntitle silent-launch-%1\r\n:wait\r\nif not exist go goto wait\r\n\"%~dp0claude.exe\" /C q /N >NUL\r\n",
+            "@echo off\r\ntitle silent-launch-%1\r\n:wait\r\nif not exist go goto wait\r\n\"%~dp0claude.exe\" >NUL\r\n",
         )
         .unwrap();
     }

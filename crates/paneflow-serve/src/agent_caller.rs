@@ -2,6 +2,7 @@ use std::path::Path;
 
 use paneflow_agent_config::runtime_catalog::{self, Runtime};
 use paneflow_config::schema::SessionId;
+use paneflow_host::SessionHost;
 use paneflow_peer::{Ancestor, LeaderStamp, Lineage, LineageReader};
 
 const WRAPPERS: &[&str] = &[
@@ -119,18 +120,18 @@ pub fn judge(lineage: Lineage, processes: &impl ProcessReader) -> CallerVerdict 
     CallerVerdict::User
 }
 
-pub fn leader_of_session(home: &Path, session: &str) -> Result<LeaderStamp, String> {
+pub fn leader_of_session(host: &SessionHost, session: &str) -> Result<LeaderStamp, String> {
     let session = SessionId::parse(session)
         .map_err(|error| format!("the pane's session id is malformed: {error}"))?;
-    let path = paneflow_host::manifest::manifest_path(home, &session);
-    let manifest = paneflow_host::manifest::read_manifest(&path)
-        .map_err(|error| format!("the pane's session manifest cannot be read: {error}"))?;
-    let process = manifest
+    let process = host
+        .inspect(&session)
+        .map_err(|error| format!("the pane's session cannot be read: {error}"))?
+        .manifest
         .process
-        .ok_or_else(|| "the pane's session manifest records no shell".to_string())?;
+        .ok_or_else(|| "the pane's session has no shell".to_string())?;
     let started_at = process
         .started_at
-        .ok_or_else(|| "the pane's session manifest records no shell start time".to_string())?;
+        .ok_or_else(|| "the pane's session records no shell start time".to_string())?;
     Ok(LeaderStamp {
         pid: process.pid,
         started_at,
@@ -305,7 +306,7 @@ mod tests {
             &Fixed(Lineage::ToLeader(Vec::new())),
             &Processes::default(),
             (400, 400),
-            Err("the pane's session manifest cannot be read".into()),
+            Err("the pane's session has no shell".into()),
         );
         assert!(no_shell.is_agent());
         let chain = vec![process(400, "paneflow", None), process(100, "zsh", None)];

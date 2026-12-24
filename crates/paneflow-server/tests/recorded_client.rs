@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::public_api::{Server, call_filling_a_message, start_server_with};
 
 const PATIENCE: Duration = Duration::from_secs(30);
+const LONGEST_WITHOUT_READING: Duration = Duration::from_secs(5);
 const RECORDING: &str = include_str!("fixtures/client_revision_2.json");
 const INIT_LUA: &str = "\
 paneflow.action{ name = 'dev_layout', title = 'Dev layout', args = { file = 'string' }, run = function(ctx, args) return { file = args and args.file } end }
@@ -384,6 +385,27 @@ struct Replay<'a> {
     heard: Vec<Value>,
     witness: LayoutWitness,
     named: Vec<Named>,
+    read_at: Instant,
+}
+
+fn still_starting(answer: &Value) -> bool {
+    answer["error"]["data"]["reason"] == "launch_pending"
+}
+
+fn session_once_started(control: &mut Control, pending: &Value) -> Value {
+    let message = pending["error"]["message"].as_str().unwrap();
+    let session = message.split_whitespace().nth(1).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let shown = control
+            .call("session.inspect", json!({"session": session}))
+            .unwrap();
+        if shown["payload"]["live"] == true {
+            return shown;
+        }
+        assert!(Instant::now() < deadline, "it never started: {shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 impl Replay<'_> {
@@ -410,6 +432,7 @@ impl Replay<'_> {
             heard: Vec::new(),
             witness: LayoutWitness::open(server),
             named: Vec::new(),
+            read_at: Instant::now(),
         }
     }
 
@@ -520,7 +543,28 @@ impl Replay<'_> {
         }
     }
 
+    fn keep_every_client_reading(&mut self) {
+        for client in self.clients.keys().cloned().collect::<Vec<_>>() {
+            let timeout = Duration::from_millis(1);
+            self.clients
+                .get_mut(&client)
+                .unwrap()
+                .control
+                .set_timeout(timeout);
+            while self.receive(&client).is_ok() {}
+            self.clients
+                .get_mut(&client)
+                .unwrap()
+                .control
+                .set_timeout(PATIENCE);
+        }
+        self.read_at = Instant::now();
+    }
+
     fn step(&mut self, step: &Value) {
+        if self.read_at.elapsed() > LONGEST_WITHOUT_READING {
+            self.keep_every_client_reading();
+        }
         let client = step["client"].as_str().unwrap();
         if step["event"].is_null() {
             self.witness.look();
@@ -561,9 +605,12 @@ impl Replay<'_> {
         }
         let id = step["answer"].as_u64().unwrap();
         let method = self.methods[&id].clone();
-        let answer = control
+        let mut answer = control
             .response(&id.to_string())
             .unwrap_or_else(|error| panic!("{method} {id} has no answer: {error}"));
+        if method == "session.restart" && still_starting(&answer) {
+            answer = session_once_started(control, &answer);
+        }
         let caller = format!("{client} {id}");
         if step["error"].is_null() && answer["error"].is_null() {
             self.compare(&method, &caller, &step["shape"], &answer["payload"]);

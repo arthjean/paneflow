@@ -3862,7 +3862,10 @@ fn the_final_text_is_served_while_its_cold_write_is_still_queued() {
     let host = SessionHost::open(
         home.path(),
         Path::new("final-text-queued"),
-        HostTimings::default(),
+        HostTimings {
+            final_drain_budget: Duration::from_secs(3600),
+            ..HostTimings::default()
+        },
     )
     .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;

@@ -40,7 +40,8 @@
   "events.follow/terminal.foreground_changed/data/foreground/cwd":"the system does not give the arguments or the directory of a process that is starting or ending",
   "surface_event/terminal.foreground_changed/payload/foreground/argv0":"the system does not give the arguments or the directory of a process that is starting or ending",
   "surface_event/terminal.foreground_changed/payload/foreground/cwd":"the system does not give the arguments or the directory of a process that is starting or ending",
-  "session/declared_status/finished":"counts the turns that ended, absent until the first one does"
+  "session/declared_status/finished":"counts the turns that ended, absent until the first one does",
+  "workspace.view/layout/tabs/*/root<split>/children/*/node/surfaces/*/definition/custom_name":"a pane that a split adds has no name, and the app asks for the view while the split runs, so it sees the pane or not"
  },
  "fleeting":{
   "session/pending_launch":"sent only while the program starts",

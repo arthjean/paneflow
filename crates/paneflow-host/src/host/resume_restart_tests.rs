@@ -8,6 +8,10 @@ use paneflow_program_resume::{
 use super::*;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
+const UNHURRIED: HostTimings = HostTimings {
+    stop_action_budget: OUTCOME_DEADLINE,
+    ..HostTimings::DEFAULT
+};
 const HELD_WRITE: Duration = Duration::from_secs(1);
 
 fn tool() -> String {
@@ -114,7 +118,7 @@ pub(crate) struct Pane {
 
 impl Pane {
     fn that_ran(word: &str) -> Self {
-        Self::with_timings(word, HostTimings::default())
+        Self::with_timings(word, UNHURRIED)
     }
 
     fn with_timings(word: &str, timings: HostTimings) -> Self {
@@ -335,6 +339,16 @@ impl Pane {
             .restart_with(&self.session, None, self.restart_request().as_ref())
     }
 
+    fn restarts(&self) {
+        match self.restart() {
+            Err(HostError::LaunchPending(session)) => {
+                let deadline = Instant::now() + OUTCOME_DEADLINE;
+                assert!(self.host().launch_settles(&session, deadline));
+            }
+            started => drop(started.unwrap()),
+        }
+    }
+
     fn restart_through_a_patient_client(&self) -> Result<SessionSummary, String> {
         self.ask_patiently(
             "session.restart",
@@ -397,7 +411,7 @@ impl Pane {
             &self.host().session_data_dir(&self.session),
             None,
         );
-        self.restart().unwrap();
+        self.restarts();
         self.command_the_launcher_receives()
     }
 
@@ -451,7 +465,7 @@ impl Pane {
                 *kept.lock().unwrap() = Some(stepped);
             }
         }));
-        self.restart().unwrap();
+        self.restarts();
         self.host().set_barrier(Arc::new(|_| {}));
         let stepped = seen.lock().unwrap().take();
         stepped.unwrap()
@@ -504,7 +518,11 @@ impl Pane {
         let target = self.host().live_scan_targets().remove(0);
         wait_for("the program starting in the pane", || {
             let scan = target.runtime.viewport_scan(OUTCOME_DEADLINE).ok()?;
-            let pid = scan.foreground.filter(|found| found.pid != shell.pid)?.pid;
+            let found = scan.foreground.filter(|found| found.pid != shell.pid)?;
+            if Path::new(&tool()).file_name()? != found.name.as_str() {
+                return None;
+            }
+            let pid = found.pid;
             let started_at = paneflow_peer::process_start_time(pid)?;
             Some(ProcessStamp { pid, started_at })
         })
@@ -550,7 +568,7 @@ fn a_child_that_reports_before_or_after_the_start_notice_is_what_the_next_host_r
     for child_first in [false, true] {
         for typed in [false, true] {
             let mut pane = Pane::that_ran("first");
-            pane.restart().unwrap();
+            pane.restarts();
             assert_eq!(pane.command_the_launcher_receives(), command("first"));
             let child = Program::start();
             let resumed = pane.started_program();
@@ -578,7 +596,7 @@ fn a_child_that_reports_before_or_after_the_start_notice_is_what_the_next_host_r
 #[test]
 fn a_start_notice_after_the_child_report_settles_the_attempt_under_the_child() {
     let pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     let child = Program::start();
     pane.report(child.stamp, &[pane.started_program()], "second");
     pane.launcher_reports_start();
@@ -592,7 +610,7 @@ fn a_start_notice_after_the_child_report_settles_the_attempt_under_the_child() {
 #[test]
 fn a_program_detected_before_its_start_notice_keeps_the_command_it_reported() {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     pane.detect(pane.started_program(), "third");
     pane.launcher_reports_start();
     pane.host()
@@ -608,7 +626,7 @@ fn a_program_detected_before_its_start_notice_keeps_the_command_it_reported() {
 #[test]
 fn a_host_lost_between_the_child_report_and_the_start_notice_resumes_only_the_child() {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     pane.launcher_takes_its_handoff();
     let child = Program::start();
     pane.report(child.stamp, &[pane.started_program()], "second");
@@ -846,7 +864,7 @@ fn other_windows_learn_that_a_shell_did_not_start_before_the_disk_takes_it() {
 
 fn a_pane_running(word: &str, timings: HostTimings) -> Pane {
     let pane = Pane::that_ran_before_a_host_with(word, timings);
-    pane.restart().unwrap();
+    pane.restarts();
     pane.launcher_reports_start();
     pane.type_a_key();
     pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
@@ -856,7 +874,7 @@ fn a_pane_running(word: &str, timings: HostTimings) -> Pane {
 
 #[test]
 fn a_host_killed_once_it_confirmed_a_stop_leaves_the_program_stopped() {
-    let mut pane = a_pane_running("first", HostTimings::DEFAULT);
+    let mut pane = a_pane_running("first", UNHURRIED);
     let host = Arc::downgrade(pane.host());
     let held = AtomicBool::new(false);
     pane.host().set_barrier(Arc::new(move |point| {
@@ -883,7 +901,7 @@ fn a_stop_between_the_admission_of_a_program_and_its_record(
         "first",
         HostTimings {
             resume_exit_grace: OUTCOME_DEADLINE * 4,
-            ..HostTimings::DEFAULT
+            ..UNHURRIED
         },
     );
     let program = pane.starts_a_program();
@@ -1074,7 +1092,13 @@ fn a_program_reported_during_a_stop_stays_stopped_after_the_host_is_killed() {
 
 #[test]
 fn a_client_reads_that_a_stop_on_a_stalled_disk_is_not_saved_yet() {
-    let pane = a_pane_running("first", HostTimings::DEFAULT);
+    let pane = a_pane_running(
+        "first",
+        HostTimings {
+            stop_action_budget: OUTCOME_DEADLINE / 3,
+            ..HostTimings::DEFAULT
+        },
+    );
     let release = held_until_released(pane.host());
     let answer = pane.ask_patiently("session.stop", serde_json::json!({"session": pane.session}));
     release.send(()).unwrap();
@@ -1200,7 +1224,7 @@ fn a_client_reads_whether_a_launch_that_failed_late_is_saved() {
 #[test]
 fn a_relaunch_drops_the_attempt_no_launcher_can_close_so_a_later_program_is_resumed() {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     assert_eq!(pane.words_on_disk(), saved("first", false));
     pane.launcher_takes_its_handoff();
     assert_eq!(pane.resumed_by_the_next_host(), None);
@@ -1264,14 +1288,14 @@ fn a_server_stopped_while_a_pane_restarts_resumes_its_program_next_time() {
 #[test]
 fn a_server_stopped_before_a_restarted_pane_ran_its_program_resumes_it_next_time() {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     pane.host().shut_down(true, true).unwrap();
     assert_eq!(pane.resumed_by_the_next_host(), command("first"));
 }
 
 fn resumed_after_a_kill_before_the_stop_is_saved(launcher_ran: bool) -> Resumed {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     if launcher_ran {
         pane.launcher_takes_its_handoff();
     }
@@ -1314,7 +1338,7 @@ fn resumed_after_a_kill_before_the_stop_is_saved(launcher_ran: bool) -> Resumed 
         std::fs::write(path, bytes).unwrap();
     }
     pane.host = Some(open_host(pane.home.path(), pane.timings));
-    pane.restart().unwrap();
+    pane.restarts();
     pane.command_the_launcher_receives()
 }
 
@@ -1332,7 +1356,7 @@ fn a_server_killed_before_it_saves_a_stop_resumes_only_a_program_that_never_ran(
 #[test]
 fn a_launcher_that_takes_its_handoff_while_the_next_server_starts_is_not_run_twice() {
     let mut pane = Pane::that_ran("first");
-    pane.restart().unwrap();
+    pane.restarts();
     let mut manifest = pane.summary().manifest;
     let session_dir = pane.host().session_data_dir(&pane.session);
     let closed = super::resume::close_untaken_attempts(&mut manifest, &session_dir);
@@ -1350,7 +1374,7 @@ fn a_launcher_that_takes_its_handoff_while_the_next_server_starts_is_not_run_twi
 fn a_program_that_may_have_started_before_the_server_stopped_is_not_run_twice() {
     let taken = {
         let mut pane = Pane::that_ran("first");
-        pane.restart().unwrap();
+        pane.restarts();
         pane.launcher_takes_its_handoff();
         pane.host().shut_down(true, true).unwrap();
         pane.resumed_by_the_next_host()
@@ -1452,7 +1476,7 @@ fn a_restart_refused_after_its_plan_removes_its_file_and_the_next_one_resumes_th
     pane.host()
         .lock_sessions()
         .retain(|session, _| !stuck.contains(session));
-    pane.restart().unwrap();
+    pane.restarts();
     assert_eq!(
         (pane.launcher_prints("first"), left_behind),
         (true, Vec::new())

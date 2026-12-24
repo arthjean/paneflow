@@ -13,6 +13,7 @@ scripts/sync-pierre-highlights.ps1 text eol=lf
 protocol/paneflow.d.lua text eol=lf
 
 *.rs text eol=lf
+*.sh text eol=lf
+runtimes/** text eol=lf
 protocol/** text eol=lf
 crates/paneflow-api/tests/decision_table.txt text eol=lf
-runtimes/*/fixtures/** text eol=lf

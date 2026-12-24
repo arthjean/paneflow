@@ -303,14 +303,9 @@ fn an_agy_that_exits_on_its_own_leaves_no_record_to_resume() {
     bench.type_line(&session, "");
     if let Some(record) = reported {
         assert_eq!(record.owner.pid, bench.agy_pid());
-        wait_for("the record leaving with its owner", || {
-            let summary = bench.summary(&session);
-            summary
-                .manifest
-                .program_resume
-                .records()
-                .is_empty()
-                .then_some(())
+        wait_for("the record leaving the disk with its owner", || {
+            let saved = read_manifest(&manifest_path(bench.home.path(), &session)).ok()?;
+            saved.program_resume.records().is_empty().then_some(())
         });
     }
     bench.kill_host();

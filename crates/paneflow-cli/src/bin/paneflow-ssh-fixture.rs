@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio, exit};
@@ -121,7 +123,9 @@ fn main() {
         "freezing@lab" if login == 1 => relay(None, Some(beside("frozen"))),
         _ => {}
     }
-    let status = dial_stdio(Stdio::inherit(), Stdio::inherit()).wait().unwrap();
+    let status = dial_stdio(Stdio::inherit(), Stdio::inherit())
+        .wait()
+        .unwrap();
     exit(status.code().unwrap_or(1));
 }
 

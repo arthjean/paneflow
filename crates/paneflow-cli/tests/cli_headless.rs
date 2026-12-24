@@ -89,15 +89,20 @@ pub(crate) fn configured_home(extra: Value) -> tempfile::TempDir {
 }
 
 fn printed_line(home: &Path, target: &str, wanted: &str) {
-    let deadline = Instant::now() + SETTLE;
+    let mut shown = String::new();
+    let mut stalled_at = Instant::now() + SETTLE;
     loop {
         let text = ok_text(home, &["read", target]);
         if text.lines().any(|line| line.trim() == wanted) {
             return;
         }
+        if text != shown {
+            stalled_at = Instant::now() + SETTLE;
+            shown = text;
+        }
         assert!(
-            Instant::now() < deadline,
-            "pane {target} never printed {wanted}: {text}"
+            Instant::now() < stalled_at,
+            "pane {target} stopped before it printed {wanted}: {shown}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -389,10 +394,16 @@ fn a_read_and_a_search_give_the_pane_text_as_it_is_even_to_a_0_20_config_and_cal
     server.stop();
 }
 
-#[cfg(windows)]
-const PRINT_LONG_ROWS: &str = "for /L %i in (1,1,5000) do @echo row %i ------------------------------------------------------------";
-#[cfg(not(windows))]
-const PRINT_LONG_ROWS: &str = "i=1; while [ $i -le 5000 ]; do echo row $i ------------------------------------------------------------; i=$((i+1)); done";
+fn print_in_one_write_and_stay(file: &Path) -> String {
+    let file = file.display();
+    if cfg!(windows) {
+        format!(
+            "powershell -NoProfile -Command \"$rows = [IO.File]::ReadAllBytes('{file}'); [Console]::OpenStandardOutput().Write($rows, 0, $rows.Length); Start-Sleep 600\""
+        )
+    } else {
+        format!("cat '{file}'; sleep 600")
+    }
+}
 
 #[test]
 fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
@@ -405,7 +416,10 @@ fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
     let expected: Vec<String> = (1..=5000)
         .map(|row| format!("row {row} {dashes}"))
         .collect();
-    ok(home.path(), &["send", &pane, PRINT_LONG_ROWS, "--submit"]);
+    let rows = home.path().join("rows.txt");
+    std::fs::write(&rows, expected.join("\r\n") + "\r\n").unwrap();
+    let print = print_in_one_write_and_stay(&rows);
+    ok(home.path(), &["send", &pane, &print, "--submit"]);
     printed_line(home.path(), &pane, &expected[4999]);
 
     let mut pages = Vec::new();
@@ -830,18 +844,9 @@ fn a_read_verb_starts_the_server_through_the_app_start_path() {
 }
 
 pub(crate) fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
-    let source = bin.join("ssh.rs");
-    std::fs::write(&source, include_str!("support/ssh.rs")).unwrap();
-    let exe = bin.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        Command::new("rustc")
-            .arg(source)
-            .arg("-o")
-            .arg(exe)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let ssh = bin.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(crate::ssh_fixture_executable(), ssh)
+        .expect("the fake ssh, a binary of paneflow-cli built with the workspace");
     std::env::join_paths(
         std::iter::once(bin.to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

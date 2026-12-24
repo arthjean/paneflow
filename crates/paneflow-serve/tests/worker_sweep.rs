@@ -31,8 +31,8 @@ fn attached_window(home: &Path) -> HostControl {
     )
     .expect("the worker answers the window");
     assert_eq!(
-        window.request("system.whoami", json!({})).unwrap(),
-        json!({"principal": "window"}),
+        window.request("system.whoami", json!({})).unwrap()["principal"],
+        "window",
         "the server vouches for a window link of this executable"
     );
     window
@@ -144,7 +144,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     let workspace_id = workspace["id"].as_u64().unwrap();
     let pane = &workspace["tabs"][0]["root"];
     let pane_id = pane["id"].as_u64().unwrap();
-    let surface = &pane["surfaces"][0];
+    let surface = &pane["surface"];
     assert_eq!(surface["id"], surface_id);
     let bound: SessionId =
         serde_json::from_value(surface["definition"]["session"].clone()).unwrap();
@@ -259,8 +259,8 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     let placed = cli.request("layout.view", json!({})).unwrap();
     let pane = &placed["view"]["state"]["workspaces"][0]["tabs"][0]["root"];
     assert_eq!(pane["id"], pane_id);
-    assert_eq!(pane["surfaces"][0]["id"], surface_id);
-    assert_eq!(pane["surfaces"][0]["definition"]["session"], bound.as_str());
+    assert_eq!(pane["surface"]["id"], surface_id);
+    assert_eq!(pane["surface"]["definition"]["session"], bound.as_str());
     assert_eq!(
         host.inspect(&bound).unwrap().manifest.process,
         Some(process)

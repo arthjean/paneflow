@@ -16867,7 +16867,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow."
+      "summary": "Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow; without since, the events the earlier follow had not delivered yet are lost."
     },
     {
       "audience": "anyone",

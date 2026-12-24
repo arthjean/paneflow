@@ -24,6 +24,7 @@ struct WatchedShare {
     visits: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
+    _turn: Option<std::fs::File>,
 }
 
 const FIRST_FILE_OF_A_GIT_DIRECTORY: &str = "HEAD";
@@ -61,14 +62,27 @@ fn a_client_came_to(pipe: &OwnedHandle) -> bool {
 
 impl WatchedShare {
     fn open() -> Self {
+        Self::watching(&[], None)
+    }
+
+    fn open_with_the_first_file_of_a_git_directory() -> Self {
+        let turn = std::env::temp_dir().join("paneflow-share-head.lock");
+        let turn = std::fs::File::create(turn).unwrap();
+        turn.lock().unwrap();
+        Self::watching(&[FIRST_FILE_OF_A_GIT_DIRECTORY], Some(turn))
+    }
+
+    fn watching(shared_names: &[&str], turn: Option<std::fs::File>) -> Self {
         static OPENED: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
             "paneflow-share-{}-{}",
             std::process::id(),
             OPENED.fetch_add(1, Ordering::Relaxed)
         );
-        let pipes = [&name, FIRST_FILE_OF_A_GIT_DIRECTORY]
-            .map(|entry| listen(&format!(r"\\.\pipe\{entry}")));
+        let pipes: Vec<_> = std::iter::once(name.as_str())
+            .chain(shared_names.iter().copied())
+            .map(|entry| listen(&format!(r"\\.\pipe\{entry}")))
+            .collect();
         let visits = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
         let (seen, ended) = (Arc::clone(&visits), Arc::clone(&closed));
@@ -88,6 +102,7 @@ impl WatchedShare {
             visits,
             closed,
             watcher: Some(watcher),
+            _turn: turn,
         }
     }
 
@@ -259,7 +274,7 @@ const TRAPS: [Trap; 11] = [
 
 #[test]
 fn git_never_visits_a_share_named_in_a_restricted_folder() {
-    let share = WatchedShare::open();
+    let share = WatchedShare::open_with_the_first_file_of_a_git_directory();
     if !share.this_computer_serves_it() {
         eprintln!("skipped: this computer does not serve its own shares");
         return;

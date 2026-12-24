@@ -1822,7 +1822,7 @@ paneflow.client.dispatch_action = function(params) end
 
 ---@class paneflow.client.follow.result
 
----Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow.
+---Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow; without since, the events the earlier follow had not delivered yet are lost.
 ---@param params paneflow.client.follow.params
 ---@return paneflow.client.follow.result? result
 ---@return string? message

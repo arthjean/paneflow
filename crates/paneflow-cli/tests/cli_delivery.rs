@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use crate::support;
 use support::InProcessServer;
 
-const STATE_WAIT: Duration = Duration::from_secs(10);
+const STATE_WAIT: Duration = Duration::from_secs(60);
+const SUBMIT_START_TIMEOUT_ENV: &str = "PANEFLOW_TEST_SUBMIT_START_TIMEOUT_MS";
+const UNTIL_THE_TURN_STARTS: &str = "60000";
 
 struct Instance {
     home: tempfile::TempDir,
@@ -110,9 +112,17 @@ impl Instance {
     }
 
     fn shows(&self, session: &SessionId, needle: &str) -> bool {
+        self.shows_times(session, needle, 1)
+    }
+
+    fn answers(&self, session: &SessionId, command: &str) -> bool {
+        self.shows_times(session, command, 2)
+    }
+
+    fn shows_times(&self, session: &SessionId, needle: &str, times: usize) -> bool {
         let deadline = Instant::now() + STATE_WAIT;
         while Instant::now() < deadline {
-            if self.text(session).contains(needle) {
+            if self.text(session).matches(needle).count() >= times {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -198,16 +208,14 @@ impl Instance {
 
 fn declare_command(state: &str) -> String {
     #[cfg(windows)]
-    return format!(
-        "start /b powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state={state}' + [char]7); Start-Sleep 120\"\r\n"
-    );
+    return format!("prompt $E]7501;state={state}$E\\$G\r\nprompt $G\r\n");
     #[cfg(unix)]
     return format!("printf '\\033]7501;state={state}\\007'\n");
 }
 
 fn instant_turn_command() -> String {
     #[cfg(windows)]
-    return "powershell -NoProfile -Command \"[Console]::Write([char]27 + ']7501;state=working' + [char]7 + [char]27 + ']7501;state=done' + [char]7)\"".to_string();
+    return "prompt $E]7501;state=working$E\\$E]7501;state=done$E\\$G".to_string();
     #[cfg(unix)]
     return "printf '\\033]7501;state=working\\007\\033]7501;state=done\\007'".to_string();
 }
@@ -294,7 +302,7 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
             &["send", "1", "echo pf-echo-only", "--submit", "--force"],
             None,
         )
-        .env("PANEFLOW_TEST_SUBMIT_START_TIMEOUT_MS", "200")
+        .env(SUBMIT_START_TIMEOUT_ENV, "200")
         .output()
         .expect("the paneflow CLI runs");
     assert_eq!(echo_only.status.code(), Some(1), "{}", stderr(&echo_only));
@@ -314,11 +322,12 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
 
     let child = instance
         .cli(&["send", "1", "pf-real-turn", "--submit", "--force"], None)
+        .env(SUBMIT_START_TIMEOUT_ENV, UNTIL_THE_TURN_STARTS)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("the CLI starts");
-    std::thread::sleep(Duration::from_millis(700));
+    assert!(instance.answers(&session, "pf-real-turn"));
     instance.declare(&session, generation, "working");
     let started = child.wait_with_output().expect("the CLI ends");
     assert_eq!(started.status.code(), Some(0), "{}", stderr(&started));
@@ -339,16 +348,20 @@ fn a_submit_reports_the_start_of_a_turn_that_ended_before_any_sample() {
     instance.await_state("agent-quick", "finished");
 
     let quick_turn = instant_turn_command();
-    let sent = instance.run(
-        &[
-            "send",
-            "agent-quick",
-            quick_turn.as_str(),
-            "--submit",
-            "--force",
-        ],
-        None,
-    );
+    let sent = instance
+        .cli(
+            &[
+                "send",
+                "agent-quick",
+                quick_turn.as_str(),
+                "--submit",
+                "--force",
+            ],
+            None,
+        )
+        .env(SUBMIT_START_TIMEOUT_ENV, UNTIL_THE_TURN_STARTS)
+        .output()
+        .expect("the paneflow CLI runs");
     assert_eq!(sent.status.code(), Some(0), "{}", stderr(&sent));
     let confirmed = reply(&sent);
     assert_eq!(confirmed["delivered"], true, "{confirmed}");

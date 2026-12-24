@@ -9,12 +9,12 @@ fn printing(marker: &str) -> String {
 }
 
 fn screen(link: &Link, session: &str) -> String {
-    let read = call(
-        link,
-        "surface.read",
-        json!({"session": session, "lines": 1000}),
-    );
-    read["text"].as_str().unwrap_or_default().to_string()
+    let params = json!({"session": session, "lines": 1000});
+    match link.call("surface.read", params, PATIENCE) {
+        Ok(read) => read["text"].as_str().unwrap_or_default().to_string(),
+        Err(error) if error.message.contains("is still starting") => String::new(),
+        Err(error) => panic!("surface.read failed: {error}"),
+    }
 }
 
 fn times_printed(screen: &str, marker: &str) -> usize {
@@ -23,6 +23,10 @@ fn times_printed(screen: &str, marker: &str) -> usize {
         .lines()
         .filter(|line| line.trim_end() == printed)
         .count()
+}
+
+fn at_a_prompt(screen: &str) -> bool {
+    screen.trim_end().ends_with(['$', '#', '>'])
 }
 
 fn wait_for_screen(link: &Link, session: &str, what: &str, shown: impl Fn(&str) -> bool) -> String {
@@ -75,6 +79,7 @@ fn probe(link: &Link, session: &str) -> String {
     } else {
         "ZWNobyBwZi0iInByb2JlDQ=="
     };
+    wait_for_screen(link, session, "its prompt", at_a_prompt);
     call(
         link,
         "session.input",

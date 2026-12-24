@@ -211,6 +211,12 @@ fn pane_client() {
             pane::report("prompt", &prompt);
         }
         "typed" => act_as_caller(&home),
+        "typed-before-the-disk-has-the-shell" => {
+            let session = std::env::var("PANEFLOW_SESSION_ID").unwrap();
+            let session = paneflow_config::schema::SessionId::parse(&session).unwrap();
+            std::fs::remove_file(paneflow_host::manifest::manifest_path(&home, &session)).unwrap();
+            act_as_caller(&home);
+        }
         "asks" => ask_without_a_session(&home),
         "reads-others" => wait_on_questions_of_others(&home),
         _ => panic!("unknown pane client mode {mode}"),
@@ -331,6 +337,16 @@ fn a_command_the_user_types_in_the_pane_shell_runs_every_action_as_before() {
     assert_eq!(asked_by_run["origin"]["kind"], "action", "{asked_by_run}");
     assert!(asked_by_run["origin"]["agent"].is_null(), "{asked_by_run}");
     dismiss(instance.home(), &asked_by_run);
+}
+
+#[test]
+fn a_command_the_user_types_before_the_disk_has_the_shell_is_still_the_user() {
+    let instance = instance();
+    let lines = instance.run_in_pane(pane_client, "typed-before-the-disk-has-the-shell");
+    let secret = pane::labelled(&lines, "secret");
+    assert_eq!(secret["ok"]["result"], "hidden", "{secret}");
+    let deploy = pane::labelled(&lines, "deploy");
+    assert_eq!(deploy["ok"]["result"]["origin"], "cli", "{deploy}");
 }
 
 #[test]

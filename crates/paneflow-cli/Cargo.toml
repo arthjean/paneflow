@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "paneflow-cli"
 path = "src/main.rs"
 
+[[bin]]
+name = "paneflow-ssh-fixture"
+path = "src/bin/paneflow-ssh-fixture.rs"
+test = false
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
