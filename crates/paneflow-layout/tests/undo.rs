@@ -223,6 +223,7 @@ fn closing_an_empty_tab_records_nothing() {
             root: None,
         },
         fill_empty_active: false,
+        focus: true,
     });
     assert_eq!(fx.shape(0, 1), "empty");
     let applied = fx.apply(Op::CloseTab {
@@ -246,8 +247,9 @@ fn a_session_held_for_undo_cannot_be_shown_elsewhere() {
             target,
             direction: Direction::Vertical,
             edge: paneflow_layout::Edge::After,
-            pane,
+            pane: pane.into(),
             focus: false,
+            ratio: None
         })
         .err(),
         Some(OpError::NotFound)

@@ -2,9 +2,11 @@
 
 mod common;
 
+mod arrange;
 mod floating;
 mod groups;
 mod leases;
 mod model;
+mod sequences;
 mod tree;
 mod undo;

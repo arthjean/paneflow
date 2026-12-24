@@ -749,6 +749,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     events: outcome.events,
                     revisions: Some(outcome.revisions),
                     ids: Some(outcome.ids),
+                    results: outcome.results,
                 });
             }
             let Some(op) = call.params.op else {

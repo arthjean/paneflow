@@ -2,6 +2,7 @@ mod events;
 mod ids;
 mod model;
 mod ops;
+mod outcome;
 mod session;
 mod tree;
 mod undo;
@@ -22,10 +23,11 @@ pub use model::{
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
 };
+pub use outcome::{Outcome, Zoomed};
 pub use session::{Loaded, export, export_node, load};
 pub use undo::{
     CLOSED_SESSION_GRACE_MS, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,
-    HeldSession, MAX_CLOSED_RECORDS, UndoHistory,
+    GroupedAt, HeldSession, MAX_CLOSED_RECORDS, UndoHistory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,7 @@ pub struct Applied {
     pub scopes: Vec<EventScope>,
     pub effects: Vec<Effect>,
     pub focus: Option<SlotId>,
+    pub outcome: Outcome,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -129,7 +132,8 @@ impl Model {
         )
     }
 
-    pub(crate) fn from_parts(state: State, counter: IdSource, undo: UndoHistory) -> Self {
+    pub(crate) fn from_parts(mut state: State, counter: IdSource, undo: UndoHistory) -> Self {
+        state.settle_places();
         Self {
             state,
             counter,
@@ -261,9 +265,14 @@ impl Model {
             undo: self.undo.clone(),
             effects: Vec::new(),
             focus: None,
+            zoom: None,
             now_ms,
         };
         ops::run(&mut scratch, op)?;
+        if !scratch.state.holds_only_sound_places() {
+            return Err(OpError::Invalid);
+        }
+        scratch.state.settle_places();
         if scratch.counter.is_overdrawn() {
             return Err(OpError::IdsExhausted);
         }
@@ -271,6 +280,7 @@ impl Model {
             && scratch.undo == self.undo
             && scratch.reserved == self.reserved
             && scratch.effects.is_empty();
+        let outcome = Outcome::between(&self.state, &scratch.state, scratch.zoom);
         if unchanged {
             return Ok(Applied {
                 revision: self.revision,
@@ -278,6 +288,7 @@ impl Model {
                 scopes: Vec::new(),
                 effects: Vec::new(),
                 focus: scratch.focus,
+                outcome,
             });
         }
         let events = events::diff(&self.state, &scratch.state);
@@ -302,6 +313,7 @@ impl Model {
             scopes,
             effects: scratch.effects,
             focus: scratch.focus,
+            outcome,
         })
     }
 
@@ -317,7 +329,9 @@ impl Model {
         }
     }
 
-    pub fn restore(&mut self, snapshot: Snapshot) -> Vec<Event> {
+    pub fn restore(&mut self, mut snapshot: Snapshot) -> Vec<Event> {
+        snapshot.state.settle_places();
+        snapshot.undo.settle_places();
         let highest = highest_id(&snapshot.state).max(snapshot.undo.highest_id());
         if highest >= self.counter.next_value() {
             self.counter.claim(highest);
@@ -336,7 +350,8 @@ impl Model {
         id != 0 && !self.state.contains_id(id) && !self.undo.contains_id(id)
     }
 
-    pub fn resync(&mut self, state: State) -> Option<Vec<Event>> {
+    pub fn resync(&mut self, mut state: State) -> Option<Vec<Event>> {
+        state.settle_places();
         if self.state == state {
             return None;
         }

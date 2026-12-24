@@ -663,7 +663,8 @@ impl PaneFlowApp {
         let _ = self.apply_layout_op(
             paneflow_layout::Op::ReorderWorkspace {
                 workspace,
-                to: to_idx,
+                to: Some(to_idx),
+                before: None,
             },
             cx,
         );

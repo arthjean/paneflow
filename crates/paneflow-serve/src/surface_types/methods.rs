@@ -115,7 +115,8 @@ fn placement(
                 SplitDirection::Vertical => Direction::Vertical,
             },
             edge: Edge::After,
-            pane: new_pane(new),
+            pane: new_pane(new).into(),
+            ratio: None,
             focus: false,
         },
         (None, _) => Op::OpenTab {
@@ -127,6 +128,7 @@ fn placement(
                 root: Some(NewNode::Pane(new_pane(new))),
             },
             fill_empty_active: true,
+            focus: true,
         },
     })
 }

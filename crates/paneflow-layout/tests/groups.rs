@@ -76,8 +76,9 @@ fn a_group_takes_one_place_of_the_thirty_two() {
             target: slot,
             direction: Direction::Vertical,
             edge: Edge::After,
-            pane,
+            pane: pane.into(),
             focus: false,
+            ratio: None
         })
         .err(),
         Some(OpError::PaneLimit)
@@ -127,15 +128,16 @@ fn a_command_accepts_the_place_or_any_pane_of_it() {
         target: SlotId(ids[2].get()),
         direction: Direction::Vertical,
         edge: Edge::After,
-        pane: added,
+        pane: added.into(),
         focus: false,
+        ratio: None,
     });
     assert_eq!(fx.shape(0, 0), "V(0.500 a*+b+c, 0.500 d)");
     let applied = fx.apply(Op::ClosePane {
         pane: SlotId(ids[1].get()),
         keep_undo: true,
     });
-    assert_eq!(effects(&applied, &fx), ["stop b"]);
+    assert_eq!(effects(&applied, &fx), ["hold b"]);
     assert_eq!(fx.shape(0, 0), "V(0.500 a*+c, 0.500 d)");
     fx.apply(Op::ClosePane {
         pane: slot,
@@ -334,8 +336,9 @@ fn every_command_gives_the_same_tree_when_replayed_after_a_restart() {
             target: e,
             direction: Direction::Horizontal,
             edge: Edge::Before,
-            pane: two,
+            pane: two.into(),
             focus: true,
+            ratio: None,
         },
         Op::SelectSurface {
             surface: fx.surface_id("b"),
@@ -359,6 +362,7 @@ fn every_command_gives_the_same_tree_when_replayed_after_a_restart() {
             target: e,
             direction: Direction::Horizontal,
             edge: Edge::Before,
+            ratio: None,
         },
         Op::ClosePane {
             pane: slot,

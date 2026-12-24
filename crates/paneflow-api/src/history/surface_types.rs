@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 
-use super::groups::items_mut;
-use super::{EventMessage, Layouts, MACHINES_REVISION, Revision};
+use super::{EventMessage, Layouts, MACHINES_REVISION, Revision, items_mut};
 
 pub const REVISION: u32 = MACHINES_REVISION + 1;
 

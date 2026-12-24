@@ -484,8 +484,9 @@ fn split(
                     target,
                     direction,
                     edge: Edge::After,
-                    pane: new_pane,
+                    pane: new_pane.into(),
                     focus,
+                    ratio: None,
                 },
             )
         }
@@ -500,6 +501,7 @@ fn split(
                     root: Some(NewNode::Pane(new_pane)),
                 },
                 fill_empty_active: false,
+                focus: true,
             };
             (placed_tab, op)
         }
@@ -642,7 +644,10 @@ pub(crate) fn surface_focus(
             .is_some_and(|zoomed| zoomed != location.slot)
     });
     if let Some(layer) = held.and_then(|tab| tab.layer_of(location.slot)) {
-        ops.push(Op::RaiseLayer { layer: layer.id });
+        ops.push(Op::RaiseLayer {
+            layer: layer.id,
+            above: None,
+        });
     } else if hidden_by_a_tile {
         ops.push(Op::FocusPane {
             pane: location.slot,

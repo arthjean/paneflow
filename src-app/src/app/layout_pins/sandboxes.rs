@@ -116,8 +116,10 @@ impl<'a> Bench<'a> {
                     },
                 }],
                 active: 0,
-            },
+            }
+            .into(),
             focus: true,
+            ratio: None,
         });
     }
 
@@ -282,6 +284,7 @@ fn a_floated_pane_docked_again_moves_off_a_removed_worktree_in_its_sandbox(
             .id,
         direction: Direction::Vertical,
         edge: Edge::After,
+        ratio: None,
     });
     bench.assert_sandboxed_in("worktree");
     let view = bench.view();

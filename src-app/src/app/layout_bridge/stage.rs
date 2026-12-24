@@ -105,6 +105,7 @@ impl PaneFlowApp {
                     root,
                 },
                 fill_empty_active,
+                focus: true,
             },
             cx,
         )?;

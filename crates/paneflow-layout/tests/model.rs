@@ -242,8 +242,9 @@ fn a_failed_op_leaves_the_model_unchanged_with_a_typed_reason() {
             target,
             direction: Direction::Vertical,
             edge: Edge::After,
-            pane: pane.clone(),
+            pane: pane.clone().into(),
             focus: true,
+            ratio: None,
         })
         .unwrap_err();
     assert_eq!(error, OpError::Zoomed);
@@ -284,8 +285,9 @@ fn split_before_puts_the_new_pane_first() {
         target,
         direction: Direction::Vertical,
         edge: Edge::Before,
-        pane,
+        pane: pane.into(),
         focus: false,
+        ratio: None,
     });
     assert_eq!(fx.shape(0, 0), "V(0.500 b, 0.500 a)");
     assert_eq!(fx.focused(0, 0).as_deref(), Some("a"));
@@ -309,8 +311,9 @@ fn split_is_refused_at_the_pane_limit() {
             target,
             direction: Direction::Vertical,
             edge: Edge::After,
-            pane,
+            pane: pane.into(),
             focus: true,
+            ratio: None
         }),
         Err(OpError::PaneLimit)
     );
@@ -340,7 +343,7 @@ fn closing_the_focused_pane_holds_its_session_and_focuses_the_previous_sibling()
 }
 
 #[test]
-fn closing_a_pane_with_several_surfaces_holds_only_the_active_one() {
+fn closing_a_group_holds_every_pane_of_it() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
     let target = fx.pane_id("a");
@@ -349,14 +352,15 @@ fn closing_a_pane_with_several_surfaces_holds_only_the_active_one() {
         target,
         direction: Direction::Vertical,
         edge: Edge::After,
-        pane,
+        pane: pane.into(),
         focus: true,
+        ratio: None,
     });
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
         keep_undo: true,
     });
-    assert_eq!(effects(&applied, &fx), ["stop b", "hold c"]);
+    assert_eq!(effects(&applied, &fx), ["hold b", "hold c"]);
 }
 
 #[test]
@@ -476,7 +480,7 @@ fn closing_a_surface_keeps_the_neighbour_active_and_stops_its_session() {
 }
 
 #[test]
-fn closing_a_tab_records_it_and_holds_one_surface_per_pane() {
+fn closing_a_tab_records_it_and_holds_its_programs() {
     let mut fx = Fixture::new();
     let ws = fx.workspace("alpha", "a");
     let second = fx.tab(ws, "two", "b");
@@ -625,6 +629,7 @@ fn a_new_tab_can_fill_the_empty_active_tab_and_keep_its_id() {
             root: Some(NewNode::Pane(pane)),
         },
         fill_empty_active: true,
+        focus: true,
     });
     let state = fx.model.state();
     assert_eq!(state.workspaces[0].tabs.len(), 1);
@@ -651,6 +656,7 @@ fn the_tab_cap_refuses_a_new_tab() {
             root: Some(NewNode::Pane(pane)),
         },
         fill_empty_active: false,
+        focus: true,
     });
     assert_eq!(result, Err(OpError::TabLimit));
 }
@@ -748,6 +754,7 @@ fn swap_and_move_rearrange_inside_one_tab() {
         target: fx.pane_id("c"),
         direction: Direction::Horizontal,
         edge: Edge::Before,
+        ratio: None,
     });
     assert_eq!(fx.shape(0, 0), "V(0.625 H(0.500 a, 0.500 c), 0.375 b)");
     assert_eq!(fx.focused(0, 0).as_deref(), Some("a"));
@@ -770,8 +777,9 @@ fn moving_a_surface_out_of_a_pane_joins_another_pane_or_splits_it() {
         target,
         direction: Direction::Vertical,
         edge: Edge::After,
-        pane,
+        pane: pane.into(),
         focus: true,
+        ratio: None,
     });
     fx.apply(Op::MoveSurface {
         surface: fx.surface_id("c"),
@@ -879,7 +887,8 @@ fn reordering_workspaces_keeps_the_shown_one_shown() {
     let gamma = fx.workspace("gamma", "c");
     fx.apply(Op::ReorderWorkspace {
         workspace: alpha,
-        to: 2,
+        to: Some(2),
+        before: None,
     });
     let titles: Vec<&str> = fx
         .model
@@ -959,7 +968,11 @@ fn close(fx: &mut Fixture, workspace: WorkspaceId) {
 }
 
 fn reorder(fx: &mut Fixture, workspace: WorkspaceId, to: usize) {
-    fx.apply(Op::ReorderWorkspace { workspace, to });
+    fx.apply(Op::ReorderWorkspace {
+        workspace,
+        to: Some(to),
+        before: None,
+    });
 }
 
 #[test]
@@ -1158,7 +1171,8 @@ fn without_spaces_reordering_matches_a_plain_move() {
     let before = fx.model.state().clone();
     let applied = fx.apply(Op::ReorderWorkspace {
         workspace: ws[2],
-        to: 1,
+        to: Some(1),
+        before: None,
     });
     assert_eq!(
         fx.model.state(),
@@ -1170,7 +1184,8 @@ fn without_spaces_reordering_matches_a_plain_move() {
     assert_eq!(
         fx.try_apply(Op::ReorderWorkspace {
             workspace: WorkspaceId(999_999),
-            to: 0,
+            to: Some(0),
+            before: None
         }),
         Err(OpError::NotFound),
         "an unknown workspace is refused"
@@ -1506,22 +1521,24 @@ fn an_op_that_reuses_a_consumed_id_is_invalid() {
         target,
         direction: Direction::Vertical,
         edge: Edge::After,
-        pane: pane.clone(),
+        pane: pane.clone().into(),
         focus: true,
+        ratio: None,
     });
     assert_eq!(
         fx.try_apply(Op::Split {
             target,
             direction: Direction::Vertical,
             edge: Edge::After,
-            pane,
+            pane: pane.into(),
             focus: true,
+            ratio: None
         }),
         Err(OpError::Invalid)
     );
 }
 
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -1531,12 +1548,12 @@ impl Rng {
         self.0
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }
 
-fn check_invariants(model: &paneflow_layout::Model) {
+pub fn check_invariants(model: &paneflow_layout::Model) {
     let state = model.state();
     let mut ids = std::collections::BTreeSet::new();
     let mut claim = |id: u64| assert!(ids.insert(id), "id {id} appears twice");
@@ -1647,7 +1664,10 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
             layer: layer?,
             bounds,
         },
-        20 => Op::RaiseLayer { layer: layer? },
+        20 => Op::RaiseLayer {
+            layer: layer?,
+            above: None,
+        },
         21 => Op::MinimizeLayer { layer: layer? },
         22 => Op::ShowLayer {
             layer: layer?,
@@ -1665,8 +1685,9 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
                 target,
                 direction,
                 edge,
-                pane,
+                pane: pane.into(),
                 focus: rng.below(2) == 0,
+                ratio: None,
             }
         }
         4 => Op::ClosePane {
@@ -1682,6 +1703,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
             target: pick(rng)?,
             direction,
             edge,
+            ratio: None,
         },
         7 => Op::SetZoom {
             tab: tab.id,
@@ -1718,6 +1740,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
                     root: Some(NewNode::Pane(pane)),
                 },
                 fill_empty_active: rng.below(2) == 0,
+                focus: true,
             }
         }
         12 => Op::CloseTab {
@@ -1859,6 +1882,7 @@ fn a_failed_op_leaves_the_id_counter_where_it_was() {
                 }),
             },
             fill_empty_active: false,
+            focus: true
         }),
         Err(OpError::NotFound)
     );
@@ -2021,7 +2045,11 @@ fn the_events_of_every_workspace_change_rebuild_its_order() {
         (ids[0], 0, Some(ids[1])),
     ] {
         let held = order(&fx);
-        let applied = fx.apply(Op::ReorderWorkspace { workspace, to });
+        let applied = fx.apply(Op::ReorderWorkspace {
+            workspace,
+            to: Some(to),
+            before: None,
+        });
         assert_eq!(
             moved(&applied.events),
             [Event::WorkspaceMoved { workspace, before }]

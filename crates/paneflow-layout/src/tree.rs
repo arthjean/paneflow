@@ -1,5 +1,6 @@
 use crate::ids::{SlotId, SplitId};
 use crate::model::{Child, Direction, Group, Node, Pane, Slot, Split};
+use crate::ops::Edge;
 
 pub(crate) fn normalize_ratios(children: &mut [Child]) {
     let sum: f32 = children.iter().map(|child| child.ratio).sum();
@@ -11,6 +12,18 @@ pub(crate) fn normalize_ratios(children: &mut [Child]) {
 }
 
 pub const MIN_RATIO: f32 = 0.01;
+const SHARE_DRIFT: f32 = 1e-3;
+
+pub(crate) fn chosen_shares(ratios: &[f32]) -> Option<Vec<f32>> {
+    ratios
+        .iter()
+        .all(|ratio| is_a_share(*ratio))
+        .then(|| floored_ratios(ratios))
+}
+
+fn is_a_share(ratio: f32) -> bool {
+    ratio.is_finite() && ratio >= 0.0
+}
 
 pub(crate) fn floored_ratios(ratios: &[f32]) -> Vec<f32> {
     let n = ratios.len();
@@ -28,6 +41,10 @@ pub(crate) fn floored_ratios(ratios: &[f32]) -> Vec<f32> {
             }
         })
         .collect();
+    let largest = values.iter().copied().fold(0.0, f32::max);
+    if values.iter().sum::<f32>().is_infinite() {
+        values.iter_mut().for_each(|value| *value /= largest);
+    }
     let mut pinned = vec![false; n];
     loop {
         let pinned_total = pinned.iter().filter(|pinned| **pinned).count() as f32 * floor;
@@ -73,39 +90,44 @@ pub(crate) fn redistribute_equal(children: &mut [Child], removed_ratio: f32) {
     }
 }
 
-fn insert_sibling(children: &mut Vec<Child>, idx: usize, added: Group) {
-    let Some(target) = children.get_mut(idx) else {
-        return;
-    };
-    let half = if target.ratio.is_finite() {
-        target.ratio / 2.0
-    } else {
-        0.5
-    };
-    target.ratio = half;
-    children.insert(
-        idx + 1,
-        Child {
-            node: added.into_node(),
-            ratio: half,
-        },
-    );
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) direction: Direction,
+    pub(crate) edge: Edge,
+    pub(crate) share: f32,
 }
 
-pub(crate) fn new_split(id: SplitId, direction: Direction, first: Node, second: Node) -> Node {
+impl Cut {
+    fn halves(self, held: Node, added: Node, total: f32) -> [Child; 2] {
+        let (first, second) = match self.edge {
+            Edge::Before => (added, held),
+            Edge::After => (held, added),
+        };
+        [(first, self.share), (second, 1.0 - self.share)].map(|(node, share)| Child {
+            node,
+            ratio: total * share,
+        })
+    }
+}
+
+fn insert_sibling(children: &mut Vec<Child>, idx: usize, added: Node, cut: Cut) {
+    if idx >= children.len() {
+        return;
+    }
+    let held = children.remove(idx);
+    let total = if held.ratio.is_finite() {
+        held.ratio
+    } else {
+        1.0
+    };
+    children.splice(idx..idx, cut.halves(held.node, added, total));
+}
+
+fn new_split(id: SplitId, held: Node, added: Node, cut: Cut) -> Node {
     Node::Split(Split {
         id,
-        direction,
-        children: vec![
-            Child {
-                node: first,
-                ratio: 0.5,
-            },
-            Child {
-                node: second,
-                ratio: 0.5,
-            },
-        ],
+        direction: cut.direction,
+        children: cut.halves(held, added, 1.0).into(),
     })
 }
 
@@ -407,33 +429,46 @@ impl Node {
         }
     }
 
+    pub(crate) fn split_between(
+        &mut self,
+        a: SlotId,
+        b: SlotId,
+    ) -> Option<(&mut Split, usize, usize)> {
+        let Node::Split(split) = self else {
+            return None;
+        };
+        let holding = |slot| split.children.iter().position(|c| c.node.contains(slot));
+        let (first, second) = (holding(a)?, holding(b)?);
+        if first != second {
+            return Some((split, first, second));
+        }
+        split.children[first].node.split_between(a, b)
+    }
+
     pub(crate) fn split_at_slot(
         &mut self,
         target: SlotId,
-        direction: Direction,
-        added: Group,
+        cut: Cut,
+        added: Node,
         next_split: &mut impl FnMut() -> SplitId,
-    ) -> Result<(), Group> {
+    ) -> Result<(), Node> {
         if self.is_slot(target) {
             let old = self.take_node();
-            *self = new_split(next_split(), direction, old, added.into_node());
+            *self = new_split(next_split(), old, added, cut);
             return Ok(());
         }
         let Node::Split(split) = self else {
             return Err(added);
         };
-        if split.direction == direction
+        if split.direction == cut.direction
             && let Some(idx) = split.children.iter().position(|c| c.node.is_slot(target))
         {
-            insert_sibling(&mut split.children, idx, added);
+            insert_sibling(&mut split.children, idx, added, cut);
             return Ok(());
         }
         let mut carried = added;
         for child in &mut split.children {
-            match child
-                .node
-                .split_at_slot(target, direction, carried, next_split)
-            {
+            match child.node.split_at_slot(target, cut, carried, next_split) {
                 Ok(()) => return Ok(()),
                 Err(back) => carried = back,
             }
@@ -444,12 +479,17 @@ impl Node {
     pub(crate) fn split_first_leaf(
         &mut self,
         direction: Direction,
-        added: Group,
+        added: Node,
         next_split: &mut impl FnMut() -> SplitId,
     ) {
+        let cut = Cut {
+            direction,
+            edge: Edge::After,
+            share: 0.5,
+        };
         let Node::Split(split) = self else {
             let old = self.take_node();
-            *self = new_split(next_split(), direction, old, added.into_node());
+            *self = new_split(next_split(), old, added, cut);
             return;
         };
         if split.direction == direction
@@ -458,7 +498,7 @@ impl Node {
                 .first()
                 .is_some_and(|c| c.node.as_slot().is_some())
         {
-            insert_sibling(&mut split.children, 0, added);
+            insert_sibling(&mut split.children, 0, added, cut);
             return;
         }
         if let Some(first) = split.children.first_mut() {
@@ -635,6 +675,34 @@ impl Node {
                 };
                 (node, removed)
             }
+        }
+    }
+
+    pub(crate) fn holds_only_shares(&self) -> bool {
+        match self {
+            Self::Pane(_) | Self::Group(_) => true,
+            Self::Split(split) => split
+                .children
+                .iter()
+                .all(|child| is_a_share(child.ratio) && child.node.holds_only_shares()),
+        }
+    }
+
+    pub(crate) fn settle_shares(&mut self) {
+        let Self::Split(split) = self else {
+            return;
+        };
+        let ratios: Vec<f32> = split.children.iter().map(|child| child.ratio).collect();
+        let total: f32 = ratios.iter().sum();
+        let settled = ratios.iter().all(|ratio| *ratio > 0.0) && (total - 1.0).abs() <= SHARE_DRIFT;
+        if !settled {
+            let floored = floored_ratios(&ratios);
+            for (child, ratio) in split.children.iter_mut().zip(floored) {
+                child.ratio = ratio;
+            }
+        }
+        for child in &mut split.children {
+            child.node.settle_shares();
         }
     }
 

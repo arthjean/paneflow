@@ -60,6 +60,7 @@ pub(crate) fn toggle_op(tab: &Tab, pane: SlotId) -> Option<Op> {
                     target: *target,
                     direction,
                     edge: Edge::After,
+                    ratio: None,
                 },
                 None => Op::DockPane { pane },
             },

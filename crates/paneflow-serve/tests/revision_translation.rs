@@ -501,3 +501,86 @@ fn assert_known_by_its_place_only(
             .all(|event| event["pane_id"] == place)
     );
 }
+
+#[test]
+fn a_revision_2_client_follows_what_a_newer_client_does_to_groups_and_layers() {
+    let home = tempfile::tempdir().unwrap();
+    let server = common::open_starting_terminals(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let connect =
+        |name: &str, revision| Client::connect_revision(&endpoint, name, revision).unwrap();
+    let newest = paneflow_api::history::API_REVISION;
+    let mut new = connect("new", newest);
+    let mut old = OldClient {
+        client: connect("old", REVISION_WITHOUT_GROUPS),
+        next_placeholder: PLACEHOLDER_FLOOR,
+    };
+    old.client
+        .request("workspace.up", json!({"name": "tabs", "panes": [{}, {}]}))
+        .unwrap();
+    let [(left, one, _), (right, ..)] = &tab_bars(&mut old.client)[..] else {
+        panic!("two panes of one tab each");
+    };
+    let (left, right, a) = (*left, *right, one[0]);
+    let (b, c) = (old.add_tab(left), old.add_tab(left));
+
+    let seen = new.request("workspace.list", json!({})).unwrap();
+    let workspace = json!({"workspace_id": seen["workspaces"][0]["workspace_id"]});
+    let view = new.request("workspace.view", workspace.clone()).unwrap();
+    let pane_of = |surface: u64| {
+        let panes = view["tabs"][0]["panes"].as_array().unwrap();
+        let held = panes
+            .iter()
+            .find(|pane| pane["surface"]["surface_id"] == surface);
+        held.unwrap()["pane_id"].as_u64().unwrap()
+    };
+    let mut act = |op: Value| {
+        new.request("layout.apply", json!({"ops": [op]}))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    act(json!({"op": "reorder_pane", "pane": pane_of(c), "to": 0}));
+    assert_eq!(tab_bars(&mut old.client)[0], (left, vec![c, a, b], 0));
+
+    act(json!({"op": "close_pane", "pane": pane_of(a), "keep_undo": true}));
+    assert_eq!(tab_bars(&mut old.client)[0], (left, vec![c, b], 0));
+    let known = old.client.request("layout.view", json!({})).unwrap();
+    let record = &known["view"]["undo"]["records"][0];
+    assert_eq!(record["pane"]["surfaces"][0]["id"], a, "{record}");
+    for added in ["place", "grouped"] {
+        assert!(record.get(added).is_none(), "{record}");
+    }
+
+    let floated = act(json!({"op": "float_pane", "pane": pane_of(b),
+        "bounds": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}));
+    let layer = floated["results"][0]["created_layer_ids"][0].clone();
+    assert!(layer.is_u64(), "{floated}");
+    let shown = old.client.request("workspace.view", workspace).unwrap();
+    let floating = &shown["tabs"][0]["floating"][0];
+    assert_eq!(floating["layer_id"], layer);
+    assert!(floating["root"]["pane_id"].is_u64(), "{shown}");
+    assert!(!shown.to_string().contains("\"rect\""), "{shown}");
+
+    let (tab, (placeholder, pane)) = (old.placeholder(), old.new_pane());
+    let mut root = pane;
+    root["kind"] = json!("pane");
+    let opened = old.apply(&json!({"op": "open_tab", "workspace": shown["workspace_id"],
+        "tab": {"id": tab, "name": null, "worktree": null, "root": root}, "fill_empty_active": false}));
+    assert!(opened.get("results").is_none(), "{opened}");
+    let far = opened["ids"][placeholder.to_string()].as_u64().unwrap();
+    old.apply(&json!({"op": "move_pane", "pane": left, "target": far,
+        "direction": "vertical", "edge": "after"}));
+    old.apply(&json!({"op": "swap_panes", "a": right, "b": left}));
+
+    for op in [
+        json!({"op": "lower_layer", "layer": layer}),
+        json!({"op": "raise_layer", "layer": layer, "above": layer}),
+    ] {
+        let refused = old
+            .client
+            .request("layout.apply", json!({"ops": [op]}))
+            .unwrap_err();
+        assert!(refused.to_string().contains("revision"), "{refused}");
+    }
+    drop((old, new));
+    server.stop();
+}

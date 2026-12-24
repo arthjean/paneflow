@@ -138,6 +138,7 @@ pub(super) fn dispatch(
                         })),
                     },
                     fill_empty_active: false,
+                    focus: true,
                 },
                 Action::NextTab | Action::PreviousTab => {
                     let count = ws.tabs.len();

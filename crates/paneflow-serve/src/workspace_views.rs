@@ -11,7 +11,7 @@ use paneflow_api::methods::workspace::{
     WorkspaceView,
 };
 use paneflow_config::schema::AgentSessionRef;
-use paneflow_layout::{Node, Pane, SlotId, State, Tab, Workspace, WorkspaceId};
+use paneflow_layout::{Bounds, Node, Pane, SlotId, State, Tab, Workspace, WorkspaceId};
 use serde_json::{Value, json};
 
 use crate::surface_types::Surfaces;
@@ -256,11 +256,29 @@ pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
         .collect()
 }
 
-fn view_node(node: &Node) -> ViewNode {
+const WHOLE_TAB: Bounds = Bounds {
+    x: 0.0,
+    y: 0.0,
+    width: 1.0,
+    height: 1.0,
+};
+
+fn view_bounds(bounds: Bounds) -> ViewBounds {
+    ViewBounds {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+    }
+}
+
+fn view_node(node: &Node, area: Bounds) -> ViewNode {
+    let rect = view_bounds(area);
     match node {
         Node::Pane(pane) => ViewNode::Pane {
             slot_id: pane.slot.get(),
             pane_id: pane.id.get(),
+            rect,
         },
         Node::Group(group) => ViewNode::Group {
             slot_id: group.id.get(),
@@ -269,6 +287,7 @@ fn view_node(node: &Node) -> ViewNode {
                 .as_slot()
                 .active_pane()
                 .map_or(0, |pane| pane.id.get()),
+            rect,
         },
         Node::Split(split) => ViewNode::Split {
             split_id: split.id.get(),
@@ -276,11 +295,13 @@ fn view_node(node: &Node) -> ViewNode {
             children: split
                 .children
                 .iter()
-                .map(|child| ViewChild {
+                .zip(split.areas(area))
+                .map(|(child, area)| ViewChild {
                     ratio: child.ratio,
-                    node: view_node(&child.node),
+                    node: view_node(&child.node, area),
                 })
                 .collect(),
+            rect,
         },
     }
 }
@@ -288,14 +309,9 @@ fn view_node(node: &Node) -> ViewNode {
 fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
     ViewLayer {
         layer_id: layer.id.get(),
-        bounds: ViewBounds {
-            x: layer.bounds.x,
-            y: layer.bounds.y,
-            width: layer.bounds.width,
-            height: layer.bounds.height,
-        },
+        bounds: view_bounds(layer.bounds),
         minimized: layer.minimized,
-        root: view_node(&layer.root),
+        root: view_node(&layer.root, layer.bounds),
     }
 }
 
@@ -329,7 +345,7 @@ fn view_tab(tab: &Tab, surfaces: &Surfaces) -> ViewTab {
         focused_pane_id: shown(tab.focused),
         zoomed_pane_id: shown(tab.zoomed),
         zoomed_floating_pane_id: shown(tab.floating_zoomed),
-        root: tab.root.as_ref().map(view_node),
+        root: tab.root.as_ref().map(|root| view_node(root, WHOLE_TAB)),
         floating: tab.floating.iter().map(view_layer).collect(),
         panes: tab.panes().map(|pane| view_pane(pane, surfaces)).collect(),
     }

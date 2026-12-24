@@ -129,13 +129,66 @@ pub enum LayoutNode {
     },
     Split {
         direction: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "one_share"
+        )]
         ratio: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "every_share"
+        )]
         ratios: Option<Vec<f64>>,
         #[serde(default)]
         children: Vec<LayoutNode>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Given<T> {
+    Sound(T),
+    Unsound(serde::de::IgnoredAny),
+}
+
+impl<T> Given<T> {
+    fn sound(self) -> Option<T> {
+        match self {
+            Self::Sound(value) => Some(value),
+            Self::Unsound(_) => None,
+        }
+    }
+}
+
+pub fn number_or<'de, D>(deserializer: D, otherwise: f64) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Given::deserialize(deserializer)?
+        .sound()
+        .unwrap_or(otherwise))
+}
+
+fn one_share<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Given::deserialize(deserializer)?.sound())
+}
+
+fn every_share<'de, D>(deserializer: D) -> Result<Option<Vec<f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let shares = Given::<Vec<Given<f64>>>::deserialize(deserializer)?.sound();
+    Ok(shares.map(|shares| {
+        shares
+            .into_iter()
+            .map(|share| share.sound().unwrap_or(0.0))
+            .collect()
+    }))
 }
 
 impl LayoutNode {

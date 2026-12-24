@@ -9,13 +9,13 @@ use paneflow_config::schema::{
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
     Bounds, Child, Direction, Group, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE,
-    Node, Pane, Split, State, Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Node, Pane, Slot, Split, State, Surface, Tab, TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::session::{empty_tab, export_node};
 use crate::tree;
 use crate::undo::{
     CLOSED_SESSION_GRACE_MS, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,
-    UndoHistory,
+    GroupedAt, UndoHistory,
 };
 use crate::{Effect, OpError};
 
@@ -41,6 +41,12 @@ pub enum NewNode {
         ratios: Vec<f32>,
         children: Vec<NewNode>,
     },
+}
+
+impl From<NewPane> for NewNode {
+    fn from(pane: NewPane) -> Self {
+        Self::Pane(pane)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,8 +93,11 @@ pub enum Op {
         target: SlotId,
         direction: Direction,
         edge: Edge,
-        pane: NewPane,
+        #[serde(deserialize_with = "pane_or_split")]
+        pane: NewNode,
         focus: bool,
+        #[serde(default)]
+        ratio: Option<f32>,
     },
     AddSurface {
         pane: SlotId,
@@ -101,6 +110,8 @@ pub enum Op {
         workspace: WorkspaceId,
         tab: NewTab,
         fill_empty_active: bool,
+        #[serde(default = "taken")]
+        focus: bool,
     },
     CreateWorkspace {
         workspace: NewWorkspace,
@@ -181,6 +192,12 @@ pub enum Op {
         target: SlotId,
         direction: Direction,
         edge: Edge,
+        #[serde(default)]
+        ratio: Option<f32>,
+    },
+    ReorderPane {
+        pane: SlotId,
+        to: usize,
     },
     MoveSurface {
         surface: SurfaceId,
@@ -204,7 +221,16 @@ pub enum Op {
     },
     ReorderWorkspace {
         workspace: WorkspaceId,
-        to: usize,
+        #[serde(default)]
+        to: Option<usize>,
+        #[serde(default)]
+        before: Option<WorkspaceId>,
+    },
+    ResizePane {
+        before: SlotId,
+        after: SlotId,
+        direction: Direction,
+        ratio: f32,
     },
     SetRatios {
         split: SplitId,
@@ -221,13 +247,23 @@ pub enum Op {
         tab: TabId,
         pane: Option<SlotId>,
     },
+    ZoomPane {
+        #[serde(default)]
+        pane: Option<SlotId>,
+        #[serde(default)]
+        tab: Option<TabId>,
+        #[serde(default)]
+        zoom: Option<bool>,
+    },
     FloatPane {
         pane: SlotId,
         bounds: Bounds,
     },
     OpenFloating {
-        tab: TabId,
-        pane: NewPane,
+        #[serde(default)]
+        tab: Option<TabId>,
+        #[serde(deserialize_with = "pane_or_split")]
+        pane: NewNode,
         bounds: Bounds,
         focus: bool,
     },
@@ -240,6 +276,13 @@ pub enum Op {
     },
     RaiseLayer {
         layer: LayerId,
+        #[serde(default)]
+        above: Option<LayerId>,
+    },
+    LowerLayer {
+        layer: LayerId,
+        #[serde(default)]
+        below: Option<LayerId>,
     },
     MinimizeLayer {
         layer: LayerId,
@@ -265,6 +308,44 @@ pub enum Op {
     UndoClose {
         tab: Option<TabId>,
     },
+}
+
+fn taken() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct NodeFields {
+    kind: Option<String>,
+    id: Option<SlotId>,
+    surfaces: Option<Vec<NewSurface>>,
+    active: Option<usize>,
+    direction: Option<Direction>,
+    ratios: Option<Vec<f32>>,
+    children: Option<Vec<NewNode>>,
+}
+
+fn pane_or_split<'de, D: serde::Deserializer<'de>>(from: D) -> Result<NewNode, D::Error> {
+    use serde::de::Error;
+
+    fn given<T, E: Error>(field: Option<T>, name: &'static str) -> Result<T, E> {
+        field.ok_or_else(|| E::missing_field(name))
+    }
+
+    let fields = NodeFields::deserialize(from)?;
+    match fields.kind.as_deref() {
+        None | Some("pane") => Ok(NewNode::Pane(NewPane {
+            id: given(fields.id, "id")?,
+            surfaces: given(fields.surfaces, "surfaces")?,
+            active: given(fields.active, "active")?,
+        })),
+        Some("split") => Ok(NewNode::Split {
+            direction: given(fields.direction, "direction")?,
+            ratios: given(fields.ratios, "ratios")?,
+            children: given(fields.children, "children")?,
+        }),
+        Some(other) => Err(D::Error::unknown_variant(other, &["pane", "split"])),
+    }
 }
 
 fn pane_ids(pane: &NewPane, ids: &mut Vec<u64>) {
@@ -295,7 +376,7 @@ impl Op {
         let mut ids = Vec::new();
         match self {
             Self::Split { pane, .. } | Self::OpenFloating { pane, .. } => {
-                pane_ids(pane, &mut ids);
+                node_ids(pane, &mut ids);
             }
             Self::AddSurface { surface, .. } => ids.push(surface.id.0),
             Self::OpenTab { tab, .. } => tab_ids(tab, &mut ids),
@@ -347,20 +428,24 @@ impl Op {
             Self::UpdateWorkspace { .. } => "update_workspace",
             Self::SwapPanes { .. } => "swap_panes",
             Self::MovePane { .. } => "move_pane",
+            Self::ReorderPane { .. } => "reorder_pane",
             Self::MoveSurface { .. } => "move_surface",
             Self::MovePaneToNewTab { .. } => "move_pane_to_new_tab",
             Self::MoveTab { .. } => "move_tab",
             Self::ReorderTab { .. } => "reorder_tab",
             Self::ReorderWorkspace { .. } => "reorder_workspace",
             Self::SetRatios { .. } => "set_ratios",
+            Self::ResizePane { .. } => "resize_pane",
             Self::Equalize { .. } => "equalize",
             Self::ApplyPreset { .. } => "apply_preset",
             Self::SetZoom { .. } => "set_zoom",
+            Self::ZoomPane { .. } => "zoom_pane",
             Self::FloatPane { .. } => "float_pane",
             Self::OpenFloating { .. } => "open_floating",
             Self::DockPane { .. } => "dock_pane",
             Self::PlaceLayer { .. } => "place_layer",
             Self::RaiseLayer { .. } => "raise_layer",
+            Self::LowerLayer { .. } => "lower_layer",
             Self::MinimizeLayer { .. } => "minimize_layer",
             Self::ShowLayer { .. } => "show_layer",
             Self::CloseLayer { .. } => "close_layer",
@@ -378,6 +463,7 @@ pub(crate) struct Scratch {
     pub(crate) undo: UndoHistory,
     pub(crate) effects: Vec<Effect>,
     pub(crate) focus: Option<SlotId>,
+    pub(crate) zoom: Option<(SlotId, bool)>,
     pub(crate) now_ms: u64,
 }
 
@@ -402,53 +488,70 @@ impl Scratch {
     }
 }
 
-fn addressed(state: &State, named: SlotId) -> SlotId {
-    if state.find_slot(named).is_some() {
-        return named;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Place(SlotId),
+    Grouped { slot: SlotId, index: usize },
+}
+
+impl Named {
+    fn slot(self) -> SlotId {
+        match self {
+            Self::Place(slot) | Self::Grouped { slot, .. } => slot,
+        }
     }
-    state
-        .slot_of_pane(PaneId(named.0))
-        .map_or(named, |slot| slot.id)
+
+    fn is_grouped(self) -> bool {
+        matches!(self, Self::Grouped { .. })
+    }
+}
+
+fn named(state: &State, id: SlotId) -> Named {
+    if state.find_slot(id).is_some() {
+        return Named::Place(id);
+    }
+    let pane = PaneId(id.0);
+    match state.slot_of_pane(pane) {
+        Some(slot) if slot.panes.len() > 1 => Named::Grouped {
+            slot: slot.id,
+            index: slot.pane_index(pane).unwrap_or(0),
+        },
+        Some(slot) => Named::Place(slot.id),
+        None => Named::Place(id),
+    }
 }
 
 fn address_slots(state: &State, op: &mut Op) {
-    let named: Vec<&mut SlotId> = match op {
-        Op::Split { target, .. } | Op::MoveSurface { target, .. } => vec![target],
-        Op::AddSurface { pane, .. }
-        | Op::ClosePane { pane, .. }
-        | Op::FocusPane { pane }
-        | Op::MovePaneToNewTab { pane, .. }
-        | Op::FloatPane { pane, .. }
-        | Op::DockPane { pane } => vec![pane],
-        Op::SwapPanes { a, b } => vec![a, b],
-        Op::MovePane { pane, target, .. } => vec![pane, target],
+    let places: Vec<&mut SlotId> = match op {
+        Op::Split { target, .. } | Op::MoveSurface { target, .. } | Op::MovePane { target, .. } => {
+            vec![target]
+        }
+        Op::AddSurface { pane, .. } | Op::FocusPane { pane } => vec![pane],
+        Op::ResizePane { before, after, .. } => vec![before, after],
         Op::SetZoom { pane, .. } => pane.iter_mut().collect(),
         _ => Vec::new(),
     };
-    for slot in named {
-        *slot = addressed(state, *slot);
+    for place in places {
+        *place = named(state, *place).slot();
     }
 }
 
-fn grouped_surface(state: &State, named: SlotId) -> Option<SurfaceId> {
-    let slot = state.slot_of_pane(PaneId(named.0))?;
-    let index = slot.pane_index(PaneId(named.0))?;
-    (slot.panes.len() > 1).then(|| slot.panes[index].surface.id)
+fn bring_forward(s: &mut Scratch, pane: SlotId) -> Result<(), OpError> {
+    match named(&s.state, pane) {
+        Named::Grouped { slot, index } => {
+            edit_slot(&mut s.state, slot, |group| group.active = index)
+        }
+        Named::Place(_) => Ok(()),
+    }
 }
 
 pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
-    match op {
-        Op::ClosePane { pane, .. } => {
-            if let Some(surface) = grouped_surface(&s.state, pane) {
-                return close_surface(s, surface);
-            }
-        }
-        Op::FocusPane { pane } => {
-            if let Some(surface) = grouped_surface(&s.state, pane) {
-                select_surface(s, surface)?;
-            }
-        }
-        _ => {}
+    if let Op::FocusPane { pane }
+    | Op::SetZoom {
+        pane: Some(pane), ..
+    } = op
+    {
+        bring_forward(s, pane)?;
     }
     address_slots(&s.state, &mut op);
     match op {
@@ -458,14 +561,16 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             edge,
             pane,
             focus,
-        } => split(s, target, direction, edge, pane, focus),
+            ratio,
+        } => split(s, target, direction, edge, pane, focus, ratio),
         Op::AddSurface { pane, surface } => add_surface(s, pane, *surface),
         Op::SelectSurface { surface } => select_surface(s, surface),
         Op::OpenTab {
             workspace,
             tab,
             fill_empty_active,
-        } => open_tab(s, workspace, tab, fill_empty_active),
+            focus,
+        } => open_tab(s, workspace, tab, fill_empty_active, focus),
         Op::CreateWorkspace { workspace, select } => create_workspace(s, workspace, select),
         Op::CloseSurface { surface } => close_surface(s, surface),
         Op::ClosePane { pane, keep_undo } => close_pane(s, pane, keep_undo),
@@ -537,7 +642,9 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             target,
             direction,
             edge,
-        } => move_pane(s, pane, target, direction, edge),
+            ratio,
+        } => move_pane(s, pane, target, direction, edge, ratio),
+        Op::ReorderPane { pane, to } => reorder_pane(s, pane, to),
         Op::MoveSurface {
             surface,
             target,
@@ -555,7 +662,17 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             index,
         } => move_tab(s, tab, workspace, index),
         Op::ReorderTab { tab, to } => reorder_tab(s, tab, to),
-        Op::ReorderWorkspace { workspace, to } => reorder_workspace(s, workspace, to),
+        Op::ReorderWorkspace {
+            workspace,
+            to,
+            before,
+        } => reorder_workspace(s, workspace, to, before),
+        Op::ResizePane {
+            before,
+            after,
+            direction,
+            ratio,
+        } => resize_pane(s, before, after, direction, ratio),
         Op::SetRatios { split, ratios } => set_ratios(s, split, ratios),
         Op::Equalize { tab } => {
             let tab = tab_mut(&mut s.state, tab)?;
@@ -568,6 +685,7 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
         }
         Op::ApplyPreset { tab, preset } => apply_preset(s, tab, preset),
         Op::SetZoom { tab, pane } => set_zoom(s, tab, pane),
+        Op::ZoomPane { pane, tab, zoom } => zoom_pane(s, pane, tab, zoom),
         Op::FloatPane { pane, bounds } => float_pane(s, pane, bounds),
         Op::OpenFloating {
             tab,
@@ -577,7 +695,8 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
         } => open_floating(s, tab, pane, bounds, focus),
         Op::DockPane { pane } => dock_pane(s, pane),
         Op::PlaceLayer { layer, bounds } => place_layer(s, layer, bounds),
-        Op::RaiseLayer { layer } => raise_layer(s, layer),
+        Op::RaiseLayer { layer, above } => restack(s, layer, above, Edge::After),
+        Op::LowerLayer { layer, below } => restack(s, layer, below, Edge::Before),
         Op::MinimizeLayer { layer } => minimize_layer(s, layer),
         Op::ShowLayer { layer, focus } => show_layer(s, layer, focus),
         Op::CloseLayer { layer, keep_undo } => close_layer(s, layer, keep_undo),
@@ -728,7 +847,8 @@ fn build_node(s: &mut Scratch, new: NewNode) -> Result<Node, OpError> {
                 return Err(OpError::Invalid);
             }
             let mut built = Vec::with_capacity(children.len());
-            for (child, ratio) in children.into_iter().zip(ratios) {
+            let shares = tree::chosen_shares(&ratios).ok_or(OpError::Invalid)?;
+            for (child, ratio) in children.into_iter().zip(shares) {
                 built.push(Child {
                     node: build_node(s, child)?,
                     ratio,
@@ -789,29 +909,37 @@ fn split(
     target: SlotId,
     direction: Direction,
     edge: Edge,
-    new: NewPane,
+    new: NewNode,
     focus: bool,
+    ratio: Option<f32>,
 ) -> Result<(), OpError> {
-    check_split_target(tab_of_slot(&mut s.state, target)?, target)?;
-    let pane = build_pane(s, new)?;
-    let new_id = pane.id;
+    let share = share_of_before(ratio)?;
+    let tab = tab_of_slot(&mut s.state, target)?;
+    if tab.zoom_covering(target).is_some() {
+        return Err(OpError::Zoomed);
+    }
+    if tab.slot_count() + new_node_leaves(&new) > MAX_PANES {
+        return Err(OpError::PaneLimit);
+    }
+    let added = build_node(s, new)?;
+    let first = first_placed(&added);
     let Scratch { state, counter, .. } = s;
     let tab = tab_of_slot(state, target)?;
-    split_with(tab, target, direction, edge, pane, counter)?;
+    split_with(tab, target, direction, edge, share, added, counter)?;
     if focus {
-        s.focus(Some(new_id));
+        s.focus(first);
     }
     Ok(())
 }
 
-fn check_split_target(tab: &Tab, target: SlotId) -> Result<(), OpError> {
-    if tab.zoom_covering(target).is_some() {
-        return Err(OpError::Zoomed);
+fn share_of_before(ratio: Option<f32>) -> Result<f32, OpError> {
+    match ratio {
+        None => Ok(0.5),
+        Some(ratio) if ratio > 0.0 && ratio < 1.0 => {
+            Ok(ratio.clamp(tree::MIN_RATIO, 1.0 - tree::MIN_RATIO))
+        }
+        Some(_) => Err(OpError::Invalid),
     }
-    if tab.slot_count() >= MAX_PANES {
-        return Err(OpError::PaneLimit);
-    }
-    Ok(())
 }
 
 fn split_with(
@@ -819,17 +947,19 @@ fn split_with(
     target: SlotId,
     direction: Direction,
     edge: Edge,
-    added: Group,
+    share: f32,
+    added: Node,
     counter: &IdSource,
 ) -> Result<(), OpError> {
-    let new_id = added.id;
-    let root = tab.root_of_mut(target).ok_or(OpError::NotFound)?;
-    root.split_at_slot(target, direction, added, &mut next_split(counter))
-        .map_err(|_| OpError::NotFound)?;
-    if edge == Edge::Before {
-        tree::swap_slots(std::iter::once(root), target, new_id);
-    }
-    Ok(())
+    let cut = tree::Cut {
+        direction,
+        edge,
+        share,
+    };
+    tab.root_of_mut(target)
+        .ok_or(OpError::NotFound)?
+        .split_at_slot(target, cut, added, &mut next_split(counter))
+        .map_err(|_| OpError::NotFound)
 }
 
 fn add_surface(s: &mut Scratch, slot: SlotId, new: NewSurface) -> Result<(), OpError> {
@@ -879,6 +1009,7 @@ fn open_tab(
     workspace: WorkspaceId,
     new: NewTab,
     fill_empty_active: bool,
+    focus: bool,
 ) -> Result<(), OpError> {
     let tab = build_tab(s, new)?;
     let ws = workspace_mut(&mut s.state, workspace)?;
@@ -893,7 +1024,13 @@ fn open_tab(
         active.root = tab.root;
         return Ok(());
     }
-    place_tab(ws, tab)
+    let shown = ws.active_tab;
+    let fills_the_workspace = ws.is_empty_shell();
+    place_tab(ws, tab)?;
+    if !focus && !fills_the_workspace {
+        ws.active_tab = shown;
+    }
+    Ok(())
 }
 
 fn place_tab(ws: &mut Workspace, tab: Tab) -> Result<(), OpError> {
@@ -1038,14 +1175,13 @@ fn lift_slot(tab: &mut Tab, pane: SlotId, reflow: Reflow) -> Result<Lifted, OpEr
 }
 
 fn close_pane(s: &mut Scratch, pane: SlotId, keep_undo: bool) -> Result<(), OpError> {
+    let pane = match named(&s.state, pane) {
+        Named::Grouped { slot, index } => return close_grouped(s, slot, index, keep_undo),
+        Named::Place(slot) => slot,
+    };
     let (ws_idx, tab_idx) = s.state.find_slot(pane).ok_or(OpError::NotFound)?;
     if s.state.workspaces[ws_idx].tabs[tab_idx].slot_count() == 1 {
-        let undo = if keep_undo {
-            TabUndo::Hold
-        } else {
-            TabUndo::Forget
-        };
-        return remove_tab(s, ws_idx, tab_idx, undo);
+        return remove_tab(s, ws_idx, tab_idx, keep_undo);
     }
     let ws_id = s.state.workspaces[ws_idx].id;
     let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
@@ -1057,7 +1193,7 @@ fn close_pane(s: &mut Scratch, pane: SlotId, keep_undo: bool) -> Result<(), OpEr
         Reflow::ShareSpace
     };
     let Lifted {
-        slot: mut removed,
+        slot: place,
         neighbor,
         layer,
         was_focused,
@@ -1065,45 +1201,66 @@ fn close_pane(s: &mut Scratch, pane: SlotId, keep_undo: bool) -> Result<(), OpEr
     if keep_undo && layer.is_none() {
         tab.zoomed = None;
     }
-    if !keep_undo {
-        stop_all(s, sessions_of(&removed));
-    }
     if was_focused || (keep_undo && layer.is_none()) {
         s.focus(neighbor);
     }
     if keep_undo {
-        let kept = removed.take(removed.active.min(removed.panes.len() - 1));
-        let others = sessions_of(&removed);
-        let held = pane_session(&kept).into_iter().collect();
         record_close(
             s,
             ClosedRecord::Pane(ClosedPane {
                 workspace: ws_id,
                 tab: tab_id,
                 worktree,
-                pane: kept,
+                place,
+                grouped: None,
                 layer,
             }),
-            held,
-            others,
         );
+    } else {
+        stop_all(s, sessions_of(&place));
     }
     Ok(())
 }
 
-fn record_close(
+fn close_grouped(
     s: &mut Scratch,
-    record: ClosedRecord,
-    held: Vec<SessionId>,
-    others: Vec<SessionId>,
-) {
+    slot: SlotId,
+    index: usize,
+    keep_undo: bool,
+) -> Result<(), OpError> {
+    let (ws_idx, tab_idx) = s.state.find_slot(slot).ok_or(OpError::NotFound)?;
+    let workspace = s.state.workspaces[ws_idx].id;
+    let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
+    let (removed, active) = tab
+        .edit_slot(slot, |group| {
+            let active = group.active == index;
+            (group.take(index), active)
+        })
+        .ok_or(OpError::NotFound)?;
+    if !keep_undo {
+        stop_all(s, pane_session(&removed).into_iter().collect());
+        return Ok(());
+    }
+    let record = ClosedRecord::Pane(ClosedPane {
+        workspace,
+        tab: tab.id,
+        worktree: tab.worktree.clone(),
+        place: Group::alone(removed),
+        grouped: Some(GroupedAt { index, active }),
+        layer: tab.layer_of(slot).map(|layer| (layer.id, layer.bounds)),
+    });
+    record_close(s, record);
+    Ok(())
+}
+
+fn record_close(s: &mut Scratch, record: ClosedRecord) {
+    let held = record.sessions();
     let superseded: HashSet<SessionId> = held.iter().cloned().collect();
     s.undo.superseded_by(&superseded);
     let evicted = s.undo.push(record);
     for session in evicted {
         s.effects.push(Effect::Stop { session });
     }
-    stop_all(s, others);
     let until_ms = s.now_ms.saturating_add(CLOSED_SESSION_GRACE_MS);
     for session in held {
         s.undo.hold(session.clone(), until_ms);
@@ -1111,27 +1268,16 @@ fn record_close(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabUndo {
-    Hold,
-    Forget,
-}
-
 fn close_tab(s: &mut Scratch, tab: TabId, keep_sessions: bool) -> Result<(), OpError> {
     let (ws_idx, tab_idx) = s.state.find_tab(tab).ok_or(OpError::NotFound)?;
-    let undo = if keep_sessions {
-        TabUndo::Hold
-    } else {
-        TabUndo::Forget
-    };
-    remove_tab(s, ws_idx, tab_idx, undo)
+    remove_tab(s, ws_idx, tab_idx, keep_sessions)
 }
 
 fn remove_tab(
     s: &mut Scratch,
     ws_idx: usize,
     tab_idx: usize,
-    undo: TabUndo,
+    keep_undo: bool,
 ) -> Result<(), OpError> {
     let shown = shown_index(&s.state) == Some(ws_idx);
     let ws = &mut s.state.workspaces[ws_idx];
@@ -1174,46 +1320,32 @@ fn remove_tab(
             layout: export_node(&layer.root),
         })
         .collect();
-    let mut held = Vec::new();
-    let mut others = Vec::new();
-    let mut every = Vec::new();
-    let mut panes = Vec::new();
-    for slot in removed.slots() {
-        let active = slot.active_pane().map(|pane| pane.id);
-        for pane in slot.panes {
-            let kept = Some(pane.id) == active;
-            if let Some(session) = pane_session(pane) {
-                every.push(session.clone());
-                if kept { &mut held } else { &mut others }.push(session);
-            }
-            if kept {
-                panes.push(pane.clone());
-            }
-        }
-    }
-    if undo == TabUndo::Forget {
-        stop_all(s, every);
+    let places: Vec<Group> = removed
+        .slots()
+        .map(|slot| Group {
+            id: slot.id,
+            panes: slot.panes.to_vec(),
+            active: slot.active,
+        })
+        .collect();
+    if !keep_undo {
+        stop_all(s, places.iter().flat_map(sessions_of).collect());
         return Ok(());
     }
-    let record = ClosedRecord::Tab(ClosedTab {
-        workspace: ws_id,
-        tab: removed.id,
-        index: tab_idx,
-        name: removed.name.clone(),
-        worktree: removed.worktree.clone(),
-        layout,
-        floating,
-        panes,
-        removed_workspace: removed_workspace.map(Box::new),
-    });
-    if undo == TabUndo::Hold {
-        record_close(s, record, held, others);
-    } else {
-        stop_all(s, every);
-        for session in s.undo.push(record) {
-            s.effects.push(Effect::Stop { session });
-        }
-    }
+    record_close(
+        s,
+        ClosedRecord::Tab(ClosedTab {
+            workspace: ws_id,
+            tab: removed.id,
+            index: tab_idx,
+            name: removed.name.clone(),
+            worktree: removed.worktree.clone(),
+            layout,
+            floating,
+            places,
+            removed_workspace: removed_workspace.map(Box::new),
+        }),
+    );
     Ok(())
 }
 
@@ -1236,11 +1368,7 @@ fn close_workspace(s: &mut Scratch, workspace: WorkspaceId, focus: bool) -> Resu
     let sessions: Vec<SessionId> = removed.panes().filter_map(pane_session).collect();
     stop_all(s, sessions);
     for record in s.undo.take_workspace(workspace) {
-        let held: Vec<Pane> = match record {
-            ClosedRecord::Pane(closed) => vec![closed.pane],
-            ClosedRecord::Tab(closed) => closed.panes,
-        };
-        give_up(s, &held);
+        give_up(s, record.places());
     }
     Ok(())
 }
@@ -1329,19 +1457,183 @@ fn update_surface(
     Ok(())
 }
 
+type Spot = (SlotId, Option<usize>);
+
 fn swap_panes(s: &mut Scratch, a: SlotId, b: SlotId) -> Result<(), OpError> {
-    let (ws_a, tab_a) = s.state.find_slot(a).ok_or(OpError::NotFound)?;
-    let (ws_b, tab_b) = s.state.find_slot(b).ok_or(OpError::NotFound)?;
-    if (ws_a, tab_a) != (ws_b, tab_b) || a == b {
+    let (first, second) = (named(&s.state, a), named(&s.state, b));
+    let at_a = s.state.find_slot(first.slot()).ok_or(OpError::NotFound)?;
+    let at_b = s.state.find_slot(second.slot()).ok_or(OpError::NotFound)?;
+    if first == second {
         return Err(OpError::Invalid);
     }
-    let tab = &mut s.state.workspaces[ws_a].tabs[tab_a];
-    if tab.zoom_covering(a).or(tab.zoom_covering(b)).is_some() {
+    let covered = |(ws, tab): (usize, usize), slot| {
+        let tab: &Tab = &s.state.workspaces[ws].tabs[tab];
+        tab.zoom_covering(slot).is_some()
+    };
+    if covered(at_a, first.slot()) || covered(at_b, second.slot()) {
         return Err(OpError::Zoomed);
     }
-    tree::swap_slots(tab.roots_mut(), a, b);
-    s.focus(Some(a));
+    let (a_in_use, b_in_use) = (
+        in_use(&s.state, at_a, first),
+        in_use(&s.state, at_b, second),
+    );
+    if at_a.0 != at_b.0 {
+        let (home_a, home_b) = (s.state.workspaces[at_a.0].id, s.state.workspaces[at_b.0].id);
+        let (from_a, from_b) = (
+            sessions_named(&s.state, first),
+            sessions_named(&s.state, second),
+        );
+        rehome(s, from_a, home_b);
+        rehome(s, from_b, home_a);
+    }
+    let (a_now, b_now) = if first.is_grouped() || second.is_grouped() {
+        exchange_panes(&mut s.state, first, second)?
+    } else {
+        exchange_places(&mut s.state, first.slot(), second.slot())?
+    };
+    let ((slot, index), (ws, tab)) = match (at_a == at_b || a_in_use, b_in_use) {
+        (true, _) => (a_now, at_b),
+        (false, true) => (b_now, at_a),
+        (false, false) => return Ok(()),
+    };
+    if let Some(index) = index {
+        edit_slot(&mut s.state, slot, |group| group.active = index)?;
+    }
+    if at_a != at_b {
+        show_tab(&mut s.state, ws, tab);
+    }
+    s.focus(Some(slot));
     Ok(())
+}
+
+fn has_focus(tab: &Tab, held: Named) -> bool {
+    tab.focused == Some(held.slot())
+        && match held {
+            Named::Place(_) => true,
+            Named::Grouped { slot, index } => {
+                tab.slot(slot).is_some_and(|slot| slot.active == index)
+            }
+        }
+}
+
+fn in_use(state: &State, (ws, tab): (usize, usize), held: Named) -> bool {
+    shown_index(state) == Some(ws)
+        && state.workspaces[ws].active_tab == tab
+        && has_focus(&state.workspaces[ws].tabs[tab], held)
+}
+
+fn sessions_named(state: &State, held: Named) -> Vec<SessionId> {
+    let panes = state.slot(held.slot()).map_or(&[][..], |slot| slot.panes);
+    match held {
+        Named::Place(_) => panes.iter().filter_map(pane_session).collect(),
+        Named::Grouped { index, .. } => panes
+            .get(index)
+            .and_then(pane_session)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn show_tab(state: &mut State, ws: usize, tab: usize) {
+    state.workspaces[ws].active_tab = tab;
+    point_at(state, ws);
+}
+
+fn exchange_places(state: &mut State, a: SlotId, b: SlotId) -> Result<(Spot, Spot), OpError> {
+    let spots = ((a, None), (b, None));
+    let at_a = state.find_slot(a).ok_or(OpError::NotFound)?;
+    let at_b = state.find_slot(b).ok_or(OpError::NotFound)?;
+    if at_a == at_b {
+        tree::swap_slots(tab_of_slot(state, a)?.roots_mut(), a, b);
+        return Ok(spots);
+    }
+    let placed = |slot: Slot<'_>| Group {
+        id: slot.id,
+        panes: slot.panes.to_vec(),
+        active: slot.active,
+    };
+    let from_a = placed(state.slot(a).ok_or(OpError::NotFound)?);
+    let from_b = placed(state.slot(b).ok_or(OpError::NotFound)?);
+    let tab_a = tab_of_slot(state, a)?;
+    tab_a.edit_slot(a, |group| *group = from_b);
+    tab_a.follow_renamed_slot(a, b);
+    let tab_b = &mut state.workspaces[at_b.0].tabs[at_b.1];
+    tab_b.edit_slot(b, |group| *group = from_a);
+    tab_b.follow_renamed_slot(b, a);
+    Ok(spots)
+}
+
+fn exchange_panes(state: &mut State, a: Named, b: Named) -> Result<(Spot, Spot), OpError> {
+    let spot = |held: Named| match held {
+        Named::Grouped { slot, index } => Ok((slot, index)),
+        Named::Place(slot) => match state.slot(slot) {
+            Some(held) if held.panes.len() == 1 => Ok((slot, 0)),
+            _ => Err(OpError::Invalid),
+        },
+    };
+    let ((slot_a, index_a), (slot_b, index_b)) = (spot(a)?, spot(b)?);
+    if slot_a == slot_b {
+        edit_slot(state, slot_a, |group| group.panes.swap(index_a, index_b))?;
+    } else {
+        let from_a = state.slot(slot_a).ok_or(OpError::NotFound)?.panes[index_a].clone();
+        let from_b = edit_slot(state, slot_b, |group| {
+            std::mem::replace(&mut group.panes[index_b], from_a)
+        })?;
+        edit_slot(state, slot_a, |group| group.panes[index_a] = from_b)?;
+    }
+    Ok(((slot_b, Some(index_b)), (slot_a, Some(index_a))))
+}
+
+struct Taken {
+    place: Group,
+    was_focused: bool,
+    neighbor: Option<SlotId>,
+}
+
+struct Left {
+    was_focused: bool,
+    neighbor: Option<SlotId>,
+}
+
+impl Taken {
+    fn left(&self) -> Left {
+        Left {
+            was_focused: self.was_focused,
+            neighbor: self.neighbor,
+        }
+    }
+}
+
+fn take_named(
+    tab: &mut Tab,
+    held: Named,
+    reflow: Reflow,
+    new_slot: impl FnOnce() -> SlotId,
+) -> Result<Taken, OpError> {
+    let was_focused = has_focus(tab, held);
+    match held {
+        Named::Place(slot) => {
+            let lifted = lift_slot(tab, slot, reflow)?;
+            Ok(Taken {
+                place: lifted.slot,
+                was_focused,
+                neighbor: lifted.neighbor,
+            })
+        }
+        Named::Grouped { slot, index } => {
+            let pane = tab
+                .edit_slot(slot, |group| group.take(index))
+                .ok_or(OpError::NotFound)?;
+            Ok(Taken {
+                place: Group::alone(Pane {
+                    slot: new_slot(),
+                    ..pane
+                }),
+                was_focused,
+                neighbor: Some(slot),
+            })
+        }
+    }
 }
 
 fn move_pane(
@@ -1350,25 +1642,105 @@ fn move_pane(
     target: SlotId,
     direction: Direction,
     edge: Edge,
+    ratio: Option<f32>,
 ) -> Result<(), OpError> {
-    let (ws_a, tab_a) = s.state.find_slot(pane).ok_or(OpError::NotFound)?;
-    let (ws_b, tab_b) = s.state.find_slot(target).ok_or(OpError::NotFound)?;
-    if (ws_a, tab_a) != (ws_b, tab_b) || pane == target {
+    let share = share_of_before(ratio)?;
+    let held = named(&s.state, pane);
+    let from = s.state.find_slot(held.slot()).ok_or(OpError::NotFound)?;
+    let to = s.state.find_slot(target).ok_or(OpError::NotFound)?;
+    if held == Named::Place(target) {
         return Err(OpError::Invalid);
     }
+    check_move(&s.state, held, from, target, to, held.is_grouped())?;
+    let follows = in_use(&s.state, from, held);
+    if from.0 != to.0 {
+        let home = s.state.workspaces[to.0].id;
+        let moved = sessions_named(&s.state, held);
+        rehome(s, moved, home);
+    }
     let Scratch { state, counter, .. } = s;
-    let tab = &mut state.workspaces[ws_a].tabs[tab_a];
-    if tab
-        .zoom_covering(pane)
-        .or(tab.zoom_covering(target))
+    let source = &mut state.workspaces[from.0].tabs[from.1];
+    let taken = take_named(source, held, Reflow::ShareSpace, || {
+        SlotId(counter.allocate())
+    })?;
+    let (place, taken_from) = (taken.place.id, taken.left());
+    let dest = &mut state.workspaces[to.0].tabs[to.1];
+    let added = taken.place.into_node();
+    split_with(dest, target, direction, edge, share, added, counter)?;
+    settle_move(s, from, to, place, follows, &taken_from);
+    Ok(())
+}
+
+fn check_move(
+    state: &State,
+    held: Named,
+    from: (usize, usize),
+    target: SlotId,
+    to: (usize, usize),
+    adds_a_place: bool,
+) -> Result<(), OpError> {
+    let source = &state.workspaces[from.0].tabs[from.1];
+    let dest = &state.workspaces[to.0].tabs[to.1];
+    if source
+        .zoom_covering(held.slot())
+        .or(dest.zoom_covering(target))
         .is_some()
     {
         return Err(OpError::Zoomed);
     }
-    let moved = lift_slot(tab, pane, Reflow::ShareSpace)?.slot;
-    split_with(tab, target, direction, edge, moved, counter)?;
-    s.focus(Some(pane));
+    if (from != to || adds_a_place) && dest.slot_count() >= MAX_PANES {
+        return Err(OpError::PaneLimit);
+    }
     Ok(())
+}
+
+fn settle_move(
+    s: &mut Scratch,
+    from: (usize, usize),
+    to: (usize, usize),
+    place: SlotId,
+    follows: bool,
+    left: &Left,
+) {
+    if from == to {
+        s.focus(Some(place));
+        return;
+    }
+    let source_ws = &mut s.state.workspaces[from.0];
+    let source = &mut source_ws.tabs[from.1];
+    if left.was_focused
+        && let Some(neighbor) = left.neighbor.filter(|slot| source.contains(*slot))
+    {
+        source.remember_focus(neighbor);
+    }
+    if source.holds_no_pane() {
+        source_ws.tabs.remove(from.1);
+        settle_active_tab(source_ws, from.1);
+        keep_a_tab(source_ws, &s.counter);
+    }
+    if follows && let Some((ws, tab)) = s.state.find_slot(place) {
+        show_tab(&mut s.state, ws, tab);
+        s.focus(Some(place));
+    }
+}
+
+fn reorder_pane(s: &mut Scratch, pane: SlotId, to: usize) -> Result<(), OpError> {
+    match named(&s.state, pane) {
+        Named::Grouped { slot, index } => edit_slot(&mut s.state, slot, |group| {
+            let active = group.panes[group.active.min(group.panes.len() - 1)].id;
+            let moved = group.panes.remove(index);
+            group.panes.insert(to.min(group.panes.len()), moved);
+            group.active = group
+                .panes
+                .iter()
+                .position(|pane| pane.id == active)
+                .unwrap_or(0);
+        }),
+        Named::Place(slot) => match s.state.slot(slot).ok_or(OpError::NotFound)?.panes.len() {
+            1 => Ok(()),
+            _ => Err(OpError::Invalid),
+        },
+    }
 }
 
 fn move_surface(
@@ -1378,82 +1750,85 @@ fn move_surface(
     split: Option<(Direction, Edge, SlotId)>,
 ) -> Result<(), OpError> {
     let location = s.state.find_surface(surface).ok_or(OpError::NotFound)?;
-    let (ws_t, tab_t) = s.state.find_slot(target).ok_or(OpError::NotFound)?;
-    if (location.workspace_index, location.tab_index) != (ws_t, tab_t) {
-        return Err(OpError::Invalid);
-    }
-    let tab = &s.state.workspaces[ws_t].tabs[tab_t];
-    if tab
-        .zoom_covering(location.slot)
-        .or(tab.zoom_covering(target))
-        .is_some()
-    {
-        return Err(OpError::Zoomed);
-    }
+    let from = (location.workspace_index, location.tab_index);
+    let to = s.state.find_slot(target).ok_or(OpError::NotFound)?;
     let source_count = s
         .state
         .slot(location.slot)
         .map_or(0, |slot| slot.panes.len());
-    let target_slot = s.state.slot(target).ok_or(OpError::NotFound)?;
+    let held = if source_count > 1 {
+        Named::Grouped {
+            slot: location.slot,
+            index: location.index,
+        }
+    } else {
+        Named::Place(location.slot)
+    };
+    if held == Named::Place(target) || (split.is_none() && location.slot == target) {
+        return Err(OpError::Invalid);
+    }
+    let tab = &s.state.workspaces[to.0].tabs[to.1];
     match split {
         None => {
-            if location.slot == target {
-                return Err(OpError::Invalid);
+            if s.state.workspaces[from.0].tabs[from.1]
+                .zoom_covering(location.slot)
+                .or(tab.zoom_covering(target))
+                .is_some()
+            {
+                return Err(OpError::Zoomed);
             }
-            if target_slot.panes.len() >= PANE_TAB_CAP {
+            if tab
+                .slot(target)
+                .is_some_and(|slot| slot.panes.len() >= PANE_TAB_CAP)
+            {
                 return Err(OpError::SurfaceLimit);
             }
         }
-        Some(_) => {
-            if location.slot == target && source_count <= 1 {
-                return Err(OpError::Invalid);
-            }
-            if tab.slot_count() >= MAX_PANES && source_count > 1 {
-                return Err(OpError::PaneLimit);
-            }
+        Some((_, _, new_slot)) => {
+            check_move(&s.state, held, from, target, to, held.is_grouped())?;
+            consume(s, new_slot.0)?;
         }
     }
-    let moved = take_pane(
-        &mut s.state.workspaces[ws_t].tabs[tab_t],
-        location.slot,
-        location.index,
-    )?;
-    match split {
+    let follows = in_use(&s.state, from, held);
+    if from.0 != to.0 {
+        let home = s.state.workspaces[to.0].id;
+        let moved = sessions_named(&s.state, held);
+        rehome(s, moved, home);
+    }
+    let Scratch { state, counter, .. } = s;
+    let source = &mut state.workspaces[from.0].tabs[from.1];
+    let mut taken = take_named(source, held, Reflow::ShareSpace, || location.slot)?;
+    let taken_from = taken.left();
+    let dest = &mut state.workspaces[to.0].tabs[to.1];
+    let place = match split {
         None => {
-            edit_slot(&mut s.state, target, |group| group.push(moved))?;
-            s.focus(Some(target));
+            dest.edit_slot(target, |group| {
+                let on_screen = group.active;
+                taken
+                    .place
+                    .panes
+                    .into_iter()
+                    .for_each(|pane| group.push(pane));
+                if from != to && !follows {
+                    group.active = on_screen;
+                }
+            })
+            .ok_or(OpError::NotFound)?;
+            target
         }
         Some((direction, edge, new_slot)) => {
-            consume(s, new_slot.0)?;
-            let added = Group::alone(Pane {
-                slot: new_slot,
-                ..moved
-            });
-            let Scratch { state, counter, .. } = s;
-            let tab = &mut state.workspaces[ws_t].tabs[tab_t];
-            split_with(tab, target, direction, edge, added, counter)?;
-            s.focus(Some(new_slot));
+            taken.place.id = new_slot;
+            let added = taken.place.into_node();
+            split_with(dest, target, direction, edge, 0.5, added, counter)?;
+            new_slot
         }
-    }
+    };
+    settle_move(s, from, to, place, follows, &taken_from);
     Ok(())
 }
 
-fn take_pane(tab: &mut Tab, slot: SlotId, index: usize) -> Result<Pane, OpError> {
-    let held = tab.slot(slot).ok_or(OpError::NotFound)?.panes.len();
-    if held > 1 {
-        return tab
-            .edit_slot(slot, |group| group.take(index))
-            .ok_or(OpError::NotFound);
-    }
-    lift_slot(tab, slot, Reflow::ShareSpace)?
-        .slot
-        .panes
-        .pop()
-        .ok_or(OpError::NotFound)
-}
-
-fn rehome<'a>(s: &mut Scratch, panes: impl IntoIterator<Item = &'a Pane>, workspace: WorkspaceId) {
-    for session in panes.into_iter().filter_map(pane_session) {
+fn rehome(s: &mut Scratch, sessions: Vec<SessionId>, workspace: WorkspaceId) {
+    for session in sessions {
         s.effects.push(Effect::Rehome { session, workspace });
     }
 }
@@ -1466,13 +1841,14 @@ fn move_pane_to_new_tab(
     index: Option<usize>,
 ) -> Result<(), OpError> {
     let mut index = index;
-    let (src_ws, src_tab) = s.state.find_slot(pane).ok_or(OpError::NotFound)?;
+    let held = named(&s.state, pane);
+    let (src_ws, src_tab) = s.state.find_slot(held.slot()).ok_or(OpError::NotFound)?;
     let dest_ws = s
         .state
         .workspace_index(workspace)
         .ok_or(OpError::NotFound)?;
     let source_panes = s.state.workspaces[src_ws].tabs[src_tab].slot_count();
-    if source_panes <= 1 && src_ws == dest_ws {
+    if source_panes <= 1 && src_ws == dest_ws && !held.is_grouped() {
         return Err(OpError::Invalid);
     }
     if !s.state.workspaces[dest_ws].is_empty_shell()
@@ -1481,10 +1857,16 @@ fn move_pane_to_new_tab(
         return Err(OpError::TabLimit);
     }
     consume(s, tab_id.0)?;
-    let source = &mut s.state.workspaces[src_ws].tabs[src_tab];
+    let Scratch { state, counter, .. } = s;
+    let source = &mut state.workspaces[src_ws].tabs[src_tab];
     source.zoomed = None;
-    let moved = lift_slot(source, pane, Reflow::ShareSpace)?.slot;
-    source.focused = source.first_shown_slot();
+    let moved = take_named(source, held, Reflow::ShareSpace, || {
+        SlotId(counter.allocate())
+    })?
+    .place;
+    if !held.is_grouped() {
+        source.focused = source.first_shown_slot();
+    }
     if source.holds_no_pane() {
         let ws = &mut s.state.workspaces[src_ws];
         ws.tabs.remove(src_tab);
@@ -1495,7 +1877,7 @@ fn move_pane_to_new_tab(
         }
     }
     let target = s.state.workspaces[dest_ws].id;
-    rehome(s, &moved.panes, target);
+    rehome(s, sessions_of(&moved), target);
     let tab = Tab {
         focused: Some(moved.id),
         root: Some(moved.into_node()),
@@ -1537,7 +1919,7 @@ fn move_tab(
     settle_active_tab(ws, src_tab);
     keep_a_tab(ws, &s.counter);
     let target = s.state.workspaces[dest_ws].id;
-    rehome(s, moved.panes(), target);
+    rehome(s, moved.panes().filter_map(pane_session).collect(), target);
     let dest = &mut s.state.workspaces[dest_ws];
     place_tab(dest, moved)?;
     if let Some(index) = index {
@@ -1569,11 +1951,26 @@ fn reorder_tab(s: &mut Scratch, tab: TabId, to: usize) -> Result<(), OpError> {
     Ok(())
 }
 
-fn reorder_workspace(s: &mut Scratch, workspace: WorkspaceId, to: usize) -> Result<(), OpError> {
+fn reorder_workspace(
+    s: &mut Scratch,
+    workspace: WorkspaceId,
+    to: Option<usize>,
+    before: Option<WorkspaceId>,
+) -> Result<(), OpError> {
     let from = s
         .state
         .workspace_index(workspace)
         .ok_or(OpError::NotFound)?;
+    let to = match (to, before) {
+        (Some(_), Some(_)) => return Err(OpError::Invalid),
+        (Some(to), None) => to,
+        (None, None) => s.state.workspaces.len(),
+        (None, Some(before)) if before == workspace => return Err(OpError::Invalid),
+        (None, Some(before)) => {
+            let next = s.state.workspace_index(before).ok_or(OpError::NotFound)?;
+            next - usize::from(from < next)
+        }
+    };
     let workspaces = &mut s.state.workspaces;
     let space = workspaces[from].space.clone();
     let mut naive: Vec<usize> = (0..workspaces.len()).collect();
@@ -1619,11 +2016,41 @@ fn set_ratios(s: &mut Scratch, split: SplitId, ratios: Vec<f32>) -> Result<(), O
     if ratios.len() != target.children.len() {
         return Err(OpError::Invalid);
     }
-    for (child, ratio) in target
-        .children
-        .iter_mut()
-        .zip(tree::floored_ratios(&ratios))
-    {
+    let shares = tree::chosen_shares(&ratios).ok_or(OpError::Invalid)?;
+    for (child, ratio) in target.children.iter_mut().zip(shares) {
+        child.ratio = ratio;
+    }
+    Ok(())
+}
+
+fn resize_pane(
+    s: &mut Scratch,
+    before: SlotId,
+    after: SlotId,
+    direction: Direction,
+    ratio: f32,
+) -> Result<(), OpError> {
+    let share = share_of_before(Some(ratio))?;
+    s.state.find_slot(after).ok_or(OpError::NotFound)?;
+    let root = tab_of_slot(&mut s.state, before)?
+        .root_of_mut(before)
+        .ok_or(OpError::NotFound)?;
+    let (split, first, last) = root
+        .split_between(before, after)
+        .filter(|(split, first, last)| split.direction == direction && first < last)
+        .ok_or(OpError::Invalid)?;
+    let mut ratios: Vec<f32> = split.children.iter().map(|child| child.ratio).collect();
+    let total: f32 = ratios[first..=last].iter().sum();
+    let rest = total - ratios[first];
+    for ratio in &mut ratios[first + 1..=last] {
+        *ratio = if rest > 0.0 {
+            *ratio / rest * total * (1.0 - share)
+        } else {
+            total * (1.0 - share) / (last - first) as f32
+        };
+    }
+    ratios[first] = total * share;
+    for (child, ratio) in split.children.iter_mut().zip(tree::floored_ratios(&ratios)) {
         child.ratio = ratio;
     }
     Ok(())
@@ -1670,26 +2097,77 @@ fn apply_preset(s: &mut Scratch, tab: TabId, preset: Preset) -> Result<(), OpErr
 
 fn set_zoom(s: &mut Scratch, tab: TabId, pane: Option<SlotId>) -> Result<(), OpError> {
     let tab = tab_mut(&mut s.state, tab)?;
-    match pane {
-        None => {
-            let zoomed = tab.floating_zoomed.take().or_else(|| tab.zoomed.take());
-            s.focus(zoomed);
+    let Some(pane) = pane else {
+        let zoomed = tab.floating_zoomed.take().or_else(|| tab.zoomed.take());
+        s.zoom = zoomed.map(|slot| (slot, false));
+        s.focus(zoomed);
+        return Ok(());
+    };
+    if tab.layer_of(pane).is_some() {
+        tab.floating_zoomed = Some(pane);
+    } else {
+        let root = tab.root.as_ref().ok_or(OpError::NotFound)?;
+        if !root.contains(pane) {
+            return Err(OpError::NotFound);
         }
-        Some(pane) if tab.layer_of(pane).is_some() => {
-            tab.floating_zoomed = Some(pane);
-            s.focus(Some(pane));
+        if root.leaf_count() <= 1 {
+            return Err(OpError::Invalid);
         }
-        Some(pane) => {
-            let root = tab.root.as_ref().ok_or(OpError::NotFound)?;
-            if !root.contains(pane) {
-                return Err(OpError::NotFound);
-            }
-            if root.leaf_count() <= 1 {
-                return Err(OpError::Invalid);
-            }
-            tab.zoomed = Some(pane);
-            s.focus(Some(pane));
+        tab.zoomed = Some(pane);
+    }
+    s.zoom = Some((pane, true));
+    s.focus(Some(pane));
+    Ok(())
+}
+
+fn active_tab_id(state: &State) -> Option<TabId> {
+    let ws = &state.workspaces[shown_index(state)?];
+    Some(ws.active_tab()?.id)
+}
+
+fn zoom_pane(
+    s: &mut Scratch,
+    pane: Option<SlotId>,
+    tab: Option<TabId>,
+    zoom: Option<bool>,
+) -> Result<(), OpError> {
+    let held = match (pane, tab) {
+        (Some(_), Some(_)) => return Err(OpError::Invalid),
+        (Some(pane), None) => named(&s.state, pane),
+        (None, tab) => {
+            let tab = tab
+                .or_else(|| active_tab_id(&s.state))
+                .ok_or(OpError::NotFound)?;
+            let tab = tab_mut(&mut s.state, tab)?;
+            Named::Place(tab.focused.ok_or(OpError::Invalid)?)
         }
+    };
+    let slot = held.slot();
+    let (ws_idx, tab_idx) = s.state.find_slot(slot).ok_or(OpError::NotFound)?;
+    let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
+    let fills_the_tab = tab.is_zoomed_slot(slot);
+    let on_screen = match held {
+        Named::Place(_) => true,
+        Named::Grouped { index, .. } => tab.slot(slot).is_some_and(|held| held.active == index),
+    };
+    if zoom.unwrap_or(!(fills_the_tab && on_screen)) {
+        if let Some(pane) = pane {
+            bring_forward(s, pane)?;
+            show_tab(&mut s.state, ws_idx, tab_idx);
+        }
+        let tab = s.state.workspaces[ws_idx].tabs[tab_idx].id;
+        return set_zoom(s, tab, Some(slot));
+    }
+    if tab.floating_zoomed == Some(slot) {
+        tab.floating_zoomed = None;
+    }
+    if tab.zoomed == Some(slot) {
+        tab.zoomed = None;
+    }
+    s.zoom = Some((slot, false));
+    if pane.is_some() && fills_the_tab {
+        show_tab(&mut s.state, ws_idx, tab_idx);
+        s.focus(Some(slot));
     }
     Ok(())
 }
@@ -1698,60 +2176,78 @@ fn float_pane(s: &mut Scratch, pane: SlotId, bounds: Bounds) -> Result<(), OpErr
     if !bounds.fits_the_tab() {
         return Err(OpError::Invalid);
     }
+    let held = named(&s.state, pane);
     let Scratch { state, counter, .. } = s;
-    let tab = tab_of_slot(state, pane)?;
-    if tab.layer_of(pane).is_some() {
+    let tab = tab_of_slot(state, held.slot())?;
+    if tab.layer_of(held.slot()).is_some() {
         return Err(OpError::Invalid);
     }
-    let lifted = lift_slot(tab, pane, Reflow::GiveSpaceToNeighbor)?;
+    if held.is_grouped() && tab.slot_count() >= MAX_PANES {
+        return Err(OpError::PaneLimit);
+    }
+    let taken = take_named(tab, held, Reflow::GiveSpaceToNeighbor, || {
+        SlotId(counter.allocate())
+    })?;
+    let place = taken.place.id;
     tab.floating.push(Layer {
         id: LayerId(counter.allocate()),
-        root: lifted.slot.into_node(),
+        root: taken.place.into_node(),
         bounds,
         minimized: false,
     });
-    s.focus(Some(pane));
+    s.focus(Some(place));
     Ok(())
 }
 
 fn open_floating(
     s: &mut Scratch,
-    tab: TabId,
-    new: NewPane,
+    tab: Option<TabId>,
+    new: NewNode,
     bounds: Bounds,
     focus: bool,
 ) -> Result<(), OpError> {
     if !bounds.fits_the_tab() {
         return Err(OpError::Invalid);
     }
-    if tab_mut(&mut s.state, tab)?.slot_count() >= MAX_PANES {
+    let tab = tab
+        .or_else(|| active_tab_id(&s.state))
+        .ok_or(OpError::NotFound)?;
+    if tab_mut(&mut s.state, tab)?.slot_count() + new_node_leaves(&new) > MAX_PANES {
         return Err(OpError::PaneLimit);
     }
-    let pane = build_pane(s, new)?;
-    let id = pane.id;
+    let root = build_node(s, new)?;
+    let opened = first_placed(&root);
     let layer = LayerId(s.counter.allocate());
     let tab = tab_mut(&mut s.state, tab)?;
     let first = tab.holds_no_pane();
     tab.floating.push(Layer {
         id: layer,
-        root: pane.into_node(),
+        root,
         bounds,
         minimized: false,
     });
     if focus || first {
-        s.focus(Some(id));
+        s.focus(opened);
     }
     Ok(())
 }
 
 fn dock_pane(s: &mut Scratch, pane: SlotId) -> Result<(), OpError> {
-    let tab = tab_of_slot(&mut s.state, pane)?;
-    if tab.root.is_some() || tab.layer_of(pane).is_none() {
+    let held = named(&s.state, pane);
+    let Scratch { state, counter, .. } = s;
+    let tab = tab_of_slot(state, held.slot())?;
+    if tab.root.is_some() || tab.layer_of(held.slot()).is_none() {
         return Err(OpError::Invalid);
     }
-    let lifted = lift_slot(tab, pane, Reflow::GiveSpaceToNeighbor)?;
-    tab.root = Some(lifted.slot.into_node());
-    s.focus(Some(pane));
+    if held.is_grouped() && tab.slot_count() >= MAX_PANES {
+        return Err(OpError::PaneLimit);
+    }
+    let taken = take_named(tab, held, Reflow::GiveSpaceToNeighbor, || {
+        SlotId(counter.allocate())
+    })?;
+    let place = taken.place.id;
+    tab.root = Some(taken.place.into_node());
+    s.focus(Some(place));
     Ok(())
 }
 
@@ -1776,10 +2272,24 @@ fn place_layer(s: &mut Scratch, layer: LayerId, bounds: Bounds) -> Result<(), Op
     Ok(())
 }
 
-fn raise_layer(s: &mut Scratch, layer: LayerId) -> Result<(), OpError> {
+fn restack(
+    s: &mut Scratch,
+    layer: LayerId,
+    beside: Option<LayerId>,
+    side: Edge,
+) -> Result<(), OpError> {
     let (tab, index) = floating_layer(&mut s.state, layer)?;
-    let raised = tab.floating.remove(index);
-    tab.floating.push(raised);
+    if beside.is_some_and(|other| other == layer || tab.layer(other).is_none()) {
+        return Err(OpError::Invalid);
+    }
+    let moved = tab.floating.remove(index);
+    let front = tab.floating.len();
+    let at = match beside.and_then(|other| tab.floating.iter().position(|held| held.id == other)) {
+        Some(other) => other + usize::from(side == Edge::After),
+        None if side == Edge::After => front,
+        None => 0,
+    };
+    tab.floating.insert(at, moved);
     Ok(())
 }
 
@@ -1882,7 +2392,8 @@ fn place_layout(s: &mut Scratch, layout: NewNode, reuse: &mut Vec<Group>) -> Res
                 return Err(OpError::Invalid);
             }
             let mut built = Vec::with_capacity(children.len());
-            for (child, ratio) in children.into_iter().zip(ratios) {
+            let shares = tree::chosen_shares(&ratios).ok_or(OpError::Invalid)?;
+            for (child, ratio) in children.into_iter().zip(shares) {
                 built.push(Child {
                     node: place_layout(s, child, reuse)?,
                     ratio,
@@ -1994,8 +2505,8 @@ fn shown_sessions(state: &State) -> HashSet<SessionId> {
         .collect()
 }
 
-fn give_up(s: &mut Scratch, panes: &[Pane]) {
-    for session in panes.iter().filter_map(pane_session) {
+fn give_up(s: &mut Scratch, places: &[Group]) {
+    for session in places.iter().flat_map(sessions_of) {
         if s.undo.release(&session) {
             s.effects.push(Effect::Stop { session });
         }
@@ -2016,11 +2527,40 @@ fn reopen_pane(s: &mut Scratch, shown: &HashSet<SessionId>, pane: Pane) -> Optio
     Some(pane)
 }
 
+fn reopen_place(s: &mut Scratch, shown: &HashSet<SessionId>, closed: Group) -> Option<Group> {
+    let front = closed.as_slot().active_pane().map(|pane| pane.id);
+    let mut panes = Vec::with_capacity(closed.panes.len());
+    let mut active = 0;
+    for pane in closed.panes {
+        let was_front = Some(pane.id) == front;
+        let kept = reopen_pane(s, shown, pane);
+        if was_front {
+            active = panes.len();
+        }
+        panes.extend(kept);
+    }
+    (!panes.is_empty()).then(|| Group {
+        id: closed.id,
+        active: active.min(panes.len() - 1),
+        panes,
+    })
+}
+
 fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
     let Some(ws_idx) = s.state.workspace_index(record.workspace) else {
-        give_up(s, std::slice::from_ref(&record.pane));
+        give_up(s, std::slice::from_ref(&record.place));
         return Ok(false);
     };
+    if let Some(at) = record.grouped
+        && let Some((home_ws, home_tab)) = s.state.find_slot(record.place.id)
+        && home_ws == ws_idx
+        && s.state.workspaces[ws_idx].tabs[home_tab].worktree == record.worktree
+        && s.state
+            .slot(record.place.id)
+            .is_some_and(|slot| slot.panes.len() < PANE_TAB_CAP)
+    {
+        return Ok(rejoin_group(s, (home_ws, home_tab), record.place, at));
+    }
     let ws = &s.state.workspaces[ws_idx];
     let place = ws
         .tab_index(record.tab)
@@ -2031,11 +2571,14 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
         return Err(OpError::PaneLimit);
     }
     let shown = shown_sessions(&s.state);
-    let Some(pane) = reopen_pane(s, &shown, record.pane) else {
+    let Some(mut reopened) = reopen_place(s, &shown, record.place) else {
         return Ok(false);
     };
-    let restored = pane.slot;
-    let pane = Group::alone(pane);
+    if record.grouped.is_some() {
+        reopened.id = SlotId(s.counter.allocate());
+    }
+    let restored = reopened.id;
+    let pane = reopened.into_node();
     match place {
         Some(tab_idx) => {
             s.state.workspaces[ws_idx].active_tab = tab_idx;
@@ -2054,7 +2597,7 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
                     }
                     None => tab.floating.push(Layer {
                         id,
-                        root: pane.into_node(),
+                        root: pane,
                         bounds,
                         minimized: false,
                     }),
@@ -2067,20 +2610,23 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
             match tab.root.as_mut() {
                 Some(root) => match first_placed(root) {
                     Some(anchor) => {
-                        if let Err(pane) =
-                            root.split_at_slot(anchor, Direction::Horizontal, pane, &mut alloc)
-                        {
+                        let cut = tree::Cut {
+                            direction: Direction::Horizontal,
+                            edge: Edge::After,
+                            share: 0.5,
+                        };
+                        if let Err(pane) = root.split_at_slot(anchor, cut, pane, &mut alloc) {
                             root.split_first_leaf(Direction::Horizontal, pane, &mut alloc);
                         }
                     }
                     None => root.split_first_leaf(Direction::Horizontal, pane, &mut alloc),
                 },
-                None => tab.root = Some(pane.into_node()),
+                None => tab.root = Some(pane),
             }
         }
         None => {
             let tab = Tab {
-                root: Some(pane.into_node()),
+                root: Some(pane),
                 worktree: record.worktree,
                 ..empty_tab(TabId(s.counter.allocate()))
             };
@@ -2092,6 +2638,35 @@ fn undo_pane(s: &mut Scratch, record: ClosedPane) -> Result<bool, OpError> {
     Ok(true)
 }
 
+fn rejoin_group(
+    s: &mut Scratch,
+    (ws_idx, tab_idx): (usize, usize),
+    closed: Group,
+    at: GroupedAt,
+) -> bool {
+    let slot = closed.id;
+    let shown = shown_sessions(&s.state);
+    let Some(pane) = reopen_place(s, &shown, closed).and_then(|mut place| place.panes.pop()) else {
+        return false;
+    };
+    show_tab(&mut s.state, ws_idx, tab_idx);
+    let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
+    if tab.layer_of(slot).is_none() && tab.zoomed != Some(slot) {
+        tab.zoomed = None;
+    }
+    tab.edit_slot(slot, |group| {
+        let index = at.index.min(group.panes.len());
+        group.panes.insert(index, pane);
+        if at.active {
+            group.active = index;
+        } else if index <= group.active {
+            group.active += 1;
+        }
+    });
+    s.focus(Some(slot));
+    true
+}
+
 fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
     let ClosedTab {
         workspace,
@@ -2101,20 +2676,20 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
         worktree,
         layout,
         floating,
-        panes,
+        places,
         removed_workspace,
     } = record;
     let exists = s.state.workspace_index(workspace);
     if exists.is_none() && removed_workspace.is_none() {
-        give_up(s, &panes);
+        give_up(s, &places);
         return Ok(false);
     }
     let shown = shown_sessions(&s.state);
-    let mut panes: Vec<Option<Pane>> = panes
+    let mut places: Vec<Option<Group>> = places
         .into_iter()
-        .map(|pane| reopen_pane(s, &shown, pane))
+        .map(|place| reopen_place(s, &shown, place))
         .collect();
-    if panes.iter().all(Option::is_none) {
+    if places.iter().all(Option::is_none) {
         return Ok(false);
     }
     let ws_idx = match (exists, removed_workspace) {
@@ -2143,14 +2718,14 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
     if s.state.workspaces[ws_idx].tabs.len() >= MAX_TABS_PER_WORKSPACE {
         return Err(OpError::TabLimit);
     }
-    panes.reverse();
-    let root = layout.and_then(|layout| rebuild_from_layout(s, &layout, &mut panes));
+    places.reverse();
+    let root = layout.and_then(|layout| rebuild_from_layout(s, &layout, &mut places));
     let floating = floating
         .into_iter()
         .filter_map(|layer| {
             Some(Layer {
                 id: layer.id,
-                root: rebuild_from_layout(s, &layer.layout, &mut panes)?,
+                root: rebuild_from_layout(s, &layer.layout, &mut places)?,
                 bounds: layer.bounds,
                 minimized: layer.minimized,
             })
@@ -2181,10 +2756,10 @@ fn undo_tab(s: &mut Scratch, record: ClosedTab) -> Result<bool, OpError> {
 fn rebuild_from_layout(
     s: &mut Scratch,
     layout: &LayoutNode,
-    panes: &mut Vec<Option<Pane>>,
+    places: &mut Vec<Option<Group>>,
 ) -> Option<Node> {
     match layout {
-        LayoutNode::Pane { .. } => panes.pop().flatten().map(Node::Pane),
+        LayoutNode::Pane { .. } => places.pop().flatten().map(Group::into_node),
         LayoutNode::Split {
             direction,
             children,
@@ -2194,7 +2769,7 @@ fn rebuild_from_layout(
             let count = children.len().max(1);
             let mut kept: Vec<Child> = Vec::new();
             for (i, child) in children.iter().enumerate() {
-                if let Some(node) = rebuild_from_layout(s, child, panes) {
+                if let Some(node) = rebuild_from_layout(s, child, places) {
                     kept.push(Child {
                         ratio: resolved.get(i).copied().unwrap_or(1.0 / count as f64) as f32,
                         node,

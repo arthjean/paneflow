@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "workspace_view/groups.rs"]
+mod groups;
 #[path = "workspace_view/key_sequences.rs"]
 mod key_sequences;
 #[path = "workspace_view/launch_input.rs"]
@@ -8,6 +10,8 @@ mod launch_input;
 mod replaced_session;
 #[path = "workspace_view/round_trip.rs"]
 mod round_trip;
+#[path = "workspace_view/set_aside.rs"]
+mod set_aside;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

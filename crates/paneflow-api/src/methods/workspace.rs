@@ -344,7 +344,12 @@ pub struct ViewChild {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewNode {
     #[schemars(description = "A place that holds one pane")]
-    Pane { slot_id: u64, pane_id: u64 },
+    Pane {
+        slot_id: u64,
+        pane_id: u64,
+        #[serde(default)]
+        rect: ViewBounds,
+    },
     #[schemars(
         description = "A place that several panes share as a row of tabs; one of them is on screen, and the group counts for one pane in the limit of 32"
     )]
@@ -354,17 +359,24 @@ pub enum ViewNode {
         pane_ids: Vec<u64>,
         #[schemars(description = "The pane on screen")]
         active_pane_id: u64,
+        #[serde(default)]
+        rect: ViewBounds,
     },
     Split {
         split_id: u64,
         #[schemars(description = "horizontal or vertical")]
         direction: String,
         children: Vec<ViewChild>,
+        #[serde(default)]
+        rect: ViewBounds,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    description = "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed"
+)]
 pub struct ViewBounds {
     pub x: f32,
     pub y: f32,
@@ -407,7 +419,9 @@ pub struct ViewTab {
 impl ViewNode {
     fn active_pane_of(&self, slot: u64) -> Option<u64> {
         match self {
-            Self::Pane { slot_id, pane_id } => (*slot_id == slot).then_some(*pane_id),
+            Self::Pane {
+                slot_id, pane_id, ..
+            } => (*slot_id == slot).then_some(*pane_id),
             Self::Group {
                 slot_id,
                 active_pane_id,
@@ -523,7 +537,7 @@ method! {
             "title": "paneflow",
             "active_tab_id": 2,
             "tabs": [{"tab_id": 2, "name": null, "focused_pane_id": 3, "zoomed_pane_id": null, "zoomed_floating_pane_id": null,
-                "root": {"kind": "pane", "slot_id": 5, "pane_id": 3}, "floating": [],
+                "root": {"kind": "pane", "slot_id": 5, "pane_id": 3, "rect": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}}, "floating": [],
                 "panes": [{"pane_id": 3, "slot_id": 5,
                     "surface": {"surface_id": 4, "type": "terminal", "variant": "terminal.shell", "name": null, "owner": null, "session": null, "ui": ["terminal"], "drag": [], "drop": ["file", "directory"]}}]}],
             "layout": {"id": 1, "title": "paneflow"}

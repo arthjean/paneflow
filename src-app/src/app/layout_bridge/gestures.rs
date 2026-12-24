@@ -96,8 +96,9 @@ impl PaneFlowApp {
                 target: target_id,
                 direction: model_direction(direction),
                 edge: Edge::After,
-                pane,
+                pane: pane.into(),
                 focus: true,
+                ratio: None,
             },
             cx,
         );
@@ -176,8 +177,8 @@ impl PaneFlowApp {
         let surface = pane.surfaces[0].id;
         self.apply_layout_op(
             Op::OpenFloating {
-                tab,
-                pane,
+                tab: Some(tab),
+                pane: pane.into(),
                 bounds,
                 focus: true,
             },
@@ -258,8 +259,9 @@ impl PaneFlowApp {
                 target,
                 direction: model_direction(direction),
                 edge: if before { Edge::Before } else { Edge::After },
-                pane,
+                pane: pane.into(),
                 focus: true,
+                ratio: None,
             },
             cx,
         )
@@ -286,6 +288,7 @@ impl PaneFlowApp {
                     target,
                     direction: model_direction(direction),
                     edge: if before { Edge::Before } else { Edge::After },
+                    ratio: None,
                 }
             }
         })

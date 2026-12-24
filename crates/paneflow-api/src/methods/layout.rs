@@ -48,7 +48,7 @@ impl JsonSchema for LayoutOp {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "object",
-            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, or the id of any pane in that slot; the pane a client creates names a new slot, and each surface it lists becomes one pane of it"
+            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, which names everything at that place, or the id of one pane; the pane a client creates names a new slot, and each surface it lists becomes one pane of it"
         })
     }
 }
@@ -120,6 +120,42 @@ pub struct ApplyParams {
     pub ids_from: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoomResult {
+    #[schemars(description = "The pane on screen at the place the op zoomed or restored")]
+    pub pane_id: u64,
+    #[schemars(description = "Whether that place now fills the tab")]
+    pub zoomed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The panes the op added to the layout, in layout order")]
+    pub created_pane_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The slots the op added, such as the one a pane takes when it leaves its group"
+    )]
+    pub created_slot_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The splits the op added, the one beside the target first and then those of the given layout; a pane placed along an existing split of the same direction joins that split and adds none"
+    )]
+    pub created_split_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The splits the op removed because one child was left")]
+    pub removed_split_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The floating layers the op added")]
+    pub created_layer_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What a zoom op left")]
+    pub zoom: Option<ZoomResult>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AppliedOp {
@@ -133,6 +169,9 @@ pub struct AppliedOp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "For ops: the id the server gave each placeholder, by placeholder")]
     pub ids: Option<std::collections::BTreeMap<String, u64>>,
+    #[serde(default)]
+    #[schemars(description = "What each op created, removed or zoomed, in the order of the ops")]
+    pub results: Vec<OpResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -297,7 +336,7 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot, and an op whose pane field names a slot acts on the whole group, while close_pane on one pane of a group stops only that pane and focus_pane brings it to the front. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 10 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -308,7 +347,7 @@ method! {
         ],
         params: ApplyParams,
         result: AppliedOp,
-        examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "slot_id": 8, "pane_id": 5, "data": {"same_slot": false}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}})],
+        examples: [({"ops": [{"op": "focus_pane", "pane": 5}]} => {"revision": 13, "events": [{"type": "pane.focused", "workspace_id": 1, "tab_id": 2, "slot_id": 8, "pane_id": 5, "data": {"same_slot": false}}, {"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 13}}], "revisions": {"1": 42}, "ids": {}, "results": [{}]}), ({"ops": [{"op": "zoom_pane", "pane": 5}]} => {"revision": 14, "events": [{"type": "layout.changed", "workspace_id": 1, "tab_id": 2, "data": {"revision": 14}}], "revisions": {"1": 43}, "ids": {}, "results": [{"zoom": {"pane_id": 5, "zoomed": true}}]})],
     }
 }
 
@@ -343,7 +382,7 @@ method! {
 method! {
     Sweep {
         name: "layout.sweep",
-        summary: "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable.",
+        summary: "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. While a part of the saved layout that could not be read is kept in a session.json.partial-* or session.json.unreadable-* file, it removes and stops nothing; worker.status lists those files and the sessions they name under layout.set_aside. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::PaneflowOnly,

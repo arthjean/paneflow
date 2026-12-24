@@ -121,6 +121,7 @@ impl Fixture {
                 root: Some(NewNode::Pane(pane)),
             },
             fill_empty_active: false,
+            focus: true,
         });
         tab
     }
@@ -132,8 +133,9 @@ impl Fixture {
             target,
             direction,
             edge: Edge::After,
-            pane,
+            pane: pane.into(),
             focus: true,
+            ratio: None,
         })
     }
 

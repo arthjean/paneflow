@@ -117,6 +117,7 @@ impl LayoutBridge {
             scopes: Vec::new(),
             effects: Vec::new(),
             focus: None,
+            outcome: paneflow_layout::Outcome::default(),
         }
     }
 

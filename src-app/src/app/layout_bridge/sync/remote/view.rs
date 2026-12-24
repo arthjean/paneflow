@@ -210,7 +210,8 @@ pub(super) fn split(target: SlotId, direction: Direction) -> Op {
         direction,
         edge: Edge::After,
         focus: true,
-        pane: terminal_pane(PLACEHOLDER_FLOOR, PLACEHOLDER_FLOOR + 1),
+        pane: terminal_pane(PLACEHOLDER_FLOOR, PLACEHOLDER_FLOOR + 1).into(),
+        ratio: None,
     }
 }
 
@@ -694,7 +695,13 @@ impl Route {
                     .border_color(ui.divider_color)
                     .bg(ui.background.alpha(1.))
                     .capture_any_mouse_down(cx.listener(move |app, _, _, _| {
-                        raise.apply(&mut app.remote_hosts, Op::RaiseLayer { layer: id });
+                        raise.apply(
+                            &mut app.remote_hosts,
+                            Op::RaiseLayer {
+                                layer: id,
+                                above: None,
+                            },
+                        );
                     }))
                     .child(draw(&layer.root, tab.floating_zoomed))
             });

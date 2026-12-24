@@ -16,6 +16,7 @@ pub const MAX_SESSION_TABS: usize = 32;
 pub struct SessionState {
     pub version: u32,
     pub active_workspace: usize,
+    #[serde(deserialize_with = "readable_items")]
     pub workspaces: Vec<WorkspaceSession>,
     #[serde(
         default,
@@ -27,6 +28,47 @@ pub struct SessionState {
     pub next_layout_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_revision: Option<u64>,
+}
+
+fn place<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    super::layout::number_or(deserializer, f64::NAN).map(|value| value as f32)
+}
+
+fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let items = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            serde_json::from_value(item)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "session: one unreadable part is left out, the rest is kept");
+                })
+                .ok()
+        })
+        .collect())
+}
+
+pub fn holds_every_part(state: &SessionState, saved: &serde_json::Value) -> bool {
+    fn parts<'a>(owner: &'a serde_json::Value, name: &str) -> &'a [serde_json::Value] {
+        owner[name].as_array().map_or(&[], Vec::as_slice)
+    }
+    let workspaces = parts(saved, "workspaces");
+    workspaces.len() == state.workspaces.len()
+        && workspaces.iter().zip(&state.workspaces).all(|(saved, ws)| {
+            let tabs = parts(saved, "tabs");
+            tabs.len() == ws.tabs.len()
+                && tabs
+                    .iter()
+                    .zip(&ws.tabs)
+                    .all(|(saved, tab)| parts(saved, "floating").len() == tab.floating.len())
+        })
 }
 
 fn lenient_space_ref<'de, D>(deserializer: D) -> Result<Option<SpaceId>, D::Error>
@@ -110,7 +152,11 @@ pub struct TabSession {
     pub title_source: Option<TabTitleSource>,
     #[serde(default)]
     pub layout: Option<LayoutNode>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_items"
+    )]
     pub floating: Vec<FloatingLayerSession>,
     #[serde(default)]
     pub worktree: Option<String>,
@@ -243,9 +289,13 @@ impl TabSession {
 pub struct FloatingLayerSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<u64>,
+    #[serde(deserialize_with = "place")]
     pub x: f32,
+    #[serde(deserialize_with = "place")]
     pub y: f32,
+    #[serde(deserialize_with = "place")]
     pub width: f32,
+    #[serde(deserialize_with = "place")]
     pub height: f32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub minimized: bool,
@@ -266,7 +316,7 @@ pub struct WorkspaceSession {
     pub layout_id: Option<u64>,
     pub title: String,
     pub cwd: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_items")]
     pub tabs: Vec<TabSession>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub active_tab: usize,

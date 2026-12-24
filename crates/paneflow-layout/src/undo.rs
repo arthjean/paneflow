@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
 use crate::ids::{LayerId, SlotId, TabId, WorkspaceId};
-use crate::model::{Bounds, Pane, WorkspaceExtras};
+use crate::model::{Bounds, Group, Pane, WorkspaceExtras};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
 pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
@@ -15,12 +15,20 @@ pub struct HeldSession {
     pub until_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupedAt {
+    pub index: usize,
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClosedPane {
     pub workspace: WorkspaceId,
     pub tab: TabId,
     pub worktree: Option<String>,
-    pub pane: Pane,
+    pub place: Group,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouped: Option<GroupedAt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<(LayerId, Bounds)>,
 }
@@ -44,7 +52,7 @@ pub struct ClosedTab {
     pub layout: Option<LayoutNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<ClosedLayer>,
-    pub panes: Vec<Pane>,
+    pub places: Vec<Group>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_workspace: Option<Box<ClosedWorkspace>>,
 }
@@ -66,22 +74,46 @@ pub enum ClosedRecord {
 }
 
 impl ClosedRecord {
-    pub fn panes(&self) -> &[Pane] {
+    pub fn places(&self) -> &[Group] {
         match self {
-            Self::Pane(record) => std::slice::from_ref(&record.pane),
-            Self::Tab(record) => &record.panes,
+            Self::Pane(record) => std::slice::from_ref(&record.place),
+            Self::Tab(record) => &record.places,
         }
+    }
+
+    fn places_mut(&mut self) -> &mut [Group] {
+        match self {
+            Self::Pane(record) => std::slice::from_mut(&mut record.place),
+            Self::Tab(record) => &mut record.places,
+        }
+    }
+
+    fn settle_place(&mut self) {
+        match self {
+            Self::Pane(record) => {
+                if let Some((_, bounds)) = &mut record.layer {
+                    bounds.settle();
+                }
+            }
+            Self::Tab(record) => record
+                .floating
+                .iter_mut()
+                .for_each(|layer| layer.bounds.settle()),
+        }
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        self.places().iter().flat_map(|place| &place.panes)
     }
 
     pub fn sessions(&self) -> Vec<SessionId> {
         self.panes()
-            .iter()
             .filter_map(|pane| pane.surface.session().cloned())
             .collect()
     }
 
     fn can_come_back(&self, held: &[HeldSession]) -> bool {
-        self.panes().iter().any(|pane| {
+        self.panes().any(|pane| {
             !pane.surface.is_terminal()
                 || pane
                     .surface
@@ -91,7 +123,7 @@ impl ClosedRecord {
     }
 
     pub fn slot_ids(&self) -> Vec<SlotId> {
-        self.panes().iter().map(|pane| pane.slot).collect()
+        self.places().iter().map(|place| place.id).collect()
     }
 
     fn layer_ids(&self) -> Vec<u64> {
@@ -111,10 +143,7 @@ impl ClosedRecord {
         };
         owned
             || self.layer_ids().contains(&id)
-            || self
-                .panes()
-                .iter()
-                .any(|pane| pane.owned_ids().contains(&id))
+            || self.panes().any(|pane| pane.owned_ids().contains(&id))
     }
 }
 
@@ -125,6 +154,10 @@ pub struct UndoHistory {
 }
 
 impl UndoHistory {
+    pub(crate) fn settle_places(&mut self) {
+        self.records.iter_mut().for_each(ClosedRecord::settle_place);
+    }
+
     pub fn records(&self) -> impl Iterator<Item = &ClosedRecord> {
         self.records.iter()
     }
@@ -143,7 +176,7 @@ impl UndoHistory {
                 };
                 tab.into_iter()
                     .chain(record.layer_ids())
-                    .chain(record.panes().iter().flat_map(Pane::owned_ids))
+                    .chain(record.panes().flat_map(Pane::owned_ids))
             })
             .max()
             .unwrap_or(0)
@@ -243,11 +276,11 @@ impl UndoHistory {
 
     pub(crate) fn superseded_by(&mut self, sessions: &HashSet<SessionId>) {
         for record in &mut self.records {
-            let panes: &mut [Pane] = match record {
-                ClosedRecord::Pane(closed) => std::slice::from_mut(&mut closed.pane),
-                ClosedRecord::Tab(closed) => &mut closed.panes,
-            };
-            for surface in panes.iter_mut().map(|pane| &mut pane.surface) {
+            let panes = record
+                .places_mut()
+                .iter_mut()
+                .flat_map(|place| &mut place.panes);
+            for surface in panes.map(|pane| &mut pane.surface) {
                 if surface
                     .definition
                     .session

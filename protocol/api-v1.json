@@ -10563,6 +10563,12 @@
                 "root": {
                   "kind": "pane",
                   "pane_id": 3,
+                  "rect": {
+                    "height": 1.0,
+                    "width": 1.0,
+                    "x": 0.0,
+                    "y": 0.0
+                  },
                   "slot_id": 5
                 },
                 "tab_id": 2,
@@ -10605,6 +10611,7 @@
           },
           "ViewBounds": {
             "additionalProperties": false,
+            "description": "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed",
             "properties": {
               "height": {
                 "format": "float",
@@ -10692,6 +10699,15 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "slot_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -10701,7 +10717,8 @@
                 "required": [
                   "kind",
                   "slot_id",
-                  "pane_id"
+                  "pane_id",
+                  "rect"
                 ],
                 "type": "object"
               },
@@ -10727,6 +10744,15 @@
                     },
                     "type": "array"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "slot_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -10737,7 +10763,8 @@
                   "kind",
                   "slot_id",
                   "pane_ids",
-                  "active_pane_id"
+                  "active_pane_id",
+                  "rect"
                 ],
                 "type": "object"
               },
@@ -10757,6 +10784,15 @@
                     "const": "split",
                     "type": "string"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "split_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -10767,7 +10803,8 @@
                   "kind",
                   "split_id",
                   "direction",
-                  "children"
+                  "children",
+                  "rect"
                 ],
                 "type": "object"
               }
@@ -11251,6 +11288,7 @@
           },
           "ViewBounds": {
             "additionalProperties": false,
+            "description": "An area of the tab as fractions of it. The rect of a node is where its part of the split tree sits, inside the bounds of its layer when it floats, whether or not a pane is zoomed",
             "properties": {
               "height": {
                 "format": "float",
@@ -11338,6 +11376,15 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "slot_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -11347,7 +11394,8 @@
                 "required": [
                   "kind",
                   "slot_id",
-                  "pane_id"
+                  "pane_id",
+                  "rect"
                 ],
                 "type": "object"
               },
@@ -11373,6 +11421,15 @@
                     },
                     "type": "array"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "slot_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -11383,7 +11440,8 @@
                   "kind",
                   "slot_id",
                   "pane_ids",
-                  "active_pane_id"
+                  "active_pane_id",
+                  "rect"
                 ],
                 "type": "object"
               },
@@ -11403,6 +11461,15 @@
                     "const": "split",
                     "type": "string"
                   },
+                  "rect": {
+                    "$ref": "#/$defs/ViewBounds",
+                    "default": {
+                      "height": 0.0,
+                      "width": 0.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
                   "split_id": {
                     "format": "uint64",
                     "minimum": 0,
@@ -11413,7 +11480,8 @@
                   "kind",
                   "split_id",
                   "direction",
-                  "children"
+                  "children",
+                  "rect"
                 ],
                 "type": "object"
               }
@@ -20609,9 +20677,47 @@
               }
             ],
             "ids": {},
+            "results": [
+              {}
+            ],
             "revision": 13,
             "revisions": {
               "1": 42
+            }
+          }
+        },
+        {
+          "params": {
+            "ops": [
+              {
+                "op": "zoom_pane",
+                "pane": 5
+              }
+            ]
+          },
+          "result": {
+            "events": [
+              {
+                "data": {
+                  "revision": 14
+                },
+                "tab_id": 2,
+                "type": "layout.changed",
+                "workspace_id": 1
+              }
+            ],
+            "ids": {},
+            "results": [
+              {
+                "zoom": {
+                  "pane_id": 5,
+                  "zoomed": true
+                }
+              }
+            ],
+            "revision": 14,
+            "revisions": {
+              "1": 43
             }
           }
         }
@@ -20624,7 +20730,7 @@
       "params": {
         "$defs": {
           "LayoutOp": {
-            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, or the id of any pane in that slot; the pane a client creates names a new slot, and each surface it lists becomes one pane of it",
+            "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, which names everything at that place, or the id of one pane; the pane a client creates names a new slot, and each surface it lists becomes one pane of it",
             "type": "object"
           }
         },
@@ -20668,6 +20774,68 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "OpResult": {
+            "additionalProperties": false,
+            "properties": {
+              "created_layer_ids": {
+                "description": "The floating layers the op added",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "created_pane_ids": {
+                "description": "The panes the op added to the layout, in layout order",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "created_slot_ids": {
+                "description": "The slots the op added, such as the one a pane takes when it leaves its group",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "created_split_ids": {
+                "description": "The splits the op added, the one beside the target first and then those of the given layout; a pane placed along an existing split of the same direction joins that split and adds none",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "removed_split_ids": {
+                "description": "The splits the op removed because one child was left",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "zoom": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ZoomResult"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What a zoom op left"
+              }
+            },
+            "type": "object"
+          },
           "PublishedEvent": {
             "properties": {
               "data": {
@@ -20733,6 +20901,26 @@
               "data"
             ],
             "type": "object"
+          },
+          "ZoomResult": {
+            "additionalProperties": false,
+            "properties": {
+              "pane_id": {
+                "description": "The pane on screen at the place the op zoomed or restored",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zoomed": {
+                "description": "Whether that place now fills the tab",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "pane_id",
+              "zoomed"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -20756,6 +20944,14 @@
               "null"
             ]
           },
+          "results": {
+            "default": [],
+            "description": "What each op created, removed or zoomed, in the order of the ops",
+            "items": {
+              "$ref": "#/$defs/OpResult"
+            },
+            "type": "array"
+          },
           "revision": {
             "format": "uint64",
             "minimum": 0,
@@ -20776,7 +20972,8 @@
         },
         "required": [
           "revision",
-          "events"
+          "events",
+          "results"
         ],
         "title": "AppliedOp",
         "type": "object"
@@ -20784,7 +20981,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot, and an op whose pane field names a slot acts on the whole group, while close_pane on one pane of a group stops only that pane and focus_pane brings it to the front. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 10 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",
@@ -21172,7 +21369,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable."
+      "summary": "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. While a part of the saved layout that could not be read is kept in a session.json.partial-* or session.json.unreadable-* file, it removes and stops nothing; worker.status lists those files and the sessions they name under layout.set_aside. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable."
     },
     {
       "audience": "paneflow_only",

@@ -87,9 +87,7 @@ fn status_report(home: &Path) -> (Value, i32) {
     let endpoint = paneflow_home::host_endpoint_path(home);
     let report = match bootstrap::probe(home, &endpoint) {
         Probe::Running(identity) => {
-            let sessions = worker_status(&endpoint)
-                .map(|status| status["session_count"].clone())
-                .unwrap_or(Value::Null);
+            let status = worker_status(&endpoint).unwrap_or(Value::Null);
             json!({
                 "state": "running",
                 "pid": identity.pid,
@@ -99,7 +97,8 @@ fn status_report(home: &Path) -> (Value, i32) {
                 "home": identity.home,
                 "endpoint": identity.endpoint,
                 "version": identity.version,
-                "session_count": sessions,
+                "session_count": status["session_count"],
+                "layout_set_aside": status["layout"]["set_aside"],
                 "capabilities": identity.capabilities,
             })
         }
@@ -259,6 +258,24 @@ mod tests {
             Some(paneflow_serve::advertised_capabilities().len())
         );
         assert_eq!(status(home.path()).expect("status answers"), EXIT_OK);
+        server.stop().unwrap();
+        worker.stop();
+    }
+
+    #[test]
+    fn status_names_the_layout_file_set_aside_and_its_sessions() {
+        let home = tempfile::tempdir().expect("home");
+        let session = paneflow_config::schema::SessionId::new().to_string();
+        let kept = home.path().join("session.json.partial-1");
+        std::fs::write(&kept, format!(r#"{{"session": "{session}", "layout": "#)).unwrap();
+        let (server, worker) = server(home.path());
+        let (report, code) = status_report(home.path());
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(
+            report["layout_set_aside"],
+            json!([{"path": kept.display().to_string(), "sessions": [session]}]),
+            "{report}"
+        );
         server.stop().unwrap();
         worker.stop();
     }

@@ -68,6 +68,7 @@ const OPS_THAT_LAUNCH_NOTHING: &[&str] = &[
     "equalize",
     "float_pane",
     "focus_pane",
+    "lower_layer",
     "minimize_layer",
     "move_pane",
     "move_pane_to_new_tab",
@@ -78,8 +79,10 @@ const OPS_THAT_LAUNCH_NOTHING: &[&str] = &[
     "rename_surface",
     "rename_tab",
     "rename_workspace",
+    "reorder_pane",
     "reorder_tab",
     "reorder_workspace",
+    "resize_pane",
     "select_surface",
     "select_tab",
     "select_workspace",
@@ -88,6 +91,7 @@ const OPS_THAT_LAUNCH_NOTHING: &[&str] = &[
     "show_layer",
     "swap_panes",
     "undo_close",
+    "zoom_pane",
 ];
 
 impl Authority {

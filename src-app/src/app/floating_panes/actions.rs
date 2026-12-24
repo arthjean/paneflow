@@ -131,6 +131,7 @@ impl PaneFlowApp {
             target: self.layout.pane_id(anchor)?,
             direction,
             edge: Edge::After,
+            ratio: None,
         })
     }
 
@@ -294,7 +295,7 @@ impl PaneFlowApp {
             .and_then(|tab| tab.floating.last())
             .is_some_and(|last| last.id == layer);
         if !on_top {
-            let _ = self.apply_layout_op(Op::RaiseLayer { layer }, cx);
+            let _ = self.apply_layout_op(Op::RaiseLayer { layer, above: None }, cx);
         }
     }
 
@@ -329,7 +330,13 @@ impl PaneFlowApp {
             );
             self.pending_pane_focus = pending;
         } else {
-            let _ = self.apply_layout_op(Op::RaiseLayer { layer: id }, cx);
+            let _ = self.apply_layout_op(
+                Op::RaiseLayer {
+                    layer: id,
+                    above: None,
+                },
+                cx,
+            );
         }
         minimized || covered
     }

@@ -1,3 +1,4 @@
+mod arrangement;
 mod event_schemas;
 mod groups;
 mod key_modes;
@@ -9,8 +10,8 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = key_modes::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
+pub const API_REVISION: u32 = arrangement::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const PRIVATE_PROMPTS_REVISION: u32 = 5;
@@ -95,6 +96,14 @@ impl std::fmt::Debug for Revision {
 
 fn unchanged(_: &Layouts, _: &str, value: Value) -> Value {
     value
+}
+
+fn items_mut<'a>(value: &'a mut Value, field: &str) -> impl Iterator<Item = &'a mut Value> {
+    value
+        .get_mut(field)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
 }
 
 fn uses_floating_panes(method: &str, payload: &Value) -> bool {
@@ -189,6 +198,7 @@ impl History {
                 machines::revision(),
                 surface_types::revision(),
                 key_modes::revision(),
+                arrangement::revision(),
             ],
         }
     }
@@ -221,7 +231,9 @@ impl History {
     }
 
     pub fn newest(&self) -> u32 {
-        self.base + self.revisions.len() as u32
+        self.revisions
+            .last()
+            .map_or(self.base, |revision| revision.number)
     }
 
     pub fn negotiate(&self, client_min: u32, client_newest: u32) -> Result<u32, NoCommonRevision> {

@@ -351,7 +351,7 @@ fn a_float_batch_is_all_or_none_and_every_client_reads_the_new_layer() {
     assert_eq!(tab["floating"][0]["minimized"], false);
     assert_eq!(
         tab["floating"][0]["root"],
-        json!({"kind": "pane", "slot_id": 12, "pane_id": tab["panes"][0]["pane_id"]})
+        json!({"kind": "pane", "slot_id": 12, "pane_id": tab["panes"][0]["pane_id"], "rect": bounds})
     );
     assert_eq!(tab["panes"][0]["surface"]["surface_id"], 13);
     assert!(view["revision"].as_u64() > tiled["revision"].as_u64());
@@ -973,4 +973,68 @@ fn an_older_session_file_that_cannot_be_copied_is_not_replaced() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), SAVED_BY_0_20);
     worker.stop();
+}
+
+#[test]
+fn a_bad_value_in_the_saved_layout_costs_no_other_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("session.json");
+    let pane = json!({"type": "pane", "surfaces": [{"surface_type": "terminal"}]});
+    let tab = |ratio: Value, width: Value| {
+        json!({"layout": {"type": "split", "direction": "vertical", "ratios": [ratio, 0.5],
+                "children": [pane, pane]},
+            "floating": [{"x": 0.1, "y": 0.1, "width": width, "height": 0.5, "layout": pane}]})
+    };
+    let workspace = |title: &str, tabs: Value| json!({"title": title, "cwd": "", "tabs": tabs});
+    let saved = json!({"version": paneflow_config::schema::SESSION_SCHEMA_VERSION,
+    "active_workspace": 0, "workspaces": [
+        workspace("numbers", json!([tab(Value::Null, Value::Null), tab(json!("wide"), json!(-3.0))])),
+        workspace("tab", json!([{"layout": 7}, tab(json!(0.5), json!(0.5))])),
+        {"title": 7},
+        workspace("sound", json!([tab(json!(0.5), json!(0.5))])),
+    ]});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let worker = support::open(home.path()).unwrap();
+    let mut client = Client::connect(&endpoint(home.path()));
+    let listed = client.ok("workspace.list", json!({}));
+    let rows = listed["workspaces"].as_array().unwrap();
+    let titles: Vec<_> = rows.iter().map(|row| &row["title"]).collect();
+    assert_eq!(titles, ["numbers", "tab", "sound"]);
+    for (row, tabs) in rows.iter().zip([2, 1, 1]) {
+        let view = client.ok(
+            "workspace.view",
+            json!({"workspace_id": row["workspace_id"]}),
+        );
+        let shown = view["tabs"].as_array().unwrap();
+        assert_eq!(shown.len(), tabs, "{view}");
+        for tab in shown {
+            assert_eq!(tab["panes"].as_array().unwrap().len(), 3, "{view}");
+            let children = tab["root"]["children"].as_array().unwrap();
+            let shares = children
+                .iter()
+                .map(|child| child["ratio"].as_f64().unwrap());
+            assert!((shares.sum::<f64>() - 1.0).abs() < 1e-3, "{view}");
+            assert!(
+                tab["floating"][0]["bounds"]["width"].as_f64().unwrap() > 0.0,
+                "{view}"
+            );
+        }
+    }
+    let workspace = rows[0]["workspace_id"].clone();
+    client.ok(
+        "layout.apply",
+        json!({"op": {"op": "rename_workspace", "workspace": workspace, "title": "again"}}),
+    );
+    drop(client);
+    worker.stop();
+    let kept: Vec<_> = std::fs::read_dir(home.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("session.json.partial-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "the file with the lost parts is kept");
+    assert_eq!(
+        std::fs::read_to_string(&kept[0]).unwrap(),
+        saved.to_string()
+    );
 }

@@ -212,23 +212,11 @@ fn load_layer(saved: &FloatingLayerSession, claims: &mut Claims) -> Layer {
         panes: &saved.panes,
         surfaces: &saved.surfaces,
     });
-    if !bounds.fits_the_tab() {
-        tracing::warn!("session load: a floating layer outside its tab is centered");
-    }
     let mut leaf = 0;
     Layer {
         id: LayerId(claims.claim(saved.layer)),
         root: load_node(&saved.layout, stated, &mut leaf, claims),
-        bounds: if bounds.fits_the_tab() {
-            bounds
-        } else {
-            Bounds {
-                x: 0.25,
-                y: 0.25,
-                width: 0.5,
-                height: 0.5,
-            }
-        },
+        bounds,
         minimized: saved.minimized,
     }
 }

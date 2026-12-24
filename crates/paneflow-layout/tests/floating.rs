@@ -123,6 +123,7 @@ fn a_pane_outside_the_tab_or_already_floating_is_refused_without_a_change() {
         (
             Op::RaiseLayer {
                 layer: LayerId(9_999),
+                above: None,
             },
             OpError::NotFound,
         ),
@@ -141,6 +142,7 @@ fn a_floating_pane_docks_beside_a_tiled_one_through_an_ordinary_move() {
         target: a,
         direction: Direction::Vertical,
         edge: Edge::Before,
+        ratio: None,
     });
     assert_eq!(tiled(&fx), [b, a]);
     assert!(tab(&fx).floating.is_empty());
@@ -177,7 +179,10 @@ fn raising_and_placing_a_layer_only_changes_the_arrangement() {
     let c = fx.pane_id("c");
     let back = float(&mut fx, b);
     float(&mut fx, c);
-    let applied = fx.apply(Op::RaiseLayer { layer: back });
+    let applied = fx.apply(Op::RaiseLayer {
+        layer: back,
+        above: None,
+    });
     assert_eq!(layers(&fx), [vec![c], vec![b]]);
     assert_eq!(layout_changes(&applied), 1);
     let moved = Bounds {
@@ -334,8 +339,8 @@ fn a_new_floating_pane_starts_its_own_session_without_touching_the_tiles() {
     let id = tab(&fx).id;
     let pane = fx.pane(&["c"]);
     let applied = fx.apply(Op::OpenFloating {
-        tab: id,
-        pane,
+        tab: Some(id),
+        pane: pane.into(),
         bounds: CENTERED,
         focus: true,
     });

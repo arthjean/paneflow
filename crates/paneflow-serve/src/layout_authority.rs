@@ -11,7 +11,7 @@ use paneflow_api::methods::events::{
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
     HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
-    NOT_ATTACHED, SweepParams, Swept, UNSAVED, UnsavedTab, View,
+    NOT_ATTACHED, OpResult, SweepParams, Swept, UNSAVED, UnsavedTab, View, ZoomResult,
 };
 use paneflow_config::schema::{
     SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SessionState,
@@ -23,6 +23,7 @@ use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
     SurfaceId,
 };
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::authority::Authority;
@@ -40,6 +41,7 @@ const LAUNCH_BIND_GRACE: Duration = Duration::from_secs(120);
 const IDLE_WAKE: Duration = Duration::from_secs(5);
 const HOST_CLIENT: &str = "paneflow-serve-layout";
 const UNREADABLE_SUFFIX: &str = "unreadable";
+const PARTIAL_SUFFIX: &str = "partial";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnectionId(pub u64);
@@ -58,7 +60,30 @@ enum Loaded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Replaced {
     Unreadable,
+    Partial { path: PathBuf },
     Older { version: u32, path: PathBuf },
+}
+
+impl Replaced {
+    fn lost_parts(&self) -> bool {
+        matches!(self, Self::Unreadable | Self::Partial { .. })
+    }
+}
+
+struct SetAside {
+    path: PathBuf,
+    sessions: Vec<SessionId>,
+}
+
+fn named_sessions(path: &Path) -> Vec<SessionId> {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let quoted: Vec<&str> = text.split('"').collect();
+    quoted
+        .windows(3)
+        .filter(|parts| parts[0] == "session" && parts[1].trim() == ":")
+        .filter_map(|parts| parts[2].parse().ok())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +99,7 @@ struct Core {
     model: Model,
     loaded: Loaded,
     replaced: Option<Replaced>,
+    setting_aside: bool,
     dirty_since: Option<Instant>,
     written_revision: Option<u64>,
     clients: BTreeMap<ConnectionId, String>,
@@ -147,9 +173,24 @@ pub const PLACEHOLDER_FLOOR: u64 = 1 << 52;
 pub struct BatchOutcome {
     pub revisions: BTreeMap<String, u64>,
     pub ids: BTreeMap<String, u64>,
+    pub results: Vec<OpResult>,
     pub events: Vec<PublishedEvent>,
     pub to_type: Vec<(CreatedSession, Typed)>,
     pub launch_error: Option<ServeError>,
+}
+
+fn op_result(outcome: &paneflow_layout::Outcome) -> OpResult {
+    OpResult {
+        created_pane_ids: outcome.created_panes.iter().map(|id| id.get()).collect(),
+        created_slot_ids: outcome.created_slots.iter().map(|id| id.get()).collect(),
+        created_split_ids: outcome.created_splits.iter().map(|id| id.get()).collect(),
+        removed_split_ids: outcome.removed_splits.iter().map(|id| id.get()).collect(),
+        created_layer_ids: outcome.created_layers.iter().map(|id| id.get()).collect(),
+        zoom: outcome.zoom.map(|zoom| ZoomResult {
+            pane_id: zoom.pane.get(),
+            zoomed: zoom.zoomed,
+        }),
+    }
 }
 
 fn remap_placeholders(value: &mut Value, assigned: &BTreeMap<u64, u64>) {
@@ -526,6 +567,35 @@ fn refusal_cause(state: &paneflow_layout::State, op: &Op, error: OpError) -> Opt
                 surface.get()
             ))
         }
+        (
+            Op::RaiseLayer {
+                layer,
+                above: Some(other),
+            }
+            | Op::LowerLayer {
+                layer,
+                below: Some(other),
+            },
+            OpError::Invalid,
+        ) => Some(format!(
+            "layer {} is ordered only against another floating layer of its tab, and {} is not one",
+            layer.get(),
+            other.get()
+        )),
+        (
+            Op::ResizePane {
+                before,
+                after,
+                direction,
+                ..
+            },
+            OpError::Invalid,
+        ) => Some(format!(
+            "ratio must be above 0 and below 1, and a {} split must have pane {} before pane {}",
+            direction.as_layout_str(),
+            before.get(),
+            after.get()
+        )),
         _ => None,
     }
 }
@@ -752,6 +822,7 @@ pub fn snapshot_from(value: LayoutSnapshot) -> Result<Snapshot, ServeError> {
 struct StoredSession {
     state: SessionState,
     version: u32,
+    whole: bool,
     path: PathBuf,
 }
 
@@ -788,8 +859,9 @@ fn read_one(path: &Path) -> Result<Option<StoredSession>, String> {
     file.take(cap + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("io:{:?}", error.kind()))?;
-    let mut state: SessionState =
-        serde_json::from_slice(&bytes).map_err(|error| format!("parse:{error}"))?;
+    let saved: Value = serde_json::from_slice(&bytes).map_err(|error| format!("parse:{error}"))?;
+    let mut state = SessionState::deserialize(&saved).map_err(|error| format!("parse:{error}"))?;
+    let whole = paneflow_config::schema::holds_every_part(&state, &saved);
     let version = state.version;
     if !paneflow_config::schema::migrate_session(&mut state) {
         return Err(format!("unsupported_version:{version}"));
@@ -798,6 +870,7 @@ fn read_one(path: &Path) -> Result<Option<StoredSession>, String> {
     Ok(Some(StoredSession {
         state,
         version,
+        whole,
         path: path.to_path_buf(),
     }))
 }
@@ -809,16 +882,16 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
-fn keep_older_session(home_path: &Path, path: &Path, version: u32) -> std::io::Result<()> {
+fn keep_copy(home_path: &Path, path: &Path, suffix: &str) -> std::io::Result<()> {
     let stamp = crate::state::now_ms();
-    let kept = home_path.with_extension(format!("json.v{version}-{stamp}"));
+    let kept = home_path.with_extension(format!("json.{suffix}-{stamp}"));
     let copied = std::fs::copy(path, &kept)
         .and_then(|_| std::fs::OpenOptions::new().write(true).open(&kept))
         .and_then(|file| file.sync_all());
     match copied {
         Ok(()) => {
             log::info!(
-                "paneflow-serve: kept the version {version} session file at {}",
+                "paneflow-serve: kept a copy of the replaced session file at {}",
                 kept.display()
             );
             Ok(())
@@ -836,6 +909,7 @@ fn model_from_file(path: &Path) -> (Model, Loaded, Option<Replaced>) {
         Ok(Some(StoredSession {
             state: session,
             version,
+            whole,
             path: read_from,
         })) => {
             let model = paneflow_layout::load(&session).model;
@@ -843,13 +917,17 @@ fn model_from_file(path: &Path) -> (Model, Loaded, Option<Replaced>) {
             model
                 .ids()
                 .claim(floor.saturating_add(LEASE_BLOCK).saturating_sub(1));
-            let older = (version != paneflow_config::schema::SESSION_SCHEMA_VERSION).then_some(
-                Replaced::Older {
+            let replaced = if !whole {
+                Some(Replaced::Partial { path: read_from })
+            } else if version != paneflow_config::schema::SESSION_SCHEMA_VERSION {
+                Some(Replaced::Older {
                     version,
                     path: read_from,
-                },
-            );
-            (model, Loaded::Read, older)
+                })
+            } else {
+                None
+            };
+            (model, Loaded::Read, replaced)
         }
         Ok(None) => (Model::new(), Loaded::Missing, None),
         Err(cause) => {
@@ -955,6 +1033,7 @@ impl LayoutAuthority {
                 model,
                 loaded,
                 replaced,
+                setting_aside: false,
                 dirty_since: None,
                 written_revision: None,
                 clients: BTreeMap::new(),
@@ -1291,6 +1370,7 @@ impl LayoutAuthority {
                     events,
                     revisions: None,
                     ids: None,
+                    results: vec![op_result(&applied.outcome)],
                 },
                 created: bound.created,
                 launch_error: bound.launch_error,
@@ -1772,6 +1852,10 @@ impl LayoutAuthority {
             .collect();
         let (held, sweep_live) = {
             let mut core = self.lock();
+            if self.keeps_parts_aside(&core) {
+                self.warn_of_parts_aside(&mut core);
+                return Ok(Swept::default());
+            }
             let held = core.sessions_to_keep();
             let sweep_live =
                 params.live && core.live_sweep_due && !matches!(core.loaded, Loaded::Unreadable(_));
@@ -1815,6 +1899,69 @@ impl LayoutAuthority {
             .collect();
         swept.stopped = self.stop_and_remove_all(&orphans);
         Ok(swept)
+    }
+
+    fn files_aside(&self) -> std::io::Result<Vec<PathBuf>> {
+        let prefixes = [PARTIAL_SUFFIX, UNREADABLE_SUFFIX].map(|suffix| {
+            let aside = self.path.with_extension(format!("json.{suffix}-"));
+            aside
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&self.home)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    fn keeps_parts_aside(&self, core: &Core) -> bool {
+        core.setting_aside
+            || core.replaced.as_ref().is_some_and(Replaced::lost_parts)
+            || self.files_aside().map_or(true, |files| !files.is_empty())
+    }
+
+    fn parts_aside(&self, core: &Core) -> Vec<SetAside> {
+        let mut paths = self.files_aside().unwrap_or_default();
+        match &core.replaced {
+            Some(Replaced::Unreadable) => paths.push(self.path.clone()),
+            Some(Replaced::Partial { path }) => paths.push(path.clone()),
+            Some(Replaced::Older { .. }) | None => {}
+        }
+        let shown = layout_sessions(core.model.state());
+        paths
+            .into_iter()
+            .map(|path| {
+                let mut sessions = named_sessions(&path);
+                sessions.retain(|session| !shown.contains(session));
+                SetAside { path, sessions }
+            })
+            .collect()
+    }
+
+    fn warn_of_parts_aside(&self, core: &mut Core) {
+        for part in self.parts_aside(core) {
+            let sessions: Vec<_> = part.sessions.iter().map(ToString::to_string).collect();
+            let notice = format!(
+                "part of the layout could not be read and is kept at {}; no terminal is cleaned up until that file is moved away; terminals it names: {}",
+                part.path.display(),
+                if sessions.is_empty() {
+                    "none found".to_string()
+                } else {
+                    sessions.join(", ")
+                }
+            );
+            if core.logged_causes.insert(notice.clone()) {
+                log::warn!("paneflow-serve: {notice}");
+            }
+        }
     }
 
     fn stop_and_remove_all(
@@ -2196,6 +2343,11 @@ impl LayoutAuthority {
         Ok(BatchOutcome {
             revisions,
             ids,
+            results: trial
+                .applied
+                .iter()
+                .map(|applied| op_result(&applied.outcome))
+                .collect(),
             events,
             to_type,
             launch_error,
@@ -2204,7 +2356,16 @@ impl LayoutAuthority {
 
     pub fn status(&self) -> Value {
         let core = self.lock();
+        let set_aside: Vec<Value> = self
+            .parts_aside(&core)
+            .iter()
+            .map(|part| {
+                let sessions: Vec<_> = part.sessions.iter().map(ToString::to_string).collect();
+                json!({"path": part.path.display().to_string(), "sessions": sessions})
+            })
+            .collect();
         json!({
+            "set_aside": set_aside,
             "revision": core.model.revision(),
             "epoch": self.epoch,
             "attached": core.attached.values().collect::<Vec<_>>(),
@@ -2256,6 +2417,7 @@ impl LayoutAuthority {
         core.dirty_since = None;
         core.writing = true;
         let replaced = core.replaced.take();
+        core.setting_aside = replaced.as_ref().is_some_and(Replaced::lost_parts);
         Some((
             export_for_file(&core.model),
             core.model.revision(),
@@ -2263,32 +2425,34 @@ impl LayoutAuthority {
         ))
     }
 
-    fn set_aside(&self) {
+    fn set_aside(&self) -> std::io::Result<()> {
         let stamp = crate::state::now_ms();
         let aside = self
             .path
             .with_extension(format!("json.{UNREADABLE_SUFFIX}-{stamp}"));
         match std::fs::rename(&self.path, &aside) {
-            Ok(()) => log::warn!(
-                "paneflow-serve: kept the unreadable session file at {}",
-                aside.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                log::warn!("paneflow-serve: cannot keep the unreadable session file aside: {error}")
+            Ok(()) => {
+                log::warn!(
+                    "paneflow-serve: kept the unreadable session file at {}",
+                    aside.display()
+                );
+                Ok(())
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
     fn keep_replaced(&self, replaced: Option<&Replaced>) -> Result<(), SessionWriteError> {
         match replaced {
             Some(Replaced::Unreadable) => self.set_aside(),
+            Some(Replaced::Partial { path }) => keep_copy(&self.path, path, PARTIAL_SUFFIX),
             Some(Replaced::Older { version, path }) => {
-                keep_older_session(&self.path, path, *version).map_err(SessionWriteError::Stage)?;
+                keep_copy(&self.path, path, &format!("v{version}"))
             }
-            None => {}
+            None => Ok(()),
         }
-        Ok(())
+        .map_err(SessionWriteError::Stage)
     }
 
     fn write(&self, session: &SessionState, revision: u64, replaced: Option<Replaced>) {
@@ -2301,6 +2465,7 @@ impl LayoutAuthority {
             core.replaced = not_kept;
         }
         core.writing = false;
+        core.setting_aside = false;
         self.wake.notify_all();
         match outcome {
             Ok(()) => {

@@ -596,10 +596,8 @@ fn pin_closing_a_surface_stops_it_and_keeps_its_neighbour(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(
-        pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour,
-    ) {
+fn pin_closing_a_tab_holds_every_surface_and_shows_the_neighbour(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_closing_a_tab_holds_every_surface_and_shows_the_neighbour) {
         return;
     }
     let mut rig = Rig::mount(cx);
@@ -614,7 +612,7 @@ fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut
     assert_eq!(rig.focused().as_deref(), Some("a"));
     let mut requests = rig.requests();
     requests.sort();
-    assert_eq!(requests, ["hold b", "hold d", "stop c"]);
+    assert_eq!(requests, ["hold b", "hold c", "hold d"]);
 }
 
 #[gpui::test]
@@ -656,12 +654,8 @@ fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one(
-    cx: &mut TestAppContext,
-) {
-    if super::ran_in_its_own_home(
-        pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one,
-    ) {
+fn pin_undo_of_a_pane_with_several_surfaces_restores_all_of_them(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_undo_of_a_pane_with_several_surfaces_restores_all_of_them) {
         return;
     }
     let mut rig = Rig::mount(cx);
@@ -673,10 +667,10 @@ fn pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one(
     rig.focus("c");
     rig.requests();
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    assert_eq!(rig.requests(), ["stop b", "hold c"]);
+    assert_eq!(rig.requests(), ["hold b", "hold c"]);
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "H(0.500 a, 0.500 c)");
-    assert_eq!(rig.requests(), ["reattach c"]);
+    assert_eq!(rig.shape(0, 0), "H(0.500 a, 0.500 b+c*)");
+    assert_eq!(rig.requests(), ["reattach b", "reattach c"]);
 }
 
 #[gpui::test]

@@ -160,6 +160,7 @@ impl<'a> Slot<'a> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Child {
     pub node: Node,
+    #[serde(deserialize_with = "number")]
     pub ratio: f32,
 }
 
@@ -168,6 +169,28 @@ pub struct Split {
     pub id: SplitId,
     pub direction: Direction,
     pub children: Vec<Child>,
+}
+
+impl Split {
+    pub fn areas(&self, whole: Bounds) -> impl Iterator<Item = Bounds> + '_ {
+        let mut taken = 0.0;
+        self.children.iter().map(move |child| {
+            let start = taken;
+            taken += child.ratio;
+            match self.direction {
+                Direction::Vertical => Bounds {
+                    x: whole.x + whole.width * start,
+                    width: whole.width * child.ratio,
+                    ..whole
+                },
+                Direction::Horizontal => Bounds {
+                    y: whole.y + whole.height * start,
+                    height: whole.height * child.ratio,
+                    ..whole
+                },
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,13 +203,35 @@ pub enum Node {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
+    #[serde(deserialize_with = "number")]
     pub x: f32,
+    #[serde(deserialize_with = "number")]
     pub y: f32,
+    #[serde(deserialize_with = "number")]
     pub width: f32,
+    #[serde(deserialize_with = "number")]
     pub height: f32,
 }
 
+fn number<'de, D: serde::Deserializer<'de>>(from: D) -> Result<f32, D::Error> {
+    paneflow_config::schema::number_or(from, f64::NAN).map(|value| value as f32)
+}
+
 impl Bounds {
+    pub(crate) const CENTERED: Self = Self {
+        x: 0.25,
+        y: 0.25,
+        width: 0.5,
+        height: 0.5,
+    };
+
+    pub(crate) fn settle(&mut self) {
+        if !self.fits_the_tab() {
+            tracing::warn!("a floating layer outside its tab is centered");
+            *self = Self::CENTERED;
+        }
+    }
+
     pub fn fits_the_tab(self) -> bool {
         const ROUNDING: f32 = 1e-4;
         self.x >= 0.0
@@ -350,6 +395,14 @@ impl Tab {
         if self.floating_zoomed.is_some_and(|zoomed| zoomed != slot) {
             self.floating_zoomed = None;
         }
+    }
+
+    pub(crate) fn follow_renamed_slot(&mut self, from: SlotId, to: SlotId) {
+        self.focused
+            .iter_mut()
+            .chain(&mut self.focus_order)
+            .filter(|known| **known == from)
+            .for_each(|known| *known = to);
     }
 
     pub(crate) fn show_a_layer_when_nothing_is_tiled(&mut self) {
@@ -525,4 +578,22 @@ pub struct SurfaceLocation {
     pub index: usize,
     pub workspace_index: usize,
     pub tab_index: usize,
+}
+
+impl State {
+    pub(crate) fn holds_only_sound_places(&self) -> bool {
+        self.workspaces.iter().flat_map(|ws| &ws.tabs).all(|tab| {
+            tab.roots().all(Node::holds_only_shares)
+                && tab.floating.iter().all(|layer| layer.bounds.fits_the_tab())
+        })
+    }
+
+    pub(crate) fn settle_places(&mut self) {
+        for tab in self.workspaces.iter_mut().flat_map(|ws| &mut ws.tabs) {
+            tab.roots_mut().for_each(Node::settle_shares);
+            for layer in &mut tab.floating {
+                layer.bounds.settle();
+            }
+        }
+    }
 }

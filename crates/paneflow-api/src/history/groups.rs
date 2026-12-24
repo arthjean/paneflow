@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{EventMessage, Layouts, Revision};
+use super::{EventMessage, Layouts, Revision, items_mut};
 use crate::methods::events::EVENT_DROPPED;
 
 pub const REVISION: u32 = 4;
@@ -269,17 +269,6 @@ fn old_pane(fields: &mut Map<String, Value>, slot: Value, surfaces: Vec<Value>, 
     fields.insert("id".to_string(), slot);
     fields.insert("surfaces".to_string(), Value::Array(surfaces));
     fields.insert("active".to_string(), active);
-}
-
-pub(super) fn items_mut<'a>(
-    value: &'a mut Value,
-    field: &str,
-) -> impl Iterator<Item = &'a mut Value> {
-    value
-        .get_mut(field)
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
 }
 
 #[cfg(test)]

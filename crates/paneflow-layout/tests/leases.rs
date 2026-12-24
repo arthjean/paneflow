@@ -53,8 +53,9 @@ fn an_op_replayed_by_the_authority_with_the_client_cursor_gives_the_same_state()
         target,
         direction: Direction::Vertical,
         edge: Edge::After,
-        pane,
+        pane: pane.into(),
         focus: true,
+        ratio: None,
     };
     let wire = serde_json::to_value(&op).expect("an op encodes");
     window
