@@ -408,6 +408,14 @@ workspace.list_surfaces worker window allowed:instance allowed:instance none
 workspace.list_surfaces worker pane allowed:instance allowed:instance none
 workspace.list_surfaces worker external allowed:instance allowed:instance none
 workspace.list_surfaces worker unverified refused:unverified_caller refused:unverified_caller none
+surface.close worker window allowed:instance allowed:instance none
+surface.close worker pane allowed:instance allowed:instance none
+surface.close worker external allowed:instance allowed:instance none
+surface.close worker unverified refused:unverified_caller refused:unverified_caller none
+client.undo_close worker window allowed:instance allowed:instance none
+client.undo_close worker pane allowed:instance allowed:instance none
+client.undo_close worker external allowed:instance allowed:instance none
+client.undo_close worker unverified refused:unverified_caller refused:unverified_caller none
 layout.view worker window allowed:instance allowed:instance none
 layout.view worker pane allowed:instance allowed:instance none
 layout.view worker external allowed:instance allowed:instance none

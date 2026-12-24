@@ -2,22 +2,24 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paneflow_api::methods::{ManagedWorktreeSpec, surface, workspace};
-use paneflow_config::schema::{LayoutNode, SessionId, SpaceId, SurfaceDefinition};
+use paneflow_api::methods::{ManagedWorktreeSpec, closing, surface, workspace};
+use paneflow_config::schema::{LayoutNode, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
     Direction, Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, SlotId, State,
     SurfaceId, TabId, WorkspaceId,
 };
 use serde_json::{Value, json};
 
+use crate::closed_worktrees::listed_by_a_workspace;
+use crate::layout_authority::{ConnectionId, Requester};
 use crate::registry::{Call, ServeError};
-use crate::server::Worker;
+use crate::server::{Worker, to_value};
 use crate::typing::Typed;
 use paneflow_host::host::{CreatedSession, InheritedSandbox};
 
 const DEFAULT_SPACE_NAME: &str = "Default";
 
-fn load_config(worker: &Worker) -> paneflow_config::schema::PaneFlowConfig {
+pub(crate) fn load_config(worker: &Worker) -> paneflow_config::schema::PaneFlowConfig {
     paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(&worker.home))
 }
 
@@ -328,6 +330,14 @@ pub(crate) fn type_into(
     }
 }
 
+fn not_found(message: String) -> ServeError {
+    ServeError {
+        code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+        message,
+        data: Some(json!({"reason": "not_found"})),
+    }
+}
+
 fn not_in_a_tab(state: &State, surface: u64) -> ServeError {
     if state.is_detached(SurfaceId(surface)) {
         return invalid(format!(
@@ -584,6 +594,7 @@ pub(crate) fn team_split(
     let authority = crate::authority::Authority {
         principal: leader.clone(),
         sandbox: leader_sandbox,
+        client: None,
     };
     let raw = Value::Null;
     surface_split(
@@ -617,7 +628,85 @@ pub(crate) fn team_rename(
 pub(crate) fn team_close(worker: &Arc<Worker>, surface: u64) -> Result<(), ServeError> {
     let state = worker.layout.current_state();
     let surface = surface_or_focused(&state, Some(surface))?;
-    apply(worker, Op::CloseSurface { surface }).map(drop)
+    apply(
+        worker,
+        Op::CloseSurface {
+            surface,
+            keep_last: false,
+            undoable_for_secs: 0,
+        },
+    )
+    .map(drop)
+}
+
+fn requested_by<'a, P>(call: &Call<'a, P>) -> Requester<'a> {
+    Requester {
+        connection: call.connection,
+        authority: Some(call.authority),
+        client: call.authority.client,
+    }
+}
+
+fn surface_named(
+    state: &State,
+    params: &closing::CloseSurfaceParams,
+) -> Result<(SurfaceId, WorkspaceId), ServeError> {
+    let surface = match (params.surface_id, params.tab_id) {
+        (Some(surface), None) => SurfaceId(surface),
+        (None, Some(id)) => {
+            let tab = state
+                .tab(TabId(id))
+                .ok_or_else(|| not_found(format!("tab {id} not found")))?;
+            tab.slot_in_front()
+                .or_else(|| tab.first_shown_slot())
+                .and_then(|slot| tab.slot(slot)?.active_surface())
+                .map(|surface| surface.id)
+                .ok_or_else(|| not_found(format!("tab {id} shows no surface")))?
+        }
+        _ => return Err(invalid("surface.close takes surface_id or tab_id")),
+    };
+    let workspace = state
+        .workspace_of_surface(surface)
+        .map(|held| held.id)
+        .filter(|held| params.workspace_id.is_none_or(|asked| held.get() == asked))
+        .ok_or_else(|| not_found(format!("surface {} not found", surface.get())))?;
+    Ok((surface, workspace))
+}
+
+pub(crate) fn surface_close(
+    worker: &Arc<Worker>,
+    call: Call<'_, closing::CloseSurfaceParams>,
+) -> Result<Value, ServeError> {
+    let (surface, workspace) = surface_named(&worker.layout.current_state(), &call.params)?;
+    let op = Op::CloseSurface {
+        surface,
+        keep_last: call.params.keep_last,
+        undoable_for_secs: call.params.undoable_for_secs.unwrap_or_default(),
+    };
+    worker.apply_layout_op(requested_by(&call), json!(op), None)?;
+    to_value(closing::ClosedSurface {
+        surface_id: surface.get(),
+        workspace_id: workspace.get(),
+        revision: worker.layout.view_revision(workspace),
+    })
+}
+
+pub(crate) fn undo_close(
+    worker: &Arc<Worker>,
+    call: Call<'_, paneflow_api::methods::NoParams>,
+) -> Result<Value, ServeError> {
+    let op = json!(Op::UndoClose { tab: None });
+    let outcome = worker.apply_layout_op(requested_by(&call), op, None)?;
+    let back = outcome
+        .returned
+        .ok_or_else(|| ServeError::internal("the undo named nothing it brought back"))?
+        .place;
+    to_value(closing::Reopened {
+        workspace_id: back.workspace.get(),
+        tab_id: back.tab.map(TabId::get),
+        surface_id: back.surface.map(SurfaceId::get),
+        revision: worker.layout.view_revision(back.workspace),
+    })
 }
 
 pub(crate) fn surface_focus(
@@ -696,7 +785,7 @@ pub(crate) fn workspace_select(
 
 pub(crate) fn workspace_close(
     worker: &Arc<Worker>,
-    call: Call<'_, workspace::IndexParams>,
+    call: Call<'_, workspace::CloseParams>,
 ) -> Result<Value, ServeError> {
     let Some(index) = call.params.index else {
         return Err(invalid("missing 'index' parameter"));
@@ -709,61 +798,20 @@ pub(crate) fn workspace_close(
         .workspaces
         .get(index)
         .ok_or_else(|| index_out_of_bounds(index, state.workspaces.len()))?;
-    let worktrees: Vec<paneflow_git::worktree::ManagedWorktree> = ws
-        .extras
-        .managed_worktrees
-        .iter()
-        .map(|def| paneflow_git::worktree::ManagedWorktree {
-            path: PathBuf::from(&def.path),
-            repo_root: PathBuf::from(&def.repo_root),
-            branch: def.branch.clone(),
-            teardown: paneflow_git::worktree::TeardownPolicy::from_record(&def.teardown),
-        })
-        .collect();
-    let sessions: Vec<SessionId> = ws
-        .surfaces()
-        .filter_map(|surface| surface.session().cloned())
-        .collect();
-    apply(
-        worker,
-        Op::CloseWorkspace {
-            workspace: ws.id,
-            focus: true,
-        },
-    )?;
-    tear_down_closed_worktrees(worker, worktrees, sessions);
+    let requester = Requester {
+        connection: ConnectionId::INTERNAL,
+        ..requested_by(&call)
+    };
+    let op = Op::CloseWorkspace {
+        workspace: ws.id,
+        focus: true,
+        undoable_for_secs: call.params.undoable_for_secs.unwrap_or_default(),
+    };
+    worker.apply_layout_op(requester, json!(op), None)?;
     Ok(json!({"closed": index}))
 }
 
-const WORKTREE_HOST_CLIENT: &str = "paneflow-serve-worktrees";
-
-fn live_host_sessions(
-    core: &crate::core::Core,
-) -> paneflow_git::worktree::SessionListing<SessionId> {
-    let hello = paneflow_host::protocol::ClientHello::control(WORKTREE_HOST_CLIENT);
-    let mut client = match core.connect(&hello) {
-        Ok(client) => client,
-        Err(error) if error.is_endpoint_absent() => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let rows = client.list(None).map_err(|error| error.to_string())?;
-    Ok(Some(
-        rows.into_iter()
-            .filter(|row| row.live)
-            .map(|row| (row.session, PathBuf::from(row.cwd)))
-            .collect(),
-    ))
-}
-
-fn listed_by_a_workspace(state: &State, path: &str) -> bool {
-    state
-        .workspaces
-        .iter()
-        .flat_map(|ws| ws.extras.managed_worktrees.iter())
-        .any(|known| known.path == path)
-}
-
-fn record_unlisted_worktree(
+pub(crate) fn record_unlisted_worktree(
     worker: &Arc<Worker>,
     workspace: WorkspaceId,
     record: &paneflow_config::schema::ManagedWorktreeDef,
@@ -783,94 +831,6 @@ fn record_unlisted_worktree(
             record.path,
             error.message
         );
-    }
-}
-
-fn checkouts_in_use(state: &State) -> Vec<PathBuf> {
-    state
-        .workspaces
-        .iter()
-        .flat_map(|ws| {
-            ws.tabs
-                .iter()
-                .filter_map(|tab| tab.worktree.clone())
-                .chain(std::iter::once(ws.cwd.clone()))
-        })
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .collect()
-}
-
-fn worktree_heir(
-    state: &State,
-    wt: &paneflow_git::worktree::ManagedWorktree,
-) -> Option<WorkspaceId> {
-    let path = wt.path.display().to_string();
-    state
-        .workspaces
-        .iter()
-        .find(|ws| {
-            ws.tabs
-                .iter()
-                .any(|tab| tab.worktree.as_deref() == Some(path.as_str()))
-        })
-        .or_else(|| {
-            state
-                .workspaces
-                .iter()
-                .find(|ws| !ws.cwd.is_empty() && Path::new(&ws.cwd).starts_with(&wt.repo_root))
-        })
-        .or_else(|| state.workspaces.get(state.active_workspace))
-        .or_else(|| state.workspaces.first())
-        .map(|ws| ws.id)
-}
-
-fn tear_down_closed_worktrees(
-    worker: &Arc<Worker>,
-    worktrees: Vec<paneflow_git::worktree::ManagedWorktree>,
-    sessions: Vec<SessionId>,
-) {
-    use paneflow_git::worktree;
-    if worktrees.is_empty() {
-        return;
-    }
-    let worker = Arc::clone(worker);
-    let spawned = std::thread::Builder::new()
-        .name("paneflow-serve-worktree-teardown".into())
-        .spawn(move || {
-            let core = worker.core.clone();
-            let seen = worktree::after_sessions_end(
-                &sessions,
-                || live_host_sessions(&core),
-                || std::thread::sleep(worktree::SESSION_END_PAUSE),
-                worktree::SESSION_END_POLLS,
-            );
-            let auto_remove = load_config(&worker).worktrees.auto_remove_enabled();
-            let checkouts = checkouts_in_use(&worker.layout.current_state());
-            let outcome = worktree::close_teardown(worktrees, auto_remove, seen, checkouts);
-            for message in &outcome.messages {
-                log::warn!("paneflow-serve: {message}");
-            }
-            for wt in outcome.kept {
-                let state = worker.layout.current_state();
-                let Some(heir) = worktree_heir(&state, &wt) else {
-                    log::warn!(
-                        "paneflow-serve: worktree kept ({}) but no open workspace can list it",
-                        wt.path.display()
-                    );
-                    continue;
-                };
-                let record = paneflow_config::schema::ManagedWorktreeDef {
-                    path: wt.path.display().to_string(),
-                    repo_root: wt.repo_root.display().to_string(),
-                    branch: wt.branch,
-                    teardown: wt.teardown.as_str().to_string(),
-                };
-                record_unlisted_worktree(&worker, heir, &record);
-            }
-        });
-    if let Err(error) = spawned {
-        log::warn!("paneflow-serve: cannot start the worktree teardown: {error}");
     }
 }
 

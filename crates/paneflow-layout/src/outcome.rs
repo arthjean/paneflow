@@ -1,12 +1,19 @@
 use std::collections::HashSet;
 
-use crate::ids::{LayerId, PaneId, SlotId, SplitId};
+use crate::ids::{LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{Node, State, Tab};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Zoomed {
     pub pane: PaneId,
     pub zoomed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reopened {
+    pub workspace: WorkspaceId,
+    pub tab: Option<TabId>,
+    pub surface: Option<SurfaceId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +24,7 @@ pub struct Outcome {
     pub removed_splits: Vec<SplitId>,
     pub created_layers: Vec<LayerId>,
     pub zoom: Option<Zoomed>,
+    pub reopened: Option<Reopened>,
 }
 
 impl Outcome {
@@ -33,6 +41,7 @@ impl Outcome {
                     zoomed,
                 })
             }),
+            reopened: None,
         }
     }
 }

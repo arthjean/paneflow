@@ -435,7 +435,7 @@ method! {
         reply: Reply::Ready,
         ordered: true,
         notes: &[
-            "A detached surface is saved with its workspace. It ends when it is closed, when its workspace closes, or when its program does; its record then stays until it is closed. Close one with the close_surface op of layout.apply.",
+            "A detached surface is saved with its workspace. It ends when it is closed, when its workspace closes, or when its program does; its record then stays until it is closed. Close one with surface.close.",
             "A tab that loses its last surface closes. The workspace stays, even with nothing left to show. Detaching a detached surface changes nothing.",
         ],
         params: DetachParams,

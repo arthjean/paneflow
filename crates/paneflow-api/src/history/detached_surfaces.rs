@@ -156,7 +156,8 @@ mod tests {
             (
                 "layout.view",
                 json!({"view": {"state": {"workspaces": [{"id": 1, "detached": [{"id": 5}]}]}}}),
-                json!({"view": {"state": {"workspaces": [{"id": 1}]}}}),
+                json!({"view": {"state": {"workspaces": [{"id": 1}]},
+                    "undo": {"records": [], "held": []}}}),
             ),
         ] {
             assert_eq!(down(method, now), before, "{method}");

@@ -79,6 +79,15 @@ pub struct Selected {
     pub selected: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloseParams {
+    #[schemars(required, description = "Zero-based workspace index")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = super::closing::UNDOABLE_DESCRIPTION)]
+    pub undoable_for_secs: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Closed {
@@ -240,14 +249,14 @@ method! {
 method! {
     Close {
         name: "workspace.close",
-        summary: "Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes.",
+        summary: "Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes. Its programs stop, detached ones included, unless undoable_for_secs keeps them for client.undo_close.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
         ordered: true,
-        params: IndexParams,
+        params: CloseParams,
         result: Closed,
         examples: [({"index": 1} => {"closed": 1})],
     }

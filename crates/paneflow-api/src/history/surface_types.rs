@@ -25,10 +25,8 @@ fn down_result(_: &Layouts, method: &str, mut result: Value) -> Value {
         "workspace.view" => down_view(&mut result),
         "client.bootstrap" => down_view(&mut result["view"]),
         "layout.view" | "layout.attach" | "layout.adopt" => {
-            for part in ["state", "undo"] {
-                if let Some(part) = result["view"].get_mut(part) {
-                    down_definitions(part);
-                }
+            if let Some(state) = result["view"].get_mut("state") {
+                down_definitions(state);
             }
         }
         "layout.apply" | "layout.launch" => {
@@ -144,12 +142,9 @@ mod tests {
             down("client.bootstrap", json!({"view": null}))["view"],
             Value::Null
         );
-        let undo = json!({"records": [{"pane": {"surface": {"id": 5, "definition": definition("document")}}}]});
-        let old = down("layout.view", json!({"view": {"state": {}, "undo": undo}}));
-        assert_eq!(
-            old["view"]["undo"]["records"][0]["pane"]["surface"]["definition"],
-            before
-        );
+        let state = json!({"surface": {"id": 5, "definition": definition("document")}});
+        let old = down("layout.view", json!({"view": {"state": state}}));
+        assert_eq!(old["view"]["state"]["surface"]["definition"], before);
     }
 
     #[test]

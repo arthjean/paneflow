@@ -36,7 +36,7 @@ fn a_handle_calls_sends_events_to_and_closes_the_surface_it_names() {
          return { own = own.id, id = other.id, workspace = other.workspace_id, kind = other.type, \
                   called = other:call('reload', { hard = true }).answered, \
                   sent = other:event({ type = 'paste', payload = { text = 'hi' } }).sent, \
-                  closed = other:close() }",
+                  closed = other:close() and own:close({ undoable_for_secs = 30 }) }",
     ));
     assert_eq!(
         value,
@@ -59,6 +59,10 @@ fn a_handle_calls_sends_events_to_and_closes_the_surface_it_names() {
             (
                 "layout.apply".to_string(),
                 json!({"op": {"op": "close_surface", "surface": 9}})
+            ),
+            (
+                "layout.apply".to_string(),
+                json!({"op": {"op": "close_surface", "surface": 7, "undoable_for_secs": 30}})
             ),
         ]
     );

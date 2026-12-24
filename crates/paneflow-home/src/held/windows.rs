@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Kernel::OBJ_DONT_REPARSE;
 
-use super::{failed, refused};
+use super::{failed, refused, replaced};
 
 const LEADS_ELSEWHERE: &str = "leads to another folder";
 
@@ -92,14 +92,20 @@ impl Folder {
         Self::opened_where_it_says(path, TO_LIST, SHARED_WITH_ALL)
     }
 
-    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
+    pub(super) fn delete_whole_if(
+        path: &Path,
+        last: Option<&OsStr>,
+        is_the_one: impl FnOnce(&File) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let opened = match Self::opened_where_it_says(path, DELETE | TO_LIST, SHARED_WITH_ALL) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
-        opened
-            .ok_or_else(|| refused(path, LEADS_ELSEWHERE))?
-            .delete_with_what_it_holds(last)
+        let folder = opened.ok_or_else(|| refused(path, LEADS_ELSEWHERE))?;
+        if !is_the_one(&folder.handle)? {
+            return Err(replaced(path));
+        }
+        folder.delete_with_what_it_holds(last)
     }
 
     fn opened_where_it_says(path: &Path, access: u32, share: u32) -> io::Result<Option<Self>> {

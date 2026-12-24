@@ -52,7 +52,11 @@ fn a_second_pane_turns_the_place_into_a_group_that_keeps_its_id() {
     assert!(group.panes.iter().all(|pane| pane.slot == slot));
 
     let b = fx.surface_id("b");
-    fx.apply(Op::CloseSurface { surface: b });
+    fx.apply(Op::CloseSurface {
+        surface: b,
+        keep_last: false,
+        undoable_for_secs: 0,
+    });
     let Node::Pane(pane) = root(&fx.model) else {
         panic!("one pane left is a plain pane");
     };
@@ -135,13 +139,13 @@ fn a_command_accepts_the_place_or_any_pane_of_it() {
     assert_eq!(fx.shape(0, 0), "V(0.500 a*+b+c, 0.500 d)");
     let applied = fx.apply(Op::ClosePane {
         pane: SlotId(ids[1].get()),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold b"]);
     assert_eq!(fx.shape(0, 0), "V(0.500 a*+c, 0.500 d)");
     fx.apply(Op::ClosePane {
         pane: slot,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(fx.shape(0, 0), "d");
 }
@@ -366,14 +370,16 @@ fn every_command_gives_the_same_tree_when_replayed_after_a_restart() {
         },
         Op::ClosePane {
             pane: slot,
-            keep_undo: true,
+            undoable_for_secs: 60,
         },
         Op::ClosePane {
             pane: SlotId(ids[1].get()),
-            keep_undo: false,
+            undoable_for_secs: 0,
         },
         Op::CloseSurface {
             surface: fx.surface_id("d"),
+            keep_last: false,
+            undoable_for_secs: 0,
         },
         Op::MovePaneToNewTab {
             pane: slot,
@@ -396,8 +402,9 @@ fn every_command_gives_the_same_tree_when_replayed_after_a_restart() {
         },
         Op::Equalize { tab },
         Op::CloseTab {
-            tab,
-            keep_sessions: true,
+            tab: Some(tab),
+            workspace: None,
+            undoable_for_secs: 60,
         },
     ];
     for op in ops {

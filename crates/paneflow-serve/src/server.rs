@@ -146,6 +146,15 @@ impl Worker {
         }
     }
 
+    pub(crate) fn connection_of_client(&self, client: &str) -> Option<ConnectionId> {
+        self.connection_clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(_, known)| *known == client)
+            .map(|(connection, _)| *connection)
+    }
+
     pub(crate) fn client_of(&self, connection: ConnectionId) -> Option<String> {
         self.connection_clients
             .lock()
@@ -467,11 +476,13 @@ impl Worker {
         op: Value,
         ids_from: Option<u64>,
     ) -> Result<crate::layout_authority::ApplyOutcome, ServeError> {
-        let outcome =
-            self.layout
-                .apply(requester, op, ids_from, crate::state::now_ms(), &|events| {
-                    self.log_layout_events(events)
-                });
+        let requester = requester.into();
+        let outcome = self.layout.apply(requester, op, ids_from, &|events| {
+            self.log_layout_events(events)
+        });
+        if let Ok(outcome) = &outcome {
+            self.own_reopened(requester, &outcome.returned);
+        }
         self.settle_surfaces();
         self.report(Vec::new());
         outcome
@@ -492,16 +503,38 @@ impl Worker {
         started
     }
 
-    fn apply_layout_batch(
+    fn own_reopened<'a>(
+        &self,
+        requester: Requester<'_>,
+        returned: impl IntoIterator<Item = &'a crate::layout_authority::Returned>,
+    ) {
+        let sessions: Vec<_> = returned
+            .into_iter()
+            .flat_map(|back| back.sessions.iter().cloned())
+            .collect();
+        let client = requester
+            .client
+            .and_then(|connection| Some((self.client_of(connection)?, connection)));
+        if let Some((client, connection)) = client
+            && !sessions.is_empty()
+        {
+            self.core
+                .host()
+                .terminals_reopened(&client, &self.principal_of(connection), &sessions);
+        }
+    }
+
+    pub(crate) fn apply_layout_batch(
         self: &Arc<Self>,
         requester: Requester<'_>,
         ops: Vec<Value>,
     ) -> Result<crate::layout_authority::BatchOutcome, ServeError> {
         let outcome = self
             .layout
-            .apply_batch(requester, ops, crate::state::now_ms(), &|events| {
-                self.log_layout_events(events)
-            });
+            .apply_batch(requester, ops, &|events| self.log_layout_events(events));
+        if let Ok(outcome) = &outcome {
+            self.own_reopened(requester, &outcome.returned);
+        }
         self.settle_surfaces();
         self.report(Vec::new());
         outcome
@@ -622,7 +655,7 @@ pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
 
 pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
     use paneflow_api::methods::{
-        config, events, layout, prompt, surface, surface_type, system, worker, workspace,
+        closing, config, events, layout, prompt, surface, surface_type, system, worker, workspace,
     };
 
     use crate::surface_types::methods as surface_methods;
@@ -730,6 +763,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             let requester = Requester {
                 connection: call.connection,
                 authority: Some(call.authority),
+                client: call.authority.client,
             };
             if let Some(ops) = call.params.ops {
                 if call.params.op.is_some() || call.params.ids_from.is_some() {
@@ -784,6 +818,8 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<surface_type::DetachSurface>(surface_methods::detach)
         .ready::<surface_type::PlaceSurface>(surface_methods::place)
         .ready::<surface_type::ListWorkspaceSurfaces>(surface_methods::list_of_workspace)
+        .ready::<closing::CloseSurface>(crate::structural::surface_close)
+        .ready::<closing::UndoClose>(crate::structural::undo_close)
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)

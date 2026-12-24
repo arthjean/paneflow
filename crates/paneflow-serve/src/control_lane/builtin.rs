@@ -8,7 +8,7 @@ use paneflow_host::worker_lane::{BindingOutcome, ERR_NOT_FOUND, LaneError};
 use paneflow_layout::{NewNode, NewPane, NewSurface, NewTab, Op, Preset, SlotId, SurfaceId, TabId};
 use serde_json::json;
 
-use crate::layout_authority::PLACEHOLDER_FLOOR;
+use crate::layout_authority::{ConnectionId, PLACEHOLDER_FLOOR};
 use crate::server::Worker;
 
 #[derive(Debug, PartialEq)]
@@ -79,8 +79,8 @@ fn destination(name: &str) -> Option<Action> {
 pub(super) fn dispatch(
     worker: &Arc<Worker>,
     principal: &Principal,
-    workspace: u64,
-    surface: u64,
+    client: ConnectionId,
+    (workspace, surface): (u64, u64),
     binding: KeyBindingRow,
 ) -> Result<BindingOutcome, LaneError> {
     let action = destination(&binding.action).ok_or_else(|| LaneError {
@@ -166,7 +166,13 @@ pub(super) fn dispatch(
             let workspace = ws.id;
             crate::registry::registry()
                 .and_then(|registry| {
-                    registry.call(worker, "layout.apply", &json!({"ops":[op]}), principal)
+                    registry.call(
+                        worker,
+                        "layout.apply",
+                        &json!({"ops":[op]}),
+                        principal,
+                        Some(client),
+                    )
                 })
                 .map_err(super::lane_error)?;
             return Ok(shows

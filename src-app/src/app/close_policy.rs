@@ -151,16 +151,23 @@ impl PaneFlowApp {
             let terminals = self.close_target_terminals(&target, cx);
             self.stop_terminals(terminals, cx);
         }
+        let undoable_for_secs = if intent == CloseIntent::Hold {
+            self.undoable_at_the_server()
+        } else {
+            0
+        };
         match target {
             CloseTarget::FloatingWindow(layer) => self.close_floating_window(layer, cx),
-            CloseTarget::Pane(pane) => self.remove_pane_from_layout(pane, cx),
+            CloseTarget::Pane(pane) => {
+                self.close_pane_through_model(&pane, undoable_for_secs, cx);
+            }
             CloseTarget::FocusedPane(pane) => {
                 if let Some(window) = window {
                     self.remove_focused_pane(pane, window, cx);
                 }
             }
             CloseTarget::Surface { pane, terminal } => {
-                self.close_surface_through_model(&pane, &terminal, cx);
+                self.close_surface_through_model(&pane, &terminal, undoable_for_secs, cx);
             }
             CloseTarget::Tab { ws_idx, tab_idx } => {
                 if let Some(window) = window {
@@ -168,7 +175,9 @@ impl PaneFlowApp {
                     self.remove_workspace_tab(ws_idx, tab_idx, keep_sessions, window, cx);
                 }
             }
-            CloseTarget::Workspace(idx) => self.remove_workspace(idx, window, cx),
+            CloseTarget::Workspace(idx) => {
+                self.remove_workspace(idx, undoable_for_secs, window, cx);
+            }
             CloseTarget::DiffTerminal(index) => {
                 self.remove_diff_tab(index, cx);
                 if let Some(window) = window {

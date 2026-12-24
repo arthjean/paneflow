@@ -2,7 +2,7 @@ mod builtin;
 
 pub use builtin::{runs_on_server, server_actions};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 
@@ -27,7 +27,32 @@ use crate::surface_types::callers::Asking;
 pub struct ControlLane {
     build_id: String,
     worker: Weak<Worker>,
-    clients: Mutex<HashMap<String, ConnectionId>>,
+    clients: Mutex<Clients>,
+}
+
+#[derive(Default)]
+struct Clients {
+    connections: HashMap<String, ConnectionId>,
+    departed: VecDeque<String>,
+}
+
+const DEPARTED_REMEMBERED: usize = 1024;
+const ONE_CALL_CLIENT: &str = "call:";
+
+impl Clients {
+    fn stays_connected(&self, client: &str) -> bool {
+        !client.starts_with(ONE_CALL_CLIENT) && !self.departed.iter().any(|gone| gone == client)
+    }
+
+    fn depart(&mut self, client: &str) -> Option<ConnectionId> {
+        if self.stays_connected(client) {
+            self.departed.push_back(client.to_string());
+            if self.departed.len() > DEPARTED_REMEMBERED {
+                self.departed.pop_front();
+            }
+        }
+        self.connections.remove(client)
+    }
 }
 
 impl ControlLane {
@@ -36,13 +61,13 @@ impl ControlLane {
             build_id: crate::server_copy::running_build_id(&worker.home)
                 .unwrap_or_else(|| worker.identity.build_id.clone()),
             worker: Arc::downgrade(worker),
-            clients: Mutex::new(HashMap::new()),
+            clients: Mutex::default(),
         }
     }
 
     fn connection_of(&self, worker: &Worker, caller: &LaneCaller<'_>) -> ConnectionId {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = clients.get(caller.client_id).copied();
+        let known = clients.connections.get(caller.client_id).copied();
         if let Some(connection) = known
             && (matches!(caller.principal, Principal::Unverified { .. })
                 || !matches!(
@@ -59,7 +84,12 @@ impl ControlLane {
             caller.client_id,
             caller.peer,
         );
-        clients.insert(caller.client_id.to_string(), connection);
+        if known.is_none() && clients.stays_connected(caller.client_id) {
+            worker.layout.arrive(connection);
+        }
+        clients
+            .connections
+            .insert(caller.client_id.to_string(), connection);
         connection
     }
 }
@@ -204,6 +234,7 @@ impl ControlLane {
         self.clients
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .connections
             .get(client_id)
             .copied()
     }
@@ -248,7 +279,9 @@ impl ControlLane {
             });
         }
         if binding.target == BindingTarget::Builtin {
-            return builtin::dispatch(worker, caller.principal, workspace, surface, binding);
+            let client = self.connection_of(worker, caller);
+            let at = (workspace, surface);
+            return builtin::dispatch(worker, caller.principal, client, at, binding);
         }
         let connection = self.connection_of(worker, caller);
         let origin = asked
@@ -723,7 +756,7 @@ impl WorkerLane for ControlLane {
             .clients
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(client_id);
+            .depart(client_id);
         if let (Some(connection), Some(worker)) = (ended, self.worker.upgrade()) {
             worker
                 .layout

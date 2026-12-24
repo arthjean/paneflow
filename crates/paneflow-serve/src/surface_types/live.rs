@@ -640,7 +640,7 @@ impl Worker {
                 let registered = self
                     .surfaces
                     .get(wanted.definition.type_name())
-                    .filter(|known| known.outage.is_none());
+                    .filter(|known| known.outage.is_none() && !wanted.held);
                 if let Some(registered) = registered {
                     let instance = Instance::starting(&registered, true, failures);
                     let attempt = Arc::clone(&instance.attempt);
@@ -677,6 +677,8 @@ impl Worker {
             .spawn(move || {
                 let close = serde_json::json!(Op::CloseSurface {
                     surface: SurfaceId(surface),
+                    keep_last: false,
+                    undoable_for_secs: 0,
                 });
                 if worker.layout.surface_ids(SurfaceId(surface)).is_none() {
                     worker.surfaces.forget(surface);

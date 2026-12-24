@@ -230,7 +230,7 @@ impl<'a> Bench<'a> {
     fn close(mut self) {
         self.change(|_| Op::ClosePane {
             pane: PANE,
-            keep_undo: false,
+            undoable_for_secs: 0,
         });
         let _ = self.host.request_shutdown(true);
         self.server.stop().expect("the server stops");

@@ -541,6 +541,50 @@ impl ControlShared {
         });
     }
 
+    pub(crate) fn own_reopened(
+        &self,
+        host: &SessionHost,
+        client: &str,
+        principal: &Principal,
+        sessions: &[SessionId],
+    ) {
+        let mut owners = self.owners(host);
+        if !self.hub.connected_clients().iter().any(|id| id == client) {
+            return;
+        }
+        let source_generation = match principal {
+            Principal::Pane { session, .. } => host.session_generation(session),
+            _ => None,
+        };
+        for session in sessions {
+            let address = terminal_address(host, session);
+            let Some(generation) = host.current_generation(session) else {
+                continue;
+            };
+            let claim = Claim {
+                alias: None,
+                client: client.to_owned(),
+                principal: principal.clone(),
+                source_generation,
+                take: true,
+                connected: true,
+            };
+            if address.is_none()
+                || !self.surface_attached(client, session, generation, address)
+                || !claim.authorized(host, session)
+            {
+                continue;
+            }
+            let surface = owners
+                .entry(session.clone())
+                .or_insert_with(|| Surface::new(generation, address));
+            surface.reconcile_address(host, session, address);
+            let previous = surface.owner.clone();
+            surface.claim(claim, None);
+            surface.publish(host, session, previous, "undo");
+        }
+    }
+
     pub(super) fn terminal_changed(
         &self,
         host: &SessionHost,

@@ -742,7 +742,7 @@ fn an_undone_close_of_a_busy_type_starts_the_surface_once_a_place_is_free() {
     )["surface"]["slot_id"]
         .clone();
     for op in [
-        json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+        json!({"op": "close_pane", "pane": slot, "undoable_for_secs": 60}),
         json!({"op": "undo_close", "tab": null}),
     ] {
         ok(&mut client, "layout.apply", json!({"op": op}));

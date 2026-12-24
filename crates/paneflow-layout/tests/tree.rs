@@ -24,7 +24,7 @@ fn removing_a_pane_hands_its_share_to_the_remaining_siblings() {
     let mut fx = three_equal();
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(fx.shape(0, 0), "V(0.500 a, 0.500 c)");
 }
@@ -38,7 +38,7 @@ fn removing_an_absent_pane_is_refused_and_keeps_the_layout() {
     assert_eq!(
         fx.try_apply(Op::ClosePane {
             pane: SlotId(777_777),
-            keep_undo: false,
+            undoable_for_secs: 0,
         })
         .err(),
         Some(OpError::NotFound)

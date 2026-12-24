@@ -292,7 +292,7 @@ impl Node {
         }
     }
 
-    fn take_node(&mut self) -> Node {
+    pub(crate) fn take_node(&mut self) -> Node {
         std::mem::replace(
             self,
             Node::Split(Split {
@@ -443,6 +443,25 @@ impl Node {
             return Some((split, first, second));
         }
         split.children[first].node.split_between(a, b)
+    }
+
+    pub(crate) fn smallest_holding(&mut self, slots: &[SlotId]) -> &mut Node {
+        let within = match self {
+            Node::Split(split) => split
+                .children
+                .iter()
+                .position(|child| slots.iter().all(|slot| child.node.contains(*slot))),
+            Node::Pane(_) | Node::Group(_) => None,
+        };
+        match (self, within) {
+            (Node::Split(split), Some(index)) => split.children[index].node.smallest_holding(slots),
+            (node, _) => node,
+        }
+    }
+
+    pub(crate) fn wrap(&mut self, id: SplitId, added: Node, cut: Cut) {
+        let held = self.take_node();
+        *self = new_split(id, held, added, cut);
     }
 
     pub(crate) fn split_at_slot(

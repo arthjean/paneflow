@@ -65,7 +65,7 @@ fn undo(fx: &mut Fixture) -> Applied {
 fn close(fx: &mut Fixture, pane: SlotId) -> Applied {
     fx.apply(Op::ClosePane {
         pane,
-        keep_undo: true,
+        undoable_for_secs: 60,
     })
 }
 
@@ -159,7 +159,7 @@ fn a_whole_group_splits_zooms_floats_docks_moves_and_closes() {
     move_beside(&mut fx, slot, d).unwrap();
     let applied = fx.apply(Op::ClosePane {
         pane: slot,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(effects(&applied, &fx), ["stop a", "stop b", "stop c"]);
     assert_eq!(fx.shape(0, 0), "d");
@@ -220,8 +220,9 @@ fn undoing_a_close_gives_the_group_back_as_it_was() {
 
     let tab_id = fx.tab_id(0, 0);
     fx.apply(Op::CloseTab {
-        tab: tab_id,
-        keep_sessions: true,
+        tab: Some(tab_id),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     undo(&mut fx);
     let after = fx.model.state().slot(slot).unwrap();
@@ -258,12 +259,12 @@ fn a_pane_whose_group_is_gone_comes_back_in_a_place_of_its_own() {
     close(&mut fx, b);
     fx.apply(Op::ClosePane {
         pane: slot,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     undo(&mut fx);
-    assert_eq!(fx.shape(0, 0), "H(0.500 d, 0.500 b)");
+    assert_eq!(fx.shape(0, 0), "V(0.500 b, 0.500 d)");
     assert_eq!(id(&fx, "b"), b);
-    assert_ne!(fx.pane_id("b"), slot);
+    assert_eq!(fx.pane_id("b"), slot);
 }
 
 #[test]
@@ -274,7 +275,7 @@ fn a_group_comes_back_with_the_programs_still_running() {
     fx.model
         .forget_sessions(&std::iter::once(session("c")).collect());
     undo(&mut fx);
-    assert_eq!(fx.shape(0, 0), "H(0.500 d, 0.500 a+b*)");
+    assert_eq!(fx.shape(0, 0), "V(0.500 a+b*, 0.500 d)");
 }
 
 fn three_layers() -> (Fixture, [LayerId; 3]) {
@@ -405,7 +406,7 @@ fn a_pane_moved_to_another_workspace_tells_its_program_and_respects_the_limit() 
     assert_eq!(move_beside(&mut fx, a, p0).err(), Some(OpError::PaneLimit));
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("p5"),
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     let applied = move_beside(&mut fx, a, p0).unwrap();
     assert_eq!(effects(&applied, &fx), ["rehome a"]);

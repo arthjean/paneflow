@@ -21,6 +21,7 @@ const ACTING_PREFIX: &str = "acting:";
 pub(crate) struct Authority {
     pub(crate) principal: Principal,
     pub(crate) sandbox: Option<InheritedSandbox>,
+    pub(crate) client: Option<ConnectionId>,
 }
 
 impl Authority {
@@ -154,6 +155,7 @@ pub(crate) fn authorize_call(
             Ok(Authority {
                 principal: principal.clone(),
                 sandbox,
+                client: None,
             })
         }
     }

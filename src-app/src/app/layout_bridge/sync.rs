@@ -263,7 +263,7 @@ impl LayoutSync {
             }
         };
         let closing_tab = match op {
-            Op::CloseTab { tab, .. } => Some(tab.0),
+            Op::CloseTab { tab, .. } => tab.map(|tab| tab.0),
             _ => None,
         };
         if let Op::PlaceLayer { layer, .. } = op {
@@ -1018,17 +1018,8 @@ impl PaneFlowApp {
             self.show_availabilities(cx);
             return;
         }
-        self.reconcile_layout_with(
-            Snapshot {
-                revision,
-                state,
-                undo: paneflow_layout::UndoHistory::default(),
-            },
-            unstarted,
-            cx,
-        );
+        self.reconcile_layout_with(Snapshot { revision, state }, unstarted, cx);
         self.show_availabilities(cx);
-        self.tear_down_closed_worktrees(cx);
     }
 
     fn show_availabilities(&self, cx: &mut Context<Self>) {
@@ -1054,17 +1045,6 @@ impl PaneFlowApp {
                 .collect();
             if *pane.read(cx).availabilities() != of_the_pane {
                 pane.update(cx, |pane, cx| pane.set_availabilities(of_the_pane, cx));
-            }
-        }
-    }
-
-    fn tear_down_closed_worktrees(&mut self, cx: &mut Context<Self>) {
-        let closing = std::mem::take(&mut self.layout.closing_worktrees);
-        for entry in closing {
-            if self.workspaces.iter().any(|ws| ws.id == entry.workspace) {
-                self.layout.closing_worktrees.push(entry);
-            } else {
-                self.spawn_worktree_teardown(entry.worktrees, entry.sessions, cx);
             }
         }
     }
@@ -1388,8 +1368,9 @@ mod tests {
         let token = sync
             .submit(
                 &Op::CloseTab {
-                    tab: paneflow_layout::TabId(3),
-                    keep_sessions: false,
+                    tab: Some(paneflow_layout::TabId(3)),
+                    workspace: None,
+                    undoable_for_secs: 0,
                 },
                 Some(1),
             )

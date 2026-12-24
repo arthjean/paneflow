@@ -490,7 +490,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_pane_through_model(&pane, true, cx) {
+        if self.close_pane_through_model(&pane, paneflow_layout::WINDOW_UNDOABLE_SECS, cx) {
             self.settle_layout_focus(window, cx);
         }
     }
@@ -614,6 +614,7 @@ impl PaneFlowApp {
     pub(crate) fn remove_workspace(
         &mut self,
         idx: usize,
+        undoable_for_secs: i64,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
@@ -623,22 +624,11 @@ impl PaneFlowApp {
         let shown_before = self.active_workspace().map(|workspace| workspace.id);
         let worktrees = self.workspaces[idx].managed_worktrees.clone();
         let sessions = self.workspace_session_ids(idx, cx);
-        let closing = self.workspaces[idx].id;
-        if !self.close_workspace_through_model(idx, window.is_some(), cx) {
+        if !self.close_workspace_through_model(idx, window.is_some(), undoable_for_secs, cx) {
             return;
         }
         self.prune_worktree_states();
-        if self.layout.sync.is_live() {
-            if !worktrees.is_empty() {
-                self.layout
-                    .closing_worktrees
-                    .push(crate::app::layout_bridge::ClosingWorktrees {
-                        workspace: closing,
-                        worktrees,
-                        sessions,
-                    });
-            }
-        } else {
+        if !self.layout.sync.is_live() {
             self.spawn_worktree_teardown(worktrees, sessions, cx);
         }
         self.dismiss_transient_surfaces();

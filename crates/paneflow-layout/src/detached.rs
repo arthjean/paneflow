@@ -7,6 +7,7 @@ use crate::ops::{
     edit_slot, lift_slot, place_tab, remove_tab, split_with, tab_mut, tab_of_slot, workspace_mut,
 };
 use crate::session::empty_tab;
+use crate::undo::ClosedDetached;
 use crate::{Effect, OpError};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,11 +68,19 @@ pub(crate) fn surface_mut(state: &mut State, id: SurfaceId) -> Option<&mut Surfa
         .find(|surface| surface.id == id)
 }
 
-pub(crate) fn take(state: &mut State, id: SurfaceId) -> Option<Surface> {
+pub(crate) fn close(state: &mut State, id: SurfaceId) -> Option<ClosedDetached> {
     state.workspaces.iter_mut().find_map(|ws| {
         let index = ws.detached.iter().position(|surface| surface.id == id)?;
-        Some(ws.detached.remove(index))
+        Some(ClosedDetached {
+            workspace: ws.id,
+            index,
+            surface: ws.detached.remove(index),
+        })
     })
+}
+
+pub(crate) fn take(state: &mut State, id: SurfaceId) -> Option<Surface> {
+    close(state, id).map(|closed| closed.surface)
 }
 
 pub(crate) fn create(
@@ -113,7 +122,7 @@ pub(crate) fn detach(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError>
         .detached
         .push(*taken.surface);
     if emptied {
-        return remove_tab(s, at.workspace_index, at.tab_index, false);
+        return remove_tab(s, at.workspace_index, at.tab_index, None);
     }
     s.focus(next_focus);
     Ok(())

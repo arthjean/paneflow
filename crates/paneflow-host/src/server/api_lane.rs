@@ -1350,6 +1350,7 @@ fn protocol_value() -> Value {
             "max_idempotency_keys": control.max_retry_keys_per_client,
             "idempotency_key_lifetime_s": control.retry_key_lifetime.as_secs(),
             "idempotency_key_since_revision": paneflow_api::history::RETRY_KEYS_REVISION,
+            "max_undoable_for_secs": paneflow_api::methods::closing::MAX_UNDOABLE_SECS,
             "event_backlog_bytes": control.event_backlog_bytes,
             "ping_interval_s": control.ping_interval.as_secs(),
             "pong_timeout_s": control.pong_timeout.as_secs(),

@@ -30,12 +30,6 @@ pub(crate) use effects::HeldSurface;
 pub(crate) type Spawner =
     Box<dyn FnOnce(&mut PaneFlowApp, u64, &mut Context<PaneFlowApp>) -> PaneSurface>;
 
-pub(crate) struct ClosingWorktrees {
-    pub(crate) workspace: u64,
-    pub(crate) worktrees: Vec<crate::workspace::worktree::ManagedWorktree>,
-    pub(crate) sessions: Vec<SessionId>,
-}
-
 pub(crate) struct LayoutBridge {
     model: Model,
     panes: HashMap<SlotId, Entity<Pane>>,
@@ -56,7 +50,6 @@ pub(crate) struct LayoutBridge {
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
     focus_sent: Option<SlotId>,
-    pub(crate) closing_worktrees: Vec<ClosingWorktrees>,
 }
 
 impl Default for LayoutBridge {
@@ -87,7 +80,6 @@ impl LayoutBridge {
             held: HashMap::new(),
             sync: sync::LayoutSync::default(),
             focus_sent: None,
-            closing_worktrees: Vec::new(),
         }
     }
 

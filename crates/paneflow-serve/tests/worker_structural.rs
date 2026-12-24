@@ -579,7 +579,7 @@ fn a_tab_a_window_holds_unsaved_outlives_every_other_caller_until_that_window_le
             .contains("lib.rs, main.rs"),
         "{refused}"
     );
-    let close_tab = json!({"ops": [{"op": "close_tab", "tab": beta_tab, "keep_sessions": false}]});
+    let close_tab = json!({"ops": [{"op": "close_tab", "tab": beta_tab}]});
     let refused = other_window
         .call("layout.apply", close_tab.clone())
         .expect_err("another window cannot close the tab either");
@@ -587,7 +587,7 @@ fn a_tab_a_window_holds_unsaved_outlives_every_other_caller_until_that_window_le
     let refused = cli
         .call(
             "layout.apply",
-            json!({"ops": [{"op": "close_pane", "pane": beta_pane, "keep_undo": false}]}),
+            json!({"ops": [{"op": "close_pane", "pane": beta_pane}]}),
         )
         .expect_err("closing the last pane would empty the tab");
     assert_eq!(refused["data"]["tab_ids"], json!([beta_tab]));
@@ -672,7 +672,7 @@ fn a_hold_ends_as_soon_as_its_window_connection_drops_without_closing() {
 
     window.drop_without_close();
     let mut relaunched = HostControl::window(&endpoint, "paneflow-desktop-hold-test").unwrap();
-    let close_beta = json!({"ops": [{"op": "close_tab", "tab": beta_tab, "keep_sessions": false}]});
+    let close_beta = json!({"ops": [{"op": "close_tab", "tab": beta_tab}]});
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         match relaunched.call("layout.apply", close_beta.clone(), REPLY_WAIT) {

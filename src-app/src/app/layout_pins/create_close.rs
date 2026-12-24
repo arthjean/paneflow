@@ -634,8 +634,8 @@ fn pin_closing_a_workspace_stops_its_sessions_and_shows_the_next_one(cx: &mut Te
 }
 
 #[gpui::test]
-fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_undo_within_the_hold_reattaches_next_to_the_first_pane) {
+fn pin_undo_within_the_hold_reattaches_the_pane_in_its_place(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_undo_within_the_hold_reattaches_the_pane_in_its_place) {
         return;
     }
     let mut rig = Rig::mount(cx);
@@ -644,11 +644,12 @@ fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppCo
     split_v(&mut rig);
     split_v(&mut rig);
     rig.focus("c");
+    let before = rig.shape(0, 0);
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
     assert_eq!(rig.shape(0, 0), "V(0.625 a, 0.375 b)");
     rig.requests();
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "V(0.625 H(0.500 a, 0.500 c), 0.375 b)");
+    assert_eq!(rig.shape(0, 0), before);
     assert_eq!(rig.focused().as_deref(), Some("c"));
     assert_eq!(rig.requests(), ["reattach c"]);
 }
@@ -669,7 +670,7 @@ fn pin_undo_of_a_pane_with_several_surfaces_restores_all_of_them(cx: &mut TestAp
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
     assert_eq!(rig.requests(), ["hold b", "hold c"]);
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "H(0.500 a, 0.500 b+c*)");
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
     assert_eq!(rig.requests(), ["reattach b", "reattach c"]);
 }
 

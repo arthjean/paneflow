@@ -833,7 +833,7 @@ pub struct SurfaceOwnerChanged {
     pub owner: Option<String>,
     pub previous_owner: Option<String>,
     #[schemars(
-        description = "What moved the ownership: take, request, create, disown, detach, lost, disconnect or restore"
+        description = "What moved the ownership: take, request, create, disown, detach, lost, disconnect, restore or undo"
     )]
     pub reason: String,
 }

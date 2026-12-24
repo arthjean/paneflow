@@ -354,10 +354,7 @@ fn another_client_applies(stage: &Stage, op: Value) -> Moment {
 }
 
 fn another_client_closes(stage: &Stage, pane: u64) -> Moment {
-    another_client_applies(
-        stage,
-        json!({"op": "close_pane", "pane": pane, "keep_undo": false}),
-    )
+    another_client_applies(stage, json!({"op": "close_pane", "pane": pane}))
 }
 
 fn next_frame(follower: &mut Client, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
@@ -642,7 +639,6 @@ fn a_batch_announces_its_terminals_before_the_reports_held_for_them() {
                 split(PANE, placeholder(0), "first"),
                 split(placeholder(0), placeholder(10), "second"),
             ],
-            0,
             &|events| log_once_the_worker_tried_to_publish_its_reports(&worker, events),
         )
         .unwrap();
@@ -674,7 +670,6 @@ fn a_single_op_announces_its_terminals_before_the_reports_held_for_them() {
                 "focus": false, "pane": {"id": pane, "active": 0,
                     "surfaces": [terminal(first, "first"), terminal(second, "second")]}}),
             None,
-            0,
             &|events| log_once_the_worker_tried_to_publish_its_reports(&worker, events),
         )
         .unwrap();
@@ -806,7 +801,7 @@ fn a_program_whose_surface_closes_while_it_starts_does_not_keep_running() {
             .unwrap()
             .request(
                 "layout.apply",
-                json!({"ops": [{"op": "close_pane", "pane": PANE, "keep_undo": false}]}),
+                json!({"ops": [{"op": "close_pane", "pane": PANE}]}),
             )
             .unwrap();
     });

@@ -333,7 +333,7 @@ fn a_pane_still_renames_moves_closes_and_reopens_a_terminal_that_carries_variabl
         json!({"ops": [update(surface, definition)]}),
         json!({"ops": [{"op": "rename_surface", "surface": surface, "name": "server"}]}),
         json!({"ops": [update_workspace(workspace_id, &extras)]}),
-        json!({"ops": [{"op": "close_pane", "pane": pane, "keep_undo": true}]}),
+        json!({"ops": [{"op": "close_pane", "pane": pane, "undoable_for_secs": 60}]}),
         json!({"ops": [{"op": "undo_close", "tab": null}]}),
         json!({"ops": [{"op": "unbind_session", "surface": surface}]}),
     ];

@@ -281,7 +281,8 @@ pub(crate) const TOAST_EXIT_MS: u64 = 180;
 pub(crate) const RELEASE_TOAST_DELAY_MS: u64 = 1500;
 pub(crate) const UPDATE_CHECK_PILL_HOLD_MS: u64 = 3000;
 
-pub(crate) const CLOSED_SESSION_GRACE_MS: u64 = paneflow_layout::CLOSED_SESSION_GRACE_MS;
+pub(crate) const CLOSED_SESSION_GRACE_MS: u64 =
+    paneflow_layout::WINDOW_UNDOABLE_SECS.unsigned_abs() * 1_000;
 pub(crate) const CLOSED_TAB_TOAST_MS: u64 = 5_000;
 
 pub(crate) const RESIZE_BORDER: Pixels = px(10.0);

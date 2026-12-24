@@ -231,7 +231,14 @@ pub(crate) fn assemble(
         usage_import: launching.usage_import,
         core_retry: launching.core_retry,
     });
+    let freed = Arc::downgrade(&worker);
+    worker.layout.when_freed(move || {
+        if let Some(worker) = freed.upgrade() {
+            worker.settle_surfaces();
+        }
+    });
     worker.settle_surfaces();
+    crate::closed_worktrees::start(&worker);
     write_instance_record(&worker);
     Ok(RunningWorker {
         worker,

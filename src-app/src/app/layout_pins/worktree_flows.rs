@@ -188,7 +188,7 @@ fn pin_a_worktree_kept_when_the_last_workspace_closes_stays_listed_and_removable
     let ws = rig.workspace("alpha");
     rig.act(|app, _, _| app.workspaces[ws].managed_worktrees = vec![kept.clone()]);
 
-    rig.act(|app, window, cx| app.remove_workspace(ws, Some(window), cx));
+    rig.act(|app, window, cx| app.remove_workspace(ws, 0, Some(window), cx));
 
     let path = kept.path.clone();
     wait_for(&mut rig, "the kept worktree to be listed", |app| {

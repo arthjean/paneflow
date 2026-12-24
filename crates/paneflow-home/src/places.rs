@@ -1,6 +1,11 @@
 use std::ffi::OsString;
+use std::fmt;
+use std::fs::File;
 use std::io::{self, ErrorKind};
+use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::UNIX_EPOCH;
 
 const SHORT_NAME_MARK: char = '~';
 
@@ -8,6 +13,55 @@ const SHORT_NAME_MARK: char = '~';
 struct Identity {
     volume: u64,
     file: u128,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderIdentity {
+    file: u128,
+    created: Option<u128>,
+}
+
+impl FolderIdentity {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        Self::of_opened(&open_what_is_at(path)?)
+    }
+
+    pub(crate) fn of_opened(folder: &File) -> io::Result<Self> {
+        let created = folder.metadata()?.created().ok();
+        Ok(Self {
+            file: identity_of_opened(folder)?.file,
+            created: created
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map(|since| since.as_nanos()),
+        })
+    }
+}
+
+impl fmt::Display for FolderIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:x}", self.file)?;
+        match self.created {
+            Some(created) => write!(f, "-{created:x}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl FromStr for FolderIdentity {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (file, created) = match text.split_once('-') {
+            Some((file, created)) => (file, Some(created)),
+            None => (text, None),
+        };
+        Ok(Self {
+            file: u128::from_str_radix(file, 16)?,
+            created: created
+                .map(|created| u128::from_str_radix(created, 16))
+                .transpose()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,18 +189,48 @@ fn identity_of(path: &Path) -> io::Result<Identity> {
     })
 }
 
+#[cfg(unix)]
+fn identity_of_opened(opened: &File) -> io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let found = opened.metadata()?;
+    Ok(Identity {
+        volume: found.dev(),
+        file: found.ino().into(),
+    })
+}
+
+#[cfg(unix)]
+fn open_what_is_at(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)
+}
+
 #[cfg(windows)]
-fn identity_of(path: &Path) -> io::Result<Identity> {
+fn open_what_is_at(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt as _;
-    use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo,
-        GetFileInformationByHandleEx,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
-    let opened = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+        .open(path)
+}
+
+#[cfg(windows)]
+fn identity_of(path: &Path) -> io::Result<Identity> {
+    identity_of_opened(&open_what_is_at(path)?)
+}
+
+#[cfg(windows)]
+fn identity_of_opened(opened: &File) -> io::Result<Identity> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
     let mut found: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     let read = unsafe {
         GetFileInformationByHandleEx(
@@ -168,6 +252,27 @@ fn identity_of(path: &Path) -> io::Result<Identity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_keeps_its_identity_when_it_changes_and_another_in_its_place_has_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let known = FolderIdentity::of(&folder).unwrap();
+        std::fs::write(folder.join("file"), "").unwrap();
+        assert_eq!(FolderIdentity::of(&folder).unwrap(), known);
+        assert_eq!(known.to_string().parse(), Ok(known));
+
+        let aside = root.path().join("aside");
+        std::fs::rename(&folder, &aside).unwrap();
+        assert_eq!(FolderIdentity::of(&aside).unwrap(), known);
+        std::fs::create_dir(&folder).unwrap();
+        assert_ne!(FolderIdentity::of(&folder).unwrap(), known);
+        std::fs::remove_dir(&folder).unwrap();
+        let target = strip_verbatim_prefix(aside.canonicalize().unwrap());
+        crate::links::link_directory(&target, &folder).unwrap();
+        assert_ne!(FolderIdentity::of(&folder).ok(), Some(known));
+    }
 
     #[test]
     fn a_folder_holds_what_is_in_it_and_nothing_beside_it() {

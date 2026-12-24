@@ -265,11 +265,13 @@ impl Registry {
         method: &str,
         params: &Value,
         acting: &Principal,
+        client: Option<ConnectionId>,
     ) -> Result<Value, ServeError> {
         let entry = self
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
-        let (params, authority) = entry.admit(worker, params, acting)?;
+        let (params, mut authority) = entry.admit(worker, params, acting)?;
+        authority.client = client;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => handler(worker, params, ConnectionId::INTERNAL, &authority),
@@ -295,7 +297,8 @@ impl Registry {
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
         let principal = worker.principal_of(connection);
-        let (params, authority) = entry.admit(worker, params, &principal)?;
+        let (params, mut authority) = entry.admit(worker, params, &principal)?;
+        authority.client = Some(connection);
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => handler(worker, params, connection, &authority),

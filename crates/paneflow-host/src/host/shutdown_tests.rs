@@ -260,6 +260,30 @@ fn a_stop_waits_for_slow_final_records() {
 }
 
 #[test]
+fn a_stop_goes_on_once_the_program_whose_output_it_awaits_is_removed() {
+    let served = Served::start();
+    let (gate, _opened) = served.hold_at(Barrier::FinalOutput);
+    let typed = b"exit\r".to_vec();
+    served.host.input(&served.session, None, typed).unwrap();
+    gate.await_held();
+    let stop = served.stop_in_background();
+    assert!(wait_until(PATIENCE, || {
+        served
+            .host
+            .shutdown_step()
+            .is_some_and(|step| step.starts_with("saving the final output"))
+    }));
+    served.host.remove(&served.session).unwrap();
+    let stopped = stop.join().unwrap();
+    assert!(
+        stopped
+            .as_ref()
+            .is_ok_and(|reply| reply["stopping"] == true),
+        "{stopped:?}"
+    );
+}
+
+#[test]
 fn a_stop_waits_for_a_pane_that_is_still_starting() {
     let served = Served::start();
     let (gate, opened) = served.hold_at(Barrier::LaunchCommit);

@@ -357,7 +357,7 @@ impl PaneFlowApp {
         let _ = self.apply_layout_op(
             Op::CloseLayer {
                 layer,
-                keep_undo: true,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             },
             cx,
         );

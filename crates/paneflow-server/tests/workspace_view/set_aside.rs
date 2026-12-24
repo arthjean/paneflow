@@ -13,7 +13,7 @@ fn open_tab(link: &Link, workspace: u64, placeholder: u64) -> String {
     surface_session(link, workspace, surface.unwrap())
 }
 
-fn spoil(home: &Path, session: &str, whole_file: bool) {
+pub(super) fn spoil(home: &Path, session: &str, whole_file: bool) {
     let path = home.join("state.db");
     let mut saved = std::fs::read(&path).unwrap();
     if whole_file {

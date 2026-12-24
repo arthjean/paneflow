@@ -152,8 +152,11 @@ impl Drop for HeldCheckout {
     }
 }
 
-pub fn hold_checkout_until_git_drops_it(checkout: &Path) -> HeldCheckout {
-    let admin_dir = PathBuf::from(run(checkout, &["rev-parse", "--absolute-git-dir"]).trim());
+pub fn hold_checkout(checkout: &Path) -> HeldCheckout {
+    hold_checkout_for(checkout, FIXTURE_DEADLINE)
+}
+
+pub fn hold_checkout_for(checkout: &Path, time: Duration) -> HeldCheckout {
     let mut holder = command(checkout, &["cat-file", "--batch"]);
     holder
         .stdin(Stdio::piped())
@@ -165,8 +168,8 @@ pub fn hold_checkout_until_git_drops_it(checkout: &Path) -> HeldCheckout {
     let released = Arc::new(AtomicBool::new(false));
     let release = Arc::clone(&released);
     let watcher = std::thread::spawn(move || {
-        let deadline = Instant::now() + FIXTURE_DEADLINE;
-        while admin_dir.exists() && !release.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let deadline = Instant::now() + time;
+        while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
         drop(child.stdin.take());

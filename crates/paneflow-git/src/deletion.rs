@@ -1,9 +1,17 @@
 use std::{ffi::OsStr, io, path::Path};
 
-use paneflow_home::held::Folder;
+use paneflow_home::{FolderIdentity, held::Folder};
 
 pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
     Folder::delete_whole_at(folder, last)
+}
+
+pub(crate) fn delete_known_folder(
+    folder: &Path,
+    last: Option<&OsStr>,
+    known: &FolderIdentity,
+) -> io::Result<()> {
+    Folder::delete_whole_known(folder, last, known)
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::ids::{IdSource, SlotId, TabId};
 use crate::model::{Node, State, Tab, Workspace};
 use crate::session::empty_tab;
-use crate::{Model, UndoHistory, highest_id};
+use crate::{Model, highest_id};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resumed {
@@ -43,7 +43,7 @@ pub fn resume(mut state: State, next_id: u64, revision: u64) -> Resumed {
             workspace.tabs.push(empty_tab(TabId(counter.allocate())));
         }
     }
-    let mut model = Model::from_parts(state, counter, UndoHistory::default());
+    let mut model = Model::from_parts(state, counter);
     model.set_revision(revision);
     Resumed { model, dropped }
 }

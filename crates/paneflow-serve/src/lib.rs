@@ -16,6 +16,7 @@ pub mod agent_prompts;
 mod authority;
 pub mod bootstrap;
 pub mod client_scripts;
+mod closed_worktrees;
 pub mod config_runtime;
 pub mod control_follow;
 pub mod control_lane;

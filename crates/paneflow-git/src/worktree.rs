@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
+use paneflow_home::FolderIdentity;
+
 use crate::beside::CheckedOut;
 use crate::command::{ANSWER_IN_ENGLISH, GitProfile, REACH_DEEP_FOLDERS, git};
 use crate::confinement::{links_that_lead_out, refuse_a_way_out};
@@ -1020,8 +1022,17 @@ pub fn snapshot_and_remove(
     repo_root: &Path,
     worktree_path: &Path,
 ) -> Result<Option<Snapshot>, String> {
+    snapshot_and_remove_known(repo_root, worktree_path, None)
+}
+
+fn snapshot_and_remove_known(
+    repo_root: &Path,
+    worktree_path: &Path,
+    known: Option<&FolderIdentity>,
+) -> Result<Option<Snapshot>, String> {
     registered_git_dir(repo_root, worktree_path)?;
     let hold = work_tree::hold(repo_root, worktree_path)?;
+    let checkout = KnownFolder::at(worktree_path)?.known_as(known, worktree_path)?;
     let (held_repo, held_path) = (hold.repository(), hold.work_tree());
     migrate_owner_marker(held_path);
     if !has_owner_marker(held_path) {
@@ -1060,7 +1071,7 @@ pub fn snapshot_and_remove(
             left_out.join(", ")
         );
     }
-    remove_checkout(&hold, held_repo, held_path)?;
+    remove_checkout(&hold, held_repo, &checkout)?;
     let _ = prune(held_repo);
     remove_empty_repo_dir(repo_root, worktree_path);
     Ok(snapshot)
@@ -1072,35 +1083,59 @@ enum Removal {
     OnlyIfClean,
 }
 
+#[derive(Debug)]
+struct KnownFolder {
+    real: PathBuf,
+    identity: FolderIdentity,
+}
+
+impl KnownFolder {
+    fn at(path: &Path) -> Result<Self, String> {
+        let unreadable = |error| pointers::cannot_read(path, &error);
+        let found = pointers::look(path, Path::symlink_metadata).map_err(unreadable)?;
+        if !found.is_dir() {
+            return Err(format!("{} leads to another folder", path.display()));
+        }
+        let identity = FolderIdentity::of(path).map_err(unreadable)?;
+        let real = pointers::canonical(path).map_err(unreadable)?;
+        Ok(Self { real, identity })
+    }
+
+    fn known_as(self, known: Option<&FolderIdentity>, path: &Path) -> Result<Self, String> {
+        if known.is_some_and(|known| *known != self.identity) {
+            return Err(format!("{} is no longer the folder it was", path.display()));
+        }
+        Ok(self)
+    }
+}
+
 fn remove_held_checkout(
     hold: &WorkTreeHold,
     repo_root: &Path,
     worktree_path: &Path,
     removal: Removal,
 ) -> Result<(), String> {
-    if !hold.is_restricted() {
-        let path = worktree_path.to_string_lossy();
-        let force = (removal == Removal::Forced).then_some("--force");
-        let args: Vec<&str> = ["worktree", "remove"]
-            .into_iter()
-            .chain(force)
-            .chain([path.as_ref()])
-            .collect();
-        run_deep_git(repo_root, &args, GIT_DEADLINE)?;
-        return delete_dropped_checkout(worktree_path);
-    }
-    let git_dir = restricted_checkout_to_delete(hold, repo_root, worktree_path, removal)?;
-    delete_restricted_checkout(hold, worktree_path, &git_dir)
+    let checkout = KnownFolder::at(worktree_path)?;
+    let git_dir = git_dir_to_delete(hold, repo_root, removal)?;
+    delete_checkout(&checkout, &git_dir)
 }
 
-fn restricted_checkout_to_delete(
+fn git_dir_to_delete(
     hold: &WorkTreeHold,
     repo_root: &Path,
-    worktree_path: &Path,
     removal: Removal,
 ) -> Result<PathBuf, String> {
-    let git_dir = registered_git_dir(repo_root, worktree_path)?;
-    let git_dir = hold.named_worktree(git_dir.file_name().unwrap_or_default())?;
+    let worktree_path = hold.work_tree();
+    let registered = registered_git_dir(repo_root, worktree_path)?;
+    let name = registered.file_name().unwrap_or_default();
+    let git_dir = if hold.is_restricted() {
+        hold.named_worktree(name)?
+    } else {
+        let folder = registered.parent().unwrap_or(&registered);
+        pointers::canonical(folder)
+            .map_err(|error| pointers::cannot_read(folder, &error))?
+            .join(name)
+    };
     let shown = worktree_path.display();
     if pointers::is_there(&git_dir.join("locked"))? {
         return Err(format!(
@@ -1118,15 +1153,14 @@ fn restricted_checkout_to_delete(
     Ok(git_dir)
 }
 
-fn delete_restricted_checkout(
-    hold: &WorkTreeHold,
-    worktree_path: &Path,
-    git_dir: &Path,
-) -> Result<(), String> {
+fn delete_checkout(checkout: &KnownFolder, git_dir: &Path) -> Result<(), String> {
     let failed = |error: std::io::Error| {
-        format!("{} could not be deleted: {error}", worktree_path.display())
+        let shown = crate::repo::strip_verbatim_prefix(checkout.real.clone());
+        format!("{} could not be deleted: {error}", shown.display())
     };
-    crate::deletion::delete_folder(hold.work_tree(), Some(OsStr::new(".git"))).map_err(failed)?;
+    let last = Some(OsStr::new(".git"));
+    crate::deletion::delete_known_folder(&checkout.real, last, &checkout.identity)
+        .map_err(failed)?;
     #[cfg(test)]
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BetweenDeletions);
     crate::deletion::delete_folder(git_dir, None).map_err(failed)
@@ -1186,53 +1220,17 @@ fn keep_sparse_checkout(hold: &WorkTreeHold, repo_root: &Path, worktree_path: &P
 fn remove_checkout(
     hold: &WorkTreeHold,
     repo_root: &Path,
-    worktree_path: &Path,
+    checkout: &KnownFolder,
 ) -> Result<(), String> {
-    if hold.is_restricted() {
-        let git_dir =
-            restricted_checkout_to_delete(hold, repo_root, worktree_path, Removal::Forced)?;
-        return retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
-            delete_restricted_checkout(hold, worktree_path, &git_dir)
-        });
-    }
-    let registered_at_start = matches!(is_registered(repo_root, worktree_path), Ok(true));
-    let mut first_error: Option<String> = None;
+    let git_dir = git_dir_to_delete(hold, repo_root, Removal::Forced)?;
     retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
-        let dropped_by_git = registered_at_start
-            && first_error.is_some()
-            && matches!(is_registered(repo_root, worktree_path), Ok(false));
-        let attempt = if dropped_by_git {
-            delete_dropped_checkout(worktree_path)
-        } else {
-            remove_held_checkout(hold, repo_root, worktree_path, Removal::Forced)
-        };
-        if let Err(error) = &attempt {
-            first_error.get_or_insert_with(|| error.clone());
+        let deleted = delete_checkout(checkout, &git_dir);
+        #[cfg(test)]
+        if deleted.is_err() {
+            crate::hardening::act_as_a_live_pane(crate::hardening::Moment::AfterARefusedDeletion);
         }
-        attempt
+        deleted
     })
-    .map_err(|last| first_error.unwrap_or(last))
-}
-
-fn is_registered(repo_root: &Path, worktree_path: &Path) -> Result<bool, String> {
-    let resolved = pointers::canonical(worktree_path).ok();
-    Ok(list_worktrees(repo_root)?.iter().any(|entry| {
-        entry.path == worktree_path
-            || resolved
-                .as_ref()
-                .is_some_and(|real| pointers::canonical(&entry.path).ok().as_ref() == Some(real))
-    }))
-}
-
-fn delete_dropped_checkout(worktree_path: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(worktree_path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "git no longer tracks {} but its folder could not be deleted: {error}",
-            worktree_path.display()
-        )),
-    }
 }
 
 fn remove_empty_repo_dir(repo_root: &Path, worktree_path: &Path) {
@@ -2041,12 +2039,16 @@ pub struct WorktreeUsers {
     pub sessions: Vec<PathBuf>,
 }
 
+pub fn names_of(worktree: &Path) -> Vec<PathBuf> {
+    std::iter::once(worktree.to_path_buf())
+        .chain(pointers::canonical(worktree).ok())
+        .collect()
+}
+
 impl WorktreeUsers {
     fn holder(&self, worktree: &Path) -> Option<&'static str> {
-        let resolved = pointers::canonical(worktree).ok();
-        let inside = |dir: &PathBuf| {
-            dir.starts_with(worktree) || resolved.as_ref().is_some_and(|real| dir.starts_with(real))
-        };
+        let names = names_of(worktree);
+        let inside = |dir: &PathBuf| names.iter().any(|name| dir.starts_with(name));
         if self.checkouts.iter().any(inside) {
             return Some("a tab or a workspace that is still open uses it");
         }
@@ -2114,6 +2116,20 @@ pub struct Teardown {
 }
 
 pub fn teardown_all(worktrees: Vec<ManagedWorktree>) -> Teardown {
+    teardown_with(worktrees, |wt| snapshot_and_remove(&wt.repo_root, &wt.path))
+}
+
+pub fn teardown_known(worktree: ManagedWorktree, known: Option<FolderIdentity>) -> Teardown {
+    teardown_with(vec![worktree], |wt| {
+        let known = known.ok_or("another folder took its place")?;
+        snapshot_and_remove_known(&wt.repo_root, &wt.path, Some(&known))
+    })
+}
+
+fn teardown_with(
+    worktrees: Vec<ManagedWorktree>,
+    remove: impl Fn(&ManagedWorktree) -> Result<Option<Snapshot>, String>,
+) -> Teardown {
     let mut outcome = Teardown::default();
     for wt in worktrees {
         if wt.teardown == TeardownPolicy::Keep {
@@ -2125,7 +2141,7 @@ pub fn teardown_all(worktrees: Vec<ManagedWorktree>) -> Teardown {
             outcome.removed.push(wt.path);
             continue;
         }
-        match snapshot_and_remove(&wt.repo_root, &wt.path) {
+        match remove(&wt) {
             Ok(snapshot) => {
                 log::info!(
                     "worktree removed: {}{}",
@@ -2435,6 +2451,7 @@ pub mod test_support {
 mod tests {
     use super::*;
     use crate::fixture;
+    use crate::hardening::{Moment, while_a_live_pane};
 
     fn current_branch(checkout: &Path) -> Option<String> {
         probe_git(
@@ -2960,7 +2977,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_another_process_holds_while_git_removes_it_is_removed_once_released() {
+    fn a_checkout_another_process_holds_while_it_is_deleted_is_removed_once_released() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _root = test_support::scoped_root(tmp.path().join("worktrees"));
         let repo_root = tmp.path().join("repo");
@@ -2969,9 +2986,15 @@ mod tests {
             .expect("create")
             .path;
 
-        let held = fixture::hold_checkout_until_git_drops_it(&path);
-        let removed = snapshot_and_remove(&repo_root, &path);
-        drop(held);
+        let held = std::cell::RefCell::new(Some(fixture::hold_checkout(&path)));
+        let release_once_refused = move |moment| {
+            if moment == Moment::AfterARefusedDeletion {
+                held.take();
+            }
+        };
+        let removed = while_a_live_pane(release_once_refused, || {
+            snapshot_and_remove(&repo_root, &path)
+        });
 
         assert!(
             removed.as_ref().is_ok_and(Option::is_none),
@@ -2985,6 +3008,42 @@ mod tests {
                 .all(|entry| entry.path != path),
             "git no longer lists the checkout"
         );
+    }
+
+    #[test]
+    fn what_took_the_place_of_a_checkout_just_before_its_deletion_is_kept() {
+        for is_a_link in [true, false] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let _root = test_support::scoped_root(tmp.path().join("worktrees"));
+            let repo_root = tmp.path().join("repo");
+            init_test_repo(&repo_root);
+            let path = create_branch_checkout(&repo_root, "feat/swapped", None)
+                .expect("create")
+                .path;
+            let git_dir = registered_git_dir(&repo_root, &path).expect("its git directory");
+            let checkout = KnownFolder::at(&path).expect("the checkout");
+            let aside = tmp.path().join("aside");
+            std::fs::rename(&path, &aside).expect("move it aside");
+            let other = tmp.path().join("other");
+            let real = if is_a_link { &other } else { &path };
+            std::fs::create_dir(real).expect("another folder");
+            std::fs::copy(aside.join(".git"), real.join(".git")).expect("the same .git file");
+            std::fs::write(real.join("keep.txt"), "x").expect("a file to keep");
+            if is_a_link {
+                paneflow_home::links::link_directory(&other, &path).expect("a link");
+            }
+
+            let refused = delete_checkout(&checkout, &git_dir);
+
+            assert!(refused.is_err(), "{refused:?}");
+            assert!(real.join("keep.txt").is_file());
+            assert!(aside.join("README.md").is_file());
+            assert!(git_dir.is_dir());
+            if is_a_link {
+                assert!(snapshot_and_remove(&repo_root, &path).is_err());
+                assert!(real.join("keep.txt").is_file());
+            }
+        }
     }
 
     #[test]

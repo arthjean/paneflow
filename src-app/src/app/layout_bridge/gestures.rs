@@ -1,6 +1,6 @@
 use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Window};
 use paneflow_config::schema::{SurfaceDefinition, TerminalSurfaceProfile};
-use paneflow_layout::{Direction, Edge, Op, OpError, TabId};
+use paneflow_layout::{Direction, Edge, Op, OpError, TabId, WINDOW_UNDOABLE_SECS};
 
 use crate::PaneFlowApp;
 use crate::app::workspace_ops::SurfaceLaunch;
@@ -196,15 +196,21 @@ impl PaneFlowApp {
     pub(crate) fn close_pane_through_model(
         &mut self,
         pane: &Entity<Pane>,
-        keep_undo: bool,
+        undoable_for_secs: i64,
         cx: &mut Context<Self>,
     ) -> bool {
         self.adopt_layout(cx);
         let Some(pane) = self.layout.pane_id(pane) else {
             return false;
         };
-        self.apply_layout_op(Op::ClosePane { pane, keep_undo }, cx)
-            .is_ok()
+        self.apply_layout_op(
+            Op::ClosePane {
+                pane,
+                undoable_for_secs,
+            },
+            cx,
+        )
+        .is_ok()
     }
 
     pub(crate) fn bind_tab_worktree_through_model(
@@ -437,6 +443,7 @@ impl PaneFlowApp {
         &mut self,
         pane: &Entity<Pane>,
         terminal: &Entity<TerminalView>,
+        undoable_for_secs: i64,
         cx: &mut Context<Self>,
     ) {
         self.adopt_layout(cx);
@@ -447,25 +454,42 @@ impl PaneFlowApp {
         {
             return;
         }
-        self.close_surface_entity_through_model(terminal.entity_id(), cx);
+        self.close_surface_entity_through_model(terminal.entity_id(), undoable_for_secs, cx);
+    }
+
+    pub(crate) fn undoable_at_the_server(&self) -> i64 {
+        if self.layout.sync.is_live() {
+            WINDOW_UNDOABLE_SECS
+        } else {
+            0
+        }
     }
 
     pub(crate) fn close_surface_entity_through_model(
         &mut self,
         entity: gpui::EntityId,
+        undoable_for_secs: i64,
         cx: &mut Context<Self>,
     ) {
         self.adopt_layout(cx);
         let Some(surface) = self.layout.surface_id_of(entity) else {
             return;
         };
-        let _ = self.apply_layout_op(Op::CloseSurface { surface }, cx);
+        let _ = self.apply_layout_op(
+            Op::CloseSurface {
+                surface,
+                keep_last: false,
+                undoable_for_secs,
+            },
+            cx,
+        );
     }
 
     pub(crate) fn close_workspace_through_model(
         &mut self,
         idx: usize,
         focus: bool,
+        undoable_for_secs: i64,
         cx: &mut Context<Self>,
     ) -> bool {
         self.adopt_layout(cx);
@@ -476,8 +500,15 @@ impl PaneFlowApp {
         else {
             return false;
         };
-        self.apply_layout_op(Op::CloseWorkspace { workspace, focus }, cx)
-            .is_ok()
+        self.apply_layout_op(
+            Op::CloseWorkspace {
+                workspace,
+                focus,
+                undoable_for_secs,
+            },
+            cx,
+        )
+        .is_ok()
     }
 
     pub(crate) fn layout_workspace_id(&self, app_id: u64) -> Option<paneflow_layout::WorkspaceId> {
@@ -504,8 +535,20 @@ impl PaneFlowApp {
                 .find_tab(tab)
                 .is_some_and(|(ws, idx)| !state.workspaces[ws].tabs[idx].holds_no_pane())
         };
-        self.apply_layout_op(Op::CloseTab { tab, keep_sessions }, cx)
-            .ok()?;
+        let undoable_for_secs = if keep_sessions {
+            WINDOW_UNDOABLE_SECS
+        } else {
+            0
+        };
+        self.apply_layout_op(
+            Op::CloseTab {
+                tab: Some(tab),
+                workspace: None,
+                undoable_for_secs,
+            },
+            cx,
+        )
+        .ok()?;
         had_layout.then_some(tab)
     }
 
@@ -541,9 +584,9 @@ impl PaneFlowApp {
         let reopening_tab = match tab {
             Some(tab) => Some(tab),
             None if self.layout.sync.is_live() => None,
-            None => match self.layout.model.undo_history().newest() {
-                Some(paneflow_layout::ClosedRecord::Tab(record)) => Some(record.tab),
-                Some(paneflow_layout::ClosedRecord::Pane(_)) => None,
+            None => match self.layout.model.undo_history().records().last() {
+                Some(paneflow_layout::ClosedRecord::Tab(record)) => Some(record.tab.id),
+                Some(_) => None,
                 None => {
                     self.show_toast("No closed pane to restore", cx);
                     return;

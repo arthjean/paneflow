@@ -8,6 +8,7 @@ use crate::PaneFlowApp;
 use crate::workspace::worktree::{ManagedWorktree, TeardownPolicy};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+const HELD_FOR: Duration = Duration::from_millis(800);
 
 struct Repo {
     _dir: tempfile::TempDir,
@@ -72,7 +73,7 @@ fn close(rig: &mut Rig<'_>, title: &str) {
             .iter()
             .position(|ws| ws.title == title)
             .expect("the workspace to close");
-        app.remove_workspace(idx, Some(window), cx);
+        app.remove_workspace(idx, 0, Some(window), cx);
     });
 }
 
@@ -207,7 +208,7 @@ fn pin_a_worktree_another_process_holds_while_its_workspace_closes_is_removed_on
         app.workspaces[beta].managed_worktrees = managed;
     });
 
-    let holder = paneflow_git::fixture::hold_checkout_until_git_drops_it(&held);
+    let holder = paneflow_git::fixture::hold_checkout_for(&held, HELD_FOR);
     close(&mut rig, "beta");
     wait_until(
         &mut rig,
@@ -249,7 +250,7 @@ fn pin_a_listed_worktree_another_process_holds_is_removed_by_hand_once_released(
         listed(rig) == [("alpha".to_string(), kept.clone())]
     });
 
-    let holder = paneflow_git::fixture::hold_checkout_until_git_drops_it(&kept);
+    let holder = paneflow_git::fixture::hold_checkout_for(&kept, HELD_FOR);
     let path = kept.clone();
     rig.act(move |app, _, cx| app.remove_managed_worktree(path, cx));
     wait_until(&mut rig, "the held worktree is removed by hand", |rig| {

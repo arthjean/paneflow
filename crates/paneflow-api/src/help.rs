@@ -223,6 +223,10 @@ pub fn llms_txt(help: &Value) -> String {
             "idempotency keys kept per client",
             &control["max_idempotency_keys"],
         ),
+        (
+            "longest time a close can be undone (s)",
+            &control["max_undoable_for_secs"],
+        ),
         ("data message size", &data["max_message_bytes"]),
         ("data ticket lifetime (s)", &data["ticket_lifetime_s"]),
         ("data handshake deadline (s)", &data["handshake_deadline_s"]),

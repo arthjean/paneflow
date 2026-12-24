@@ -95,7 +95,7 @@ fn a_group_and_its_panes_change_through_the_api_while_every_program_keeps_its_pi
     bench.apply(json!({"op": "reorder_pane", "pane": c, "to": 0}));
     assert_eq!(group(&root(&bench)), json!([slot, [c, a, b], c]));
 
-    bench.apply(json!({"op": "close_pane", "pane": a, "keep_undo": true}));
+    bench.apply(json!({"op": "close_pane", "pane": a, "undoable_for_secs": 60}));
     assert_eq!(group(&root(&bench)), json!([slot, [c, b], c]));
     bench.undo();
     assert_eq!(group(&root(&bench)), json!([slot, [c, a, b], c]));
@@ -146,7 +146,7 @@ fn a_group_and_its_panes_change_through_the_api_while_every_program_keeps_its_pi
     assert_eq!(group(&layer["root"]), json!([slot, [c, b], b]));
     assert_eq!(layer["root"]["rect"], layer["bounds"]);
 
-    bench.apply(json!({"op": "close_pane", "pane": slot, "keep_undo": true}));
+    bench.apply(json!({"op": "close_pane", "pane": slot, "undoable_for_secs": 60}));
     assert_eq!(bench.view()["tabs"][0]["floating"], json!([]));
     bench.undo();
     let layer = &bench.view()["tabs"][0]["floating"][0];

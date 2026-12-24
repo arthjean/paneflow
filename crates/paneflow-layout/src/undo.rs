@@ -1,13 +1,29 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
+use paneflow_config::schema::SessionId;
 
-use crate::ids::{LayerId, SlotId, TabId, WorkspaceId};
-use crate::model::{Bounds, Group, Pane, WorkspaceExtras};
+use crate::ids::{LayerId, SlotId, SplitId, TabId, WorkspaceId};
+use crate::model::{Bounds, Direction, Group, Layer, Node, Pane, State, Surface, Tab, Workspace};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
-pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
+pub const MAX_UNDOABLE_SECS: i64 = 600;
+pub const WINDOW_UNDOABLE_SECS: i64 = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Closer(pub u64);
+
+impl Closer {
+    pub const LOCAL: Self = Self(u64::MAX);
+}
+
+pub(crate) fn held_for_ms(undoable_for_secs: i64) -> Option<u64> {
+    u64::try_from(undoable_for_secs.min(MAX_UNDOABLE_SECS))
+        .ok()
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs * 1_000)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldSession {
@@ -21,266 +37,373 @@ pub struct GroupedAt {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FloatedAt {
+    pub id: LayerId,
+    pub index: usize,
+    pub bounds: Bounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Frame {
+    Leaf(SlotId),
+    Split {
+        id: SplitId,
+        direction: Direction,
+        children: Vec<(Self, f32)>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClosedPane {
     pub workspace: WorkspaceId,
     pub tab: TabId,
     pub worktree: Option<String>,
     pub place: Group,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grouped: Option<GroupedAt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer: Option<(LayerId, Bounds)>,
+    pub layer: Option<FloatedAt>,
+    pub before: Option<Frame>,
+    pub after: Option<Frame>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClosedLayer {
-    pub id: LayerId,
-    pub bounds: Bounds,
-    pub minimized: bool,
-    pub layout: LayoutNode,
+    pub workspace: WorkspaceId,
+    pub tab: TabId,
+    pub worktree: Option<String>,
+    pub index: usize,
+    pub layer: Layer,
+    pub zoomed: Option<SlotId>,
+    pub focused: Option<SlotId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClosedTab {
     pub workspace: WorkspaceId,
-    pub tab: TabId,
     pub index: usize,
-    #[serde(default)]
-    pub name: Option<String>,
-    pub worktree: Option<String>,
-    pub layout: Option<LayoutNode>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub floating: Vec<ClosedLayer>,
-    pub places: Vec<Group>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed_workspace: Option<Box<ClosedWorkspace>>,
+    pub tab: Tab,
+    pub emptied: Option<Box<ClosedWorkspace>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClosedWorkspace {
     pub index: usize,
-    pub title: String,
-    pub cwd: String,
-    pub space: Option<SpaceId>,
-    pub extras: WorkspaceExtras,
+    pub workspace: Workspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosedDetached {
+    pub workspace: WorkspaceId,
+    pub index: usize,
+    pub surface: Surface,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClosedRecord {
+    Detached(Box<ClosedDetached>),
     Pane(ClosedPane),
+    Layer(ClosedLayer),
     Tab(ClosedTab),
+    Workspace(ClosedWorkspace),
 }
 
 impl ClosedRecord {
-    pub fn places(&self) -> &[Group] {
+    pub fn surfaces(&self) -> Vec<&Surface> {
         match self {
-            Self::Pane(record) => std::slice::from_ref(&record.place),
-            Self::Tab(record) => &record.places,
+            Self::Detached(record) => vec![&record.surface],
+            Self::Pane(record) => surfaces_of(record.place.panes.iter()),
+            Self::Layer(record) => surfaces_of(
+                record
+                    .layer
+                    .root
+                    .slots()
+                    .into_iter()
+                    .flat_map(|slot| slot.panes),
+            ),
+            Self::Tab(record) => surfaces_of(record.tab.panes()),
+            Self::Workspace(record) => record.workspace.surfaces().collect(),
         }
     }
 
-    fn places_mut(&mut self) -> &mut [Group] {
-        match self {
-            Self::Pane(record) => std::slice::from_mut(&mut record.place),
-            Self::Tab(record) => &mut record.places,
+    fn surfaces_mut(&mut self) -> Vec<&mut Surface> {
+        fn within<'a>(roots: impl Iterator<Item = &'a mut Node>) -> Vec<&'a mut Surface> {
+            roots
+                .flat_map(Node::panes_mut)
+                .map(|pane| pane.surface.as_mut())
+                .collect()
         }
-    }
-
-    fn settle_place(&mut self) {
         match self {
-            Self::Pane(record) => {
-                if let Some((_, bounds)) = &mut record.layer {
-                    bounds.settle();
-                }
-            }
-            Self::Tab(record) => record
-                .floating
+            Self::Detached(record) => vec![&mut record.surface],
+            Self::Pane(record) => record
+                .place
+                .panes
                 .iter_mut()
-                .for_each(|layer| layer.bounds.settle()),
+                .map(|pane| pane.surface.as_mut())
+                .collect(),
+            Self::Layer(record) => within(std::iter::once(&mut record.layer.root)),
+            Self::Tab(record) => within(record.tab.roots_mut()),
+            Self::Workspace(record) => {
+                let Workspace { tabs, detached, .. } = &mut record.workspace;
+                let mut found = within(tabs.iter_mut().flat_map(Tab::roots_mut));
+                found.extend(detached);
+                found
+            }
         }
     }
 
-    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
-        self.places().iter().flat_map(|place| &place.panes)
+    fn checkouts(&self) -> Vec<&str> {
+        match self {
+            Self::Detached(_) => Vec::new(),
+            Self::Pane(record) => record.worktree.as_deref().into_iter().collect(),
+            Self::Layer(record) => record.worktree.as_deref().into_iter().collect(),
+            Self::Tab(record) => record
+                .tab
+                .worktree
+                .as_deref()
+                .into_iter()
+                .chain(
+                    record
+                        .emptied
+                        .iter()
+                        .flat_map(|emptied| emptied.workspace.checkouts()),
+                )
+                .collect(),
+            Self::Workspace(record) => record.workspace.checkouts().collect(),
+        }
     }
 
     pub fn sessions(&self) -> Vec<SessionId> {
-        self.panes()
-            .filter_map(|pane| pane.surface.session().cloned())
+        self.surfaces()
+            .into_iter()
+            .filter_map(|surface| surface.session().cloned())
             .collect()
     }
 
-    fn can_come_back(&self, held: &[HeldSession]) -> bool {
-        self.panes().any(|pane| {
-            !pane.surface.is_terminal()
-                || pane
-                    .surface
-                    .session()
-                    .is_some_and(|session| held.iter().any(|kept| &kept.session == session))
-        })
+    pub(crate) fn can_come_back(&self) -> bool {
+        let surfaces = self.surfaces();
+        let held_nothing = surfaces.is_empty() && matches!(self, Self::Workspace(_));
+        held_nothing
+            || surfaces
+                .iter()
+                .any(|surface| !surface.is_terminal() || surface.session().is_some())
     }
 
-    pub fn slot_ids(&self) -> Vec<SlotId> {
-        self.places().iter().map(|place| place.id).collect()
-    }
-
-    fn layer_ids(&self) -> Vec<u64> {
+    pub fn workspace(&self) -> WorkspaceId {
         match self {
-            Self::Pane(record) => record.layer.iter().map(|(id, _)| id.get()).collect(),
-            Self::Tab(record) => record.floating.iter().map(|layer| layer.id.get()).collect(),
+            Self::Detached(record) => record.workspace,
+            Self::Pane(record) => record.workspace,
+            Self::Layer(record) => record.workspace,
+            Self::Tab(record) => record.workspace,
+            Self::Workspace(record) => record.workspace.id,
         }
     }
 
-    fn contains_id(&self, id: u64) -> bool {
-        let owned = match self {
-            Self::Pane(_) => false,
-            Self::Tab(record) => {
-                record.tab.get() == id
-                    || (record.removed_workspace.is_some() && record.workspace.get() == id)
-            }
-        };
-        owned
-            || self.layer_ids().contains(&id)
-            || self.panes().any(|pane| pane.owned_ids().contains(&id))
+    fn brings_back_its_workspace(&self) -> bool {
+        match self {
+            Self::Detached(_) | Self::Pane(_) | Self::Layer(_) => false,
+            Self::Tab(record) => record.emptied.is_some(),
+            Self::Workspace(_) => true,
+        }
     }
+
+    fn ids(&self) -> Vec<u64> {
+        match self {
+            Self::Detached(record) => vec![record.surface.id.get()],
+            Self::Pane(record) => {
+                let mut ids: Vec<u64> = record
+                    .place
+                    .panes
+                    .iter()
+                    .flat_map(Pane::owned_ids)
+                    .collect();
+                ids.push(record.place.id.get());
+                ids.extend(record.layer.iter().map(|layer| layer.id.get()));
+                if let Some(frame) = &record.before {
+                    ids.extend(frame.split_ids().into_iter().map(SplitId::get));
+                }
+                ids
+            }
+            Self::Layer(record) => {
+                let mut ids = vec![record.layer.id.get()];
+                ids.extend(crate::root_ids(&record.layer.root));
+                ids
+            }
+            Self::Tab(record) => {
+                let mut ids = crate::tab_ids(&record.tab);
+                ids.extend(record.emptied.iter().map(|held| held.workspace.id.get()));
+                ids
+            }
+            Self::Workspace(record) => crate::workspace_ids(&record.workspace),
+        }
+    }
+}
+
+fn surfaces_of<'a>(panes: impl Iterator<Item = &'a Pane>) -> Vec<&'a Surface> {
+    panes.map(|pane| pane.surface.as_ref()).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Closed {
+    by: Closer,
+    until_ms: u64,
+    record: ClosedRecord,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoHistory {
-    records: VecDeque<ClosedRecord>,
-    held: Vec<HeldSession>,
+    closed: VecDeque<Closed>,
 }
 
 impl UndoHistory {
-    pub(crate) fn settle_places(&mut self) {
-        self.records.iter_mut().for_each(ClosedRecord::settle_place);
+    pub fn records(&self) -> impl Iterator<Item = &ClosedRecord> {
+        self.closed.iter().map(|closed| &closed.record)
     }
 
-    pub fn records(&self) -> impl Iterator<Item = &ClosedRecord> {
-        self.records.iter()
+    pub fn records_of(&self, closer: Closer) -> impl Iterator<Item = &ClosedRecord> {
+        self.closed
+            .iter()
+            .filter(move |closed| closed.by == closer)
+            .map(|closed| &closed.record)
     }
 
     pub fn contains_id(&self, id: u64) -> bool {
-        self.records.iter().any(|record| record.contains_id(id))
+        self.records().any(|record| record.ids().contains(&id))
     }
 
     pub fn highest_id(&self) -> u64 {
-        self.records
-            .iter()
-            .flat_map(|record| {
-                let tab = match record {
-                    ClosedRecord::Pane(_) => None,
-                    ClosedRecord::Tab(closed) => Some(closed.tab.get()),
-                };
-                tab.into_iter()
-                    .chain(record.layer_ids())
-                    .chain(record.panes().flat_map(Pane::owned_ids))
-            })
+        self.records()
+            .flat_map(ClosedRecord::ids)
             .max()
             .unwrap_or(0)
     }
 
-    pub fn newest(&self) -> Option<&ClosedRecord> {
-        self.records.back()
-    }
-
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.closed.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.closed.is_empty()
     }
 
-    pub fn held(&self) -> &[HeldSession] {
-        &self.held
+    pub fn held(&self) -> Vec<HeldSession> {
+        self.closed
+            .iter()
+            .flat_map(|closed| {
+                let until_ms = closed.until_ms;
+                closed
+                    .record
+                    .sessions()
+                    .into_iter()
+                    .map(move |session| HeldSession { session, until_ms })
+            })
+            .collect()
     }
 
     pub fn held_sessions(&self) -> Vec<SessionId> {
-        self.held.iter().map(|held| held.session.clone()).collect()
+        self.records().flat_map(ClosedRecord::sessions).collect()
     }
 
     pub fn holds(&self, session: &SessionId) -> bool {
-        self.held.iter().any(|held| &held.session == session)
+        self.held_sessions().contains(session)
     }
 
-    pub(crate) fn push(&mut self, record: ClosedRecord) -> Vec<SessionId> {
-        let mut evicted = Vec::new();
-        if self.records.len() >= MAX_CLOSED_RECORDS
-            && let Some(oldest) = self.records.pop_front()
-        {
-            for session in oldest.sessions() {
-                if self.release(&session) {
-                    evicted.push(session);
-                }
-            }
+    pub fn checkouts(&self) -> impl Iterator<Item = &str> {
+        self.records().flat_map(ClosedRecord::checkouts)
+    }
+
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        self.closed.iter().map(|closed| closed.until_ms).min()
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.records().flat_map(ClosedRecord::surfaces)
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        by: Closer,
+        until_ms: u64,
+        record: ClosedRecord,
+    ) -> Vec<SessionId> {
+        self.closed.push_back(Closed {
+            by,
+            until_ms,
+            record,
+        });
+        if self.records_of(by).count() <= MAX_CLOSED_RECORDS {
+            return Vec::new();
         }
-        self.records.push_back(record);
-        evicted
+        let oldest = self.closed.iter().position(|closed| closed.by == by);
+        oldest
+            .and_then(|index| self.closed.remove(index))
+            .map(|closed| closed.record.sessions())
+            .unwrap_or_default()
     }
 
-    pub(crate) fn hold(&mut self, session: SessionId, until_ms: u64) {
-        self.held.retain(|held| held.session != session);
-        self.held.push(HeldSession { session, until_ms });
-    }
-
-    pub(crate) fn release(&mut self, session: &SessionId) -> bool {
-        let before = self.held.len();
-        self.held.retain(|held| &held.session != session);
-        before != self.held.len()
+    fn free(&mut self, frees: impl Fn(&Closed) -> bool) -> Vec<SessionId> {
+        let mut freed = Vec::new();
+        self.closed.retain(|closed| {
+            let goes = frees(closed);
+            if goes {
+                freed.extend(closed.record.sessions());
+            }
+            !goes
+        });
+        freed
     }
 
     pub(crate) fn expire(&mut self, now_ms: u64) -> Vec<SessionId> {
-        let expired: Vec<SessionId> = self
-            .held
-            .iter()
-            .filter(|held| held.until_ms <= now_ms)
-            .map(|held| held.session.clone())
-            .collect();
-        self.held.retain(|held| held.until_ms > now_ms);
-        self.forget_what_cannot_come_back();
-        expired
+        self.free(|closed| closed.until_ms <= now_ms)
     }
 
-    fn forget_what_cannot_come_back(&mut self) {
-        let held = &self.held;
-        self.records.retain(|record| record.can_come_back(held));
+    pub(crate) fn release(&mut self, closer: Closer) -> Vec<SessionId> {
+        self.free(|closed| closed.by == closer)
     }
 
-    pub(crate) fn pop(&mut self) -> Option<ClosedRecord> {
-        self.records.pop_back()
-    }
-
-    pub(crate) fn take_tab(&mut self, tab: TabId) -> Option<ClosedRecord> {
-        let position = self
-            .records
-            .iter()
-            .rposition(|record| matches!(record, ClosedRecord::Tab(closed) if closed.tab == tab))?;
-        self.records.remove(position)
-    }
-
-    pub(crate) fn take_workspace(&mut self, workspace: WorkspaceId) -> Vec<ClosedRecord> {
-        let (taken, kept) = std::mem::take(&mut self.records)
-            .into_iter()
-            .partition(|record| match record {
-                ClosedRecord::Pane(closed) => closed.workspace == workspace,
-                ClosedRecord::Tab(closed) => {
-                    closed.workspace == workspace && closed.removed_workspace.is_none()
-                }
+    pub(crate) fn free_the_homeless(&mut self, state: &State) -> Vec<SessionId> {
+        let mut freed = Vec::new();
+        loop {
+            let homeless = (0..self.closed.len()).find(|index| {
+                let closed = &self.closed[*index];
+                let home = closed.record.workspace();
+                state.workspace_index(home).is_none()
+                    && !self.closed.iter().skip(*index).any(|later| {
+                        later.by == closed.by
+                            && later.record.workspace() == home
+                            && later.record.brings_back_its_workspace()
+                    })
             });
-        self.records = kept;
-        taken.into_iter().collect()
+            let Some(gone) = homeless.and_then(|index| self.closed.remove(index)) else {
+                return freed;
+            };
+            freed.extend(gone.record.sessions());
+        }
+    }
+
+    pub(crate) fn newest(&self, closer: Closer, tab: Option<TabId>) -> Option<usize> {
+        self.closed.iter().rposition(|closed| {
+            closed.by == closer
+                && tab.is_none_or(
+                    |tab| matches!(&closed.record, ClosedRecord::Tab(held) if held.tab.id == tab),
+                )
+        })
+    }
+
+    pub(crate) fn needs_its_workspace_first(&self, index: usize, state: &State) -> bool {
+        self.closed.get(index).is_some_and(|closed| {
+            state.workspace_index(closed.record.workspace()).is_none()
+                && !closed.record.brings_back_its_workspace()
+        })
+    }
+
+    pub(crate) fn take(&mut self, index: usize) -> Option<ClosedRecord> {
+        self.closed.remove(index).map(|closed| closed.record)
     }
 
     pub(crate) fn superseded_by(&mut self, sessions: &HashSet<SessionId>) {
-        for record in &mut self.records {
-            let panes = record
-                .places_mut()
-                .iter_mut()
-                .flat_map(|place| &mut place.panes);
-            for surface in panes.map(|pane| &mut pane.surface) {
+        for closed in &mut self.closed {
+            for surface in closed.record.surfaces_mut() {
                 if surface
                     .definition
                     .session
@@ -291,7 +414,6 @@ impl UndoHistory {
                 }
             }
         }
-        self.held.retain(|held| !sessions.contains(&held.session));
-        self.forget_what_cannot_come_back();
+        self.closed.retain(|closed| closed.record.can_come_back());
     }
 }

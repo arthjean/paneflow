@@ -106,7 +106,7 @@ fn an_older_client_acts_on_and_hears_of_panes_through_names_only_the_layout_reso
     let closed = old
         .request(
             "layout.apply",
-            json!({"ops": [{"op": "close_pane", "pane": name, "keep_undo": false}]}),
+            json!({"ops": [{"op": "close_pane", "pane": name}]}),
         )
         .unwrap();
     let answered = closed["events"]
@@ -432,7 +432,7 @@ fn a_pane_opened_and_closed_during_a_call_reaches_a_revision_2_client_by_its_pla
         {"op": "split", "target": left, "direction": "vertical", "edge": "after",
             "focus": true, "pane": {"id": pane, "active": 0, "surfaces":
                 [{"id": surface, "definition": {"surface_type": "markdown", "path": "a.md"}}]}},
-        {"op": "close_pane", "pane": pane, "keep_undo": false},
+        {"op": "close_pane", "pane": pane},
     ]});
     let applied = old.request("layout.apply", ops.clone()).unwrap();
     assert_known_by_its_place_only(&mut old, &mut new, &applied, &applied);
@@ -541,14 +541,14 @@ fn a_revision_2_client_follows_what_a_newer_client_does_to_groups_and_layers() {
     act(json!({"op": "reorder_pane", "pane": pane_of(c), "to": 0}));
     assert_eq!(tab_bars(&mut old.client)[0], (left, vec![c, a, b], 0));
 
-    act(json!({"op": "close_pane", "pane": pane_of(a), "keep_undo": true}));
+    act(json!({"op": "close_pane", "pane": pane_of(a), "undoable_for_secs": 60}));
     assert_eq!(tab_bars(&mut old.client)[0], (left, vec![c, b], 0));
     let known = old.client.request("layout.view", json!({})).unwrap();
-    let record = &known["view"]["undo"]["records"][0];
-    assert_eq!(record["pane"]["surfaces"][0]["id"], a, "{record}");
-    for added in ["place", "grouped"] {
-        assert!(record.get(added).is_none(), "{record}");
-    }
+    assert_eq!(
+        known["view"]["undo"],
+        json!({"records": [], "held": []}),
+        "what one client can undo is not shown to another"
+    );
 
     let floated = act(json!({"op": "float_pane", "pane": pane_of(b),
         "bounds": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}));

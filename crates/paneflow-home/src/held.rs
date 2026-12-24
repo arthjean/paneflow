@@ -3,6 +3,8 @@ use std::fs::Metadata;
 use std::io;
 use std::path::Path;
 
+use crate::FolderIdentity;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -16,6 +18,20 @@ pub use windows::{Folder, NewFile};
 const MOST_TRIES: usize = 8;
 
 impl Folder {
+    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
+        Self::delete_whole_if(path, last, |_| Ok(true))
+    }
+
+    pub fn delete_whole_known(
+        path: &Path,
+        last: Option<&OsStr>,
+        known: &FolderIdentity,
+    ) -> io::Result<()> {
+        Self::delete_whole_if(path, last, |folder| {
+            Ok(FolderIdentity::of_opened(folder)? == *known)
+        })
+    }
+
     pub fn folder_or_new(&self, name: &OsStr) -> io::Result<(Self, bool)> {
         for _ in 0..MOST_TRIES {
             match self.folder(name) {
@@ -69,6 +85,10 @@ fn refused(path: &Path, reason: &str) -> io::Error {
 
 fn changed(path: &Path) -> io::Error {
     refused(path, "changed while Paneflow used it")
+}
+
+fn replaced(path: &Path) -> io::Error {
+    refused(path, "is no longer the folder it was")
 }
 
 fn failed(path: &Path, error: &io::Error) -> io::Error {

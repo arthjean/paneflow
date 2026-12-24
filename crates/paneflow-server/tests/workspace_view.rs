@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "workspace_view/closed_worktrees.rs"]
+mod closed_worktrees;
 #[path = "workspace_view/detached.rs"]
 mod detached;
 #[path = "workspace_view/groups.rs"]
@@ -22,6 +24,8 @@ mod round_trip;
 mod set_aside;
 #[path = "workspace_view/terminal_reads.rs"]
 mod terminal_reads;
+#[path = "workspace_view/undo.rs"]
+mod undo;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -704,7 +708,7 @@ fn a_tab_event_arrives_before_the_view_change_and_attachments_survive_a_resumed_
     for op in [
         json!({"op": "rename_tab", "tab": tab, "name": "renamed"}),
         json!({"op": "select_tab", "tab": original}),
-        json!({"op": "close_tab", "tab": tab, "keep_sessions": false}),
+        json!({"op": "close_tab", "tab": tab}),
     ] {
         let kind_wanted = match op["op"].as_str().unwrap() {
             "rename_tab" => "tab.renamed",
@@ -903,7 +907,7 @@ fn back_to_back_requests_on_one_connection_apply_in_order_and_two_clients_conver
     let close = pipelined
         .send_request(
             "layout.apply",
-            json!({"ops": [{"op": "close_pane", "pane": created, "keep_undo": false}]}),
+            json!({"ops": [{"op": "close_pane", "pane": created}]}),
         )
         .expect("the close is sent");
     let focused = pipelined.response(&focus).expect("the focus is answered");
@@ -1405,7 +1409,7 @@ fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
     call(
         &link,
         "layout.apply",
-        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+        json!({"ops":[{"op":"close_pane","pane":pane, "undoable_for_secs": 60}]}),
     );
     assert_eq!(refusal(&link, "surface.event", paste).code, "not_found");
 }
@@ -1425,7 +1429,7 @@ fn undo_skips_a_close_whose_program_ended_and_a_held_session_shows_nowhere_else(
         call(
             &link,
             "layout.apply",
-            json!({"ops": [{"op": "close_pane", "pane": pane, "keep_undo": true}]}),
+            json!({"ops": [{"op": "close_pane", "pane": pane, "undoable_for_secs": 60}]}),
         );
     }
 
@@ -1785,7 +1789,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     call(
         &link,
         "layout.apply",
-        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+        json!({"ops":[{"op":"close_pane","pane":pane, "undoable_for_secs": 60}]}),
     );
     assert_eq!(
         refusal(&link, "client.key", key("key_z", "z")).code,
@@ -1920,7 +1924,7 @@ paneflow.bind('y','broken')";
     call(
         &link,
         "layout.apply",
-        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+        json!({"ops":[{"op":"close_pane","pane":pane, "undoable_for_secs": 60}]}),
     );
     assert_eq!(type_keys("x q enter"), "not_found");
     link.close();
@@ -2277,7 +2281,7 @@ fn client_key_splits_once_for_a_second_client_without_a_window() {
     call(
         &link,
         "layout.apply",
-        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+        json!({"ops":[{"op":"close_pane","pane":pane, "undoable_for_secs": 60}]}),
     );
     assert_eq!(read()["tabs"][0]["panes"].as_array().unwrap().len(), 2);
     assert_eq!(act("u")["tabs"][0]["panes"].as_array().unwrap().len(), 3);

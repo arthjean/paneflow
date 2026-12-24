@@ -1834,7 +1834,7 @@ impl SandboxedPane<'_> {
 
         self.acts(
             "layout.apply",
-            json!({"op": {"op": "close_pane", "pane": pane["pane_id"], "keep_undo": false}}),
+            json!({"op": {"op": "close_pane", "pane": pane["pane_id"]}}),
         );
         let layout = bench.as_window("layout.view", json!({}));
         assert_eq!(session_bound_to(&layout, target.surface), None);

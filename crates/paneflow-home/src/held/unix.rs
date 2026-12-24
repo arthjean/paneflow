@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use super::{changed, failed, refused};
+use super::{changed, failed, refused, replaced};
 
 const FILE_MODE: libc::c_uint = 0o666;
 
@@ -279,7 +279,11 @@ impl Folder {
         self.delete_if_empty(folder)
     }
 
-    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
+    pub(super) fn delete_whole_if(
+        path: &Path,
+        last: Option<&OsStr>,
+        is_the_one: impl FnOnce(&File) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(failed(path, &io::ErrorKind::InvalidInput.into()));
         };
@@ -298,6 +302,9 @@ impl Folder {
             handle,
             path: path.to_path_buf(),
         };
+        if !is_the_one(&folder.handle)? {
+            return Err(replaced(path));
+        }
         folder.delete_what_it_holds(last)?;
         parent.delete_if_empty(&folder)
     }

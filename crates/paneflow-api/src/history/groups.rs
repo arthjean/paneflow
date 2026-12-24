@@ -220,14 +220,6 @@ fn down_snapshot(snapshot: &mut Value) {
             items_mut(workspace, "tabs").for_each(down_model_tab);
         }
     }
-    if let Some(undo) = snapshot.get_mut("undo") {
-        for record in items_mut(undo, "records") {
-            if let Some(pane) = record.get_mut("pane") {
-                down_model_node(pane);
-            }
-            items_mut(record, "panes").for_each(down_model_node);
-        }
-    }
 }
 
 fn down_model_tab(tab: &mut Value) {
@@ -389,18 +381,14 @@ mod tests {
     }
 
     #[test]
-    fn an_older_client_reads_the_model_and_its_undo_records_in_their_old_form() {
+    fn an_older_client_reads_the_model_in_its_old_form() {
         let pane = json!({"id": 21, "slot": 10, "surface": {"id": 121, "definition": {}}});
-        let mut plain = pane.clone();
+        let mut plain = pane;
         plain["kind"] = json!("pane");
         let answer = json!({"epoch": "e", "revision": 4, "attached": true, "view": {
             "revision": 4,
             "state": {"version": 4, "active_workspace": 0, "workspaces": [
                 {"id": 1, "tabs": [{"id": 2, "root": plain}]}
-            ]},
-            "undo": {"held": [], "records": [
-                {"kind": "pane", "workspace": 1, "tab": 2, "worktree": null, "pane": pane},
-                {"kind": "tab", "workspace": 1, "tab": 3, "index": 0, "panes": [pane]},
             ]},
         }});
         let old = History::shipped().down_result(&Layouts::default(), OLD, "layout.view", answer);
@@ -410,8 +398,6 @@ mod tests {
         assert_eq!(root["kind"].take(), "pane");
         root.as_object_mut().unwrap().remove("kind");
         assert_eq!(root, expected);
-        assert_eq!(view["undo"]["records"][0]["pane"], expected);
-        assert_eq!(view["undo"]["records"][1]["panes"], json!([expected]));
         assert_eq!(view["state"]["version"], 3);
         let unchanged = json!({"epoch": "e", "revision": 4, "attached": true, "view": null});
         assert_eq!(

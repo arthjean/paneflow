@@ -44,6 +44,7 @@ struct Bench {
     tools: tempfile::TempDir,
     core: Option<Arc<SessionHost>>,
     server: Option<support::Server>,
+    lane: Option<Arc<dyn paneflow_host::worker_lane::WorkerLane>>,
 }
 
 impl Bench {
@@ -60,6 +61,7 @@ impl Bench {
             tools: tempfile::tempdir().unwrap(),
             core: None,
             server: None,
+            lane: None,
         };
         bench.open_core();
         bench
@@ -96,16 +98,16 @@ impl Bench {
         self.server = Some(support::Server::running(
             paneflow_serve::open_with(self.core(), Default::default()).unwrap(),
         ));
+        self.lane = self.server.as_ref().map(support::Server::lane);
     }
 
     fn call(&self, principal: &Principal, method: &str, params: Value) -> Result<Value, String> {
-        self.server
+        self.lane
             .as_ref()
             .unwrap()
-            .lane()
             .call(
                 &LaneCaller {
-                    client_id: "sandbox-inheritance",
+                    client_id: &format!("{principal:?}"),
                     principal,
                     peer: None,
                 },
@@ -595,7 +597,7 @@ fn a_sandboxed_pane_cannot_bring_back_a_surface_it_may_not_create() {
     };
     register(&bench, &silent);
     let (surface, slot) = beside(&bench, &Principal::Window, "silent.plain").unwrap();
-    let close = json!({"op": "close_pane", "pane": slot, "keep_undo": true});
+    let close = json!({"op": "close_pane", "pane": slot, "undoable_for_secs": 60});
     bench
         .call(&parent, "layout.apply", json!({"op": close}))
         .unwrap();
@@ -611,8 +613,10 @@ fn a_sandboxed_pane_cannot_bring_back_a_surface_it_may_not_create() {
     }
     assert_eq!(layout_state(&bench), before);
     assert_eq!(*silent.started.lock().unwrap(), [(surface, None)]);
-    window(&bench, "layout.apply", json!({"op": undo}));
-    assert_eq!(silent.has_started(2).len(), 2);
+    let of_another = bench
+        .call(&Principal::Window, "layout.apply", json!({"op": undo}))
+        .unwrap_err();
+    assert!(of_another.contains("not_found"), "{of_another}");
 }
 
 #[test]
@@ -633,7 +637,7 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
     for (principal, op) in [
         (
             &parent,
-            json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+            json!({"op": "close_pane", "pane": slot, "undoable_for_secs": 60}),
         ),
         (&parent, json!({"op": "undo_close", "tab": null})),
     ] {
@@ -641,7 +645,11 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
             .call(principal, "layout.apply", json!({"op": op}))
             .unwrap();
     }
-    assert_eq!(gauge.has_started(2), [confined.clone(), confined.clone()]);
+    assert_eq!(
+        *gauge.started.lock().unwrap(),
+        std::slice::from_ref(&confined),
+        "a held surface keeps running until its undo"
+    );
 
     for confines in [false, true] {
         bench.close_core();
@@ -662,7 +670,7 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
             json!({"op": "float_pane", "pane": slot,
                 "bounds": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}),
             json!({"op": "move_pane", "pane": slot, "target": plain, "direction": "vertical", "edge": "after"}),
-            json!({"op": "close_pane", "pane": slot, "keep_undo": true}),
+            json!({"op": "close_pane", "pane": slot, "undoable_for_secs": 60}),
             json!({"op": "undo_close", "tab": null}),
         ] {
             window(&bench, "layout.apply", json!({"op": op}));
@@ -678,7 +686,7 @@ fn a_surface_created_in_a_sandbox_starts_again_only_in_it() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let expected = if confines {
-            vec![confined.clone(); 2]
+            vec![confined.clone()]
         } else {
             Vec::new()
         };

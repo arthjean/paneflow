@@ -121,7 +121,8 @@ impl PaneFlowApp {
                 cx.notify();
             }
             pane::PaneEvent::CloseViewRequested(surface) => {
-                self.close_surface_entity_through_model(*surface, cx);
+                let undoable_for_secs = self.undoable_at_the_server();
+                self.close_surface_entity_through_model(*surface, undoable_for_secs, cx);
             }
             pane::PaneEvent::CloseRequested => {
                 self.request_close(CloseTarget::Pane(pane), None, cx);
@@ -362,17 +363,13 @@ impl PaneFlowApp {
         self.move_surface_through_model(&surface, &target, edge, cx);
     }
 
-    pub(crate) fn remove_pane_from_layout(&mut self, pane: Entity<Pane>, cx: &mut Context<Self>) {
-        self.close_pane_through_model(&pane, false, cx);
-    }
-
     fn close_surface_of_finished_program(
         &mut self,
         terminal: &Entity<TerminalView>,
         cx: &mut Context<Self>,
     ) {
         if !self.session_exit_pending && terminal.read(cx).exit_closes_pane() {
-            self.close_surface_entity_through_model(terminal.entity_id(), cx);
+            self.close_surface_entity_through_model(terminal.entity_id(), 0, cx);
         }
     }
 

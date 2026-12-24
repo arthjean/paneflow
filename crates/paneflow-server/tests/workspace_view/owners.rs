@@ -537,12 +537,12 @@ fn a_closed_terminal_leaves_its_owner_and_comes_back_without_one() {
             open_another_tab(setup, moving.shared.workspace);
             apply(
                 setup,
-                json!({"op": "close_tab", "tab": tab, "keep_sessions": true}),
+                json!({"op": "close_tab", "tab": tab, "undoable_for_secs": 60}),
             );
         } else {
             apply(
                 setup,
-                json!({"op": "close_pane", "pane": pane, "keep_undo": true}),
+                json!({"op": "close_pane", "pane": pane, "undoable_for_secs": 60}),
             );
         }
         let told = moving.told(&moving.owner.1, None);

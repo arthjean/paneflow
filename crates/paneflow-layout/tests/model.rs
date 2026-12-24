@@ -39,7 +39,7 @@ fn ids_come_from_one_increasing_counter_and_a_closed_id_never_returns() {
     let closed = fx.pane_id("b");
     fx.apply(Op::ClosePane {
         pane: closed,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     let mut seen = Vec::new();
     for _ in 0..50 {
@@ -330,7 +330,7 @@ fn closing_the_focused_pane_holds_its_session_and_focuses_the_previous_sibling()
     assert_eq!(fx.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(fx.shape(0, 0), "V(0.625 a, 0.375 c)");
     assert_eq!(fx.focused(0, 0).as_deref(), Some("a"));
@@ -339,7 +339,7 @@ fn closing_the_focused_pane_holds_its_session_and_focuses_the_previous_sibling()
     let first = fx.pane_id("a");
     fx.apply(Op::ClosePane {
         pane: first,
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(fx.focused(0, 0).as_deref(), Some("c"));
 }
@@ -360,7 +360,7 @@ fn closing_a_group_holds_every_pane_of_it() {
     });
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold b", "hold c"]);
 }
@@ -372,7 +372,7 @@ fn removing_a_pane_stops_its_sessions_at_once_and_records_nothing() {
     fx.split("a", Direction::Vertical, "b");
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(fx.shape(0, 0), "a");
     assert_eq!(effects(&applied, &fx), ["stop b"]);
@@ -386,7 +386,7 @@ fn closing_the_last_pane_of_a_tab_closes_the_tab_and_undo_brings_it_back() {
     let second = fx.tab(ws, "two", "b");
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold b"]);
     assert_eq!(fx.model.state().workspaces[0].tabs.len(), 1);
@@ -416,7 +416,7 @@ fn closing_the_last_pane_of_a_workspace_removes_it_and_undo_recreates_it_in_plac
     });
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold b"]);
     let titles: Vec<&str> = fx
@@ -449,7 +449,7 @@ fn a_last_pane_closed_without_undo_removes_its_workspace_and_records_nothing() {
     fx.workspace("beta", "b");
     let applied = fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(effects(&applied, &fx), ["stop b"]);
     assert_eq!(fx.model.state().workspaces.len(), 1);
@@ -459,6 +459,8 @@ fn a_last_pane_closed_without_undo_removes_its_workspace_and_records_nothing() {
 
     fx.apply(Op::CloseSurface {
         surface: fx.surface_id("a"),
+        keep_last: false,
+        undoable_for_secs: 0,
     });
     assert!(fx.model.state().workspaces.is_empty());
     assert!(fx.model.undo_history().is_empty());
@@ -476,7 +478,11 @@ fn closing_a_surface_keeps_the_neighbour_active_and_stops_its_session() {
     });
     assert_eq!(fx.shape(0, 0), "a+b*");
     let b = fx.model.state().slot(pane).unwrap().panes[1].surface.id;
-    let applied = fx.apply(Op::CloseSurface { surface: b });
+    let applied = fx.apply(Op::CloseSurface {
+        surface: b,
+        keep_last: false,
+        undoable_for_secs: 0,
+    });
     assert_eq!(fx.shape(0, 0), "a");
     assert_eq!(effects(&applied, &fx), ["stop b"]);
 }
@@ -488,8 +494,9 @@ fn closing_a_tab_records_it_and_holds_its_programs() {
     let second = fx.tab(ws, "two", "b");
     fx.split("b", Direction::Vertical, "c");
     let applied = fx.apply(Op::CloseTab {
-        tab: second,
-        keep_sessions: true,
+        tab: Some(second),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold b", "hold c"]);
     assert_eq!(fx.model.state().workspaces[0].tabs.len(), 1);
@@ -509,8 +516,9 @@ fn closing_a_tab_without_its_sessions_stops_them_and_records_nothing() {
     let second = fx.tab(ws, "two", "b");
     fx.split("b", Direction::Vertical, "c");
     let applied = fx.apply(Op::CloseTab {
-        tab: second,
-        keep_sessions: false,
+        tab: Some(second),
+        workspace: None,
+        undoable_for_secs: 0,
     });
     assert_eq!(effects(&applied, &fx), ["stop b", "stop c"]);
     assert!(fx.model.held_sessions().is_empty());
@@ -528,7 +536,7 @@ fn a_forgotten_session_is_neither_held_nor_reattached_by_undo() {
     fx.split("a", Direction::Vertical, "b");
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert_eq!(fx.model.held_sessions(), [session("b")]);
     fx.model
@@ -551,8 +559,9 @@ fn closing_the_last_tab_removes_the_workspace_and_selects_the_next_one() {
     });
     let tab = fx.tab_id(0, 0);
     let applied = fx.apply(Op::CloseTab {
-        tab,
-        keep_sessions: true,
+        tab: Some(tab),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     let state = fx.model.state();
     assert_eq!(state.workspaces.len(), 1);
@@ -568,8 +577,9 @@ fn closing_the_last_tab_of_the_last_workspace_leaves_no_workspace() {
     fx.workspace("alpha", "a");
     let tab = fx.tab_id(0, 0);
     fx.apply(Op::CloseTab {
-        tab,
-        keep_sessions: true,
+        tab: Some(tab),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert!(fx.model.state().workspaces.is_empty());
     fx.apply(Op::UndoClose { tab: Some(tab) });
@@ -591,6 +601,7 @@ fn closing_a_workspace_stops_every_session_and_moves_to_the_next_one() {
     let applied = fx.apply(Op::CloseWorkspace {
         workspace: alpha,
         focus: true,
+        undoable_for_secs: 0,
     });
     assert_eq!(effects(&applied, &fx), ["stop a"]);
     assert_eq!(fx.model.state().active_workspace, 0);
@@ -966,6 +977,7 @@ fn close(fx: &mut Fixture, workspace: WorkspaceId) {
     fx.apply(Op::CloseWorkspace {
         workspace,
         focus: false,
+        undoable_for_secs: 0,
     });
 }
 
@@ -1332,12 +1344,12 @@ fn undo_within_the_hold_reattaches_and_after_it_finds_nothing() {
     fx.split("a", Direction::Vertical, "b");
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     fx.advance(59_000);
     let applied = fx.apply(Op::UndoClose { tab: None });
     assert_eq!(effects(&applied, &fx), ["reattach b"]);
-    assert_eq!(fx.shape(0, 0), "H(0.500 a, 0.500 b)");
+    assert_eq!(fx.shape(0, 0), "V(0.500 a, 0.500 b)");
     assert_eq!(fx.focused(0, 0).as_deref(), Some("b"));
     assert_eq!(
         fx.model
@@ -1350,7 +1362,7 @@ fn undo_within_the_hold_reattaches_and_after_it_finds_nothing() {
 
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("b"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     fx.advance(60_000);
     assert_eq!(
@@ -1376,7 +1388,7 @@ fn a_thirty_third_record_evicts_the_oldest_and_stops_its_held_session() {
         fx.split("keep", Direction::Vertical, name);
         last = Some(fx.apply(Op::ClosePane {
             pane: fx.pane_id(name),
-            keep_undo: true,
+            undoable_for_secs: 60,
         }));
     }
     let applied = last.unwrap();
@@ -1404,7 +1416,7 @@ fn undo_on_a_zoomed_tab_ends_the_zoom_and_brings_the_pane_back() {
     fx.split("b", Direction::Vertical, "c");
     fx.apply(Op::ClosePane {
         pane: fx.pane_id("c"),
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     let tab = fx.tab_id(0, 0);
     fx.apply(Op::SetZoom {
@@ -1425,8 +1437,9 @@ fn a_closed_tab_comes_back_at_its_place_with_its_layout() {
     fx.split("b", Direction::Vertical, "c");
     fx.tab(ws, "three", "d");
     fx.apply(Op::CloseTab {
-        tab: second,
-        keep_sessions: true,
+        tab: Some(second),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     let applied = fx.apply(Op::UndoClose { tab: Some(second) });
     assert_eq!(effects(&applied, &fx), ["reattach b", "reattach c"]);
@@ -1452,6 +1465,7 @@ fn launching_a_template_replaces_the_active_tab_tree() {
         },
         focus: Some(focus),
         cwd: Some("/work/template".into()),
+        undoable_for_secs: 60,
     });
     assert_eq!(fx.shape(0, 0), "V(0.500 left, 0.500 right)");
     assert_eq!(
@@ -1474,6 +1488,7 @@ fn a_template_closes_the_tab_it_replaces_as_closing_that_tab_would() {
         root: NewNode::Pane(fresh),
         focus: None,
         cwd: None,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["spawn fresh", "hold a", "hold b"]);
     assert!(
@@ -1507,6 +1522,7 @@ fn a_template_fills_an_empty_active_tab_in_place() {
         root: NewNode::Pane(fresh),
         focus: None,
         cwd: None,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["spawn fresh"]);
     assert_eq!(fx.tab_id(0, 0), empty);
@@ -1677,7 +1693,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         },
         23 => Op::CloseLayer {
             layer: layer?,
-            keep_undo: rng.below(2) == 0,
+            undoable_for_secs: if rng.below(2) == 0 { 60 } else { 0 },
         },
         24 => Op::DockPane { pane: pick(rng)? },
         0..=3 => {
@@ -1694,7 +1710,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         }
         4 => Op::ClosePane {
             pane: pick(rng)?,
-            keep_undo: rng.below(2) == 0,
+            undoable_for_secs: if rng.below(2) == 0 { 60 } else { 0 },
         },
         5 => Op::SwapPanes {
             a: pick(rng)?,
@@ -1746,8 +1762,9 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
             }
         }
         12 => Op::CloseTab {
-            tab: tab.id,
-            keep_sessions: true,
+            tab: Some(tab.id),
+            workspace: None,
+            undoable_for_secs: 60,
         },
         13 => Op::UndoClose { tab: None },
         14 => {
@@ -1772,6 +1789,8 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
             } else {
                 Op::CloseSurface {
                     surface: panes[rng.below(panes.len())].surface.id,
+                    keep_last: false,
+                    undoable_for_secs: 0,
                 }
             }
         }
@@ -1900,7 +1919,7 @@ fn an_id_held_by_the_undo_history_cannot_be_reserved_again() {
     let closed = fx.pane_id("b");
     fx.apply(Op::ClosePane {
         pane: closed,
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert!(fx.model.state().slot(closed).is_none());
     assert!(!fx.model.reserve_exact(closed.get()));
@@ -1918,8 +1937,9 @@ fn a_reopened_tab_keeps_its_worktree() {
         worktree: Some("/repo/wt-a".to_string()),
     });
     fx.apply(Op::CloseTab {
-        tab,
-        keep_sessions: true,
+        tab: Some(tab),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert!(fx.model.state().tab(tab).is_none());
     fx.apply(Op::UndoClose { tab: Some(tab) });
@@ -1989,7 +2009,7 @@ fn every_event_of_an_op_is_scoped_with_the_ids_it_concerns_even_once_closed() {
 
     let closed = fx.apply(Op::ClosePane {
         pane: b,
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     let surface_closed = closed
         .events
@@ -2060,8 +2080,9 @@ fn the_events_of_every_workspace_change_rebuild_its_order() {
     }
     let held = order(&fx);
     let closed = fx.apply(Op::CloseTab {
-        tab: fx.tab_id(1, 0),
-        keep_sessions: true,
+        tab: Some(fx.tab_id(1, 0)),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert_eq!(moved(&closed.events), []);
     assert_eq!(replayed(held, &closed.events), order(&fx));

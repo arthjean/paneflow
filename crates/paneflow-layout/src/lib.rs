@@ -5,6 +5,7 @@ mod limits;
 mod model;
 mod ops;
 mod outcome;
+mod reopen;
 mod saved;
 mod session;
 mod tree;
@@ -29,12 +30,13 @@ pub use ops::{
     Edge, MAX_LABEL_CHARS, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset,
     explicit_name, numbered_label, workspace_title,
 };
-pub use outcome::{Outcome, Zoomed};
+pub use outcome::{Outcome, Reopened, Zoomed};
 pub use saved::{Resumed, resume};
 pub use session::{Loaded, export, export_node, load};
 pub use undo::{
-    CLOSED_SESSION_GRACE_MS, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,
-    GroupedAt, HeldSession, MAX_CLOSED_RECORDS, UndoHistory,
+    ClosedDetached, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, Closer,
+    FloatedAt, Frame, GroupedAt, HeldSession, MAX_CLOSED_RECORDS, MAX_UNDOABLE_SECS, UndoHistory,
+    WINDOW_UNDOABLE_SECS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +51,7 @@ pub enum OpError {
     TotalSurfaceLimit,
     IdsExhausted,
     Invalid,
+    LastPane,
 }
 
 impl OpError {
@@ -63,6 +66,7 @@ impl OpError {
             Self::TotalSurfaceLimit => "total_surface_limit",
             Self::IdsExhausted => "ids_exhausted",
             Self::Invalid => "invalid",
+            Self::LastPane => "last_pane",
         }
     }
 }
@@ -111,8 +115,6 @@ pub struct Applied {
 pub struct Snapshot {
     pub revision: u64,
     pub state: State,
-    #[serde(default)]
-    pub undo: UndoHistory,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,18 +143,17 @@ impl Model {
                 active_space: None,
             },
             IdSource::starting_at(1),
-            UndoHistory::default(),
         )
     }
 
-    pub(crate) fn from_parts(mut state: State, counter: IdSource, undo: UndoHistory) -> Self {
+    pub(crate) fn from_parts(mut state: State, counter: IdSource) -> Self {
         state.settle_places();
         Self {
             state,
             counter,
             reserved: BTreeSet::new(),
             revision: 0,
-            undo,
+            undo: UndoHistory::default(),
             limits: Limits::default(),
         }
     }
@@ -269,12 +270,22 @@ impl Model {
     }
 
     pub fn apply(&mut self, op: Op, now_ms: u64) -> Result<Applied, OpError> {
+        self.apply_for(Some(Closer::LOCAL), op, now_ms)
+    }
+
+    pub fn apply_for(
+        &mut self,
+        closer: Option<Closer>,
+        op: Op,
+        now_ms: u64,
+    ) -> Result<Applied, OpError> {
         let ids = self.counter.clone();
-        self.apply_with_ids(op, now_ms, &ids)
+        self.apply_with_ids(closer, op, now_ms, &ids)
     }
 
     pub fn apply_with_ids(
         &mut self,
+        closer: Option<Closer>,
         op: Op,
         now_ms: u64,
         ids: &IdSource,
@@ -287,6 +298,8 @@ impl Model {
             effects: Vec::new(),
             focus: None,
             zoom: None,
+            reopened: None,
+            closer,
             now_ms,
             limits: self.limits,
         };
@@ -303,7 +316,10 @@ impl Model {
             && scratch.undo == self.undo
             && scratch.reserved == self.reserved
             && scratch.effects.is_empty();
-        let outcome = Outcome::between(&self.state, &scratch.state, scratch.zoom);
+        let outcome = Outcome {
+            reopened: scratch.reopened,
+            ..Outcome::between(&self.state, &scratch.state, scratch.zoom)
+        };
         if unchanged {
             return Ok(Applied {
                 revision: self.revision,
@@ -348,14 +364,12 @@ impl Model {
         Snapshot {
             revision: self.revision,
             state: self.state.clone(),
-            undo: self.undo.clone(),
         }
     }
 
     pub fn restore(&mut self, mut snapshot: Snapshot) -> Vec<Event> {
         snapshot.state.settle_places();
-        snapshot.undo.settle_places();
-        let highest = highest_id(&snapshot.state).max(snapshot.undo.highest_id());
+        let highest = highest_id(&snapshot.state).max(self.undo.highest_id());
         if highest >= self.counter.next_value() {
             self.counter.claim(highest);
         }
@@ -364,7 +378,7 @@ impl Model {
         }
         let events = events::diff(&self.state, &snapshot.state);
         self.state = snapshot.state;
-        self.undo = snapshot.undo;
+        self.settle_undo();
         self.revision = snapshot.revision;
         events
     }
@@ -395,12 +409,26 @@ impl Model {
         self.undo.superseded_by(sessions);
     }
 
+    fn settle_undo(&mut self) -> Vec<SessionId> {
+        let shown = self
+            .state
+            .surfaces()
+            .filter_map(|surface| surface.session().cloned())
+            .collect();
+        self.undo.superseded_by(&shown);
+        self.undo.free_the_homeless(&self.state)
+    }
+
     pub fn expire_holds(&mut self, now_ms: u64) -> Vec<Effect> {
-        self.undo
-            .expire(now_ms)
-            .into_iter()
-            .map(|session| Effect::Stop { session })
-            .collect()
+        let mut freed = self.undo.expire(now_ms);
+        freed.extend(self.undo.free_the_homeless(&self.state));
+        stops(freed)
+    }
+
+    pub fn release_closer(&mut self, closer: Closer) -> Vec<Effect> {
+        let mut freed = self.undo.release(closer);
+        freed.extend(self.undo.free_the_homeless(&self.state));
+        stops(freed)
     }
 
     pub fn held_sessions(&self) -> Vec<SessionId> {
@@ -408,23 +436,38 @@ impl Model {
     }
 }
 
-fn collect_ids(state: &State) -> Vec<u64> {
-    let mut ids = Vec::new();
-    for ws in &state.workspaces {
-        ids.push(ws.id.get());
-        for tab in &ws.tabs {
-            ids.push(tab.id.get());
-            ids.extend(tab.floating.iter().map(|layer| layer.id.get()));
-            for root in tab.roots() {
-                ids.extend(root.split_ids().into_iter().map(SplitId::get));
-            }
-        }
-        for pane in ws.panes() {
-            ids.extend(pane.owned_ids());
-        }
-        ids.extend(ws.detached.iter().map(|surface| surface.id.get()));
+fn stops(sessions: Vec<SessionId>) -> Vec<Effect> {
+    sessions
+        .into_iter()
+        .map(|session| Effect::Stop { session })
+        .collect()
+}
+
+pub(crate) fn root_ids(root: &Node) -> Vec<u64> {
+    let mut ids: Vec<u64> = root.split_ids().into_iter().map(SplitId::get).collect();
+    for slot in root.slots() {
+        ids.push(slot.id.get());
+        ids.extend(slot.panes.iter().flat_map(Pane::owned_ids));
     }
     ids
+}
+
+pub(crate) fn tab_ids(tab: &Tab) -> Vec<u64> {
+    let mut ids = vec![tab.id.get()];
+    ids.extend(tab.floating.iter().map(|layer| layer.id.get()));
+    ids.extend(tab.roots().flat_map(root_ids));
+    ids
+}
+
+pub(crate) fn workspace_ids(ws: &Workspace) -> Vec<u64> {
+    let mut ids = vec![ws.id.get()];
+    ids.extend(ws.tabs.iter().flat_map(tab_ids));
+    ids.extend(ws.detached.iter().map(|surface| surface.id.get()));
+    ids
+}
+
+fn collect_ids(state: &State) -> Vec<u64> {
+    state.workspaces.iter().flat_map(workspace_ids).collect()
 }
 
 impl State {

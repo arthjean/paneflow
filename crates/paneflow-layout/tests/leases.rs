@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::Fixture;
-use paneflow_layout::{Direction, Edge, IdBlock, IdSource, Model, Op, Snapshot};
+use paneflow_layout::{Closer, Direction, Edge, IdBlock, IdSource, Model, Op, Snapshot};
 
 fn block(start: u64, end: u64) -> IdBlock {
     IdBlock { start, end }
@@ -70,7 +70,7 @@ fn an_op_replayed_by_the_authority_with_the_client_cursor_gives_the_same_state()
     }
     let mirror = IdSource::leased(&blocks, ids_from);
     authority
-        .apply_with_ids(received, 2, &mirror)
+        .apply_with_ids(Some(Closer::LOCAL), received, 2, &mirror)
         .expect("the authority applies the same split");
     assert!(!mirror.is_overdrawn());
     assert_eq!(authority.state(), window.model.state());
@@ -78,7 +78,7 @@ fn an_op_replayed_by_the_authority_with_the_client_cursor_gives_the_same_state()
 }
 
 #[test]
-fn a_snapshot_keeps_zoom_focus_and_undo_through_its_wire_form() {
+fn a_snapshot_keeps_zoom_and_focus_and_leaves_the_closes_of_every_client_out() {
     let mut fx = Fixture::new();
     fx.workspace("alpha", "a");
     fx.split("a", Direction::Vertical, "b");
@@ -91,17 +91,17 @@ fn a_snapshot_keeps_zoom_focus_and_undo_through_its_wire_form() {
     let c = fx.pane_id("c");
     fx.apply(Op::ClosePane {
         pane: c,
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     fx.apply(Op::SetZoom { tab, pane: Some(b) });
     let snapshot = fx.model.snapshot();
-    assert!(!snapshot.undo.is_empty());
+    assert!(!fx.model.undo_history().is_empty());
     let encoded = serde_json::to_string(&snapshot).expect("a snapshot encodes");
+    assert!(!encoded.contains(&common::session("c").to_string()));
     let decoded: Snapshot = serde_json::from_str(&encoded).expect("a snapshot decodes");
     assert_eq!(decoded, snapshot);
     let mut restored = Model::new();
     restored.restore(decoded);
     assert_eq!(restored.state(), fx.model.state());
-    assert_eq!(restored.undo_history(), fx.model.undo_history());
-    assert!(restored.next_id() > snapshot.undo.highest_id());
+    assert!(restored.undo_history().is_empty());
 }

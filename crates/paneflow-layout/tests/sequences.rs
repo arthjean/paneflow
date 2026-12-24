@@ -7,7 +7,7 @@ use crate::model::{Rng, check_invariants};
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{
     Bounds, Direction, Edge, Effect, LayerId, Model, NewNode, Node, Op, PaneId, Slot, SlotId, Tab,
-    Workspace, export, load,
+    TabId, Workspace, WorkspaceId, export, load,
 };
 
 const SEEDS: [u64; 12] = [
@@ -203,7 +203,7 @@ fn next_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         22 => Op::UndoClose { tab: None },
         _ => Op::ClosePane {
             pane: named(rng)?,
-            keep_undo: rng.below(4) > 0,
+            undoable_for_secs: if rng.below(4) > 0 { 60 } else { 0 },
         },
     })
 }
@@ -219,13 +219,29 @@ fn closing_then_undoing_restores_the_group(model: &Model, closed: SlotId, now: u
         return;
     };
     let before = places(&trial)[&slot].clone();
+    let held = placed(&trial);
     let op = Op::ClosePane {
         pane: closed,
-        keep_undo: true,
+        undoable_for_secs: 60,
     };
     trial.apply(op, now).unwrap();
     trial.apply(Op::UndoClose { tab: None }, now).unwrap();
     assert_eq!(places(&trial).get(&slot), Some(&before), "{label}");
+    assert_eq!(placed(&trial), held, "{label}");
+}
+
+type PlacedTab = (TabId, Option<Node>, Vec<(LayerId, Bounds, Node)>);
+
+fn placed(model: &Model) -> Vec<(WorkspaceId, Vec<PlacedTab>)> {
+    let tab = |tab: &Tab| {
+        let floating = tab.floating.iter();
+        let layers = floating.map(|layer| (layer.id, layer.bounds, layer.root.clone()));
+        (tab.id, tab.root.clone(), layers.collect())
+    };
+    let workspaces = model.state().workspaces.iter();
+    workspaces
+        .map(|ws| (ws.id, ws.tabs.iter().map(tab).collect()))
+        .collect()
 }
 
 fn shape(model: &Model) -> Vec<String> {

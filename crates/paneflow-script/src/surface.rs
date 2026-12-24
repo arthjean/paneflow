@@ -113,10 +113,33 @@ async fn event(lua: Lua, (handle, event): (Table, Table)) -> mlua::Result<MultiV
     invoke(lua, "surface.event".into(), LuaValue::Table(params)).await
 }
 
-async fn close(lua: Lua, handle: Table) -> mlua::Result<MultiValue> {
+fn close_options(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<i64>> {
+    let mut undoable_for_secs = None;
+    for pair in opts.iter().flat_map(Table::pairs::<String, LuaValue>) {
+        match pair? {
+            (name, LuaValue::Integer(secs)) if name == "undoable_for_secs" => {
+                undoable_for_secs = Some(secs);
+            }
+            (name, value) => {
+                return Err(located(
+                    lua,
+                    format!(
+                        "surface:close: {name} cannot be a {}; the option is undoable_for_secs (an integer)",
+                        value.type_name()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(undoable_for_secs)
+}
+
+async fn close(lua: Lua, (handle, opts): (Table, Option<Table>)) -> mlua::Result<MultiValue> {
+    let undoable_for_secs = close_options(&lua, opts)?;
     let op = lua.create_table()?;
     op.set("op", "close_surface")?;
     op.set("surface", handle.get::<u64>("id")?)?;
+    op.set("undoable_for_secs", undoable_for_secs)?;
     let params = lua.create_table()?;
     params.set("op", op)?;
     let answer = invoke(lua, "layout.apply".into(), LuaValue::Table(params)).await?;

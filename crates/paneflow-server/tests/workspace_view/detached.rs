@@ -174,7 +174,7 @@ fn no_cleanup_ends_a_terminal_outside_a_tab() {
     call(
         &link,
         "layout.apply",
-        json!({"ops": [{"op": "close_tab", "tab": tab, "keep_sessions": false}]}),
+        json!({"ops": [{"op": "close_tab", "tab": tab}]}),
     );
     assert_eq!(placement(&link, workspace, surface), "detached");
     assert_eq!(pid(&link, &session), process, "its last tab closed");

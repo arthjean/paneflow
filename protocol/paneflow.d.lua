@@ -358,10 +358,12 @@ function surface:call(method, args) end
 ---@return integer? code
 function surface:event(event) end
 
+---Close it and stop its program. In a key function or an action a client started, undoable_for_secs keeps the program for that client's paneflow.client.undo_close, 600 seconds at most.
+---@param opts { undoable_for_secs: integer? }?
 ---@return boolean? closed
 ---@return string? message
 ---@return integer? code
-function surface:close() end
+function surface:close(opts) end
 
 ---Hold a surface by its id, or the one the script runs for.
 ---@class paneflow.surface
@@ -1667,7 +1669,7 @@ function paneflow.on(event, fn) end
 ---@class paneflow.sent.surface_owner_changed
 ---@field owner? string The client whose size the terminal has; null when nobody owns it
 ---@field previous_owner? string
----@field reason string What moved the ownership: take, request, create, disown, detach, lost, disconnect or restore
+---@field reason string What moved the ownership: take, request, create, disown, detach, lost, disconnect, restore or undo
 ---@field session string The terminal session id the host assigned
 ---@field surface_id? integer The surface that shows the session, or the id this client asked for it with
 ---@field workspace_id? integer null while no workspace shows the session
@@ -2150,6 +2152,21 @@ paneflow.client.set_label = function(params) end
 ---@return integer? code
 paneflow.client.set_script = function(params) end
 
+---@class paneflow.client.undo_close.params
+
+---@class paneflow.client.undo_close.result
+---@field revision integer
+---@field surface_id? integer
+---@field tab_id? integer
+---@field workspace_id integer
+
+---Bring back the last thing this connection closed with undoable_for_secs: a pane, a group, a floating window, a detached terminal, a tab or a whole workspace, where it was, with its ids and its running programs.
+---@param params paneflow.client.undo_close.params?
+---@return paneflow.client.undo_close.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.undo_close = function(params) end
+
 ---@class paneflow.client.unfollow.params
 ---@field method string The stream client.follow named
 
@@ -2336,7 +2353,7 @@ paneflow.keymap.list = function(params) end
 
 ---@class paneflow.layout.adopt.params
 ---@field acknowledged integer The last revision the worker acknowledged to this client
----@field view table The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}, undo}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split
+---@field view table The layout model as plain data: {revision, state: {version, workspaces, active_workspace, active_space}}, every workspace, tab, slot, pane, split and surface carrying its stable id; a node is a pane, a group of panes at one place, or a split
 
 ---@class paneflow.layout.adopt.result
 ---@field accepted boolean
@@ -2363,7 +2380,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most unless the server was started with another --max-group-panes. With keep_undo, undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. API revision 14 adds create_detached, detach_surface and place_surface, the ops behind surface.create with detached, surface.detach and surface.place. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. The server answers once the change is on its disk: a change it cannot save is refused with data {reason: not_saved} and the cause in the message, and one sent while it stops fails conflict with data {reason: shutting_down}. A missing id returns not_found. rename_surface, rename_tab and rename_workspace trim the name, drop its control characters and keep its first 128 characters; an empty name gives a surface or a tab its generated name back, and a workspace the name of its folder. Going past a limit of the server is refused with nothing created, the message names the limit, its value and the option that sets it, and data {reason, limit} holds the reason and the value: pane_limit for the panes of a tab, tab_limit for the tabs of a workspace, surface_limit for the panes of a group, workspace_limit for the workspaces and total_surface_limit for the surfaces of the server. server.status shows the limits as limits. A server restarted with a lower limit keeps everything it holds. Other model refusals include zoomed, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer} closes its panes. Every pane holds one surface: the tabs of a pane are a group of panes that share a slot, add_surface adds a pane to the slot. An op whose pane field names a slot acts on the whole group. With the id of one pane of a group, close_pane, move_pane, float_pane, dock_pane and move_pane_to_new_tab take only that pane out, swap_panes trades it alone, and focus_pane, set_zoom and zoom_pane bring it to the front; every other op acts on its group. A group left with one pane becomes a plain pane, and one holds 8 panes at most unless the server was started with another --max-group-panes. undo_close gives a closed group back with its panes, their order and the one on screen, and puts a pane closed alone back at its rank. API revision 9 adds the ops and fields that follow. reorder_pane {pane, to} moves one pane to a rank of its group. lower_layer {layer, below} sends a layer to the back, or right behind the layer below names; raise_layer {layer, above} brings it to the front, or right in front of the layer above names; a layer of another tab is refused invalid. resize_pane {before, after, direction, ratio} moves the border between two panes that a split of that direction separates, where ratio is the share of the part that holds before. zoom_pane {pane, tab, zoom} zooms a pane, or the focused pane of the tab or of the shown tab; without zoom it toggles. split and move_pane take ratio, the share of the part before the new border, above 0, below 1 and 0.5 when absent. The pane of split and open_floating may be a whole layout {kind: split, direction, ratios, children}, whose leaves are {kind: pane, id, surfaces, active}; open_floating without tab opens in the shown tab, and open_tab with focus false leaves the shown tab in place. reorder_workspace {workspace, before} places a workspace before another, or last without before and to. move_pane, move_surface and swap_panes work across tabs and workspaces: when the pane in use moves, the focus and the shown tab follow it; any other pane leaves them in place. A tab left empty closes. move_tab and move_pane_to_new_tab always show the tab they place. API revision 14 adds create_detached, detach_surface and place_surface, the ops behind surface.create with detached, surface.detach and surface.place. API revision 22 adds undoable_for_secs to close_surface, close_pane, close_layer, close_tab, close_workspace and launch_template, for the tab it replaces: the seconds, 600 at most, in which undo_close, or client.undo_close, brings it back with its programs, for the connection that closed it only. Without it the programs stop at once. Before, keep_undo and keep_sessions kept them 60 seconds. close_tab {workspace} without tab closes the shown tab, and close_surface with keep_last is refused last_pane for the only pane of a tab. Ratios are finite and not negative, and are scaled to a sum of 1 with at least 0.01 each; bounds stay inside the tab; anything else fails refused with reason invalid. results tells what each op created, removed or zoomed. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. The server answers once the change is on its disk: a change it cannot save is refused with data {reason: not_saved} and the cause in the message, and one sent while it stops fails conflict with data {reason: shutting_down}. A missing id returns not_found. rename_surface, rename_tab and rename_workspace trim the name, drop its control characters and keep its first 128 characters; an empty name gives a surface or a tab its generated name back, and a workspace the name of its folder. Going past a limit of the server is refused with nothing created, the message names the limit, its value and the option that sets it, and data {reason, limit} holds the reason and the value: pane_limit for the panes of a tab, tab_limit for the tabs of a workspace, surface_limit for the panes of a group, workspace_limit for the workspaces and total_surface_limit for the surfaces of the server. server.status shows the limits as limits. A server restarted with a lower limit keeps everything it holds. Other model refusals include last_pane, zoomed, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -2774,6 +2791,25 @@ paneflow.surface.actions = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.call = function(params) end
+
+---@class paneflow.surface.close.params
+---@field keep_last? boolean Refuse, with reason last_pane, to close the only pane left in its tab, floating ones counted
+---@field surface_id? integer The surface to close, shown or detached. Exclusive with tab_id
+---@field tab_id? integer Close the surface in front of this tab
+---@field undoable_for_secs? integer For how many seconds this connection can undo the close, 600 at most; until then the programs keep running, out of sight. Absent, zero or negative: they stop at once
+---@field workspace_id? integer When given, the workspace that must hold the surface
+
+---@class paneflow.surface.close.result
+---@field revision integer
+---@field surface_id integer
+---@field workspace_id integer
+
+---Close one surface: a terminal, a document or any other, shown in a tab or detached.
+---@param params paneflow.surface.close.params?
+---@return paneflow.surface.close.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.close = function(params) end
 
 ---@class paneflow.surface.create.params
 ---@field detached? boolean Create it outside every tab: it runs and is listed, and surface.place shows it. Exclusive with direction
@@ -3564,11 +3600,12 @@ paneflow.workspace.attach_all = function(params) end
 
 ---@class paneflow.workspace.close.params
 ---@field index integer Zero-based workspace index
+---@field undoable_for_secs? integer For how many seconds this connection can undo the close, 600 at most; until then the programs keep running, out of sight. Absent, zero or negative: they stop at once
 
 ---@class paneflow.workspace.close.result
 ---@field closed integer
 
----Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes.
+---Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes. Its programs stop, detached ones included, unless undoable_for_secs keeps them for client.undo_close.
 ---@param params paneflow.workspace.close.params
 ---@return paneflow.workspace.close.result? result
 ---@return string? message

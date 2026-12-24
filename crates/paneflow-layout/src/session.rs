@@ -5,12 +5,12 @@ use paneflow_config::schema::{
     TabLayoutIds, TabSession, WorkspaceSession,
 };
 
+use crate::Model;
 use crate::ids::{IdSource, LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
     Bounds, Child, Direction, Group, Layer, Node, Pane, Slot, Split, State, Surface, Tab,
     TabExtras, Workspace, WorkspaceExtras,
 };
-use crate::{Model, UndoHistory};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
@@ -68,7 +68,7 @@ pub fn load(session: &SessionState) -> Loaded {
         active_space: session.active_space.clone(),
         workspaces,
     };
-    let mut model = Model::from_parts(state, counter, UndoHistory::default());
+    let mut model = Model::from_parts(state, counter);
     model.set_revision(session.layout_revision.unwrap_or(0));
     Loaded {
         model,

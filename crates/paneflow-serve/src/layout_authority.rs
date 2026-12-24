@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::SharedLayouts;
@@ -20,18 +20,23 @@ use paneflow_config::schema::{
 };
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
-    Bounds, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Limits, Model, Op,
-    OpError, Snapshot, SurfaceId,
+    Bounds, Closer, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Limits,
+    Model, Op, OpError, Reopened, Snapshot, SurfaceId,
 };
 use serde_json::{Value, json};
 
 use crate::authority::Authority;
+use crate::closed_worktrees::{Closed, ClosedWorktrees, Next, Outcome};
 use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
 use crate::registry::ServeError;
 use crate::state_store::{Notice, OpenedState, Origin, SetAside, StateStore, StoreError};
 use crate::surface_types::Surfaces;
 use crate::typing::Typed;
 use paneflow_host::host::{CreatedSession, InheritedSandbox};
+
+const _: () = assert!(
+    paneflow_api::methods::closing::MAX_UNDOABLE_SECS == paneflow_layout::MAX_UNDOABLE_SECS
+);
 
 const SAVE_RETRY: Duration = Duration::from_secs(2);
 pub const MAX_LAYOUT_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -127,6 +132,8 @@ struct Core {
     written_revision: Option<u64>,
     clients: BTreeMap<ConnectionId, String>,
     attached: BTreeMap<ConnectionId, String>,
+    present: HashSet<ConnectionId>,
+    freed: bool,
     unsaved: BTreeMap<ConnectionId, BTreeMap<u64, Vec<String>>>,
     leases: HashMap<String, Vec<IdBlock>>,
     live_sweep_due: bool,
@@ -140,9 +147,17 @@ struct Core {
     closed: bool,
     views: crate::workspace_views::ViewBook,
     surfaces: Arc<Surfaces>,
+    closed_worktrees: ClosedWorktrees,
 }
 
 impl Core {
+    fn closer_of(&self, requester: Requester<'_>) -> Option<Closer> {
+        requester
+            .client
+            .filter(|client| self.present.contains(client))
+            .map(|client| Closer(client.0))
+    }
+
     fn sessions_to_keep(&mut self) -> HashSet<SessionId> {
         let mut kept = layout_sessions(self.model.state());
         self.launching.retain(|session, started| {
@@ -176,14 +191,36 @@ pub struct LayoutAuthority {
     support: LaunchSupport,
     starter: Arc<dyn SessionStarter>,
     surfaces: Arc<Surfaces>,
+    started: Instant,
+    on_freed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     lease_calls: std::sync::atomic::AtomicU64,
     adopt_calls: std::sync::atomic::AtomicU64,
     set_aside: Vec<SetAside>,
 }
 
+pub struct Returned {
+    pub place: Reopened,
+    pub sessions: Vec<SessionId>,
+}
+
+fn returned(applied: &paneflow_layout::Applied) -> Option<Returned> {
+    Some(Returned {
+        place: applied.outcome.reopened?,
+        sessions: applied
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Reattach { session, .. } => Some(session.clone()),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
 pub struct ApplyOutcome {
     pub applied: AppliedOp,
     pub created: Vec<(SurfaceId, CreatedSession)>,
+    pub returned: Option<Returned>,
     pub launch_error: Option<ServeError>,
 }
 
@@ -195,6 +232,7 @@ pub struct BatchOutcome {
     pub revisions: BTreeMap<String, u64>,
     pub ids: BTreeMap<String, u64>,
     pub results: Vec<OpResult>,
+    pub returned: Vec<Returned>,
     pub events: Vec<PublishedEvent>,
     pub to_type: Vec<(CreatedSession, Typed)>,
     pub launch_error: Option<ServeError>,
@@ -238,6 +276,7 @@ fn remap_placeholders(value: &mut Value, assigned: &BTreeMap<u64, u64>) {
 #[derive(Clone, Copy)]
 struct Attempt<'a> {
     connection: ConnectionId,
+    closer: Option<Closer>,
     kind: &'a str,
     op: &'a Op,
     ids_from: Option<u64>,
@@ -249,6 +288,7 @@ struct Attempt<'a> {
 pub struct Requester<'a> {
     pub(crate) connection: ConnectionId,
     pub(crate) authority: Option<&'a Authority>,
+    pub(crate) client: Option<ConnectionId>,
 }
 
 impl From<ConnectionId> for Requester<'_> {
@@ -256,6 +296,7 @@ impl From<ConnectionId> for Requester<'_> {
         Self {
             connection,
             authority: None,
+            client: Some(connection),
         }
     }
 }
@@ -466,6 +507,21 @@ fn not_started(failed: Vec<(SurfaceId, ServeError)>) -> Option<ServeError> {
     Some(error)
 }
 
+const RETIRED_CLOSE_FIELDS: &[&str] = &["keep_undo", "keep_sessions"];
+
+fn refuse_retired_fields(op: &Value) -> Result<(), ServeError> {
+    match RETIRED_CLOSE_FIELDS
+        .iter()
+        .find(|field| op.get(**field).is_some())
+    {
+        Some(field) => Err(invalid_params(format!(
+            "the op {} takes no {field}; undoable_for_secs says for how many seconds its close can be undone",
+            op_kind(op)
+        ))),
+        None => Ok(()),
+    }
+}
+
 struct BatchOp {
     kind: String,
     op: Op,
@@ -479,6 +535,7 @@ fn resolve_batch(
     let mut resolved = Vec::with_capacity(ops.len());
     for mut raw in ops {
         let kind = op_kind(&raw);
+        refuse_retired_fields(&raw)?;
         let decode = |raw: Value| {
             serde_json::from_value::<Op>(raw).map_err(|error| {
                 invalid_params(format!("the op {kind} is not a layout op: {error}"))
@@ -526,14 +583,17 @@ fn try_batch(
             ));
         }
     }
+    let closer = core.closer_of(requester);
     let mut applied_ops = Vec::with_capacity(ops.len());
     let mut spawns = Vec::new();
     for BatchOp { kind, op } in ops {
-        let applied = trial.apply(op.clone(), now_ms).map_err(|error| {
-            op_refused_by(trial.limits(), kind, error, || {
-                refusal_cause(trial.state(), op, error)
-            })
-        })?;
+        let applied = trial
+            .apply_for(closer, op.clone(), now_ms)
+            .map_err(|error| {
+                op_refused_by(trial.limits(), kind, error, || {
+                    refusal_cause(trial.state(), op, error)
+                })
+            })?;
         offers_the_new_types(&core.surfaces, trial.state(), kind, op)?;
         keeps_unsaved(
             core,
@@ -712,6 +772,9 @@ fn refusal_cause(state: &paneflow_layout::State, op: &Op, error: OpError) -> Opt
             layer.get(),
             other.get()
         )),
+        (Op::CloseSurface { .. }, OpError::LastPane) => {
+            Some("keep_last leaves the last pane of a tab open".to_string())
+        }
         (
             Op::ResizePane {
                 before,
@@ -771,6 +834,7 @@ pub struct WantedSurface {
     pub surface: u64,
     pub definition: SurfaceDefinition,
     pub ids: EventIds,
+    pub held: bool,
 }
 
 pub struct Published<'a> {
@@ -988,7 +1052,7 @@ fn record_launches(model: &mut Model, launched: &HashMap<SessionId, InheritedSan
         .collect();
     let mut recorded = false;
     for op in outdated {
-        match model.apply(op, crate::state::now_ms()) {
+        match model.apply_for(None, op, 0) {
             Ok(_) => recorded = true,
             Err(error) => {
                 log::warn!("paneflow-serve: a pane's sandbox is not in the layout: {error}")
@@ -1075,6 +1139,8 @@ impl LayoutAuthority {
                 written_revision: None,
                 clients: BTreeMap::new(),
                 attached: BTreeMap::new(),
+                present: HashSet::new(),
+                freed: false,
                 unsaved: BTreeMap::new(),
                 leases: HashMap::new(),
                 live_sweep_due,
@@ -1088,11 +1154,16 @@ impl LayoutAuthority {
                 closed: false,
                 views,
                 surfaces: Arc::clone(&surfaces),
+                closed_worktrees: ClosedWorktrees::read(
+                    &paneflow_home::serve_closed_worktrees_path_in(home),
+                ),
             }),
             wake: Condvar::new(),
             support,
             starter,
             surfaces,
+            started: Instant::now(),
+            on_freed: OnceLock::new(),
             lease_calls: std::sync::atomic::AtomicU64::new(0),
             adopt_calls: std::sync::atomic::AtomicU64::new(0),
             set_aside,
@@ -1149,8 +1220,85 @@ impl LayoutAuthority {
         }
     }
 
-    pub fn disconnect(&self, connection: ConnectionId, log_events: LogEvents<'_>) {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn free(&self, core: &mut Core, held: usize, effects: &[Effect]) {
+        let stops: Vec<HostWork> = effects
+            .iter()
+            .filter_map(|effect| host_work_of(core.model.state(), effect))
+            .collect();
+        core.host_work.extend(stops);
+        if core.model.undo_history().len() != held {
+            core.freed = true;
+            self.wake.notify_all();
+        }
+    }
+
+    pub(crate) fn when_freed(&self, settle: impl Fn() + Send + Sync + 'static) {
+        if self.on_freed.set(Box::new(settle)).is_err() {
+            log::warn!("paneflow-serve: the layout already settles its freed surfaces");
+        }
+    }
+
+    pub(crate) fn next_closed_worktree(&self) -> Option<Closed> {
         let mut core = self.lock();
+        loop {
+            if core.closed {
+                return None;
+            }
+            let wait = if matches!(core.origin, Origin::Unreadable(_)) {
+                None
+            } else {
+                let Core {
+                    model,
+                    closed_worktrees,
+                    ..
+                } = &mut *core;
+                match closed_worktrees.next(model) {
+                    Next::Due(closed) => return Some(closed),
+                    Next::In(wait) => wait,
+                }
+            };
+            core = match wait {
+                Some(wait) => {
+                    self.wake
+                        .wait_timeout(core, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => self.wake.wait(core).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+
+    pub(crate) fn settle_closed_worktree(&self, closed: &Closed, outcome: Outcome) {
+        let mut core = self.lock();
+        core.closed_worktrees.settle(closed, outcome);
+        if !core.closed {
+            self.save_closed_worktrees(&mut core);
+        }
+    }
+
+    fn save_closed_worktrees(&self, core: &mut Core) {
+        core.closed_worktrees
+            .save(&paneflow_home::serve_closed_worktrees_path_in(&self.home));
+    }
+
+    pub fn arrive(&self, connection: ConnectionId) {
+        if connection != ConnectionId::INTERNAL {
+            self.lock().present.insert(connection);
+        }
+    }
+
+    pub fn disconnect(&self, connection: ConnectionId, log_events: LogEvents<'_>) {
+        let _turn = self.lock_store();
+        let mut core = self.lock();
+        core.present.remove(&connection);
+        let held = core.model.undo_history().len();
+        let freed = core.model.release_closer(Closer(connection.0));
+        self.free(&mut core, held, &freed);
         Self::release_layers(&mut core, log_events, |_, held| held.by == connection);
         core.attached.remove(&connection);
         core.unsaved.remove(&connection);
@@ -1332,13 +1480,13 @@ impl LayoutAuthority {
         requester: impl Into<Requester<'a>>,
         op: Value,
         ids_from: Option<u64>,
-        now_ms: u64,
         log_events: LogEvents<'_>,
     ) -> Result<ApplyOutcome, ServeError> {
         let requester = requester.into();
         let connection = requester.connection;
         let kind = op_kind(&op);
         let layers = placed_layers(std::slice::from_ref(&op));
+        refuse_retired_fields(&op)?;
         let op: Op = serde_json::from_value(op)
             .map_err(|error| invalid_params(format!("the op is not a layout op: {error}")))?;
         if matches!(op, Op::UndoClose { .. }) {
@@ -1356,10 +1504,12 @@ impl LayoutAuthority {
             if store.is_none() {
                 break Err(Unsaved::Closed.refusal());
             }
+            let now_ms = self.now_ms();
             let tried = {
                 let mut core = self.lock();
                 let attempt = Attempt {
                     connection,
+                    closer: core.closer_of(requester),
                     kind: &kind,
                     op: &op,
                     ids_from,
@@ -1403,7 +1553,7 @@ impl LayoutAuthority {
             let mut bound = Self::bind_ahead(&mut trial, &published, &launches, &mut ahead, now_ms);
             work.append(&mut bound.work);
             events.append(&mut bound.events);
-            if let Err(unsaved) = self.commit(&mut store, &trial) {
+            if let Err(unsaved) = self.commit_ops(&mut store, &trial, [&op]) {
                 ahead.started.append(&mut bound.placed);
                 break Err(unsaved.refusal());
             }
@@ -1419,6 +1569,7 @@ impl LayoutAuthority {
                     results: vec![op_result(&applied.outcome)],
                 },
                 created: bound.created,
+                returned: returned(&applied),
                 launch_error: bound.launch_error,
             });
         };
@@ -1446,6 +1597,7 @@ impl LayoutAuthority {
         log_events: LogEvents<'_>,
     ) -> Vec<PublishedEvent> {
         core.model = model;
+        core.closed_worktrees.take_in_those_ahead();
         core.host_work.extend(work);
         for started in placed {
             core.settle_launch(&started.session);
@@ -1509,6 +1661,7 @@ impl LayoutAuthority {
     ) -> Result<(Model, paneflow_layout::Applied, Vec<SurfaceId>), ServeError> {
         let Attempt {
             connection,
+            closer,
             kind,
             op,
             ids_from,
@@ -1550,7 +1703,7 @@ impl LayoutAuthority {
             _ => trial.ids(),
         };
         let applied = trial
-            .apply_with_ids(op.clone(), now_ms, &ids)
+            .apply_with_ids(closer, op.clone(), now_ms, &ids)
             .map_err(|error| {
                 op_refused_by(core.model.limits(), kind, error, || {
                     refusal_cause(core.model.state(), op, error)
@@ -1660,7 +1813,7 @@ impl LayoutAuthority {
                 surface: *surface,
                 session: session.clone(),
             };
-            match trial.apply(bind.clone(), now_ms) {
+            match trial.apply_for(None, bind.clone(), now_ms) {
                 Ok(applied) => {
                     let effects = applied.effects.iter();
                     bound
@@ -1837,7 +1990,7 @@ impl LayoutAuthority {
                 session: session.clone(),
             },
         ] {
-            match trial.apply(op, crate::state::now_ms()) {
+            match trial.apply_for(None, op, self.now_ms()) {
                 Ok(applied) => events.extend(published_events(
                     &published,
                     &applied.events,
@@ -1898,7 +2051,7 @@ impl LayoutAuthority {
         let mut events = Vec::new();
         let bind = replaced.map(|session| Op::BindSession { surface, session });
         for op in std::iter::once(Op::UnbindSession { surface }).chain(bind) {
-            match trial.apply(op, crate::state::now_ms()) {
+            match trial.apply_for(None, op, self.now_ms()) {
                 Ok(applied) => events.extend(published_events(
                     &published,
                     &applied.events,
@@ -2140,6 +2293,11 @@ impl LayoutAuthority {
         Ok(swept)
     }
 
+    pub(crate) fn may_have_lost_a_part(&self) -> bool {
+        self.layouts_set_aside()
+            .map_or(true, |set_aside| !set_aside.is_empty())
+    }
+
     fn layouts_set_aside(&self) -> std::io::Result<Vec<SetAside>> {
         with_the_files_found(&self.home, &self.set_aside)
     }
@@ -2296,15 +2454,19 @@ impl LayoutAuthority {
     pub fn surfaces_without_a_process(&self) -> Vec<WantedSurface> {
         let core = self.lock();
         let state = core.model.state();
-        state
-            .surfaces()
-            .filter(|surface| !self.surfaces.is_process(surface.type_name()))
-            .filter_map(|surface| {
-                Some(WantedSurface {
-                    surface: surface.id.get(),
-                    definition: surface.definition.clone(),
-                    ids: surface_ids(state, surface.id)?,
-                })
+        let shown = state.surfaces().map(|surface| (surface, false));
+        let held = core.model.undo_history().surfaces();
+        shown
+            .chain(held.map(|surface| (surface, true)))
+            .filter(|(surface, _)| !self.surfaces.is_process(surface.type_name()))
+            .map(|(surface, held)| WantedSurface {
+                surface: surface.id.get(),
+                definition: surface.definition.clone(),
+                ids: surface_ids(state, surface.id).unwrap_or_else(|| EventIds {
+                    surface_id: Some(surface.id.get()),
+                    ..EventIds::default()
+                }),
+                held,
             })
             .collect()
     }
@@ -2479,7 +2641,6 @@ impl LayoutAuthority {
         &self,
         requester: impl Into<Requester<'a>>,
         ops: Vec<Value>,
-        now_ms: u64,
         log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
         if ops.is_empty() {
@@ -2490,7 +2651,7 @@ impl LayoutAuthority {
         }
         let layers = placed_layers(&ops);
         let mut ahead = LaunchesAhead::default();
-        let committed = self.commit_batch(requester.into(), ops, now_ms, &mut ahead, log_events);
+        let committed = self.commit_batch(requester.into(), ops, &mut ahead, log_events);
         if committed.is_err() {
             self.show_the_saved_places(&layers, log_events);
         }
@@ -2502,7 +2663,6 @@ impl LayoutAuthority {
         &self,
         requester: Requester<'_>,
         ops: Vec<Value>,
-        now_ms: u64,
         ahead: &mut LaunchesAhead,
         log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
@@ -2516,15 +2676,16 @@ impl LayoutAuthority {
         let source = self.lock().model.ids();
         let (ops, assigned) = resolve_batch(ops, || source.allocate())?;
         *ahead = self.knowing_the_bound_sessions(ops.iter().map(|resolved| &resolved.op));
-        let (mut store, mut trial) = loop {
+        let (mut store, mut trial, now_ms) = loop {
             let store = self.lock_store();
             if store.is_none() {
                 return Err(Unsaved::Closed.refusal());
             }
+            let now_ms = self.now_ms();
             let trial = try_batch(&self.lock(), requester, &ops, &assigned, now_ms)?;
             let unattempted = ahead.unattempted(&trial.launches);
             if unattempted.is_empty() {
-                break (store, trial);
+                break (store, trial, now_ms);
             }
             drop(store);
             self.start_ahead(trial.model.state(), unattempted, ahead)?;
@@ -2545,7 +2706,8 @@ impl LayoutAuthority {
             Self::bind_ahead(&mut trial.model, &published, &trial.launches, ahead, now_ms);
         work.append(&mut bound.work);
         events.append(&mut bound.events);
-        if let Err(unsaved) = self.commit(&mut store, &trial.model) {
+        let closed = ops.iter().map(|resolved| &resolved.op);
+        if let Err(unsaved) = self.commit_ops(&mut store, &trial.model, closed) {
             ahead.started.append(&mut bound.placed);
             return Err(unsaved.refusal());
         }
@@ -2597,6 +2759,7 @@ impl LayoutAuthority {
                 .iter()
                 .map(|applied| op_result(&applied.outcome))
                 .collect(),
+            returned: trial.applied.iter().filter_map(returned).collect(),
             events,
             to_type,
             launch_error,
@@ -2677,7 +2840,37 @@ impl LayoutAuthority {
     }
 
     fn commit(&self, store: &mut Option<StateStore>, model: &Model) -> Result<(), Unsaved> {
+        self.commit_ops(store, model, [])
+    }
+
+    fn commit_ops<'a>(
+        &self,
+        store: &mut Option<StateStore>,
+        model: &Model,
+        ops: impl IntoIterator<Item = &'a Op>,
+    ) -> Result<(), Unsaved> {
         let store = store.as_mut().ok_or(Unsaved::Closed)?;
+        let closed_by_name: Vec<paneflow_layout::WorkspaceId> = ops
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::CloseWorkspace { workspace, .. } => Some(*workspace),
+                _ => None,
+            })
+            .collect();
+        {
+            let mut core = self.lock();
+            let Core {
+                model: before,
+                closed_worktrees,
+                ..
+            } = &mut *core;
+            closed_worktrees.note_those_of_workspaces_gone(
+                before.state(),
+                model.state(),
+                &closed_by_name,
+            );
+            self.save_closed_worktrees(&mut core);
+        }
         let outcome = store.save(model.state(), model.next_id(), model.revision());
         let mut core = self.lock();
         match outcome {
@@ -2695,6 +2888,8 @@ impl LayoutAuthority {
                 }
                 core.write_failure = Some(error.clone());
                 core.retry_at = Some(Instant::now() + SAVE_RETRY);
+                core.closed_worktrees.forget_those_ahead();
+                self.save_closed_worktrees(&mut core);
                 Err(Unsaved::Failed(error))
             }
         }
@@ -2720,7 +2915,18 @@ impl LayoutAuthority {
             log::warn!("paneflow-serve: {error}");
         }
         let mut store = self.lock_store();
-        self.lock().closed = true;
+        let mut core = self.lock();
+        let held = core.model.held_sessions();
+        if !held.is_empty() {
+            let sessions: Vec<_> = held.iter().map(ToString::to_string).collect();
+            log::info!(
+                "paneflow-serve: {} closed program(s) could still come back with an undo and end with the server: {}",
+                sessions.len(),
+                sessions.join(", ")
+            );
+        }
+        core.closed = true;
+        drop(core);
         store.take();
         drop(store);
         self.wake_the_worker();
@@ -2752,18 +2958,16 @@ impl LayoutAuthority {
         }
     }
 
-    fn next_deadline(core: &Core) -> Duration {
+    fn next_deadline(&self, core: &Core) -> Duration {
         let retry = core
             .retry_at
             .map(|at| at.saturating_duration_since(Instant::now()));
-        let now = crate::state::now_ms();
+        let now = self.now_ms();
         let hold = core
             .model
             .undo_history()
-            .held()
-            .iter()
-            .map(|held| Duration::from_millis(held.until_ms.saturating_sub(now)))
-            .min();
+            .next_deadline_ms()
+            .map(|until| Duration::from_millis(until.saturating_sub(now)));
         [retry, hold]
             .into_iter()
             .flatten()
@@ -2775,12 +2979,9 @@ impl LayoutAuthority {
     fn stop_expired_holds(&self) {
         let _turn = self.lock_store();
         let mut core = self.lock();
-        let expired = core.model.expire_holds(crate::state::now_ms());
-        let stops: Vec<HostWork> = expired
-            .iter()
-            .filter_map(|effect| host_work_of(core.model.state(), effect))
-            .collect();
-        core.host_work.extend(stops);
+        let held = core.model.undo_history().len();
+        let expired = core.model.expire_holds(self.now_ms());
+        self.free(&mut core, held, &expired);
     }
 
     fn run(&self) {
@@ -2792,10 +2993,10 @@ impl LayoutAuthority {
                     if core.closed {
                         return;
                     }
-                    let wait = Self::next_deadline(&core);
+                    let wait = self.next_deadline(&core);
                     let folder_due = sandboxes_read.elapsed() >= IDLE_WAKE
                         && awaits_its_sandbox_folder(core.model.state());
-                    if wait.is_zero() || folder_due || !core.host_work.is_empty() {
+                    if wait.is_zero() || folder_due || core.freed || !core.host_work.is_empty() {
                         break core.retry_at.is_some_and(|at| at <= Instant::now());
                     }
                     core = self
@@ -2810,7 +3011,14 @@ impl LayoutAuthority {
                 self.save_again();
             }
             sandboxes_read = Instant::now();
-            let work: Vec<HostWork> = self.lock().host_work.drain(..).collect();
+            let (work, freed) = {
+                let mut core = self.lock();
+                let work: Vec<HostWork> = core.host_work.drain(..).collect();
+                (work, std::mem::take(&mut core.freed))
+            };
+            if freed && let Some(settle) = self.on_freed.get() {
+                settle();
+            }
             self.run_host_work(work);
         }
     }
@@ -2928,7 +3136,6 @@ mod tests {
                 "tabs": [{"id": tab, "root": {"kind": "pane", "id": pane, "active": 0,
                     "surfaces": [terminal(first), terminal(second)]}}]}}),
             None,
-            0,
             &|_| {},
         );
         assert!(outcome.is_ok_and(|outcome| outcome.launch_error.is_none()));
@@ -2978,7 +3185,7 @@ mod tests {
 
         fn apply(&self, op: Value) -> Result<ApplyOutcome, ServeError> {
             let internal = ConnectionId::INTERNAL;
-            self.layout().apply(internal, op, None, 0, &|events| {
+            self.layout().apply(internal, op, None, &|events| {
                 assert!(!events.is_empty());
             })
         }
@@ -3042,7 +3249,6 @@ mod tests {
             ConnectionId::INTERNAL,
             vec![json!({"op": "rename_workspace", "title": "refused",
                 "workspace": before.state.workspaces[0].id})],
-            0,
             &|_| panic!("nothing happened"),
         ));
         let mut emptied = before.clone();
@@ -3149,33 +3355,35 @@ mod tests {
         let state = lab.layout().snapshot().state;
         let workspace = state.workspaces[0].id;
         let tab = state.workspaces[0].tabs[0].id;
-        let now = crate::state::now_ms();
-        let apply = |op: Value| {
-            lab.layout()
-                .apply(ConnectionId::INTERNAL, op, None, now, &|_| {})
-        };
+        let window = ConnectionId(7);
+        lab.layout().arrive(window);
+        let apply_for = |requester, op| lab.layout().apply(requester, op, None, &|_| {});
+        let apply = |op: Value| apply_for(window, op);
         let another = lab.layout().reserve_id();
-        apply(
+        apply_for(
+            ConnectionId::INTERNAL,
             json!({"op": "open_tab", "workspace": workspace, "fill_empty_active": false,
             "tab": {"id": another, "root": null}}),
         )
         .expect("a second tab");
-        apply(json!({"op": "close_tab", "tab": tab, "keep_sessions": true})).expect("a closed tab");
+        apply(json!({"op": "close_tab", "tab": tab, "undoable_for_secs": 600}))
+            .expect("a closed tab");
         let closed = lab.layout().snapshot();
-        assert_eq!(closed.undo.held_sessions(), shown);
+        let held = || lab.layout().lock().model.held_sessions();
+        assert_eq!(held(), shown);
 
         lab.refuse_writes(true);
         not_saved(apply(json!({"op": "undo_close", "tab": tab})));
         not_saved(lab.layout().apply_batch(
-            ConnectionId::INTERNAL,
+            window,
             vec![
                 json!({"op": "undo_close", "tab": tab}),
                 json!({"op": "rename_workspace", "workspace": workspace, "title": "refused"}),
             ],
-            now,
             &|_| panic!("nothing happened"),
         ));
         assert_eq!(lab.layout().snapshot(), closed);
+        assert_eq!(held(), shown);
         assert_eq!(lab.live(), shown, "the closed program still runs");
 
         lab.refuse_writes(false);
@@ -3249,7 +3457,7 @@ mod tests {
                 let started = lab.host.restart(&session, None);
                 let unbind = json!({"op": "unbind_session", "surface": surface});
                 lab.layout()
-                    .apply(ConnectionId::INTERNAL, unbind, None, 0, &|_| {})
+                    .apply(ConnectionId::INTERNAL, unbind, None, &|_| {})
                     .expect("the surface lets go again");
                 lab.refuse_writes(true);
                 started
@@ -3370,7 +3578,6 @@ mod tests {
                         "surfaces": [{"id": added, "definition": {"surface_type": "terminal"}}]}}),
                     json!({"op": "close_surface", "surface": surface}),
                 ],
-                0,
                 &|events| assert!(!events.is_empty()),
             )
         };
@@ -3407,7 +3614,6 @@ mod tests {
                     json!({"op": "rename_workspace", "workspace": workspace,
                         "title": format!("n{number}")}),
                     None,
-                    0,
                     &|_| {},
                 );
                 match renamed {

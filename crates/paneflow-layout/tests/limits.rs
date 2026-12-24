@@ -81,8 +81,9 @@ fn the_workspace_limit_refuses_a_new_one_and_a_reopened_one() {
     refused(&mut fx, third, OpError::WorkspaceLimit);
     let closed = fx.tab_id(1, 0);
     fx.apply(Op::CloseTab {
-        tab: closed,
-        keep_sessions: true,
+        tab: Some(closed),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     fx.workspace("gamma", "c");
     refused(
@@ -230,8 +231,9 @@ fn a_lowered_limit_closes_nothing_and_only_refuses_growth() {
         OpError::TabLimit,
     );
     fx.apply(Op::CloseTab {
-        tab: second,
-        keep_sessions: false,
+        tab: Some(second),
+        workspace: None,
+        undoable_for_secs: 0,
     });
     let target = fx.pane_id("a");
     let pane = fx.pane(&["g"]);

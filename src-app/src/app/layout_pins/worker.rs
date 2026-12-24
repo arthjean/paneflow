@@ -1502,7 +1502,7 @@ fn pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it
             .iter()
             .position(|ws| ws.title == "remote")
             .expect("the remote workspace");
-        app.remove_workspace(idx, Some(window), cx);
+        app.remove_workspace(idx, 0, Some(window), cx);
     });
     let deadline = Instant::now() + PATIENCE;
     while path.exists() {
@@ -1514,6 +1514,93 @@ fn pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it
         rig.act(|app, _, cx| app.process_layout_client(cx));
         std::thread::sleep(Duration::from_millis(5));
     }
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_a_workspace_closed_again_after_an_undo_keeps_its_worktree(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_workspace_closed_again_after_an_undo_keeps_its_worktree) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let repo_dir = tempfile::tempdir().expect("a repository directory");
+    let repo = repo_dir.path().join("repo");
+    paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    call(
+        &home,
+        "workspace.up",
+        json!({"name": "remote", "panes": [{"cwd": repo, "worktree": {"branch": "feat/remote"}}]}),
+    );
+    let is_open = |app: &PaneFlowApp| app.workspaces.iter().any(|ws| ws.title == "remote");
+    pump(&mut rig, "the window drawing the remote workspace", is_open);
+    let shown = server_view(&home).state;
+    let remote = shown
+        .workspaces
+        .iter()
+        .find(|ws| ws.title == "remote")
+        .expect("the remote workspace");
+    let path = PathBuf::from(&remote.extras.managed_worktrees[0].path);
+    let surface = remote.surfaces().next().expect("a surface").id.0;
+    let (shell, args) = if cfg!(windows) {
+        ("cmd.exe", vec!["/k".to_string()])
+    } else {
+        ("/bin/sh", vec!["-c".to_string(), "sleep 600".to_string()])
+    };
+    let host = Arc::clone(server.host.as_ref().expect("the host part"));
+    let running = host
+        .create(paneflow_host::CreateSession {
+            shell: Some(shell.to_string()),
+            args,
+            cwd: Some(home.display().to_string()),
+            ..paneflow_host::CreateSession::default()
+        })
+        .expect("a running program")
+        .manifest
+        .session;
+    call(
+        &home,
+        "layout.apply",
+        json!({"ops": [
+            {"op": "unbind_session", "surface": surface},
+            {"op": "bind_session", "surface": surface, "session": running},
+        ]}),
+    );
+    assert_converged(&mut rig, &home);
+    let close = |rig: &mut Rig<'_>| {
+        rig.act(|app, window, cx| {
+            let idx = app.workspaces.iter().position(|ws| ws.title == "remote");
+            let target = crate::app::close_policy::CloseTarget::Workspace(idx.expect("remote"));
+            app.request_close(target, Some(window), cx);
+        });
+        pump(rig, "the workspace closing", |app| {
+            settled(app) && !is_open(app)
+        });
+    };
+    let undo = |rig: &mut Rig<'_>| {
+        rig.act(|app, window, cx| app.handle_undo_close_pane(&crate::UndoClosePane, window, cx));
+        pump(rig, "the workspace coming back", |app| {
+            settled(app) && is_open(app)
+        });
+    };
+
+    close(&mut rig);
+    undo(&mut rig);
+    rig.cx.executor().advance_clock(Duration::from_secs(40));
+    close(&mut rig);
+    rig.cx.executor().advance_clock(Duration::from_secs(21));
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert!(
+            path.join("README.md").is_file(),
+            "the first close removed the folder"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    undo(&mut rig);
+    assert!(path.join("README.md").is_file());
     finish(&mut rig, server);
 }
 
@@ -2417,8 +2504,8 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
     );
 
     let probe = json!({"ops": [
-        {"op": "close_tab", "tab": data["tab_ids"][0], "keep_sessions": false},
-        {"op": "close_tab", "tab": 999_999_999u64, "keep_sessions": false},
+        {"op": "close_tab", "tab": data["tab_ids"][0]},
+        {"op": "close_tab", "tab": 999_999_999u64},
     ]});
     let held = || match call_as_script(&home, "layout.apply", probe.clone()) {
         Err(paneflow_host::HostClientError::Rpc { data, .. }) => {

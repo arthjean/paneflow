@@ -183,8 +183,9 @@ fn a_workspace_stays_while_a_surface_lives_outside_its_tabs() {
     detach(&mut fx, "a");
     let tab = fx.model.state().workspaces[0].tabs[0].id;
     let closed = fx.apply(Op::CloseTab {
-        tab,
-        keep_sessions: true,
+        tab: Some(tab),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert!(effects(&closed, &fx).iter().all(|e| !e.contains(" a")));
     assert_eq!(detached(&fx, workspace), [a]);
@@ -199,6 +200,7 @@ fn a_workspace_stays_while_a_surface_lives_outside_its_tabs() {
     let ended = fx.apply(Op::CloseWorkspace {
         workspace,
         focus: true,
+        undoable_for_secs: 0,
     });
     assert_eq!(effects(&ended, &fx), ["stop a"]);
     assert_eq!(surface_events(&ended), 1);
@@ -217,8 +219,9 @@ fn detaching_the_last_pane_keeps_the_workspace_and_an_undo_gives_the_tab_back() 
     fx.tab(workspace, "two", "b");
     let two = fx.model.state().workspaces[0].tabs[0].id;
     fx.apply(Op::CloseTab {
-        tab: two,
-        keep_sessions: true,
+        tab: Some(two),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     fx.apply(Op::UndoClose { tab: None });
     assert_eq!(fx.model.state().workspaces[0].tabs[0].id, two);
@@ -238,7 +241,11 @@ fn closing_a_detached_surface_stops_it_at_once_and_leaves_nothing_to_undo() {
     });
     let named = fx.model.state().surface(b).unwrap();
     assert_eq!(named.display_name(), Some("build"));
-    let closed = fx.apply(Op::CloseSurface { surface: b });
+    let closed = fx.apply(Op::CloseSurface {
+        surface: b,
+        keep_last: false,
+        undoable_for_secs: 0,
+    });
     assert_eq!(effects(&closed, &fx), ["stop b"]);
     assert_eq!(
         closed.events,
@@ -248,6 +255,38 @@ fn closing_a_detached_surface_stops_it_at_once_and_leaves_nothing_to_undo() {
         }]
     );
     assert_eq!(closed.scopes[0].workspace, Some(workspace));
+    assert!(fx.model.undo_history().is_empty());
+}
+
+#[test]
+fn a_detached_surface_closed_for_a_time_comes_back_detached_at_its_rank() {
+    let mut fx = Fixture::new();
+    let workspace = fx.workspace("alpha", "a");
+    for name in ["b", "c"] {
+        fx.split("a", Direction::Vertical, name);
+        detach(&mut fx, name);
+    }
+    let before = fx.model.state().clone();
+    let b = surface(&fx, "b");
+    let close = Op::CloseSurface {
+        surface: b,
+        keep_last: false,
+        undoable_for_secs: 60,
+    };
+    let closed = fx.apply(close.clone());
+    assert_eq!(effects(&closed, &fx), ["hold b"]);
+    let back = fx.apply(Op::UndoClose { tab: None });
+    assert_eq!(effects(&back, &fx), ["reattach b"]);
+    assert_eq!(*fx.model.state(), before);
+    let place = back.outcome.reopened.unwrap();
+    assert_eq!(
+        (place.workspace, place.tab, place.surface),
+        (workspace, None, Some(b))
+    );
+
+    fx.apply(close);
+    assert!(fx.model.expire_holds(fx.now + 59_999).is_empty());
+    assert_eq!(fx.model.expire_holds(fx.now + 60_000).len(), 1);
     assert!(fx.model.undo_history().is_empty());
 }
 

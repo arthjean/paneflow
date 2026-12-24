@@ -1303,6 +1303,7 @@ pub fn read_sandboxed_folders_from(home: &Path) {
 pub(crate) enum Moment {
     BeforeTheCheck,
     BeforeGit,
+    AfterARefusedDeletion,
     BetweenDeletions,
     BeforeTheClaim,
     BeforeTheFolderIsOpened,

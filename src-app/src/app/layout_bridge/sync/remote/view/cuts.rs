@@ -568,7 +568,7 @@ fn a_control_cut_keeps_the_user_in_the_pane_another_window_left(cx: &mut TestApp
     assert_eq!(lab.pane_of_the_shortcuts(), Some(second));
 
     lab.cut_the_control_link();
-    lab.at_the_server(json!({"op": "close_pane", "pane": second, "keep_undo": false}));
+    lab.at_the_server(json!({"op": "close_pane", "pane": second}));
     lab.come_back();
     lab.wait_for_panes(2);
     lab.type_text("nowhere");

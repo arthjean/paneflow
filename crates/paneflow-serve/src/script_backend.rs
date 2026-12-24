@@ -94,13 +94,17 @@ impl WorkerBackend {
         &self,
         method: &str,
         params: &Value,
-        acting: &Principal,
+        acting: &Acting,
     ) -> Result<Value, CallError> {
         let worker = self.worker()?;
+        let client = acting
+            .client
+            .as_deref()
+            .and_then(|client| worker.connection_of_client(client));
         let registry = crate::registry::registry()
             .map_err(|error| CallError::new(error.message, error.code))?;
         registry
-            .call(&worker, method, params, acting)
+            .call(&worker, method, params, &acting.principal, client)
             .map_err(|error| CallError::new(error.message, error.code))
     }
 
@@ -239,7 +243,7 @@ impl Backend for WorkerBackend {
             });
         }
         if descriptor.spec.owner == Owner::Worker {
-            return self.call_worker(method, &params, &acting.principal);
+            return self.call_worker(method, &params, &acting);
         }
         if descriptor.spec.owner == Owner::Window && acting.principal == Principal::Worker {
             acting.principal = Principal::External;

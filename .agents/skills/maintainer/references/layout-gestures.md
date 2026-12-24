@@ -35,8 +35,7 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 
 - [x] `close_pane`: the pane closes, the panes left in its split share the
   freed space equally, focus goes to the previous sibling (the next one when
-  the first pane closes), the shown session is held for undo, and the other
-  surfaces of the pane stop.
+  the first pane closes), and the pane is held for undo.
 - [x] Close the last pane of a tab: the tab closes and the tab to its right is
   shown (the new last tab when it was the last). Closing the last tab of a
   workspace removes the workspace and shows the next one; removing the last
@@ -46,21 +45,20 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
   pane, with its exit shown, and so does one stopped by a signal or a forced
   host stop.
 - [x] Close a zoomed pane: zoom ends and the first pane takes focus.
-- [x] The close button of a pane header: the session stops, no undo record.
-- [x] The close button of a surface tab in a pane: that surface stops, its
-  neighbor is shown.
-- [x] `close_tab`: the tab closes with no prompt, the shown surface of each
-  pane is held for undo, the other surfaces stop, and the next tab is shown
+- [ ] The close button of a pane header or of a surface tab: the pane is held
+  for undo while the server is live.
+- [x] `close_tab`: the tab closes with no prompt, all its panes are held for
+  undo, and the next tab is shown
   (the previous one when the closed tab was the last).
-- [x] `close_workspace`: its sessions stop, the panes closed in it leave the
-  undo history with their sessions stopped, and the next workspace is shown.
+- [ ] `close_workspace`: the workspace is held for undo with its programs,
+  detached ones included, and the next workspace is shown.
 - [x] `paneflow api call workspace.close index=0` on the last workspace:
   refused.
 
 ## Undo
 
-- [x] `undo_close_pane` within the hold: the pane comes back next to the first
-  pane with its live session, and a zoom in that tab ends.
+- [x] `undo_close_pane` within the hold: the pane comes back in its place with
+  its live session, and a zoom in that tab ends.
 - [x] Undo when the closed pane's tab is gone, or now has another worktree: the
   pane comes back in a new tab of its workspace, on its own worktree. Only the
   tab-gone half was observed by hand; the worktree half is proven by
@@ -71,7 +69,8 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 - [x] Close two panes, then end the program of the second (`exit`) within the
   hold: undo skips it and brings the first one back; a second undo says "No
   closed pane to restore".
-- [x] The hold lasts 60 seconds. Close 33 panes, then undo 33 times: only 32
+- [x] The hold a window asks for lasts 60 seconds, and only the window that
+  closed can undo. Close 33 panes, then undo 33 times: only 32
   come back, the oldest record was evicted and its session stopped.
 - [x] Undo the close of the last pane of a workspace: the workspace comes back
   at its place with its tab.

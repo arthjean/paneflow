@@ -30,8 +30,8 @@ pub use pane::{
     pane_endpoint_from, pane_endpoint_path, pane_sandbox_sid, panes_dir_in,
 };
 pub use places::{
-    FolderPlace, folder_holds, folders_overlap, is_spelled_inside, is_the_same_folder,
-    strip_verbatim_prefix,
+    FolderIdentity, FolderPlace, folder_holds, folders_overlap, is_spelled_inside,
+    is_the_same_folder, strip_verbatim_prefix,
 };
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,
@@ -477,6 +477,10 @@ pub fn serve_owner_lock_path_in(home: &Path) -> PathBuf {
 
 pub fn serve_instance_record_path_in(home: &Path) -> PathBuf {
     serve_dir_in(home).join(SERVE_INSTANCE_FILE_NAME)
+}
+
+pub fn serve_closed_worktrees_path_in(home: &Path) -> PathBuf {
+    serve_dir_in(home).join("closed-worktrees.json")
 }
 
 pub fn hosts_path_in(home: &Path) -> PathBuf {

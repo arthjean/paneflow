@@ -860,6 +860,17 @@ impl SessionHost {
         }
     }
 
+    pub fn terminals_reopened(
+        &self,
+        client: &str,
+        principal: &paneflow_api::Principal,
+        sessions: &[SessionId],
+    ) {
+        if let Some(shared) = self.control_shared.get() {
+            shared.own_reopened(self, client, principal, sessions);
+        }
+    }
+
     pub fn declare_hosts(&self, declared: crate::server::DeclaredHosts) -> std::io::Result<()> {
         self.control_shared().declare_hosts(self.home(), declared)
     }
@@ -3340,6 +3351,7 @@ impl SessionHost {
             (manifest, seed, durability, endpoint_holder)
         };
         self.launch_slots.notify_all();
+        self.completed_records.notify_all();
         seed.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removed = true;

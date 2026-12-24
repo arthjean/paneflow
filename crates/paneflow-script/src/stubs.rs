@@ -670,10 +670,12 @@ function surface:call(method, args) end
 ---@return integer? code
 function surface:event(event) end
 
+---Close it and stop its program. In a key function or an action a client started, undoable_for_secs keeps the program for that client's paneflow.client.undo_close, 600 seconds at most.
+---@param opts { undoable_for_secs: integer? }?
 ---@return boolean? closed
 ---@return string? message
 ---@return integer? code
-function surface:close() end
+function surface:close(opts) end
 
 ---Hold a surface by its id, or the one the script runs for.
 ---@class paneflow.surface

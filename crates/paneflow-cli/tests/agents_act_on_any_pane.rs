@@ -192,7 +192,7 @@ fn acts_on(machine: &Machine, target: &Target, act: impl Fn(&str, Value)) {
 
     act(
         "layout.apply",
-        json!({"op": {"op": "close_pane", "pane": target.pane, "keep_undo": false}}),
+        json!({"op": {"op": "close_pane", "pane": target.pane}}),
     );
     let layout = machine.call("layout.view", json!({})).to_string();
     assert!(!layout.contains(&target.session), "{layout}");

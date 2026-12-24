@@ -169,6 +169,7 @@ impl PaneFlowApp {
                 root,
                 focus,
                 cwd,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             },
             cx,
         )?;

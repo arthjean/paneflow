@@ -87,6 +87,7 @@ macro_rules! method {
 
 pub mod availability;
 pub mod clients;
+pub mod closing;
 pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug;
@@ -391,6 +392,8 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<surface_type::DetachSurface>(),
         Descriptor::of::<surface_type::PlaceSurface>(),
         Descriptor::of::<surface_type::ListWorkspaceSurfaces>(),
+        Descriptor::of::<closing::CloseSurface>(),
+        Descriptor::of::<closing::UndoClose>(),
         Descriptor::of::<layout::ViewMethod>(),
         Descriptor::of::<layout::Attach>(),
         Descriptor::of::<layout::LeaseIds>(),

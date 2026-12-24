@@ -161,15 +161,17 @@ impl Page {
         let op = match action {
             "close_pane" => tab.focused.map(|pane| Op::ClosePane {
                 pane,
-                keep_undo: true,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             }),
             "close_tab" => Some(Op::CloseTab {
-                tab: tab.id,
-                keep_sessions: true,
+                tab: Some(tab.id),
+                workspace: None,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             }),
             "close_workspace" => Some(Op::CloseWorkspace {
                 workspace: ws.id,
                 focus: true,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             }),
             "toggle_floating_pane" => {
                 pane_showing(tab, Some(surface)).and_then(|pane| toggle_op(tab, pane))
@@ -265,6 +267,7 @@ impl RemoteHosts {
             Op::CloseWorkspace {
                 workspace: WorkspaceId(route.workspace),
                 focus: true,
+                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             },
         );
         true

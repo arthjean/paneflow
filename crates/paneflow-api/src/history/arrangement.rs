@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{Layouts, Revision, items_mut, key_modes};
 
@@ -9,7 +9,6 @@ const ADDED_OPS: &[&str] = &["lower_layer", "reorder_pane", "resize_pane", "zoom
 pub(super) fn revision() -> Revision {
     Revision {
         requires: arranges,
-        up,
         down_result,
         ..Revision::new(REVISION)
     }
@@ -35,25 +34,6 @@ fn is_newer(op: &Value) -> bool {
     }
 }
 
-fn up(_: &Layouts, method: &str, mut payload: Value) -> Value {
-    if method == "layout.adopt" {
-        for record in items_mut(&mut payload["view"]["undo"], "records") {
-            let place = |pane: Value| json!({"id": pane["slot"], "active": 0, "panes": [pane]});
-            let Some(fields) = record.as_object_mut() else {
-                continue;
-            };
-            if let Some(pane) = fields.remove("pane") {
-                fields.insert("place".to_string(), place(pane));
-            }
-            if let Some(Value::Array(panes)) = fields.remove("panes") {
-                let places = panes.into_iter().map(place).collect();
-                fields.insert("places".to_string(), places);
-            }
-        }
-    }
-    payload
-}
-
 fn down_result(_: &Layouts, method: &str, mut result: Value) -> Value {
     match method {
         "layout.apply" => {
@@ -68,9 +48,6 @@ fn down_result(_: &Layouts, method: &str, mut result: Value) -> Value {
         }
         "workspace.view" => forget_areas(&mut result),
         "client.bootstrap" => forget_areas(&mut result["view"]),
-        "layout.view" | "layout.attach" | "layout.adopt" => {
-            keep_the_pane_on_screen(&mut result["view"]);
-        }
         _ => {}
     }
     result
@@ -94,32 +71,10 @@ fn forget_area(node: &mut Value) {
     }
 }
 
-fn keep_the_pane_on_screen(snapshot: &mut Value) {
-    let Some(undo) = snapshot.get_mut("undo") else {
-        return;
-    };
-    for record in items_mut(undo, "records") {
-        let Some(fields) = record.as_object_mut() else {
-            continue;
-        };
-        fields.remove("grouped");
-        if let Some(place) = fields.remove("place") {
-            fields.insert("pane".to_string(), pane_on_screen(&place));
-        }
-        if let Some(Value::Array(places)) = fields.remove("places") {
-            let panes = places.iter().map(pane_on_screen).collect();
-            fields.insert("panes".to_string(), panes);
-        }
-    }
-}
-
-fn pane_on_screen(place: &Value) -> Value {
-    let active = place["active"].as_u64().unwrap_or(0) as usize;
-    place["panes"][active].clone()
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::super::History;
     use super::*;
 
@@ -200,29 +155,6 @@ mod tests {
         assert_eq!(
             down("client.bootstrap", json!({"view": view(true)})),
             json!({"view": view(false)})
-        );
-    }
-
-    #[test]
-    fn an_older_client_knows_a_closed_group_by_the_pane_on_screen() {
-        let pane = |id: u64| json!({"id": id, "slot": 10, "surface": {"id": 100 + id}});
-        let answer = json!({"view": {"undo": {"held": [], "records": [
-            {"kind": "pane", "tab": 2, "grouped": {"index": 1, "active": true},
-             "place": {"id": 10, "active": 0, "panes": [pane(21)]}},
-            {"kind": "tab", "tab": 3,
-             "places": [{"id": 10, "active": 1, "panes": [pane(21), pane(22)]}]},
-        ]}}});
-        let old =
-            History::shipped().down_result(&Layouts::default(), BEFORE, "layout.view", answer);
-        let records = json!([
-            {"kind": "pane", "tab": 2, "pane": pane(21)},
-            {"kind": "tab", "tab": 3, "panes": [pane(22)]},
-        ]);
-        assert_eq!(old["view"]["undo"]["records"], records);
-        let adopted = History::shipped().up(&Layouts::default(), BEFORE, "layout.adopt", old);
-        assert_eq!(
-            adopted["view"]["undo"]["records"][1]["places"],
-            json!([{"id": 10, "active": 0, "panes": [pane(22)]}])
         );
     }
 }

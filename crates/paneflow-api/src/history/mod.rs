@@ -17,13 +17,14 @@ mod saved_layout;
 pub mod server_surfaces;
 mod surface_types;
 mod terminal_reads;
+mod undo_closes;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
-pub const API_REVISION: u32 = layout_limits::REVISION;
+pub const API_REVISION: u32 = undo_closes::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -227,6 +228,7 @@ impl History {
                 client_scripts::revision(),
                 availability::revision(),
                 layout_limits::revision(),
+                undo_closes::revision(),
             ],
         }
     }

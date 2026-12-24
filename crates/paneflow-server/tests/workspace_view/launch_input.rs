@@ -231,7 +231,7 @@ fn placing_reopening_and_restarting_a_terminal_never_run_its_command_again() {
     );
     apply(
         &link,
-        json!([{"op": "close_pane", "pane": pane, "keep_undo": true}]),
+        json!([{"op": "close_pane", "pane": pane, "undoable_for_secs": 60}]),
     );
     apply(&link, json!([{"op": "undo_close"}]));
     assert_eq!(surface_session(&link, workspace, surface), session);

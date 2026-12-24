@@ -161,12 +161,12 @@ fn a_layer_takes_splits_and_swaps_and_ends_with_its_last_pane() {
     assert_eq!((tiled(&fx), layers(&fx)), (vec![c], vec![vec![b, a]]));
     fx.apply(Op::ClosePane {
         pane: b,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert_eq!(layers(&fx), [vec![a]]);
     fx.apply(Op::ClosePane {
         pane: a,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     assert!(tab(&fx).floating.is_empty());
     assert_eq!(tab(&fx).focused, Some(c));
@@ -242,7 +242,7 @@ fn closing_the_last_tiled_pane_shows_the_layer_last_in_use() {
     fx.apply(Op::MinimizeLayer { layer: second });
     fx.apply(Op::ClosePane {
         pane: a,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     let shown: Vec<bool> = tab(&fx).floating.iter().map(|l| !l.minimized).collect();
     assert_eq!(shown, [false, true]);
@@ -282,7 +282,7 @@ fn an_undone_close_returns_the_pane_to_a_layer_at_its_place() {
     let layer = float(&mut fx, b);
     fx.apply(Op::ClosePane {
         pane: b,
-        keep_undo: true,
+        undoable_for_secs: 60,
     });
     assert!(tab(&fx).floating.is_empty());
     let applied = fx.apply(Op::UndoClose { tab: None });
@@ -298,8 +298,9 @@ fn an_undone_tab_close_brings_its_layers_back() {
     fx.apply(Op::MinimizeLayer { layer });
     let id = tab(&fx).id;
     let applied = fx.apply(Op::CloseTab {
-        tab: id,
-        keep_sessions: true,
+        tab: Some(id),
+        workspace: None,
+        undoable_for_secs: 60,
     });
     assert_eq!(effects(&applied, &fx), ["hold a", "hold b"]);
     fx.apply(Op::UndoClose { tab: Some(id) });
@@ -324,7 +325,7 @@ fn closing_a_layer_stops_every_pane_in_it() {
     fx.split("b", Direction::Vertical, "c");
     let applied = fx.apply(Op::CloseLayer {
         layer,
-        keep_undo: false,
+        undoable_for_secs: 0,
     });
     let mut stopped = effects(&applied, &fx);
     stopped.sort();

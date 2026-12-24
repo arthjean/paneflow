@@ -274,7 +274,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     .unwrap();
     cli.request(
         "layout.apply",
-        json!({"op": {"op": "close_pane", "pane": pane_id, "keep_undo": false}}),
+        json!({"op": {"op": "close_pane", "pane": pane_id}}),
     )
     .unwrap();
     let deadline = Instant::now() + SETTLE;

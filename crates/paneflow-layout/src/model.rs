@@ -5,6 +5,7 @@ use paneflow_config::schema::{
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
+use crate::undo::FloatedAt;
 
 pub const MAX_PANES: usize = paneflow_config::schema::MAX_LAYOUT_LEAVES;
 pub const MAX_TABS_PER_WORKSPACE: usize = 32;
@@ -338,6 +339,15 @@ impl Tab {
         self.floating.iter().find(|layer| layer.root.contains(slot))
     }
 
+    pub(crate) fn floated_at(&self, slot: SlotId) -> Option<FloatedAt> {
+        let index = self
+            .floating
+            .iter()
+            .position(|layer| layer.root.contains(slot))?;
+        let Layer { id, bounds, .. } = self.floating[index];
+        Some(FloatedAt { id, index, bounds })
+    }
+
     pub fn shows(&self, slot: SlotId) -> bool {
         self.root.as_ref().is_some_and(|root| root.contains(slot))
             || self.layer_of(slot).is_some_and(|layer| !layer.minimized)
@@ -405,6 +415,15 @@ impl Tab {
             .chain(&mut self.focus_order)
             .filter(|known| **known == from)
             .for_each(|known| *known = to);
+    }
+
+    pub(crate) fn keep_to_what_it_holds(&mut self) {
+        let held: Vec<SlotId> = self.slots().map(|slot| slot.id).collect();
+        let tiled = self.root.as_ref().map_or(0, Node::leaf_count);
+        self.focus_order.retain(|slot| held.contains(slot));
+        self.focused = self.focused.filter(|slot| held.contains(slot));
+        self.floating_zoomed = self.floating_zoomed.filter(|slot| held.contains(slot));
+        self.zoomed = self.zoomed.filter(|slot| tiled > 1 && held.contains(slot));
     }
 
     pub(crate) fn show_a_layer_when_nothing_is_tiled(&mut self) {
@@ -477,6 +496,15 @@ impl Workspace {
 
     pub fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
         self.tabs.iter().flat_map(Tab::slots)
+    }
+
+    pub fn checkouts(&self) -> impl Iterator<Item = &str> {
+        let managed = self.extras.managed_worktrees.iter();
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.worktree.as_deref())
+            .chain(managed.map(|worktree| worktree.path.as_str()))
+            .chain(std::iter::once(self.cwd.as_str()))
     }
 
     pub fn is_empty_shell(&self) -> bool {
