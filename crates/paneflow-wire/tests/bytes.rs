@@ -79,8 +79,8 @@ impl DataProvider for Streams {
     }
 }
 
-struct Server {
-    endpoint: common::Endpoint,
+pub(crate) struct Server {
+    pub(crate) endpoint: common::Endpoint,
     streams: Arc<Streams>,
 }
 
@@ -110,11 +110,15 @@ fn server_with(
     Server { endpoint, streams }
 }
 
-fn server(serve: impl Fn(ByteStream) + Send + Sync + 'static) -> Server {
+pub(crate) fn server(serve: impl Fn(ByteStream) + Send + Sync + 'static) -> Server {
     server_with(Duration::from_secs(60), SHARED_WINDOWS, serve)
 }
 
 impl Server {
+    pub(crate) fn resumed(&self) -> usize {
+        self.streams.resumed.load(Ordering::SeqCst)
+    }
+
     fn open(&self) -> ByteStream {
         bytes::open(&*self.endpoint.path, BYTES_SUBPROTOCOL, TICKET, TIMEOUT).unwrap()
     }
@@ -194,7 +198,7 @@ fn read_pattern(stream: &ByteStream) -> u64 {
     }
 }
 
-fn echo(stream: ByteStream) {
+pub(crate) fn echo(stream: ByteStream) {
     let mut buffer = vec![0; 64 * 1024];
     loop {
         match stream.read(&mut buffer) {

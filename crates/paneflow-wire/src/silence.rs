@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,12 +14,15 @@ const UPLOAD_CHUNK: usize = 64 * 1024;
 const PEER_MADE_ROOM: Duration = Duration::from_secs(1);
 const LONGEST_UPLOAD_IN_TRANSIT: Duration = Duration::from_secs(90);
 const PROBE_PAUSE: Duration = Duration::from_secs(1);
+const PROOFS_IN_ONE_PATIENCE: u32 = 3;
+const PROOFS_AT_ONCE: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SilenceLimits {
     pub ping_after: Duration,
     pub probe_after: Duration,
     pub path: Duration,
+    pub unanswered: Duration,
     pub control: Duration,
     pub stream: Duration,
     pub stall: Duration,
@@ -32,6 +35,7 @@ impl Default for SilenceLimits {
             ping_after: Duration::from_secs(10),
             probe_after: Duration::from_secs(15),
             path: Duration::from_secs(25),
+            unanswered: Duration::from_secs(30),
             control: Duration::from_secs(60),
             stream: Duration::from_secs(180),
             stall: Duration::from_secs(5),
@@ -43,6 +47,10 @@ impl Default for SilenceLimits {
 impl SilenceLimits {
     pub(crate) fn slice(&self) -> Duration {
         LONGEST_SLICE.min(self.ping_after / SLICES_BEFORE_A_PING)
+    }
+
+    fn transit(&self, bytes: usize) -> Duration {
+        Duration::from_secs_f64(bytes as f64 / f64::from(self.slowest_upload.max(1)))
     }
 }
 
@@ -61,6 +69,15 @@ pub(crate) struct NetworkPath {
     open: Mutex<Vec<OpenConnection>>,
     next_connection: AtomicU64,
     watched: AtomicBool,
+    answered_a_question_of: Mutex<Option<Instant>>,
+    last_proof_asked: Mutex<Option<Instant>>,
+    proofs_awaited: AtomicUsize,
+}
+
+#[derive(Clone)]
+pub(crate) struct Route {
+    pub(crate) path: Arc<NetworkPath>,
+    pub(crate) dial: Arc<Dial>,
 }
 
 type SharedPaths = Mutex<HashMap<(String, SilenceLimits), Weak<NetworkPath>>>;
@@ -81,6 +98,9 @@ impl NetworkPath {
             open: Mutex::default(),
             next_connection: AtomicU64::new(0),
             watched: AtomicBool::new(false),
+            answered_a_question_of: Mutex::new(None),
+            last_proof_asked: Mutex::new(None),
+            proofs_awaited: AtomicUsize::new(0),
         })
     }
 
@@ -172,8 +192,7 @@ impl NetworkPath {
 
     fn sent(&self, bytes: usize, waited: Duration) {
         let now = Instant::now();
-        let transit =
-            Duration::from_secs_f64(bytes as f64 / f64::from(self.limits.slowest_upload.max(1)));
+        let transit = self.limits.transit(bytes);
         let mut until = self
             .uploading_until
             .lock()
@@ -208,6 +227,62 @@ impl NetworkPath {
         } else {
             silence
         })
+    }
+}
+
+impl Route {
+    fn ask_a_new_connection(&self) {
+        let (path, dial) = (Arc::clone(&self.path), Arc::clone(&self.dial));
+        let every = path.limits.unanswered / PROOFS_IN_ONE_PATIENCE;
+        {
+            let mut last = lock(&path.last_proof_asked);
+            if last.is_some_and(|last| last.elapsed() < every)
+                || path.proofs_awaited.load(Ordering::Acquire) >= PROOFS_AT_ONCE
+            {
+                return;
+            }
+            *last = Some(Instant::now());
+            path.proofs_awaited.fetch_add(1, Ordering::AcqRel);
+        }
+        let asking = Arc::clone(&path);
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-path-proof".into())
+            .spawn(move || {
+                let deadline = Instant::now() + asking.limits.stream;
+                ask_for_a_sign_of_life(&dial, &asking, deadline);
+                asking.proofs_awaited.fetch_sub(1, Ordering::AcqRel);
+            });
+        if spawned.is_err() {
+            path.proofs_awaited.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+struct Question {
+    asked_at: Instant,
+    waited: Duration,
+    patience: Duration,
+}
+
+impl Question {
+    fn behind(bytes_in_transit: usize, limits: &SilenceLimits) -> Self {
+        Self {
+            asked_at: Instant::now(),
+            waited: Duration::ZERO,
+            patience: limits.unanswered + limits.transit(bytes_in_transit),
+        }
+    }
+
+    fn is_overtaken(&self, route: &Route) -> bool {
+        if self.waited < self.patience / 2 {
+            return false;
+        }
+        let overtaken = lock(&route.path.answered_a_question_of)
+            .is_some_and(|answered| answered >= self.asked_at);
+        if !overtaken {
+            route.ask_a_new_connection();
+        }
+        overtaken && self.waited >= self.patience
     }
 }
 
@@ -286,7 +361,7 @@ fn silence_heard(asked: Duration, spent: Duration, stalled_after: Duration) -> O
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ControlStep {
+pub(crate) enum WatchStep {
     Listen,
     Ping,
     Lost,
@@ -337,105 +412,143 @@ impl PathWatch {
 }
 
 pub(crate) struct ControlWatch {
-    path: Arc<NetworkPath>,
+    route: Route,
     silences: u64,
     received: u64,
     quiet: Duration,
-    awaiting_pong: Option<Duration>,
+    awaiting_pong: Option<Question>,
 }
 
 impl ControlWatch {
-    pub(crate) fn new(path: &Arc<NetworkPath>) -> Self {
+    pub(crate) fn new(route: Route) -> Self {
         Self {
-            silences: path.silences(),
+            silences: route.path.silences(),
             received: 0,
-            path: Arc::clone(path),
+            route,
             quiet: Duration::ZERO,
             awaiting_pong: None,
         }
     }
 
     pub(crate) fn pinged(&mut self) {
-        self.awaiting_pong = Some(Duration::ZERO);
+        self.awaiting_pong = Some(Question::behind(0, &self.route.path.limits));
     }
 
-    pub(crate) fn after_idle(&mut self, received: u64, listening: &Listening) -> ControlStep {
-        self.after_silence(received, self.path.silence_during(listening))
+    pub(crate) fn after_idle(&mut self, received: u64, listening: &Listening) -> WatchStep {
+        self.after_silence(received, self.route.path.silence_during(listening))
     }
 
-    fn after_silence(&mut self, received: u64, silence: Option<Duration>) -> ControlStep {
-        let limits = self.path.limits;
+    fn after_silence(&mut self, received: u64, silence: Option<Duration>) -> WatchStep {
+        let limits = self.route.path.limits;
         let heard = std::mem::replace(&mut self.received, received) != received;
         match silence {
             Some(silence) if !heard => {
                 self.quiet += silence;
-                self.awaiting_pong = self.awaiting_pong.map(|waited| waited + silence);
+                if let Some(question) = &mut self.awaiting_pong {
+                    question.waited += silence;
+                }
             }
             _ => {
                 self.quiet = Duration::ZERO;
                 self.awaiting_pong = None;
             }
         }
-        if self.path.silences() != self.silences {
-            return ControlStep::Lost;
+        if self.route.path.silences() != self.silences {
+            return WatchStep::Lost;
         }
-        if self
-            .awaiting_pong
-            .is_some_and(|waited| waited >= limits.control.saturating_sub(limits.ping_after))
-        {
-            return ControlStep::Lost;
+        if self.awaiting_pong.as_ref().is_some_and(|question| {
+            question.waited >= limits.control.saturating_sub(limits.ping_after)
+                || question.is_overtaken(&self.route)
+        }) {
+            return WatchStep::Lost;
         }
         if self.quiet >= limits.ping_after && self.awaiting_pong.is_none() {
-            return ControlStep::Ping;
+            return WatchStep::Ping;
         }
-        ControlStep::Listen
+        WatchStep::Listen
     }
 }
 
 pub(crate) struct StreamWatch {
-    path: Arc<NetworkPath>,
+    route: Route,
     silences: u64,
     received: u64,
     quiet: Duration,
+    answers_pings: bool,
+    awaiting_pong: Option<Question>,
 }
 
 impl StreamWatch {
-    pub(crate) fn new(path: &Arc<NetworkPath>) -> Self {
+    pub(crate) fn new(route: Route) -> Self {
         Self {
-            silences: path.silences(),
-            path: Arc::clone(path),
+            silences: route.path.silences(),
+            route,
             received: 0,
             quiet: Duration::ZERO,
+            answers_pings: false,
+            awaiting_pong: None,
         }
     }
 
     pub(crate) fn slice(&self) -> Duration {
-        self.path.limits.slice()
+        self.route.path.limits.slice()
     }
 
-    pub(crate) fn lost_after_idle(&mut self, received: u64, listening: &Listening) -> bool {
-        let silence = listening.heard_nothing_for(self.path.limits.stall);
-        self.lost_after_silence(received, silence)
+    pub(crate) fn answers_pings(&mut self) {
+        self.answers_pings = true;
     }
 
-    fn lost_after_silence(&mut self, received: u64, silence: Option<Duration>) -> bool {
+    pub(crate) fn pinged_behind(&mut self, bytes_in_transit: usize) {
+        self.awaiting_pong = Some(Question::behind(bytes_in_transit, &self.route.path.limits));
+    }
+
+    pub(crate) fn after_idle(&mut self, received: u64, listening: &Listening) -> WatchStep {
+        let silence = listening.heard_nothing_for(self.route.path.limits.stall);
+        self.after_silence(received, silence)
+    }
+
+    fn after_silence(&mut self, received: u64, silence: Option<Duration>) -> WatchStep {
+        let limits = self.route.path.limits;
         let heard = std::mem::replace(&mut self.received, received) != received;
-        self.quiet = match silence {
-            Some(silence) if !heard => self.quiet + silence,
-            _ => Duration::ZERO,
-        };
-        self.path.silences() != self.silences || self.quiet >= self.path.limits.stream
+        match silence {
+            Some(silence) if !heard => {
+                self.quiet += silence;
+                if let Some(question) = &mut self.awaiting_pong {
+                    question.waited += silence;
+                }
+            }
+            _ => {
+                self.quiet = Duration::ZERO;
+                self.awaiting_pong = None;
+            }
+        }
+        if self.route.path.silences() != self.silences || self.quiet >= limits.stream {
+            return WatchStep::Lost;
+        }
+        if !self.answers_pings {
+            return WatchStep::Listen;
+        }
+        match &self.awaiting_pong {
+            Some(question) if question.is_overtaken(&self.route) => WatchStep::Lost,
+            None if self.quiet >= limits.ping_after => WatchStep::Ping,
+            _ => WatchStep::Listen,
+        }
     }
 }
 
 fn ask_for_a_sign_of_life(dial: &Arc<Dial>, path: &Arc<NetworkPath>, deadline: Instant) {
+    let started = Instant::now();
     let left = || deadline.saturating_duration_since(Instant::now());
     let Ok(duplex) = path.connect(dial, PROBE_OPENS_WITHIN) else {
         return;
     };
     let (mut recv, mut send) = duplex.split();
-    if !left().is_zero() && send.send_all(PROBE_REQUEST, left()).is_ok() {
-        let _ = recv.recv(&mut [0; 256], deadline);
+    if !left().is_zero()
+        && send.send_all(PROBE_REQUEST, left()).is_ok()
+        && matches!(recv.recv(&mut [0; 256], deadline), Ok(1..))
+    {
+        let mut answered = lock(&path.answered_a_question_of);
+        *answered = (*answered).max(Some(started));
     }
     recv.peer().break_off();
 }
@@ -475,6 +588,51 @@ mod tests {
         path
     }
 
+    fn route_of(path: &Arc<NetworkPath>) -> Route {
+        Route {
+            path: Arc::clone(path),
+            dial: Arc::new(|_| Err(io::Error::other("the network is down"))),
+        }
+    }
+
+    fn gives_up(stream: &mut StreamWatch, received: u64, silence: Option<Duration>) -> bool {
+        stream.after_silence(received, silence) == WatchStep::Lost
+    }
+
+    fn a_newer_connection_gets_an_answer(path: &NetworkPath, asked_at: Instant) {
+        *lock(&path.answered_a_question_of) = Some(asked_at);
+    }
+
+    struct Heartbeat {
+        second: u32,
+        pings: Vec<u32>,
+        lost: Option<u32>,
+    }
+
+    impl Heartbeat {
+        fn listen(
+            limit: u32,
+            mut step: impl FnMut(u32) -> WatchStep,
+            mut each: impl FnMut(u32),
+        ) -> Self {
+            let mut heartbeat = Self {
+                second: 0,
+                pings: Vec::new(),
+                lost: None,
+            };
+            while heartbeat.second < limit && heartbeat.lost.is_none() {
+                heartbeat.second += 1;
+                match step(heartbeat.second) {
+                    WatchStep::Listen => {}
+                    WatchStep::Ping => heartbeat.pings.push(heartbeat.second),
+                    WatchStep::Lost => heartbeat.lost = Some(heartbeat.second),
+                }
+                each(heartbeat.second);
+            }
+            heartbeat
+        }
+    }
+
     fn hear_something(path: &NetworkPath) {
         path.receptions.fetch_add(1, Ordering::AcqRel);
     }
@@ -506,8 +664,8 @@ mod tests {
         );
 
         let mut watch = PathWatch::new(&path);
-        let mut control = ControlWatch::new(&path);
-        let mut stream = StreamWatch::new(&path);
+        let mut control = ControlWatch::new(route_of(&path));
+        let mut stream = StreamWatch::new(route_of(&path));
         let mut second = 0;
         let (mut pings, mut probes) = (Vec::new(), Vec::new());
         let lost_after = seconds_until(60, || {
@@ -516,21 +674,18 @@ mod tests {
                 probes.push(second);
             }
             let step = control.after_silence(0, SECOND);
-            if step == ControlStep::Ping {
+            if step == WatchStep::Ping {
                 control.pinged();
                 pings.push(second);
             }
-            let lost = step == ControlStep::Lost;
-            assert_eq!(stream.lost_after_silence(0, SECOND), lost);
+            let lost = step == WatchStep::Lost;
+            assert_eq!(gives_up(&mut stream, 0, SECOND), lost);
             lost
         });
         assert_eq!((lost_after, pings, probes), (25, vec![10], vec![15]));
 
-        let mut alone = StreamWatch::new(&path);
-        assert_eq!(
-            seconds_until(300, || alone.lost_after_silence(0, SECOND)),
-            180
-        );
+        let mut alone = StreamWatch::new(route_of(&path));
+        assert_eq!(seconds_until(300, || gives_up(&mut alone, 0, SECOND)), 180);
     }
 
     #[test]
@@ -577,25 +732,25 @@ mod tests {
     fn a_silent_control_connection_on_a_living_path_is_the_only_one_lost() {
         let path = path_in_use();
         let mut watch = PathWatch::new(&path);
-        let mut control = ControlWatch::new(&path);
-        let mut stream = StreamWatch::new(&path);
+        let mut control = ControlWatch::new(route_of(&path));
+        let mut stream = StreamWatch::new(route_of(&path));
         let mut received = 0;
         let lost_after = seconds_until(100, || {
             received += 1;
             hear_something(&path);
-            assert!(!stream.lost_after_silence(received, SECOND));
+            assert!(!gives_up(&mut stream, received, SECOND));
             assert!(
                 !watch.needs_a_probe_after(&path, SECOND),
                 "a path that carries bytes needs no probe"
             );
             let step = control.after_silence(0, SECOND);
-            if step == ControlStep::Ping {
+            if step == WatchStep::Ping {
                 control.pinged();
             }
-            step == ControlStep::Lost
+            step == WatchStep::Lost
         });
         assert_eq!(lost_after, 60);
-        assert!(!stream.lost_after_silence(received, SECOND));
+        assert!(!gives_up(&mut stream, received, SECOND));
     }
 
     #[test]
@@ -605,11 +760,14 @@ mod tests {
         let mut lost_in = |stream: &mut StreamWatch, limit| {
             (1..=limit).find(|_| {
                 watch.needs_a_probe_after(&path, SECOND);
-                stream.lost_after_silence(0, SECOND)
+                gives_up(stream, 0, SECOND)
             })
         };
-        assert_eq!(lost_in(&mut StreamWatch::new(&path), 60), Some(25));
-        let mut opened_since = StreamWatch::new(&path);
+        assert_eq!(
+            lost_in(&mut StreamWatch::new(route_of(&path)), 60),
+            Some(25)
+        );
+        let mut opened_since = StreamWatch::new(route_of(&path));
         assert_eq!(lost_in(&mut opened_since, 100), None);
         hear_something(&path);
         assert_eq!(lost_in(&mut opened_since, 60), Some(26));
@@ -618,16 +776,16 @@ mod tests {
     #[test]
     fn a_returning_control_connection_does_not_vouch_for_a_silent_stream() {
         let path = path_in_use();
-        let mut control = ControlWatch::new(&path);
-        let mut stream = StreamWatch::new(&path);
+        let mut control = ControlWatch::new(route_of(&path));
+        let mut stream = StreamWatch::new(route_of(&path));
         let mut pongs = 0;
         let lost_after = seconds_until(300, || {
-            if control.after_silence(pongs, SECOND) == ControlStep::Ping {
+            if control.after_silence(pongs, SECOND) == WatchStep::Ping {
                 control.pinged();
                 pongs += 1;
                 hear_something(&path);
             }
-            stream.lost_after_silence(0, SECOND)
+            gives_up(&mut stream, 0, SECOND)
         });
         assert_eq!(lost_after, 180);
     }
@@ -636,33 +794,133 @@ mod tests {
     fn a_computer_that_slept_or_froze_starts_listening_again_from_zero() {
         let limits = SilenceLimits::default();
         let path = NetworkPath::new(limits);
-        let mut control = ControlWatch::new(&path);
-        let mut stream = StreamWatch::new(&path);
+        let mut control = ControlWatch::new(route_of(&path));
+        let mut stream = StreamWatch::new(route_of(&path));
         for _ in 0..24 {
-            if control.after_silence(0, SECOND) == ControlStep::Ping {
+            if control.after_silence(0, SECOND) == WatchStep::Ping {
                 control.pinged();
             }
         }
         for _ in 0..179 {
-            assert!(!stream.lost_after_silence(0, SECOND));
+            assert!(!gives_up(&mut stream, 0, SECOND));
         }
         let slice = Duration::from_secs(1);
         let slept = silence_heard(slice, Duration::from_secs(3600), slice + limits.stall);
         assert_eq!(slept, None);
-        assert_eq!(control.after_silence(0, slept), ControlStep::Listen);
-        assert!(!stream.lost_after_silence(0, slept));
-        let next = seconds_until(60, || {
-            control.after_silence(0, SECOND) != ControlStep::Listen
-        });
+        assert_eq!(control.after_silence(0, slept), WatchStep::Listen);
+        assert!(!gives_up(&mut stream, 0, slept));
+        let next = seconds_until(60, || control.after_silence(0, SECOND) != WatchStep::Listen);
         assert_eq!(next, 10, "it asks again before it gives up");
-        assert_eq!(
-            seconds_until(300, || stream.lost_after_silence(0, SECOND)),
-            180
-        );
+        assert_eq!(seconds_until(300, || gives_up(&mut stream, 0, SECOND)), 180);
         assert_eq!(
             silence_heard(slice, Duration::from_secs(4), slice + limits.stall),
             SECOND,
             "a busy computer that wakes the reader late listened no longer than asked"
         );
+    }
+
+    fn stream_after(
+        seconds: u32,
+        in_transit: usize,
+        path: &Arc<NetworkPath>,
+        each: impl FnMut(u32),
+    ) -> Heartbeat {
+        let mut stream = StreamWatch::new(route_of(path));
+        stream.answers_pings();
+        Heartbeat::listen(
+            seconds,
+            |_| {
+                let step = stream.after_silence(0, SECOND);
+                if step == WatchStep::Ping {
+                    stream.pinged_behind(in_transit);
+                }
+                step
+            },
+            each,
+        )
+    }
+
+    #[test]
+    fn a_connection_overtaken_by_a_newer_one_is_given_up_in_forty_seconds() {
+        let path = path_in_use();
+        let overtaken = |second| {
+            if second == 25 {
+                a_newer_connection_gets_an_answer(&path, Instant::now());
+            }
+        };
+        let stream = stream_after(60, 0, &path, overtaken);
+        assert_eq!((stream.pings, stream.lost), (vec![10], Some(40)));
+
+        *lock(&path.answered_a_question_of) = None;
+        let mut control = ControlWatch::new(route_of(&path));
+        let control = Heartbeat::listen(
+            60,
+            |_| {
+                let step = control.after_silence(0, SECOND);
+                if step == WatchStep::Ping {
+                    control.pinged();
+                }
+                step
+            },
+            overtaken,
+        );
+        assert_eq!((control.pings, control.lost), (vec![10], Some(40)));
+    }
+
+    #[test]
+    fn a_late_answer_is_waited_for_until_a_newer_connection_got_one() {
+        let path = path_in_use();
+        let slow = stream_after(300, 0, &path, |_| {});
+        assert_eq!((slow.pings, slow.lost), (vec![10], Some(180)));
+
+        let before_the_ping = Instant::now();
+        let outdated = stream_after(300, 0, &path, |_| {
+            a_newer_connection_gets_an_answer(&path, before_the_ping);
+        });
+        assert_eq!(outdated.lost, Some(180));
+
+        let behind_an_upload = stream_after(300, 20 * 16 * 1024, &path, |_| {
+            a_newer_connection_gets_an_answer(&path, Instant::now());
+        });
+        assert_eq!(
+            behind_an_upload.lost,
+            Some(60),
+            "the ping first has to leave behind twenty seconds of upload"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_never_answered_a_ping_is_not_judged_by_its_pings() {
+        let path = path_in_use();
+        let mut stream = StreamWatch::new(route_of(&path));
+        stream.pinged_behind(0);
+        let older = Heartbeat::listen(
+            300,
+            |_| stream.after_silence(0, SECOND),
+            |_| a_newer_connection_gets_an_answer(&path, Instant::now()),
+        );
+        assert_eq!((older.pings, older.lost), (Vec::new(), Some(180)));
+    }
+
+    #[test]
+    fn a_question_asked_before_a_sleep_is_asked_again_after_it() {
+        let path = path_in_use();
+        let mut stream = StreamWatch::new(route_of(&path));
+        stream.answers_pings();
+        let slept_at = 39;
+        let slept = Heartbeat::listen(
+            300,
+            |second| {
+                let silence = SECOND.filter(|_| second != slept_at);
+                let step = stream.after_silence(0, silence);
+                if step == WatchStep::Ping {
+                    stream.pinged_behind(0);
+                }
+                step
+            },
+            |_| a_newer_connection_gets_an_answer(&path, Instant::now()),
+        );
+        assert_eq!(slept.pings, [10, slept_at + 10]);
+        assert_eq!(slept.lost, Some(slept_at + 40));
     }
 }

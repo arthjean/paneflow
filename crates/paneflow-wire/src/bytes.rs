@@ -11,9 +11,9 @@ use crate::data::{
     CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_STREAM_ENDED, CLOSE_SURFACE_CLOSED,
     CLOSE_UNAVAILABLE, DataLimits, Handshake, KEEPALIVE_TIMEOUT, LINGER_BYTES, MAX_STREAM_MESSAGE,
     OpenError, PROVIDER_CANCELED, PROVIDER_FAILED, RECONNECT_REQUIRED, RESUMED_ELSEWHERE, Reject,
-    SURFACE_CLOSED, Ticket, Token, WELCOME_BYTES, Welcome, shake_hands,
+    STILL_THERE, SURFACE_CLOSED, Ticket, Token, WELCOME_BYTES, Welcome, shake_hands,
 };
-use crate::silence::{Listening, StreamWatch};
+use crate::silence::{Listening, StreamWatch, WatchStep};
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, WsError};
 
@@ -294,6 +294,13 @@ struct End {
     by_peer: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnPing {
+    NotDue,
+    Due,
+    SentBehind(usize),
+}
+
 struct State {
     epoch: u64,
     connected: bool,
@@ -301,6 +308,7 @@ struct State {
     lost: Option<Instant>,
     reader_left: bool,
     pong: Option<Vec<u8>>,
+    ping: OwnPing,
     heard: Instant,
     input: Input,
     output: Output,
@@ -331,6 +339,7 @@ enum Step {
     Superseded,
     ReaderLeft,
     Pong(Vec<u8>),
+    Ping,
     Flow(Flow),
     Bytes,
     OutputEnd,
@@ -359,6 +368,7 @@ impl Core {
                 lost: Some(Instant::now()),
                 reader_left: false,
                 pong: None,
+                ping: OwnPing::NotDue,
                 heard: Instant::now(),
                 input: Input {
                     held: Held::default(),
@@ -605,6 +615,7 @@ impl Core {
         state.lost = None;
         state.reader_left = false;
         state.pong = None;
+        state.ping = OwnPing::NotDue;
         state.heard = Instant::now();
         state.input.told = None;
         state.told_close = false;
@@ -724,6 +735,27 @@ impl Core {
         owes_an_echo
     }
 
+    fn ping_soon(&self, epoch: u64) {
+        let mut state = self.state();
+        if state.epoch == epoch && state.ping == OwnPing::NotDue {
+            state.ping = OwnPing::Due;
+            drop(state);
+            self.changed.notify_all();
+        }
+    }
+
+    fn ping_sent_behind(&self, epoch: u64) -> Option<usize> {
+        let mut state = self.state();
+        let OwnPing::SentBehind(bytes) = state.ping else {
+            return None;
+        };
+        if state.epoch != epoch {
+            return None;
+        }
+        state.ping = OwnPing::NotDue;
+        Some(bytes)
+    }
+
     fn reader_left(&self, epoch: u64) {
         let mut state = self.state();
         if state.epoch == epoch {
@@ -769,6 +801,11 @@ impl Core {
         }
         if let Some(payload) = state.pong.take() {
             return Some(Step::Pong(payload));
+        }
+        if state.ping == OwnPing::Due {
+            let in_transit = state.output.position.saturating_sub(state.output.taken);
+            state.ping = OwnPing::SentBehind(small(in_transit));
+            return Some(Step::Ping);
         }
         if !aborts {
             if let Some(flow) = flow_to_tell(&state.input) {
@@ -1070,6 +1107,7 @@ impl Carrier<'_> {
                     return writer.close(code, "", deadline).is_ok();
                 }
                 Step::Pong(payload) => writer.pong(&payload, deadline),
+                Step::Ping => writer.ping(STILL_THERE, deadline),
                 Step::Flow(flow) => serde_json::to_string(&flow)
                     .map_err(io::Error::from)
                     .and_then(|flow| writer.text(&flow, deadline)),
@@ -1117,11 +1155,15 @@ fn receive(
                     return false;
                 }
                 let received = reader.received_bytes();
-                if watch
-                    .as_mut()
-                    .is_some_and(|watch| watch.lost_after_idle(received, &listening))
-                {
-                    return false;
+                if let Some(watch) = &mut watch {
+                    if let Some(in_transit) = core.ping_sent_behind(epoch) {
+                        watch.pinged_behind(in_transit);
+                    }
+                    match watch.after_idle(received, &listening) {
+                        WatchStep::Listen => {}
+                        WatchStep::Ping => core.ping_soon(epoch),
+                        WatchStep::Lost => return false,
+                    }
                 }
             }
             Ok(MessageRead::Eof) | Err(WsError::Io(_) | WsError::Truncated) => return false,
@@ -1252,7 +1294,11 @@ impl Client {
             .carry(
                 reader,
                 &mut writer,
-                self.endpoint.network_path().map(StreamWatch::new),
+                self.endpoint.route().map(|route| {
+                    let mut watch = StreamWatch::new(route);
+                    watch.answers_pings();
+                    watch
+                }),
                 &mut || None,
             );
             if finished {

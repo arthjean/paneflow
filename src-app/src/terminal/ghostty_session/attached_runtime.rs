@@ -4332,8 +4332,80 @@ paneflow.bind('y','broken')
         panes: Vec<(GhosttySession, UnboundedReceiver<GhosttyUiEvent>)>,
     }
 
+    fn quick_to_notice_a_silent_path() -> paneflow_wire::SilenceLimits {
+        paneflow_wire::SilenceLimits {
+            ping_after: Duration::from_secs(1),
+            probe_after: Duration::from_secs(2),
+            path: Duration::from_secs(5),
+            ..paneflow_wire::SilenceLimits::default()
+        }
+    }
+
+    fn dialed_as_the_window_does(
+        home: std::path::PathBuf,
+    ) -> impl Fn(&Host, &mut OpenLink<'_>) -> Result<Link, String> {
+        move |host: &Host, open: &mut OpenLink<'_>| {
+            let unattended = paneflow_host::ssh::Questions::unattended();
+            paneflow_host::remote::connect(host, &home, &unattended, open).map(|(link, _, _)| link)
+        }
+    }
+
     impl Crowd {
         fn open<D>(
+            count: usize,
+            config: &serde_json::Value,
+            host: impl FnOnce(&crate::test_server::TestServer) -> (Host, D),
+        ) -> Self
+        where
+            D: Fn(&Host, &mut OpenLink<'_>) -> Result<Link, String> + Send + Sync + 'static,
+        {
+            Self::open_with(quick_to_notice_a_silent_path(), count, config, host)
+        }
+
+        fn of_a_paired_device(
+            limits: paneflow_wire::SilenceLimits,
+            count: usize,
+        ) -> (Self, crate::test_server::Network, tempfile::TempDir) {
+            use crate::test_server::{Network, pair_through, pairing_address};
+
+            let laptop = tempfile::tempdir().unwrap();
+            let address = pairing_address();
+            let network = Network::to(address);
+            let config =
+                serde_json::json!({"server": {"pairing": {"listen": [address.to_string()]}}});
+            let crowd = Self::open_with(limits, count, &config, |server| {
+                let entry = pair_through(&network, server, laptop.path()).0;
+                (
+                    network.saved_as_a_host(&entry),
+                    dialed_as_the_window_does(laptop.path().to_owned()),
+                )
+            });
+            (crowd, network, laptop)
+        }
+
+        fn of_a_direct_address(
+            limits: paneflow_wire::SilenceLimits,
+            count: usize,
+        ) -> (Self, crate::test_server::Network, tempfile::TempDir) {
+            use crate::test_server::{Network, pairing_address};
+
+            let laptop = tempfile::tempdir().unwrap();
+            let address = pairing_address();
+            let network = Network::to(address);
+            let config = serde_json::json!({
+                "server": {"listen": [format!("tcp://{address}")], "allow_anonymous": true}
+            });
+            let crowd = Self::open_with(limits, count, &config, |_| {
+                (
+                    network.saved_as_a_direct_address("studio"),
+                    dialed_as_the_window_does(laptop.path().to_owned()),
+                )
+            });
+            (crowd, network, laptop)
+        }
+
+        fn open_with<D>(
+            limits: paneflow_wire::SilenceLimits,
             count: usize,
             config: &serde_json::Value,
             host: impl FnOnce(&crate::test_server::TestServer) -> (Host, D),
@@ -4345,7 +4417,11 @@ paneflow.bind('y','broken')
 
             let home = tempfile::tempdir().unwrap();
             std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
-            let server = crate::test_server::TestServer::start(home.path());
+            let server = if config["server"]["listen"].is_null() {
+                crate::test_server::TestServer::start(home.path())
+            } else {
+                crate::test_server::TestServer::start_with_its_listeners(home.path())
+            };
             let hello = ClientHello::local("paneflow-desktop-test");
             let created = HostClient::connect(&server.endpoint, &hello)
                 .unwrap()
@@ -4357,12 +4433,6 @@ paneflow.bind('y','broken')
                     ..CreateSession::default()
                 })
                 .unwrap();
-            let limits = paneflow_wire::SilenceLimits {
-                ping_after: Duration::from_secs(1),
-                probe_after: Duration::from_secs(2),
-                path: Duration::from_secs(5),
-                ..paneflow_wire::SilenceLimits::default()
-            };
             let (saved, dial) = host(&server);
             let mut host =
                 crate::app::layout_bridge::sync::DialedHost::connect(saved, move |saved, open| {
@@ -4488,28 +4558,9 @@ paneflow.bind('y','broken')
 
     #[test]
     fn a_paired_device_gets_every_pane_back_twice_from_a_server_that_missed_the_cut() {
-        use crate::test_server::{Network, pair_through, pairing_address};
-
         let _accounting = checkpoint_accounting_lock();
-        let laptop = tempfile::tempdir().unwrap();
-        let address = pairing_address();
-        let network = Network::to(address);
-        let mut crowd = Crowd::open(
-            70,
-            &serde_json::json!({"server": {"pairing": {"listen": [address.to_string()]}}}),
-            |server| {
-                let entry = pair_through(&network, server, laptop.path()).0;
-                let home = laptop.path().to_owned();
-                (
-                    network.saved_as_a_host(&entry),
-                    move |host: &Host, open: &mut OpenLink<'_>| {
-                        let unattended = paneflow_host::ssh::Questions::unattended();
-                        paneflow_host::remote::connect(host, &home, &unattended, open)
-                            .map(|(link, _, _)| link)
-                    },
-                )
-            },
-        );
+        let (mut crowd, network, _laptop) =
+            Crowd::of_a_paired_device(quick_to_notice_a_silent_path(), 70);
         for marker in ["first-cut", "second-cut"] {
             network.go_silent();
             crowd.print(marker);
@@ -4521,6 +4572,59 @@ paneflow.bind('y','broken')
         crowd.wait_until_all_show("afterwards");
         crowd.leave_after_showing_once(&["first-cut", "second-cut", "afterwards"]);
         network.cut();
+    }
+
+    fn quick_to_give_up_an_unanswered_ping() -> paneflow_wire::SilenceLimits {
+        paneflow_wire::SilenceLimits {
+            unanswered: Duration::from_secs(3),
+            ..quick_to_notice_a_silent_path()
+        }
+    }
+
+    fn panes_come_back_after_short_cuts_that_kill_open_connections(
+        (mut crowd, network, _laptop): (Crowd, crate::test_server::Network, tempfile::TempDir),
+    ) {
+        let idle_for_longer_than_the_patience = Duration::from_secs(9);
+        for marker in ["first-cut", "second-cut"] {
+            for (_, events) in &mut crowd.panes {
+                while events.try_recv().is_ok() {}
+            }
+            std::thread::sleep(idle_for_longer_than_the_patience);
+            for (_, events) in &mut crowd.panes {
+                let cut = std::iter::from_fn(|| events.try_recv().ok())
+                    .find(|event| matches!(event, GhosttyUiEvent::HostLink(_)));
+                assert!(cut.is_none(), "an idle healthy pane was cut: {cut:?}");
+            }
+            assert!(crowd.is_connected());
+
+            network.kill_open_connections_silently();
+            crowd.print(marker);
+            crowd.wait_until_all_reconnect();
+            crowd.wait_until_all_show(marker);
+            eventually("the control link is back", || crowd.is_connected());
+        }
+        crowd.print("afterwards");
+        crowd.wait_until_all_show("afterwards");
+        crowd.leave_after_showing_once(&["first-cut", "second-cut", "afterwards"]);
+        network.cut();
+    }
+
+    #[test]
+    fn a_paired_device_gets_its_panes_back_after_a_short_cut_that_kills_open_connections() {
+        let _accounting = checkpoint_accounting_lock();
+        panes_come_back_after_short_cuts_that_kill_open_connections(Crowd::of_a_paired_device(
+            quick_to_give_up_an_unanswered_ping(),
+            10,
+        ));
+    }
+
+    #[test]
+    fn a_direct_address_gives_its_panes_back_after_a_short_cut_that_kills_open_connections() {
+        let _accounting = checkpoint_accounting_lock();
+        panes_come_back_after_short_cuts_that_kill_open_connections(Crowd::of_a_direct_address(
+            quick_to_give_up_an_unanswered_ping(),
+            10,
+        ));
     }
 
     fn panes_cut_again_before_their_control_link_is_back(

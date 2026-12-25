@@ -78,10 +78,64 @@ pub(crate) fn frame_content(sent: &[u8]) -> (usize, Vec<u8>) {
     first_frame(sent).map_or_else(Default::default, |frame| (frame.content_at, frame.content))
 }
 
+enum Serving {
+    Local(ServerHandle),
+    WithListeners {
+        stop: std::sync::mpsc::Sender<()>,
+        stopping: std::thread::JoinHandle<()>,
+        served: std::thread::JoinHandle<io::Result<()>>,
+    },
+}
+
+impl Serving {
+    fn with_listeners(host: &Arc<SessionHost>, endpoint: &Path) -> Self {
+        use paneflow_host::server::{ServeOptions, end_once, serve_with};
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (stop, asked) = std::sync::mpsc::channel();
+        let stopping = end_once(Arc::clone(host), Arc::clone(&shutdown), move || {
+            let _ = asked.recv();
+        })
+        .expect("a thread that stops the server");
+        let (ready, answers) = std::sync::mpsc::channel();
+        let (host, endpoint) = (Arc::clone(host), endpoint.to_path_buf());
+        let served = std::thread::spawn(move || {
+            serve_with(host, &endpoint, shutdown, ServeOptions::default(), || {
+                ready.send(()).map_err(io::Error::other)
+            })
+        });
+        answers
+            .recv_timeout(OPEN_PATIENCE)
+            .expect("the server answers");
+        Self::WithListeners {
+            stop,
+            stopping,
+            served,
+        }
+    }
+
+    fn stop(self) {
+        match self {
+            Self::Local(handle) => {
+                let _ = handle.stop();
+            }
+            Self::WithListeners {
+                stop,
+                stopping,
+                served,
+            } => {
+                let _ = stop.send(());
+                let _ = stopping.join();
+                let _ = served.join();
+            }
+        }
+    }
+}
+
 pub(crate) struct TestServer {
     pub(crate) endpoint: PathBuf,
     host: Arc<SessionHost>,
-    handle: Option<ServerHandle>,
+    serving: Option<Serving>,
     worker: Option<paneflow_serve::worker::RunningWorker>,
 }
 
@@ -90,7 +144,34 @@ impl TestServer {
         Self::start_after(home, |_| {})
     }
 
+    pub(crate) fn start_with_its_listeners(home: &Path) -> Self {
+        Self::start_serving(home, |_| {}, Serving::with_listeners)
+    }
+
     pub(crate) fn start_after(home: &Path, before_it_answers: impl FnOnce(&SessionHost)) -> Self {
+        Self::start_serving(home, before_it_answers, |host, endpoint| {
+            let deadline = Instant::now() + OPEN_PATIENCE;
+            loop {
+                match ServerHandle::spawn(Arc::clone(host), endpoint.to_path_buf()) {
+                    Ok(handle) => break Serving::Local(handle),
+                    Err(error)
+                        if cfg!(windows)
+                            && error.kind() == std::io::ErrorKind::AddrInUse
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(error) => panic!("the server could not listen: {error}"),
+                }
+            }
+        })
+    }
+
+    fn start_serving(
+        home: &Path,
+        before_it_answers: impl FnOnce(&SessionHost),
+        serve: impl FnOnce(&Arc<SessionHost>, &Path) -> Serving,
+    ) -> Self {
         let endpoint = paneflow_home::host_endpoint_path(home);
         let deadline = Instant::now() + OPEN_PATIENCE;
         let host = loop {
@@ -109,23 +190,11 @@ impl TestServer {
             .expect("the worker part opens");
         host.serve_worker_lane(worker.control_lane());
         before_it_answers(&host);
-        let handle = loop {
-            match ServerHandle::spawn(Arc::clone(&host), endpoint.clone()) {
-                Ok(handle) => break handle,
-                Err(error)
-                    if cfg!(windows)
-                        && error.kind() == std::io::ErrorKind::AddrInUse
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(error) => panic!("the server could not listen: {error}"),
-            }
-        };
+        let serving = serve(&host, &endpoint);
         Self {
             endpoint,
             host,
-            handle: Some(handle),
+            serving: Some(serving),
             worker: Some(worker),
         }
     }
@@ -139,10 +208,10 @@ impl TestServer {
     }
 
     fn shut(&mut self) {
-        let Some(handle) = self.handle.take() else {
+        let Some(serving) = self.serving.take() else {
             return;
         };
-        let _ = handle.stop();
+        serving.stop();
         crate::control_link::forget(&self.endpoint);
         if let Some(worker) = self.worker.take() {
             worker.stop();
@@ -197,6 +266,7 @@ pub(crate) struct Network {
     silent: Arc<AtomicBool>,
     dials: Arc<AtomicUsize>,
     open: Arc<Mutex<Vec<TcpStream>>>,
+    dead: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
 }
 
 impl Network {
@@ -209,7 +279,9 @@ impl Network {
             silent: Arc::default(),
             dials: Arc::default(),
             open: Arc::default(),
+            dead: Arc::default(),
         };
+        let (reached, all_dead) = (network.address.to_string(), Arc::clone(&network.dead));
         let (up, silent, dials, open) = (
             Arc::clone(&network.up),
             Arc::clone(&network.silent),
@@ -227,10 +299,13 @@ impl Network {
                     continue;
                 };
                 let dead = Arc::new(AtomicBool::new(false));
+                all_dead.lock().unwrap().push(Arc::clone(&dead));
+                let names = [reached.clone(), server.peer_addr().unwrap().to_string()];
                 for (from, to) in [(&client, &server), (&server, &client)] {
                     let (from, to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
                     let (silent, dead) = (Arc::clone(&silent), Arc::clone(&dead));
-                    std::thread::spawn(move || carry(from, to, &silent, &dead));
+                    let names = names.clone();
+                    std::thread::spawn(move || carry(from, to, &names, &silent, &dead));
                 }
                 open.lock().unwrap().extend([client, server]);
             }
@@ -242,6 +317,12 @@ impl Network {
         self.up.store(false, Ordering::Release);
         for stream in self.open.lock().unwrap().drain(..) {
             let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub(crate) fn kill_open_connections_silently(&self) {
+        for dead in self.dead.lock().unwrap().drain(..) {
+            dead.store(true, Ordering::Release);
         }
     }
 
@@ -262,13 +343,20 @@ impl Network {
         entry: &paneflow_host::pairing::Entry,
     ) -> paneflow_api::methods::hosts::Host {
         paneflow_api::methods::hosts::Host {
-            id: format!(
+            endpoints: vec![format!("wss://{}", self.address)],
+            ..self.saved_as_a_direct_address(&format!(
                 "{}{}",
                 paneflow_api::methods::hosts::PAIRED_PREFIX,
                 entry.fingerprint()
-            ),
+            ))
+        }
+    }
+
+    pub(crate) fn saved_as_a_direct_address(&self, id: &str) -> paneflow_api::methods::hosts::Host {
+        paneflow_api::methods::hosts::Host {
+            id: id.into(),
             label: "Studio".into(),
-            endpoints: vec![format!("wss://{}", self.address)],
+            endpoints: vec![format!("ws://{}", self.address)],
             ..Default::default()
         }
     }
@@ -278,7 +366,23 @@ impl Network {
     }
 }
 
-fn carry(mut from: TcpStream, mut to: TcpStream, silent: &AtomicBool, dead: &AtomicBool) {
+fn naming_the_server(first: &[u8], names: &[String; 2]) -> Vec<u8> {
+    if !first.starts_with(b"GET ") {
+        return first.to_vec();
+    }
+    let [relay, server] = names;
+    String::from_utf8_lossy(first)
+        .replacen(relay.as_str(), server, 1)
+        .into_bytes()
+}
+
+fn carry(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    names: &[String; 2],
+    silent: &AtomicBool,
+    dead: &AtomicBool,
+) {
     use std::io::{Read, Write};
     let mut bytes = [0; 16 * 1024];
     let is_dead = || {
@@ -296,7 +400,10 @@ fn carry(mut from: TcpStream, mut to: TcpStream, silent: &AtomicBool, dead: &Ato
             continue;
         }
         let Ok(count @ 1..) = read else { break };
-        if to.write_all(&bytes[..count]).is_err() {
+        if to
+            .write_all(&naming_the_server(&bytes[..count], names))
+            .is_err()
+        {
             break;
         }
     }
@@ -490,8 +597,16 @@ impl Relay {
         .with_silence_limits(limits)
     }
 
+    pub(crate) fn silence_every_open_wire(&self) {
+        self.silence_wires_from(0);
+    }
+
     pub(crate) fn silence_every_wire_but_the_first(&self) {
-        for wire in &self.wires.lock().unwrap()[1..] {
+        self.silence_wires_from(1);
+    }
+
+    fn silence_wires_from(&self, first: usize) {
+        for wire in &self.wires.lock().unwrap()[first..] {
             wire.mute.store(true, Ordering::Release);
         }
     }

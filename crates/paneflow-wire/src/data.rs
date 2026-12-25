@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -10,7 +10,7 @@ use crate::Endpoint;
 use crate::bytes::BytesOpening;
 use crate::client::{HttpResponse, Socket, Upgraded, upgrade};
 use crate::http::Upgrade;
-use crate::silence::{Listening, StreamWatch};
+use crate::silence::{Listening, StreamWatch, WatchStep};
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, WsError};
 
@@ -39,6 +39,7 @@ pub const HELLO_BYTES: usize = 1 + TICKET_BYTES;
 pub const RESUME_BYTES: usize = 1 + TICKET_BYTES + 8;
 pub const WELCOME_BYTES: usize = 32;
 const SENT_AFTER_WELCOME: &[u8] = b"welcome";
+pub(crate) const STILL_THERE: &[u8] = b"still there";
 
 pub const CLOSE_STREAM_ENDED: u16 = 1000;
 pub const CLOSE_GOING_AWAY: u16 = 1001;
@@ -435,8 +436,15 @@ fn reject(
     reader.discard(Instant::now() + Duration::from_secs(2), 64 * 1024);
 }
 
+type SharedWriter = Mutex<MessageWriter>;
+
+fn hold(writer: &SharedWriter) -> MutexGuard<'_, MessageWriter> {
+    writer.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Heard {
     closed: Mutex<Option<u16>>,
+    pong_owed: Mutex<Option<Vec<u8>>>,
     gone: AtomicBool,
     last_heard_ms: AtomicU64,
     started: Instant,
@@ -446,6 +454,22 @@ impl Heard {
     fn note(&self) {
         let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last_heard_ms.store(elapsed, Ordering::Release);
+    }
+
+    fn owe_a_pong(&self, payload: Vec<u8>) {
+        *self
+            .pong_owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(payload);
+    }
+
+    fn pay_the_pong(&self, writer: &mut MessageWriter, timeout: Duration) -> io::Result<()> {
+        let owed = self
+            .pong_owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        owed.map_or(Ok(()), |payload| writer.pong(&payload, timeout))
     }
 
     fn ended_by_client(&self) -> bool {
@@ -472,15 +496,15 @@ fn read_after_welcome(
     mut reader: MessageReader,
     heard: &Heard,
     welcome_arrival: &Arrival,
-    slice: Duration,
-    close_linger: Duration,
+    writer: &SharedWriter,
+    limits: &DataLimits,
 ) {
     let mut drain: Option<(Instant, usize)> = None;
     loop {
         if drain.is_none() && heard.gone.load(Ordering::Acquire) {
-            drain = Some((Instant::now() + close_linger, 0));
+            drain = Some((Instant::now() + limits.close_linger, 0));
         }
-        let next = Instant::now() + slice;
+        let next = Instant::now() + limits.read_slice;
         let deadline = drain.map_or(next, |(until, _)| until.min(next));
         match reader.read(MAX_STREAM_MESSAGE, deadline) {
             Ok(MessageRead::Message(Message::Close(reason))) => {
@@ -498,6 +522,14 @@ fn read_after_welcome(
                     *drained = drained.saturating_add(message_bytes(&message));
                     if *drained >= LINGER_BYTES || Instant::now() >= *until {
                         break;
+                    }
+                }
+                if let Message::Ping(payload) = message {
+                    heard.owe_a_pong(payload);
+                    if !heard.gone.load(Ordering::Acquire)
+                        && let Ok(mut writer) = writer.try_lock()
+                    {
+                        let _ = heard.pay_the_pong(&mut writer, limits.write_deadline);
                     }
                 }
             }
@@ -554,22 +586,23 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
     }
     let heard = Arc::new(Heard {
         closed: Mutex::new(None),
+        pong_owed: Mutex::new(None),
         gone: AtomicBool::new(false),
         last_heard_ms: AtomicU64::new(0),
         started: Instant::now(),
     });
     source.served_to(Goodbye(Arc::clone(&heard)));
     let reader_heard = Arc::clone(&heard);
-    let slice = limits.read_slice;
-    let close_linger = limits.close_linger;
+    writer.frames().keep_reader_after_failed_send();
+    let writer = Arc::new(Mutex::new(writer));
+    let pongs = Arc::clone(&writer);
     let read = std::thread::Builder::new()
         .name("paneflow-data-read".into())
         .spawn(move || {
-            read_after_welcome(reader, &reader_heard, &welcome_arrival, slice, close_linger);
+            read_after_welcome(reader, &reader_heard, &welcome_arrival, &pongs, &limits);
         });
-    writer.frames().keep_reader_after_failed_send();
-    let _ = writer.ping(SENT_AFTER_WELCOME, limits.write_deadline);
-    let pumped = pump(&mut *source, &mut writer, &heard, &limits);
+    let _ = hold(&writer).ping(SENT_AFTER_WELCOME, limits.write_deadline);
+    let pumped = pump(&mut *source, &writer, &heard, &limits);
     heard.gone.store(true, Ordering::Release);
     if pumped == Pumped::Lost {
         peer.break_off();
@@ -590,7 +623,7 @@ enum Pumped {
 
 fn pump(
     source: &mut dyn StreamSource,
-    writer: &mut MessageWriter,
+    writer: &SharedWriter,
     heard: &Heard,
     limits: &DataLimits,
 ) -> Pumped {
@@ -603,19 +636,29 @@ fn pump(
     };
     loop {
         if let Some(code) = *heard.closed.lock().unwrap_or_else(PoisonError::into_inner) {
-            let sent = writer.close(code_echo(code), "", limits.write_deadline);
+            let sent = hold(writer).close(code_echo(code), "", limits.write_deadline);
             return closed(sent, code == CLOSE_STREAM_ENDED);
         }
         if heard.gone.load(Ordering::Acquire) {
             return Pumped::Lost;
         }
         if heard.silent_for() > limits.ping_interval + limits.pong_timeout {
-            let sent = writer.close(CLOSE_GOING_AWAY, KEEPALIVE_TIMEOUT, limits.write_deadline);
+            let sent =
+                hold(writer).close(CLOSE_GOING_AWAY, KEEPALIVE_TIMEOUT, limits.write_deadline);
             return closed(sent, false);
+        }
+        if heard
+            .pay_the_pong(&mut hold(writer), limits.write_deadline)
+            .is_err()
+        {
+            return Pumped::Unwritable;
         }
         let now = Instant::now();
         if now >= next_ping {
-            if writer.ping(b"paneflow", limits.write_deadline).is_err() {
+            if hold(writer)
+                .ping(b"paneflow", limits.write_deadline)
+                .is_err()
+            {
                 return Pumped::Unwritable;
             }
             next_ping = now + limits.ping_interval;
@@ -626,7 +669,7 @@ fn pump(
         buffer.clear();
         match source.pull(&mut buffer, MAX_STREAM_MESSAGE, wait) {
             Pull::Bytes(count) if count > 0 => {
-                if writer
+                if hold(writer)
                     .binary(&buffer[..count], limits.write_deadline)
                     .is_err()
                 {
@@ -636,7 +679,7 @@ fn pump(
             }
             Pull::Bytes(_) | Pull::Idle => {}
             Pull::Close(code, reason) => {
-                let sent = writer.close(code, reason, limits.write_deadline);
+                let sent = hold(writer).close(code, reason, limits.write_deadline);
                 return closed(sent, code != CLOSE_GOING_AWAY);
             }
         }
@@ -824,14 +867,28 @@ impl DataStream {
         let welcome = Welcome::decode(&greeting).ok_or_else(|| {
             OpenError::Malformed(format!("{} bytes that are no WELCOME", greeting.len()))
         })?;
-        let path = endpoint.network_path();
-        Ok(Self {
+        let mut stream = Self {
             socket,
             welcome,
             received,
             timeout,
-            watch: path.map(|path| Box::new(StreamWatch::new(path))),
-        })
+            watch: endpoint.route().map(|route| {
+                let mut watch = StreamWatch::new(route);
+                if endpoint.answers_data_pings() {
+                    watch.answers_pings();
+                }
+                Box::new(watch)
+            }),
+        };
+        stream.ask_whether_the_server_is_there();
+        Ok(stream)
+    }
+
+    fn ask_whether_the_server_is_there(&mut self) {
+        if let Some(watch) = &mut self.watch {
+            watch.pinged_behind(0);
+            let _ = self.socket.writer().ping(STILL_THERE, self.timeout);
+        }
     }
 
     pub fn received(&self) -> u64 {
@@ -878,14 +935,25 @@ impl DataStream {
                     let _ = self.socket.writer().close(echoed, "", self.timeout);
                     return StreamRead::Closed(reason);
                 }
+                Ok(MessageRead::Message(Message::Pong(_))) => {
+                    if let Some(watch) = &mut self.watch {
+                        watch.answers_pings();
+                    }
+                }
                 Ok(MessageRead::Message(_)) => {}
                 Ok(MessageRead::Idle) => {
                     let received = self.socket.reader().received_bytes();
-                    if let Some(watch) = &mut self.watch
-                        && watch.lost_after_idle(received, &listening)
-                    {
-                        self.socket.peer().break_off();
-                        return StreamRead::Dropped;
+                    let step = self
+                        .watch
+                        .as_mut()
+                        .map(|watch| watch.after_idle(received, &listening));
+                    match step {
+                        Some(WatchStep::Lost) => {
+                            self.socket.peer().break_off();
+                            return StreamRead::Dropped;
+                        }
+                        Some(WatchStep::Ping) => self.ask_whether_the_server_is_there(),
+                        Some(WatchStep::Listen) | None => {}
                     }
                     if Instant::now() >= deadline {
                         return StreamRead::Idle;

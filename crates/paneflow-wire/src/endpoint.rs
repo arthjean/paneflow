@@ -2,9 +2,10 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::silence::{Dial, NetworkPath, SilenceLimits};
+use crate::silence::{Dial, NetworkPath, Route, SilenceLimits};
 use crate::transport::{Duplex, RemoteStream, TcpLink};
 
 #[derive(Clone)]
@@ -17,6 +18,7 @@ enum Target {
         destination: String,
         open: Arc<Dial>,
         path: Arc<NetworkPath>,
+        answers_data_pings: AtomicBool,
     },
 }
 
@@ -70,6 +72,7 @@ impl Endpoint {
             destination: destination.to_owned(),
             open: Arc::new(move |timeout| Ok(Box::new(open(timeout)?))),
             path: NetworkPath::to(destination, SilenceLimits::default()),
+            answers_data_pings: AtomicBool::new(false),
         })))
     }
 
@@ -80,20 +83,46 @@ impl Endpoint {
                 authority,
                 destination,
                 open,
+                answers_data_pings,
                 ..
             } => Self(Arc::new(Target::Remote {
                 authority: authority.clone(),
                 destination: destination.clone(),
                 open: Arc::clone(open),
                 path: NetworkPath::to(destination, limits),
+                answers_data_pings: AtomicBool::new(answers_data_pings.load(Ordering::Acquire)),
             })),
         }
     }
 
-    pub(crate) fn network_path(&self) -> Option<&Arc<NetworkPath>> {
+    pub(crate) fn negotiated_data_pings(&self, revision: u32) {
+        if let Target::Remote {
+            answers_data_pings, ..
+        } = self.0.as_ref()
+        {
+            answers_data_pings.store(
+                revision >= paneflow_api::history::ANSWERED_PINGS_REVISION,
+                Ordering::Release,
+            );
+        }
+    }
+
+    pub(crate) fn answers_data_pings(&self) -> bool {
+        match self.0.as_ref() {
+            Target::Remote {
+                answers_data_pings, ..
+            } => answers_data_pings.load(Ordering::Acquire),
+            Target::Local(_) => false,
+        }
+    }
+
+    pub(crate) fn route(&self) -> Option<Route> {
         match self.0.as_ref() {
             Target::Local(_) => None,
-            Target::Remote { path, .. } => Some(path),
+            Target::Remote { path, open, .. } => Some(Route {
+                path: Arc::clone(path),
+                dial: Arc::clone(open),
+            }),
         }
     }
 

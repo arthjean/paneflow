@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::Endpoint;
 use crate::client::{Control, Opened};
 use crate::control::{PENDING_REQUESTS_WHEN_UNSTATED, REASON_BUSY};
-use crate::silence::{ControlStep, ControlWatch, Listening};
+use crate::silence::{ControlWatch, Listening, WatchStep};
 use crate::transport::{Peer, SignsOfLife};
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
@@ -639,6 +639,7 @@ impl Link {
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or_default();
+        self.inner.endpoint.negotiated_data_pings(revision);
         let admits = Admits::of(&control.welcome);
         let keeps_keys = control.welcome["client"]["keeps_idempotency_keys"] == true;
         let (reader, writer, peer) = control.into_socket().into_parts();
@@ -707,10 +708,12 @@ impl Link {
         heard: SignsOfLife,
         generation: u64,
     ) {
-        let path = self.inner.endpoint.network_path();
-        let mut watch = path.map(ControlWatch::new);
+        let route = self.inner.endpoint.route();
+        let slice = route
+            .as_ref()
+            .map_or(READ_SLICE, |route| route.path.limits().slice());
+        let mut watch = route.map(ControlWatch::new);
         let mut asked: Option<Receiver<()>> = None;
-        let slice = path.map_or(READ_SLICE, |path| path.limits().slice());
         loop {
             let listening = Listening::during(slice);
             let read = reader.read(usize::MAX / 2, Instant::now() + slice);
@@ -743,16 +746,16 @@ impl Link {
                     if let Some(watch) = &mut watch {
                         let sent = asked.take_if(|written| written.try_recv().is_ok());
                         match watch.after_idle(reader.received_bytes(), &listening) {
-                            ControlStep::Listen => {}
-                            ControlStep::Ping if sent.is_some() => watch.pinged(),
-                            ControlStep::Ping => {
+                            WatchStep::Listen => {}
+                            WatchStep::Ping if sent.is_some() => watch.pinged(),
+                            WatchStep::Ping => {
                                 if asked.is_none() {
                                     let (written, sent) = sync_channel(1);
                                     let _ = outgoing.send(Outgoing::Ping { written });
                                     asked = Some(sent);
                                 }
                             }
-                            ControlStep::Lost => break,
+                            WatchStep::Lost => break,
                         }
                     }
                 }

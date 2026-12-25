@@ -1,4 +1,5 @@
 mod announcements;
+mod answered_pings;
 mod arrangement;
 mod availability;
 mod client_scripts;
@@ -36,7 +37,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = terminal_files::REVISION;
+pub const API_REVISION: u32 = answered_pings::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -47,6 +48,7 @@ pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
 pub const TERMINAL_FILES_REVISION: u32 = terminal_files::REVISION;
 pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
+pub const ANSWERED_PINGS_REVISION: u32 = answered_pings::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const PRIVATE_PROMPTS_REVISION: u32 = 5;
@@ -260,6 +262,7 @@ impl History {
                 files::revision(),
                 moved_surfaces::revision(),
                 terminal_files::revision(),
+                answered_pings::revision(),
             ],
         }
     }

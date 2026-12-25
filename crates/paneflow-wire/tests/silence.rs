@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -39,6 +39,8 @@ struct Network {
     silent: AtomicBool,
     trickle: AtomicBool,
     drops_new_control_links: AtomicBool,
+    hides_client_pings: AtomicBool,
+    delay_ms: AtomicU64,
     dialed: AtomicUsize,
     client_pings: AtomicUsize,
     server_pings: AtomicUsize,
@@ -57,12 +59,19 @@ impl Network {
                 send: Mutex::new(send),
                 dead: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
+                on_its_way: Mutex::default(),
             });
             lock(&network.wires).push(Arc::clone(&wire));
             Ok(Held(wire))
         })
         .unwrap()
         .with_silence_limits(limits)
+    }
+
+    fn kill_every_open_wire(&self) {
+        for wire in lock(&self.wires).iter() {
+            wire.dead.store(true, Ordering::SeqCst);
+        }
     }
 
     fn kill_the_wire(&self, index: usize) {
@@ -78,6 +87,7 @@ struct Wire {
     send: Mutex<SendHalf>,
     dead: AtomicBool,
     closed: AtomicBool,
+    on_its_way: Mutex<Option<(Instant, Vec<u8>)>>,
 }
 
 impl Wire {
@@ -102,6 +112,20 @@ impl RemoteStream for Held {
             if self.0.closed.load(Ordering::SeqCst) {
                 return Ok(0);
             }
+            let arrives = lock(&self.0.on_its_way).as_ref().map(|(at, _)| *at);
+            if let Some(at) = arrives {
+                let now = Instant::now();
+                if now < at {
+                    if now >= deadline {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    std::thread::sleep(at.min(deadline) - now);
+                    continue;
+                }
+                let (_, bytes) = lock(&self.0.on_its_way).take().unwrap();
+                buffer[..bytes.len()].copy_from_slice(&bytes);
+                return Ok(bytes.len());
+            }
             let trickles = self.0.network.trickle.load(Ordering::SeqCst);
             let most = if trickles {
                 std::thread::sleep(SLICE);
@@ -115,8 +139,14 @@ impl RemoteStream for Held {
                 Ok(count) if count > 0 && self.0.is_dead() => {}
                 Err(error) if is_timeout(&error) && Instant::now() < deadline => {}
                 Ok(count) => {
+                    let delay = self.0.network.delay_ms.load(Ordering::SeqCst);
                     if count > 0 && buffer[0] == PING_FRAME {
                         self.0.network.server_pings.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if count > 0 && delay > 0 {
+                        let arrives = Instant::now() + Duration::from_millis(delay);
+                        *lock(&self.0.on_its_way) = Some((arrives, buffer[..count].to_vec()));
+                        continue;
                     }
                     return Ok(count);
                 }
@@ -139,6 +169,9 @@ impl RemoteStream for Held {
             return Err(io::Error::other("the connection was reset"));
         }
         if payload.first() == Some(&PING_FRAME) {
+            if self.0.network.hides_client_pings.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             self.0.network.client_pings.fetch_add(1, Ordering::SeqCst);
         }
         lock(&self.0.send).send_all(payload, timeout)
@@ -152,11 +185,13 @@ impl RemoteStream for Held {
     }
 }
 
-struct Quiet;
+struct Quiet {
+    each_pull: Duration,
+}
 
 impl StreamSource for Quiet {
     fn pull(&mut self, _: &mut Vec<u8>, _: usize, wait: Duration) -> Pull {
-        std::thread::sleep(wait.min(SLICE));
+        std::thread::sleep(wait.min(SLICE).max(self.each_pull));
         Pull::Idle
     }
 
@@ -165,7 +200,9 @@ impl StreamSource for Quiet {
     fn disconnected(&mut self, _: bool) {}
 }
 
-struct QuietStreams;
+struct QuietStreams {
+    each_pull: Duration,
+}
 
 impl DataProvider for QuietStreams {
     fn open(&self, _: &paneflow_wire::Peer, _: &str, _: Handshake) -> Result<Served, Reject> {
@@ -176,7 +213,9 @@ impl DataProvider for QuietStreams {
                 nonce: 7,
             },
             welcome_arrival: data::Arrival::default(),
-            source: Box::new(Quiet),
+            source: Box::new(Quiet {
+                each_pull: self.each_pull,
+            }),
         }
         .into())
     }
@@ -192,6 +231,11 @@ fn server() -> Server {
 }
 
 fn server_that_pings_every(ping_interval: Duration) -> Server {
+    server_whose_pulls_last(Duration::ZERO, ping_interval)
+}
+
+fn server_whose_pulls_last(each_pull: Duration, ping_interval: Duration) -> Server {
+    let streams = QuietStreams { each_pull };
     let api = serve_api(ControlLimits::default(), History::shipped());
     let limits = DataLimits {
         ping_interval,
@@ -201,7 +245,7 @@ fn server_that_pings_every(ping_interval: Duration) -> Server {
     let door = api.api.front_door(FrontDoorLimits::default()).websocket(
         DATA_PATH,
         SUBPROTOCOL,
-        Arc::new(move |upgrade| data::serve(&QuietStreams, upgrade, limits)),
+        Arc::new(move |upgrade| data::serve(&streams, upgrade, limits)),
     );
     let endpoint = endpoint();
     listen(&endpoint.path, move |stream| {
@@ -284,6 +328,30 @@ fn a_silent_path_drops_its_control_link_and_the_idle_streams_beside_it() {
 }
 
 #[test]
+fn a_new_stream_can_lose_its_first_pong_and_still_notice_the_cut() {
+    let server = server();
+    let network = Arc::new(Network::default());
+    let limits = SilenceLimits {
+        unanswered: Duration::from_secs(1),
+        path: NEVER,
+        control: NEVER,
+        stream: NEVER,
+        ..quick()
+    };
+    let remote = server.through(&network, limits);
+    let link = link_through(remote.clone());
+    let mut stream = stream_through(&remote);
+    network.kill_the_wire(1);
+
+    assert_eq!(read_until_it_ends(&mut stream), StreamRead::Dropped);
+    assert_eq!(
+        link.call("echo", json!({"up": true}), TIMEOUT).unwrap(),
+        json!({"up": true})
+    );
+    link.close();
+}
+
+#[test]
 fn a_silent_path_drops_the_streams_opened_while_the_control_link_was_down() {
     let server = server();
     let network = Arc::new(Network::default());
@@ -320,6 +388,7 @@ fn a_silent_path_drops_the_streams_opened_while_the_control_link_was_down() {
 fn a_stream_is_watched_after_the_link_and_endpoint_that_opened_it_are_gone() {
     let server = server_that_pings_every(NEVER);
     let network = Arc::new(Network::default());
+    network.hides_client_pings.store(true, Ordering::SeqCst);
     let limits = SilenceLimits {
         control: NEVER,
         stream: NEVER,
@@ -382,6 +451,119 @@ fn a_connection_that_dies_alone_is_dropped_without_the_others() {
     });
     assert_eq!(lives.read(SLICE), StreamRead::Idle);
     link.close();
+}
+
+fn noticed_only_by_unanswered_pings() -> SilenceLimits {
+    SilenceLimits {
+        path: NEVER,
+        unanswered: Duration::from_millis(600),
+        control: NEVER,
+        stream: NEVER,
+        ..quick()
+    }
+}
+
+#[test]
+fn a_cut_that_only_kills_open_connections_is_noticed_by_each_of_them() {
+    let server = server_that_pings_every(NEVER);
+    let network = Arc::new(Network::default());
+    let remote = server.through(&network, noticed_only_by_unanswered_pings());
+    let link = link_through(remote.clone());
+    let mut streams = [(); 3].map(|()| stream_through(&remote));
+    for stream in &mut streams {
+        assert_eq!(stream.read(5 * SLICE), StreamRead::Idle);
+    }
+
+    network.kill_every_open_wire();
+    let mut fresh = stream_through(&remote);
+    for stream in &mut streams {
+        assert_eq!(read_until_it_ends(stream), StreamRead::Dropped);
+    }
+    wait_until("the control link was opened again", || {
+        link.connections() == 2
+    });
+    assert_eq!(fresh.read(SLICE), StreamRead::Idle);
+    link.close();
+}
+
+#[test]
+fn answers_slower_than_the_patience_keep_a_healthy_connection() {
+    let server = server_that_pings_every(NEVER);
+    let network = Arc::new(Network::default());
+    let limits = noticed_only_by_unanswered_pings();
+    let remote = server.through(&network, limits);
+    let link = link_through(remote.clone());
+    let mut stream = stream_through(&remote);
+    assert_eq!(stream.read(5 * SLICE), StreamRead::Idle);
+    let slower = 3 * limits.unanswered;
+    network
+        .delay_ms
+        .store(slower.as_millis() as u64, Ordering::SeqCst);
+    let deadline = Instant::now() + 6 * TIMEOUT;
+    while network.client_pings.load(Ordering::SeqCst) < 12 {
+        assert!(Instant::now() < deadline, "the pings stopped");
+        assert_eq!(stream.read(SLICE), StreamRead::Idle);
+    }
+    assert_eq!(link.connections(), 1);
+    link.close();
+}
+
+#[test]
+fn a_server_busy_with_a_terminal_still_answers_its_pings() {
+    let limits = noticed_only_by_unanswered_pings();
+    let server = server_whose_pulls_last(4 * limits.unanswered, NEVER);
+    let network = Arc::new(Network::default());
+    let mut stream = stream_through(&server.through(&network, limits));
+    let deadline = Instant::now() + 3 * TIMEOUT;
+    while network.client_pings.load(Ordering::SeqCst) < 20 {
+        assert!(Instant::now() < deadline, "the pings stopped");
+        assert_eq!(stream.read(SLICE), StreamRead::Idle);
+    }
+}
+
+#[test]
+fn a_byte_stream_resumes_after_a_cut_that_only_killed_its_connection() {
+    use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL};
+
+    let server = crate::bytes::server(crate::bytes::echo);
+    let network = Arc::new(Network::default());
+    let limits = noticed_only_by_unanswered_pings();
+    let remote = network.to(server.endpoint.path.clone(), limits);
+    let ticket = Ticket([1; TICKET_BYTES]);
+    let stream = bytes::open(remote, BYTES_SUBPROTOCOL, ticket, TIMEOUT).unwrap();
+    let comes_back = |sent: &[u8]| {
+        let mut back = vec![0; sent.len()];
+        std::io::Read::read_exact(&mut &stream, &mut back).unwrap();
+        assert_eq!(back, sent);
+    };
+    stream.write_all(b"before").unwrap();
+    comes_back(b"before");
+    wait_until("the idle stream is asked several times", || {
+        network.client_pings.load(Ordering::SeqCst) >= 8
+    });
+    assert_eq!(
+        network.dialed.load(Ordering::SeqCst),
+        1,
+        "a healthy stream was opened again"
+    );
+    network.kill_every_open_wire();
+    stream.write_all(b"during the cut").unwrap();
+    wait_until("the stream resumed", || server.resumed() == 1);
+    comes_back(b"during the cut");
+}
+
+#[test]
+fn an_older_server_that_answers_no_ping_keeps_its_idle_streams() {
+    let server = server();
+    let network = Arc::new(Network::default());
+    network.hides_client_pings.store(true, Ordering::SeqCst);
+    let remote = server.through(&network, noticed_only_by_unanswered_pings());
+    let mut stream = stream_through(&remote);
+    let deadline = Instant::now() + 3 * TIMEOUT;
+    while network.server_pings.load(Ordering::SeqCst) < 40 {
+        assert!(Instant::now() < deadline, "the pings stopped");
+        assert_eq!(stream.read(SLICE), StreamRead::Idle);
+    }
 }
 
 #[test]

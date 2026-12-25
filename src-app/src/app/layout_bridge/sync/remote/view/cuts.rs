@@ -1268,6 +1268,44 @@ fn a_pane_whose_stream_alone_went_silent_catches_up(cx: &mut TestAppContext) {
     lab.leave();
 }
 
+#[gpui::test]
+fn every_pane_catches_up_after_a_short_cut_that_killed_its_connection(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(every_pane_catches_up_after_a_short_cut_that_killed_its_connection) {
+        return;
+    }
+    let mut lab = Lab::open_with(
+        cx,
+        SilenceLimits {
+            unanswered: Duration::from_secs(3),
+            ..quick_to_notice_silence()
+        },
+    );
+    let panes = lab.shown_panes();
+    let sessions: Vec<_> = panes.iter().map(|pane| lab.session_of(*pane)).collect();
+    lab.run_in(panes[0], "before");
+    let views = lab.views();
+
+    lab.relay.silence_every_open_wire();
+    lab.print_at_the_server(&sessions[0], "meanwhile");
+    for pane in &panes {
+        lab.wait_for_a_reconnecting_pane(*pane);
+    }
+    lab.wait_for_the_output(panes[0], "meanwhile");
+    lab.come_back();
+    for (pane, session) in panes.iter().zip(&sessions) {
+        lab.print_at_the_server(session, "afterwards");
+        lab.wait_for_the_output(*pane, "afterwards");
+        let text = lab.text_of(*pane);
+        assert_eq!(text.matches("afterwards").count(), 2, "{text}");
+    }
+    let text = lab.text_of(panes[0]);
+    assert_eq!(text.matches("before").count(), 2, "{text}");
+    assert_eq!(text.matches("meanwhile").count(), 2, "{text}");
+    assert_eq!(lab.views(), views, "the panes were replaced");
+    lab.relay.tell_the_server_who_hung_up();
+    lab.leave();
+}
+
 const GESTURES: &str = "alpha beta delta\r\nabcdef\r\nghijkl\r\nmnopqr\r\n";
 
 struct Gesture {
