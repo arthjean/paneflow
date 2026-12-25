@@ -362,6 +362,7 @@ pub struct SessionHost {
     announcements: Mutex<announcement_book::AnnouncementBooks>,
     launch_slots: std::sync::Condvar,
     machines: crate::far::Machines,
+    transfers: crate::transfers::Transfers,
     completed_records: std::sync::Condvar,
     shutdown_attempts: AtomicU64,
     agent_bus: AgentBus,
@@ -562,6 +563,7 @@ impl SessionHost {
             resume_notices: resume_notices::ResumeNotices::default(),
             launch_slots: std::sync::Condvar::new(),
             machines: crate::far::Machines::default(),
+            transfers: crate::transfers::Transfers::new(home),
             completed_records: std::sync::Condvar::new(),
             shutdown_attempts: AtomicU64::new(0),
             agent_bus: AgentBus::new(),
@@ -617,6 +619,22 @@ impl SessionHost {
             *applied = configured;
         }
         *applied
+    }
+
+    pub(crate) const fn transfers(&self) -> &crate::transfers::Transfers {
+        &self.transfers
+    }
+
+    pub fn limit_transfers(&self, limits: crate::transfers::TransferLimits) {
+        self.transfers.limit(limits);
+    }
+
+    pub fn copies_budget(&self) -> Arc<paneflow_files::Budget> {
+        Arc::clone(self.transfers.budget())
+    }
+
+    pub(crate) fn far_terminal(&self, session: &SessionId) -> Option<Arc<crate::far::Far>> {
+        self.lock_sessions().get(session)?.far.clone()
     }
 
     pub fn run_maintenance(&self) {
@@ -3494,6 +3512,7 @@ impl SessionHost {
             let endpoint_holder = self.pane_endpoints.holder(session.as_str());
             (manifest, seed, durability, endpoint_holder)
         };
+        self.transfers.forget(session);
         self.launch_slots.notify_all();
         self.completed_records.notify_all();
         seed.lock()

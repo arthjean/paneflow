@@ -62,6 +62,7 @@ paneflow-process = { workspace = true }
 paneflow-lsp = { workspace = true }
 paneflow-ipc-client = { workspace = true }
 paneflow-api.workspace = true
+paneflow-files.workspace = true
 paneflow-wire.workspace = true
 notify = "8.2.2"
 

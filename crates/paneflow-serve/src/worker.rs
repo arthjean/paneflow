@@ -182,7 +182,9 @@ pub(crate) fn assemble(
         .starter
         .unwrap_or_else(|| crate::launcher::HostStarter::shared(core.clone()));
     let files: Option<Arc<dyn crate::surface_types::SurfaceDriver>> = if launching.files {
-        Some(Arc::new(crate::surface_types::files::Files::new(home)))
+        Some(Arc::new(
+            crate::surface_types::files::Files::new(home).sharing(host.copies_budget()),
+        ))
     } else {
         None
     };

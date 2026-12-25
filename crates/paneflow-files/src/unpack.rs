@@ -16,7 +16,7 @@ use crate::pack::{DEEPEST, Totals};
 use crate::problem::{Problem, Reason, is_full};
 use crate::reach::{Reach, below};
 use crate::rename::while_it_is_held;
-use crate::staging::Staging;
+use crate::staging::{Closed, Staging, remove_tree};
 
 const CHUNK: usize = 64 * 1024;
 const ROOM_CHECK: u64 = 16 * 1024 * 1024;
@@ -62,6 +62,14 @@ impl Destination {
         check_name(name)?;
         Ok(Self {
             folder: Arc::new(opened(folder)?),
+            name: Some(name.to_string()),
+        })
+    }
+
+    pub fn named(&self, name: &str) -> Result<Self, Problem> {
+        check_name(name)?;
+        Ok(Self {
+            folder: Arc::clone(&self.folder),
             name: Some(name.to_string()),
         })
     }
@@ -177,7 +185,15 @@ struct Link {
     to_folder: bool,
 }
 
+#[derive(Debug)]
+pub struct Placed {
+    share: Arc<Share>,
+    folder: Arc<Folder>,
+    name: String,
+}
+
 pub struct Staged {
+    largest_file: Option<u64>,
     share: Arc<Share>,
     destination: Destination,
     staging: Staging,
@@ -201,12 +217,21 @@ struct Placing {
     replace: bool,
 }
 
+pub struct Parked {
+    share: Arc<Share>,
+    destination: Destination,
+    staging: Closed,
+    folders: CountedMap<String, Known>,
+    report: Report,
+}
+
 struct Receiving<'a, R> {
     share: Arc<Share>,
     reader: Reader<R>,
     tree: Reach,
     destination: &'a Destination,
     announced: Totals,
+    largest_file: Option<u64>,
     left_free: u64,
     seen: Totals,
     written: u64,
@@ -339,6 +364,11 @@ impl<R: Read> Receiving<'_, R> {
             }
         }
         if let Kind::File { size } = entry.kind {
+            if let Some(most) = self.largest_file.filter(|most| size > *most) {
+                return broken(format!(
+                    "{path:?} has {size} bytes, and a file may have at most {most}"
+                ));
+            }
             self.seen.size = self.seen.size.saturating_add(size);
             if self.seen.size > self.announced.size {
                 return broken(format!(
@@ -558,10 +588,19 @@ impl Staged {
         let staging = Staging::beside(Arc::clone(&destination.folder), journal)
             .map_err(|error| Problem::of(&error, &shown(destination.folder.path())))?;
         Ok(Self {
+            largest_file: None,
             share,
             destination,
             staging,
         })
+    }
+
+    #[must_use]
+    pub fn with_files_up_to(self, largest_file: Option<u64>) -> Self {
+        Self {
+            largest_file,
+            ..self
+        }
     }
 
     pub fn receive(
@@ -576,6 +615,7 @@ impl Staged {
             tree: Reach::new(Arc::clone(self.staging.folder())),
             destination: &self.destination,
             announced,
+            largest_file: self.largest_file,
             left_free,
             seen: Totals::default(),
             written: 0,
@@ -606,7 +646,11 @@ impl Received {
         self.report.failed
     }
 
-    pub fn place(self, replace: bool) -> Result<Report, Problem> {
+    pub fn first_failure(&self) -> Option<&Problem> {
+        self.report.failures.first().map(|failure| &failure.problem)
+    }
+
+    fn placing(self, replace: bool) -> (Placing, Staging) {
         let Self {
             share,
             destination,
@@ -614,7 +658,7 @@ impl Received {
             folders,
             report,
         } = self;
-        let mut placing = Placing {
+        let placing = Placing {
             share,
             from: Reach::new(Arc::clone(staging.folder())),
             to: Reach::new(Arc::clone(&destination.folder)),
@@ -623,11 +667,142 @@ impl Received {
             report,
             replace,
         };
+        (placing, staging)
+    }
+
+    pub fn is_a_folder(&self) -> bool {
+        let folder = self.staging.folder();
+        let names = folder.list().unwrap_or_default();
+        !names.is_empty()
+            && names
+                .iter()
+                .all(|name| matches!(folder.kind_of(name), Ok(Some(Held::Folder))))
+    }
+
+    pub fn park(self) -> Parked {
+        Parked {
+            share: self.share,
+            destination: self.destination,
+            staging: self.staging.close(),
+            folders: self.folders,
+            report: self.report,
+        }
+    }
+
+    fn place_under_a_free_name(self) -> Result<Placed, Problem> {
+        if let Some(problem) = self.first_failure() {
+            return Err(problem.clone());
+        }
+        let to = Arc::clone(&self.destination.folder);
+        let (mut placing, staging) = self.placing(false);
+        let failed = |error: &io::Error| Problem::of(error, &shown(to.path()));
+        let mut names = placing.names_in("").map_err(|error| failed(&error))?;
+        let (Some(name), None) = (names.pop(), names.pop()) else {
+            return Err(Problem::new(
+                Reason::Failed,
+                "the copy does not hold exactly one entry",
+            ));
+        };
+        let name = name.to_string_lossy().into_owned();
+        let name = name.as_str();
+        let is_a_folder = placing.is_a_folder(name);
+        if is_a_folder {
+            placing.settle_inside(name);
+        }
+        placing.from.let_go();
+        for number in 1..=MOST_NUMBERED {
+            let free = numbered(name, number, is_a_folder);
+            let moved = while_it_is_held(|| {
+                staging
+                    .folder()
+                    .move_to(OsStr::new(name), &to, OsStr::new(&free), false)
+            });
+            match moved {
+                Ok(()) => {
+                    if let Some(known) = placing.folders.get(name) {
+                        known.mark(&mut placing.to, &free);
+                    }
+                    return Ok(Placed {
+                        share: Arc::clone(&placing.share),
+                        folder: to,
+                        name: free,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(failed(&error)),
+            }
+        }
+        Err(Problem::new(
+            Reason::Exists,
+            format!("{name:?} and its {MOST_NUMBERED} next names are taken"),
+        ))
+    }
+
+    pub fn place(self, replace: bool) -> Result<Report, Problem> {
+        let (mut placing, staging) = self.placing(replace);
         let names = placing
             .names_in("")
             .map_err(|error| Problem::of(&error, &shown(staging.folder().path())))?;
         placing.each_below("", names, Placing::place_entry);
         Ok(placing.report)
+    }
+}
+
+impl Parked {
+    pub const MOST_MEMORY: usize = 1024;
+
+    pub fn place_under_a_free_name(self) -> Result<Placed, Problem> {
+        let folder = shown(self.destination.folder.path());
+        let staging = self.staging.open();
+        let received = Received {
+            share: self.share,
+            destination: self.destination,
+            staging: staging.map_err(|error| Problem::of(&error, &folder))?,
+            folders: self.folders,
+            report: self.report,
+        };
+        received.place_under_a_free_name()
+    }
+}
+
+const MOST_NUMBERED: u32 = 10_000;
+
+pub fn numbered(name: &str, number: u32, is_a_folder: bool) -> String {
+    if number == 1 {
+        return name.to_string();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !is_a_folder && !stem.is_empty() => {
+            format!("{stem} {number}.{extension}")
+        }
+        _ => format!("{name} {number}"),
+    }
+}
+
+impl Placed {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.folder.path().join(&self.name)
+    }
+
+    pub fn undo(self) -> Result<(), Problem> {
+        let name = OsStr::new(&self.name);
+        let undone = match self.folder.kind_of(name) {
+            Ok(Some(Held::Folder)) => remove_tree(|unlocking| {
+                self.folder
+                    .delete_whole_named_in(name, unlocking, &|bytes| self.share.take(bytes).is_ok())
+            }),
+            Ok(Some(Held::Other)) => {
+                let _ = self.folder.unlock(name);
+                while_it_is_held(|| self.folder.delete_file(name))
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        undone.map_err(|error| Problem::of(&error, &shown(&self.path())))
     }
 }
 
@@ -824,6 +999,7 @@ mod tests {
             tree: Reach::new(Arc::clone(&destination.folder)),
             destination: &destination,
             announced: Totals::default(),
+            largest_file: None,
             left_free: 0,
             seen: Totals::default(),
             written: 0,

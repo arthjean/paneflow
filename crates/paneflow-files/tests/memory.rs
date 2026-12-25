@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_files::{
-    Budget, Destination, Entry, Kind, Plan, Problem, Reason, Refusal, Staged, Totals, Writer,
+    Budget, Destination, Entry, Kind, Parked, Plan, Problem, Reason, Refusal, Staged, Totals,
+    Working, Writer,
 };
 
 use crate::copies::{base, link};
@@ -287,6 +288,46 @@ fn a_tree_of_any_shape_is_received_in_the_memory_that_is_counted() {
                 receive(budget, &to, &bytes).unwrap();
             });
         }
+    }
+}
+
+#[test]
+fn copies_that_wait_for_the_others_of_their_batch_take_the_memory_that_is_counted() {
+    let shapes: [(&str, Vec<Entry>); 3] = [
+        ("waiting files", vec![file("x")]),
+        ("waiting folders", vec![folder("x"), folder("x/y")]),
+        ("waiting deep trees", nested("deep", 20).collect()),
+    ];
+    for (shape, entries) in shapes {
+        let bytes = tar(entries);
+        let folder_of_test = tempfile::tempdir().unwrap();
+        let to = base(&folder_of_test).join("to");
+        fs::create_dir(&to).unwrap();
+        let journal = base(&folder_of_test).join("journal");
+        let names: Vec<String> = (0..150).map(|at| format!("{at}")).collect();
+        all_is_counted(shape, 40_000, |budget| {
+            let share = Arc::new(budget.share().unwrap());
+            let into = Destination::find(&to, true, 1).unwrap();
+            let kept: usize = names
+                .iter()
+                .map(|name| Parked::MOST_MEMORY + name.len())
+                .sum();
+            share.take(kept).unwrap();
+            let mut waiting = Vec::with_capacity(names.len());
+            for name in &names {
+                let _working = Working::on(&share, Working::TO_RECEIVE).unwrap();
+                let named = into.named(name).unwrap();
+                let received = Staged::beside(named, Some(&journal), Arc::clone(&share))
+                    .unwrap()
+                    .receive(&*bytes, WIDE, 0)
+                    .unwrap();
+                waiting.push(Box::new(received.park()));
+            }
+            for parked in waiting {
+                parked.place_under_a_free_name().unwrap();
+            }
+        });
+        assert_eq!(fs::read_dir(&to).unwrap().count(), names.len());
     }
 }
 

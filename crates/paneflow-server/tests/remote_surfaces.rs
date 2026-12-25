@@ -8,6 +8,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use paneflow_files::{Entry, Kind, Writer};
+use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, ByteStream, EndCode};
 use paneflow_wire::client::{Control, Received};
 use paneflow_wire::data::{
     DataStream, InbandScanner, Piece, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
@@ -1251,4 +1253,219 @@ fn a_double_click_selects_a_word_of_a_terminal_that_runs_on_another_host() {
         told.then(|| event["payload"].clone())
     });
     assert_eq!(copied["payload"], json!({"text": "words", "bytes": 5}));
+}
+
+fn packed(entries: &[(&str, Option<&[u8]>)]) -> Vec<u8> {
+    let mut writer = Writer::new(Vec::new());
+    for (path, content) in entries {
+        let size = content.map_or(0, |content| content.len() as u64);
+        writer
+            .entry(&Entry {
+                path: (*path).into(),
+                kind: content.map_or(Kind::Folder, |_| Kind::File { size }),
+                mode: 0o755,
+                modified: None,
+            })
+            .unwrap();
+        if let Some(content) = content {
+            writer.data(content).unwrap();
+            writer.end_of_data(size).unwrap();
+        }
+    }
+    writer.finish().unwrap()
+}
+
+impl Client {
+    fn bytes(&mut self, created: &Value, reference: &Value) -> ByteStream {
+        let connected = self.call(
+            "data.connect",
+            json!({"surface_id": created["surface_id"], "ref": reference}),
+        );
+        let ticket = Ticket::decode(connected["ticket"].as_str().unwrap()).unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(&self.home);
+        bytes::open(endpoint.as_path(), BYTES_SUBPROTOCOL, ticket, PATIENCE).unwrap()
+    }
+
+    fn sends(&mut self, created: &Value, reference: &Value, content: &[u8]) -> (EndCode, String) {
+        let stream = self.bytes(created, reference);
+        let _ = stream.write_all(content);
+        stream.finish_writing();
+        let mut told = String::new();
+        let _ = (&stream).read_to_string(&mut told);
+        (stream.wait_for_the_end(), told)
+    }
+
+    fn open_a_terminal_there(&mut self, near: &Machine, address: &str, folder: &Path) -> Value {
+        let host = self.save_host("lab", &format!("ws://{address}"));
+        self.open_workspace(near.home.path());
+        self.call(
+            "surface.create",
+            json!({"variant": "terminal.shell", "host": host, "options": {"cwd": folder}}),
+        )
+    }
+
+    fn typed_in(&mut self, created: &Value) -> String {
+        let args = json!({"session": created["session"], "unwrap": true});
+        self.call("terminal.format", args)["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[test]
+fn a_file_and_a_folder_dropped_here_land_beside_the_shell_of_another_server() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let folder = tempfile::tempdir().unwrap();
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &far.address(), folder.path());
+    let session = &created["session"];
+    let mut stream = client.follow(session);
+    let (says, reads) = if cfg!(windows) {
+        ("echo re^ady", "type ")
+    } else {
+        ("echo re''ady", "cat ")
+    };
+    client.type_in(session, says);
+    shows(&mut stream, "ready");
+    client.call(
+        "terminal.input",
+        json!({"session": session, "parts": [{"text": reads}]}),
+    );
+
+    let photo = "it's my été.txt";
+    let elsewhere = near.home.path().join("only here");
+    let items = json!([
+        {"kind": "directory", "name": "mes notes", "size": 5, "path": elsewhere},
+        {"kind": "file", "name": photo, "size": 300_006},
+    ]);
+    let asked = client.call("terminal.drop", json!({"session": session, "items": items}));
+    let send = asked["send"].as_array().unwrap().clone();
+    assert_eq!(send.len(), 2, "{asked}");
+    let mut content = vec![b' '; 300_000];
+    content.extend(b"inside");
+    let tree = packed(&[
+        ("t", None),
+        ("t/deep", None),
+        ("t/deep/note", Some(b"notes")),
+    ]);
+    let first = client.sends(&created, &send[1]["ref"], &packed(&[("p", Some(&content))]));
+    assert_eq!(first, (EndCode::Ok, String::new()));
+    assert!(std::fs::read_dir(folder.path()).unwrap().all(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    }));
+    let last = client.sends(&created, &send[0]["ref"], &tree);
+    assert_eq!(last, (EndCode::Ok, String::new()));
+    assert_eq!(std::fs::read(folder.path().join(photo)).unwrap(), content);
+    let note = folder.path().join("mes notes").join("deep").join("note");
+    assert_eq!(std::fs::read(note).unwrap(), b"notes");
+    let words = if cfg!(windows) {
+        "type \".\\mes notes\" \".\\it's my été.txt\" "
+    } else {
+        "cat ./mes\\ notes ./it\\'s\\ my\\ été.txt "
+    };
+    wait_for("the pasted paths", || {
+        client
+            .typed_in(&created)
+            .contains(words.trim_end())
+            .then_some(())
+    });
+    assert!(!client.typed_in(&created).contains("inside"));
+    client.call(
+        "terminal.input",
+        json!({"session": session, "parts": [{"key": "enter"}]}),
+    );
+    wait_for("the content", || {
+        client.typed_in(&created).contains("inside").then_some(())
+    });
+
+    let listed = client.call("terminal.list_dir", json!({"session": session}));
+    assert_eq!(listed["entries"], json!([{"name": "mes notes"}]));
+    let reference = json!("download:123e4567-e89b-42d3-a456-426614174002");
+    let ready = client.call(
+        "terminal.download_begin",
+        json!({"session": session, "ref": reference, "path": photo}),
+    );
+    assert_eq!(ready["size"], 300_006);
+    let download = client.bytes(&created, &reference);
+    download.finish_writing();
+    let mut back = Vec::new();
+    (&download).read_to_end(&mut back).unwrap();
+    assert_eq!(download.wait_for_the_end(), EndCode::Ok);
+    assert_eq!(back, content);
+}
+
+#[test]
+fn a_drop_on_another_server_that_is_cut_or_refused_leaves_nothing_there() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let folder = tempfile::tempdir().unwrap();
+    let mut client = Client::of(&near);
+    let (address, _, links) = relayed(far.address(), None);
+    let created = client.open_a_terminal_there(&near, &address, folder.path());
+    let session = &created["session"];
+    let mut stream = client.follow(session);
+    client.type_in(
+        session,
+        if cfg!(windows) {
+            "echo re^ady"
+        } else {
+            "echo re''ady"
+        },
+    );
+    shows(&mut stream, "ready");
+    let is_empty = || {
+        wait_for("the far folder is empty", || {
+            std::fs::read_dir(folder.path())
+                .unwrap()
+                .next()
+                .is_none()
+                .then_some(())
+        });
+    };
+    let item = |name: &str| json!({"kind": "file", "name": name, "size": 300_000});
+    let refused = client.try_call(
+        "terminal.drop",
+        json!({"session": session, "items": [item("a\nb")]}),
+    );
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("control or invisible character"), "{refused}");
+
+    let drop_two = |client: &mut Client| {
+        let items = json!([item("one"), item("two")]);
+        let asked = client.call("terminal.drop", json!({"session": session, "items": items}));
+        asked["send"].as_array().unwrap().clone()
+    };
+    let one = packed(&[("one", Some(&vec![1; 300_000]))]);
+    let send = drop_two(&mut client);
+    assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
+    let (code, why) = client.sends(&created, &send[1]["ref"], &packed(&[("two", None)]));
+    assert_eq!(code, EndCode::Policy);
+    assert!(why.contains("\"two\""), "the reason is told here: {why}");
+    is_empty();
+
+    let send = drop_two(&mut client);
+    assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
+    let half = client.bytes(&created, &send[1]["ref"]);
+    half.write_all(&one[..one.len() / 2]).unwrap();
+    drop(half);
+    is_empty();
+    let shown = client.typed_in(&created);
+    assert!(
+        !shown.contains("./one") && !shown.contains(".\\one"),
+        "{shown}"
+    );
+
+    let send = drop_two(&mut client);
+    assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
+    let half = client.bytes(&created, &send[1]["ref"]);
+    half.write_all(&one[..one.len() / 2]).unwrap();
+    for link in links.lock().unwrap().drain(..) {
+        let _ = link.shutdown(Shutdown::Both);
+    }
+    drop(half);
+    is_empty();
 }

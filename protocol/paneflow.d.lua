@@ -3419,6 +3419,28 @@ paneflow.terminal = {}
 ---@return integer? code
 paneflow.terminal.blob_read = function(params) end
 
+---@class paneflow.terminal.clipboard_read.params
+---@field generation? integer
+---@field id? integer The id terminal.clipboard_written gave; the newest copy when absent or 0
+---@field max_bytes? integer Most bytes of data in the reply, counted as JSON writes them: 49152 when absent, 983040 at most
+---@field offset? integer Byte to read from, 0 when absent. Add the UTF-8 length of what you read
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.clipboard_read.result
+---@field data string
+---@field eof boolean
+---@field id integer
+---@field total integer
+
+---Read, part by part, the last text a program in a terminal copied.
+---@param params paneflow.terminal.clipboard_read.params?
+---@return paneflow.terminal.clipboard_read.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.clipboard_read = function(params) end
+
 ---@class paneflow.terminal.cwd.params
 ---@field generation? integer
 ---@field session? string
@@ -3435,6 +3457,48 @@ paneflow.terminal.blob_read = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.terminal.cwd = function(params) end
+
+---@class paneflow.terminal.download_begin.params
+---@field generation? integer
+---@field if_none_match? string The version you already have. When the file still has it, the answer is not_modified and the ref is not used
+---@field path string The file to read, as the terminal shows it
+---@field ref string download: followed by a new UUID; data.connect takes it next
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.download_begin.result
+---@field expires_in_ms? integer
+---@field modified_at? string
+---@field name string
+---@field not_modified? boolean
+---@field path string
+---@field size integer
+---@field version? string
+
+---Read a file a terminal names, from the server's machine.
+---@param params paneflow.terminal.download_begin.params
+---@return paneflow.terminal.download_begin.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.download_begin = function(params) end
+
+---@class paneflow.terminal.drop.params
+---@field generation? integer
+---@field items table[]
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.drop.result
+---@field send? table[]
+
+---Drop files and folders on a terminal: paste their paths, after a copy when they are on another machine.
+---@param params paneflow.terminal.drop.params
+---@return paneflow.terminal.drop.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.drop = function(params) end
 
 ---@class paneflow.terminal.format.params
 ---@field area? table Every line kept and the screen when absent
@@ -3496,6 +3560,30 @@ paneflow.terminal.input = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.terminal.input_mode = function(params) end
+
+---@class paneflow.terminal.list_dir.params
+---@field files? boolean true: list files too, and not only folders
+---@field generation? integer
+---@field limit? integer The most entries to return; 2000 when absent
+---@field path? string The folder to list; the one of the program that has the terminal when absent
+---@field prefix? string Only the names that start with this, whatever their case
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.list_dir.result
+---@field entries table[]
+---@field home? string
+---@field path string
+---@field status "ok"|"missing"|"not_dir"|"denied"
+---@field truncated? boolean
+
+---List a folder as the program in a terminal sees it, to complete a path.
+---@param params paneflow.terminal.list_dir.params?
+---@return paneflow.terminal.list_dir.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.list_dir = function(params) end
 
 ---@class paneflow.terminal.modes.params
 ---@field generation? integer
@@ -3588,6 +3676,28 @@ paneflow.terminal.size = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.terminal.title = function(params) end
+
+---@class paneflow.terminal.upload_begin.params
+---@field batch? string A new UUID the files of one paste share. Give batch, index and count together, or none of them for a single file
+---@field count? integer How many files the batch has
+---@field generation? integer
+---@field index? integer The place of this file in the batch, from 0
+---@field name string The name of the file. Only its last part is kept
+---@field ref string upload: followed by a new UUID; data.connect takes it next
+---@field session? string
+---@field size integer Exactly how many bytes the stream will hold
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.upload_begin.result
+---@field expires_in_ms integer
+
+---Send a file to the server and type its path into a terminal.
+---@param params paneflow.terminal.upload_begin.params
+---@return paneflow.terminal.upload_begin.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.upload_begin = function(params) end
 
 ---@class paneflow.tmux
 paneflow.tmux = {}

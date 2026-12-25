@@ -14,6 +14,7 @@ use super::{
 };
 use crate::host::SessionHost;
 use crate::server::ConnectionGuard;
+use crate::transfers::Transfers;
 use crate::worker_lane::SurfaceStream;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,16 +265,16 @@ impl HostData {
             }),
         });
         self.book.insert_surface_stream(&record)?;
-        lane.serve_stream(
-            record.address.surface,
-            link,
-            SurfaceStream {
-                reference: record.address.reference.clone(),
-                subprotocol: subprotocol.to_string(),
-                client_id: record.client.clone(),
-                bytes,
-            },
-        );
+        let surface = record.address.surface;
+        let stream = SurfaceStream {
+            reference: record.address.reference.clone(),
+            subprotocol: subprotocol.to_string(),
+            client_id: record.client.clone(),
+            bytes,
+        };
+        if let Err(stream) = Transfers::serve(&self.host, surface, &link, stream) {
+            lane.serve_stream(surface, link, stream);
+        }
         Ok(self.surface_opening(record, token, attached))
     }
 

@@ -26,6 +26,7 @@ mod state_store;
 mod surface_files;
 mod surface_streams;
 mod surface_types;
+mod terminal_files;
 mod worker_agent_actions;
 mod worker_agent_prompts;
 mod worker_agent_status;

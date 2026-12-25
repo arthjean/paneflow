@@ -34,11 +34,15 @@ const ROUTES: &[(&str, &str)] = &[
     ("title", "terminal.title"),
     ("cwd", "terminal.cwd"),
     ("process", "terminal.process"),
+    ("list_dir", "terminal.list_dir"),
+    ("clipboard_read", "terminal.clipboard_read"),
+    ("upload_begin", "terminal.upload_begin"),
+    ("download_begin", "terminal.download_begin"),
+    ("drop", "terminal.drop"),
 ];
 
 const TARGETS: &[&str] = &[
     "surface_id",
-    "name",
     "workspace_id",
     "scope",
     "scope_session",
@@ -75,12 +79,16 @@ fn options_schema() -> Value {
     })
 }
 
-fn without_targets(mut schema: Value) -> Value {
+fn names_a_target(method: &str, field: &str) -> bool {
+    TARGETS.contains(&field) || (field == "name" && method.starts_with("surface."))
+}
+
+fn without_targets(method: &str, mut schema: Value) -> Value {
     if let Some(fields) = schema["properties"].as_object_mut() {
-        fields.retain(|name, _| !TARGETS.contains(&name.as_str()));
+        fields.retain(|name, _| !names_a_target(method, name));
     }
     if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|name| !TARGETS.contains(&name.as_str().unwrap_or_default()));
+        required.retain(|name| !names_a_target(method, name.as_str().unwrap_or_default()));
     }
     schema["additionalProperties"] = json!(false);
     schema
@@ -119,13 +127,13 @@ fn methods() -> BTreeMap<String, SurfaceMethod> {
         .iter()
         .filter_map(|(name, method)| {
             let descriptor = catalog.get(method)?;
-            let method = SurfaceMethod {
+            let answer = SurfaceMethod {
                 description: descriptor.spec.summary.into(),
-                input_schema: without_targets(descriptor.params_schema()),
+                input_schema: without_targets(method, descriptor.params_schema()),
                 output_schema: descriptor.result_schema(),
                 actions: actions(name),
             };
-            Some(((*name).to_string(), method))
+            Some(((*name).to_string(), answer))
         })
         .collect()
 }

@@ -5,10 +5,12 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::history::{
     DETACHED_SURFACES_REVISION, REMOTE_SURFACES_REVISION, SURFACE_TYPES_REVISION,
+    TERMINAL_FILES_REVISION,
 };
 use paneflow_api::methods::facts::ForegroundProcess;
 use paneflow_api::methods::hosts::Host;
 use paneflow_config::schema::SessionId;
+use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream};
 use paneflow_wire::data::{DataStream, InbandScanner, Piece, StreamRead, Ticket};
 use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
 use serde_json::{Map, Value, json};
@@ -34,6 +36,12 @@ const TERMINAL_TYPE: &str = "terminal";
 const NEW_WORKSPACE: u64 = 1 << 52;
 const CLIENT_KIND: &str = "server";
 const STOPPED_EXIT: u32 = 1;
+
+pub(crate) const LONGEST_REASON: u64 = 8 * 1024;
+
+pub(crate) fn told(reason: &str) -> String {
+    heard::line(reason)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -666,6 +674,56 @@ impl Far {
 
     pub(crate) fn is_on_windows(&self) -> bool {
         self.machine.windows
+    }
+
+    fn surface_with_files(&self) -> Result<u64, FarError> {
+        let label = &self.machine.label;
+        if self.machine.revision < TERMINAL_FILES_REVISION {
+            return Err(FarError::new(
+                crate::worker_lane::ERR_STREAM_ON_CONTROL,
+                format!(
+                    "{label} runs an older Paneflow that takes no files for a terminal; update it"
+                ),
+            ));
+        }
+        self.remote
+            .surface
+            .ok_or_else(|| FarError::invalid(format!("{label} shows this terminal on no surface")))
+    }
+
+    pub(crate) fn about_its_files(
+        &self,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, FarError> {
+        self.surface_with_files()?;
+        params["session"] = json!(self.remote.session);
+        self.machine.call(method, params).map(heard::data)
+    }
+
+    pub(crate) fn open_bytes(&self, reference: &str) -> Result<ByteStream, FarError> {
+        let surface = self.surface_with_files()?;
+        let machine = &self.machine;
+        let issued = machine.call(
+            "data.connect",
+            json!({"surface_id": surface, "ref": reference, "subprotocol": BYTES_SUBPROTOCOL}),
+        )?;
+        let ticket = issued["ticket"]
+            .as_str()
+            .and_then(Ticket::decode)
+            .ok_or_else(|| machine.unexpected("data.connect"))?;
+        paneflow_wire::bytes::open(
+            machine.link.endpoint().clone(),
+            BYTES_SUBPROTOCOL,
+            ticket,
+            CALL_TIMEOUT,
+        )
+        .map_err(|error| {
+            FarError::unreachable(format!(
+                "{} did not open the stream of a file: {error}",
+                machine.label
+            ))
+        })
     }
 
     pub(crate) fn snapshot(&self) -> &[u8] {

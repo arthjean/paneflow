@@ -6,6 +6,7 @@ mod ownership;
 mod roster;
 mod selections;
 mod targets;
+mod terminal_files;
 mod terminal_input;
 mod terminal_reads;
 mod tmux;
@@ -1200,6 +1201,19 @@ fn worker_error(error: crate::worker_lane::LaneError) -> ApiError {
     }))
 }
 
+pub(crate) fn api_failure(code: i64, message: String, data: Option<Value>) -> ApiError {
+    api_error(&crate::protocol::error_envelope(
+        &Value::Null,
+        code,
+        message,
+        data,
+    ))
+}
+
+pub(crate) fn host_failure(error: crate::HostError) -> ApiError {
+    api_error(&error_to_envelope(&Value::Null, error.into()))
+}
+
 fn api_error(envelope: &Value) -> ApiError {
     let error = &envelope["error"];
     let message = error["message"]
@@ -2118,6 +2132,15 @@ impl HostApi {
             .transpose()
             .map_err(worker_error)?
             .flatten()
+            .or_else(|| {
+                let reserved =
+                    self.host
+                        .transfers()
+                        .reserved_for(&address.reference, surface, client_id)?;
+                ownership::terminal_address(&self.host, &reserved)
+                    .filter(|(_, shown)| *shown == surface)
+                    .map(|(workspace, _)| workspace)
+            })
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::NotFound,
@@ -2658,6 +2681,7 @@ impl Service for HostApi {
         self.update_claims(client_id, "disconnect");
         self.shared.client_ended(client_id);
         self.shared.client_left(client_id);
+        self.host.transfers().client_left(client_id);
         if let Some(lane) = self.host.worker_lane() {
             lane.client_ended(client_id);
         }
@@ -2949,6 +2973,9 @@ impl HostApi {
         }
         if terminal_reads::METHODS.contains(&method) {
             return self.read_terminal(&call, params);
+        }
+        if terminal_files::METHODS.contains(&method) {
+            return self.files_of_terminal(&call, params);
         }
         if method == terminal_input::METHOD {
             return self.input_to_terminal(&call, params);

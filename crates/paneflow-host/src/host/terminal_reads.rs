@@ -138,6 +138,18 @@ impl SessionHost {
         })
     }
 
+    pub(crate) fn foreground_command(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        budget: Duration,
+    ) -> Result<Option<crate::pane_facts::ProcessRef>, HostError> {
+        self.with_live_runtime(session, generation, |runtime| {
+            let scan = runtime.viewport_scan(budget)?;
+            Ok(scan.job.map(|job| job.command().clone()))
+        })
+    }
+
     pub(crate) fn terminal_process(
         &self,
         session: &SessionId,

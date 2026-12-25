@@ -25923,6 +25923,717 @@
       "summary": "List the labels, positions and ids that start with a text, to complete a name as someone types it."
     },
     {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "path": "~/dev",
+            "prefix": "pane",
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "entries": [
+              {
+                "name": "paneflow"
+              }
+            ],
+            "home": "/home/me",
+            "path": "/home/me/dev",
+            "status": "ok"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.list_dir",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "files": {
+            "description": "true: list files too, and not only folders",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The most entries to return; 2000 when absent",
+            "format": "uint32",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The folder to list; the one of the program that has the terminal when absent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prefix": {
+            "description": "Only the names that start with this, whatever their case",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "ListDirParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "DirEntry": {
+            "properties": {
+              "file": {
+                "description": "Whether it is a file rather than a folder",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "symlink": {
+                "description": "Whether it is a symbolic link. file tells what the link leads to, and a link that leads nowhere is left out",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "DirStatus": {
+            "enum": [
+              "ok",
+              "missing",
+              "not_dir",
+              "denied"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "entries": {
+            "description": "In the order the disk gives them",
+            "items": {
+              "$ref": "#/$defs/DirEntry"
+            },
+            "type": "array"
+          },
+          "home": {
+            "description": "The home folder of the server's account",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The full path of the folder",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/DirStatus"
+          },
+          "truncated": {
+            "description": "Whether more entries match than were returned",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "entries"
+        ],
+        "title": "DirListing",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List a folder as the program in a terminal sees it, to complete a path."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "data": "copied",
+            "eof": true,
+            "id": 3,
+            "total": 6
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.clipboard_read",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The id terminal.clipboard_written gave; the newest copy when absent or 0",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "description": "Most bytes of data in the reply, counted as JSON writes them: 49152 when absent, 983040 at most",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "Byte to read from, 0 when absent. Add the UTF-8 length of what you read",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "ClipboardReadParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "Never cut inside a character",
+            "type": "string"
+          },
+          "eof": {
+            "description": "Whether data reaches the end of the output",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Bytes of the whole output",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "data",
+          "total",
+          "eof"
+        ],
+        "title": "Blob",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read, part by part, the last text a program in a terminal copied."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "name": "report.pdf",
+            "ref": "upload:123e4567-e89b-42d3-a456-426614174001",
+            "session": "123e4567-e89b-42d3-a456-426614174000",
+            "size": 48213
+          },
+          "result": {
+            "expires_in_ms": 60000
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.upload_begin",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "batch": {
+            "description": "A new UUID the files of one paste share. Give batch, index and count together, or none of them for a single file",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "description": "How many files the batch has",
+            "format": "uint32",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "The place of this file in the batch, from 0",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The name of the file. Only its last part is kept",
+            "type": "string"
+          },
+          "ref": {
+            "description": "upload: followed by a new UUID; data.connect takes it next",
+            "type": "string"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Exactly how many bytes the stream will hold",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "name",
+          "size"
+        ],
+        "title": "UploadParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "expires_in_ms": {
+            "description": "How long the ref waits for its stream, in milliseconds",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expires_in_ms"
+        ],
+        "title": "UploadReady",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Send a file to the server and type its path into a terminal."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "path": "out/plot.png",
+            "ref": "download:123e4567-e89b-42d3-a456-426614174002",
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "expires_in_ms": 60000,
+            "modified_at": "2026-12-25T10:00:00Z",
+            "name": "plot.png",
+            "path": "/home/me/out/plot.png",
+            "size": 48213,
+            "version": "9f2c4be1a07d3365"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.download_begin",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "if_none_match": {
+            "description": "The version you already have. When the file still has it, the answer is not_modified and the ref is not used",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The file to read, as the terminal shows it",
+            "type": "string"
+          },
+          "ref": {
+            "description": "download: followed by a new UUID; data.connect takes it next",
+            "type": "string"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "path"
+        ],
+        "title": "DownloadParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "expires_in_ms": {
+            "description": "How long the ref waits for its stream, in milliseconds",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "modified_at": {
+            "description": "When it was last changed, in RFC 3339 and UTC",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "not_modified": {
+            "description": "The file still has the version you gave: open no stream",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The full path of the file",
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes the stream will hold",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "description": "Changes whenever the file does. Absent when the file changed within the last second, because it may still be written",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "size"
+        ],
+        "title": "DownloadReady",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read a file a terminal names, from the server's machine."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "items": [
+              {
+                "kind": "file",
+                "name": "report.pdf",
+                "size": 48213
+              }
+            ],
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "send": [
+              {
+                "item": 0,
+                "ref": "drop:123e4567-e89b-42d3-a456-426614174003"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.drop",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "DroppedItem": {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/DroppedKind"
+              },
+              "name": {
+                "description": "The name the copy gets; the last part of path when absent",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Its full path, only when you run on the machine of the server. An item the server can open is pasted as it is and never copied",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "size": {
+                "description": "Bytes of its files; needed for an item the server cannot open itself",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "DroppedKind": {
+            "enum": [
+              "file",
+              "directory"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/DroppedItem"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DropParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ItemToSend": {
+            "properties": {
+              "item": {
+                "description": "Which item of the drop, from 0",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ref": {
+                "description": "The ref to give data.connect; it opens once",
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "ref"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "send": {
+            "description": "The items whose content the server needs. Absent when the paths are already pasted",
+            "items": {
+              "$ref": "#/$defs/ItemToSend"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Dropped",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Drop files and folders on a terminal: paste their paths, after a copy when they are on another machine."
+    },
+    {
       "audience": "not_pane",
       "examples": [
         {

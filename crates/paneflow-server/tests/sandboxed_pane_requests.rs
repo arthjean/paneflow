@@ -2903,3 +2903,57 @@ fn a_sandboxed_pane_that_asks_for_a_terminal_it_does_not_show_leaves_its_owner()
     let shown = bench.first_pane_of(target.workspace);
     assert_eq!(shown["surface"]["owner"], owner, "{shown}");
 }
+
+#[test]
+fn a_sandboxed_pane_neither_reads_a_copy_nor_sends_or_fetches_files_through_a_terminal() {
+    let bench = Bench::open();
+    bench.needs_sandboxed_panes();
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell("a shell", bench.outside.path(), None);
+    let copy = format!(
+        "{} emit \"52;c;Y29waWVk\"",
+        env!("CARGO_BIN_EXE_paneflow-session-fixture")
+    );
+    bench.as_window(
+        "surface.send_text",
+        json!({"session": target.session, "text": copy, "submit": true}),
+    );
+    let of_the_target = json!({"session": target.session});
+    let copied = wait_for("the copy of the program", || {
+        bench
+            .try_as_window("terminal.clipboard_read", of_the_target.clone())
+            .ok()
+    });
+    assert_eq!(copied["data"], "copied");
+    let secret = bench.outside.path().join("secret");
+    std::fs::write(&secret, "secret").unwrap();
+    let new_ref = |kind: &str| format!("{kind}:123e4567-e89b-42d3-a456-426614174002");
+    for (method, args) in [
+        ("clipboard_read", json!({})),
+        ("list_dir", json!({"path": bench.outside.path()})),
+        (
+            "download_begin",
+            json!({"ref": new_ref("download"), "path": secret}),
+        ),
+        (
+            "upload_begin",
+            json!({"ref": new_ref("upload"), "name": "x", "size": 1}),
+        ),
+        (
+            "drop",
+            json!({"items": [{"kind": "file", "name": "x", "size": 1, "path": secret}]}),
+        ),
+    ] {
+        let mut params = args.clone();
+        params["session"] = json!(target.session);
+        let routed = json!({"surface_id": target.surface, "method": method, "args": args});
+        for answer in [
+            pane.call(&format!("terminal.{method}"), params.clone()),
+            pane.call_over_the_network(&format!("terminal.{method}"), params),
+            pane.call("surface.call", routed),
+        ] {
+            assert!(answer["result"].is_null(), "{method}: {answer}");
+            assert!(!answer.to_string().contains("copied"), "{answer}");
+        }
+    }
+}

@@ -259,7 +259,7 @@ pub struct TerminalView {
     terminal_window_size: Arc<Mutex<Option<TerminalWindowSize>>>,
     launch: HostedLaunch,
     session_intent: SessionIntent,
-    remote_link: Option<paneflow_wire::link::Link>,
+    pub(super) remote_link: Option<paneflow_wire::link::Link>,
     attach_epoch: u64,
     saved_scrollback: Option<String>,
     pump_epoch: u64,
@@ -1321,6 +1321,15 @@ impl TerminalView {
             self.terminal.return_to_bottom = typed_after;
         }
         self.terminal.dirty = true;
+    }
+
+    pub(super) fn show_what_was_pasted(&mut self, cx: &mut Context<Self>) {
+        if self.away_from_bottom() {
+            self.scroll_motion.reset();
+            self.terminal.session_backend().scroll_to_bottom();
+            self.terminal.dirty = true;
+        }
+        cx.notify();
     }
 
     pub(super) fn bottom_return_when_written(&self) -> BottomReturn {

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 pub struct Server {
     running: Option<RunningWorker>,
     listener: Option<ServerHandle>,
+    host: Option<Arc<SessionHost>>,
 }
 
 impl Server {
@@ -21,8 +22,14 @@ impl Server {
         Self {
             running: Some(worker),
             listener: None,
+            host: None,
         }
     }
+
+    pub fn host(&self) -> &Arc<SessionHost> {
+        self.host.as_ref().unwrap()
+    }
+
     pub fn worker(&self) -> &Arc<paneflow_serve::server::Worker> {
         self.running.as_ref().unwrap().worker()
     }
@@ -50,6 +57,7 @@ impl Server {
     fn shutdown(&mut self) {
         self.stop_worker();
         self.close_connections();
+        self.host = None;
     }
 }
 
@@ -77,6 +85,7 @@ pub fn open_speaking(
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     assert!(host.speak(history));
     let mut server = install(&host, launching)?;
+    server.host = Some(Arc::clone(&host));
     server.listener = Some(
         ServerHandle::spawn(host, endpoint.clone()).map_err(|source| {
             WorkerError::Storage(format!("cannot serve {}: {source}", endpoint.display()))

@@ -18,6 +18,7 @@ use crate::terminal::types::{
 };
 
 use super::clipboard_image;
+use super::file_drop::Given;
 use super::ghostty_session::BottomReturn;
 use super::path_picker::wsl;
 #[cfg(debug_assertions)]
@@ -334,7 +335,10 @@ fn pointer_mods(modifiers: gpui::Modifiers) -> String {
     .join("+")
 }
 
-fn paths_to_pty_text(paths: &[std::path::PathBuf], shell_quoting: ShellQuoting) -> Option<String> {
+pub(super) fn paths_to_pty_text(
+    paths: &[std::path::PathBuf],
+    shell_quoting: ShellQuoting,
+) -> Option<String> {
     let quoted: Vec<String> = paths
         .iter()
         .filter_map(|p| {
@@ -384,16 +388,13 @@ fn windows_unquoted_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':')
 }
 
+const EMPTY_VARIABLE_OF_CMD: &str = "%%cd:~,%";
+
 fn quote_cmd_path(path: &str) -> String {
     if path.chars().all(windows_unquoted_path_char) {
         path.to_string()
     } else {
-        let escaped = path
-            .replace('^', "^^")
-            .replace('%', "^%")
-            .replace('!', "^!")
-            .replace('"', "\"\"");
-        format!("\"{escaped}\"")
+        format!("\"{}\"", path.replace('%', EMPTY_VARIABLE_OF_CMD))
     }
 }
 
@@ -1381,10 +1382,9 @@ impl TerminalView {
 
         for entry in clipboard.entries() {
             if let ClipboardEntry::ExternalPaths(ext_paths) = entry
-                && let Some(text) =
-                    paths_to_pty_text(ext_paths.paths(), self.terminal.shell_quoting)
+                && !ext_paths.paths().is_empty()
             {
-                self.write_paste_text(&text);
+                self.give_files(Given::Paths(ext_paths.paths().to_vec()), cx);
                 return;
             }
         }
@@ -1408,18 +1408,20 @@ impl TerminalView {
             return;
         };
         let quoting = self.terminal.shell_quoting;
+        let is_elsewhere = self.terminal.names_files_elsewhere();
         spawn_blocking_then(
             cx,
             move || -> std::io::Result<PathBuf> {
                 let path = clipboard_image::materialize(&image, &dir)?;
                 Ok(match quoting {
-                    ShellQuoting::Wsl => wsl::roots()
+                    ShellQuoting::Wsl if !is_elsewhere => wsl::roots()
                         .and_then(|roots| roots.to_linux(&path))
                         .map_or(path, PathBuf::from),
                     _ => path,
                 })
             },
-            move |view: &mut Self, stored, _cx| match stored {
+            move |view: &mut Self, stored, cx| match stored {
+                Ok(path) if is_elsewhere => view.give_files(Given::Image(path), cx),
                 Ok(path) => {
                     if let Some(text) = paths_to_pty_text(&[path], quoting) {
                         view.write_paste_text(&text);
@@ -1434,11 +1436,11 @@ impl TerminalView {
         &mut self,
         paths: &ExternalPaths,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if let Some(text) = paths_to_pty_text(paths.paths(), self.terminal.shell_quoting) {
+        if !paths.paths().is_empty() {
             self.terminal.claim_terminal();
-            self.write_paste_text(&text);
+            self.give_files(Given::Paths(paths.paths().to_vec()), cx);
         }
     }
 
@@ -2137,13 +2139,13 @@ mod tests {
     }
 
     #[test]
-    fn cmd_path_with_spaces_uses_cmd_quotes_and_escapes_expansion() {
+    fn cmd_path_with_spaces_uses_cmd_quotes_and_expands_nothing() {
         assert_eq!(
             paths_to_pty_text(
                 &[PathBuf::from(r"C:\dev\100% done\bang!")],
                 ShellQuoting::Cmd
             ),
-            Some("\"C:\\dev\\100^% done\\bang^!\"".to_string())
+            Some("\"C:\\dev\\100%%cd:~,% done\\bang!\"".to_string())
         );
     }
 }

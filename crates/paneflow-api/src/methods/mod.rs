@@ -110,6 +110,7 @@ pub mod surface_type;
 pub mod system;
 pub mod target;
 pub mod terminal;
+pub mod terminal_files;
 pub mod tmux;
 pub mod worker;
 pub mod workspace;
@@ -326,6 +327,11 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<terminal::SendInput>(),
         Descriptor::of::<target::Resolve>(),
         Descriptor::of::<target::Complete>(),
+        Descriptor::of::<terminal_files::ListDir>(),
+        Descriptor::of::<terminal_files::ClipboardRead>(),
+        Descriptor::of::<terminal_files::Upload>(),
+        Descriptor::of::<terminal_files::Download>(),
+        Descriptor::of::<terminal_files::Drop>(),
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingClose>(),

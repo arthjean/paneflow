@@ -162,22 +162,7 @@ impl HostApi {
                     "the server no longer has this output, either because it expired or because newer ones replaced it: call terminal.format or select the text again",
                 )
             })?;
-        let start = usize::try_from(asked.offset.unwrap_or(0))
-            .ok()
-            .filter(|start| content.is_char_boundary(*start))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "offset must be the start of a character, from 0 to {}",
-                    content.len()
-                ))
-            })?;
-        let data = crate::kept_output::chunk(&content, start, max_bytes).to_owned();
-        Ok(Blob {
-            id,
-            eof: start + data.len() == content.len(),
-            total: content.len() as u64,
-            data,
-        })
+        part_of(id, &content, asked.offset, max_bytes)
     }
 
     fn size_of_terminal(
@@ -225,12 +210,36 @@ impl ownership::Surface {
     }
 }
 
-fn answer(value: impl serde::Serialize) -> Result<Value, ApiError> {
+pub(super) fn part_of(
+    id: u64,
+    content: &str,
+    offset: Option<u64>,
+    max_bytes: usize,
+) -> Result<Blob, ApiError> {
+    let start = usize::try_from(offset.unwrap_or(0))
+        .ok()
+        .filter(|start| content.is_char_boundary(*start))
+        .ok_or_else(|| {
+            invalid(format!(
+                "offset must be the start of a character, from 0 to {}",
+                content.len()
+            ))
+        })?;
+    let data = crate::kept_output::chunk(content, start, max_bytes).to_owned();
+    Ok(Blob {
+        id,
+        eof: start + data.len() == content.len(),
+        total: content.len() as u64,
+        data,
+    })
+}
+
+pub(super) fn answer(value: impl serde::Serialize) -> Result<Value, ApiError> {
     serde_json::to_value(value)
         .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
 }
 
-fn chunk_limit(max_bytes: Option<u64>) -> Result<Option<usize>, ApiError> {
+pub(super) fn chunk_limit(max_bytes: Option<u64>) -> Result<Option<usize>, ApiError> {
     max_bytes
         .map(|asked| {
             let limit = usize::try_from(asked).unwrap_or(usize::MAX);

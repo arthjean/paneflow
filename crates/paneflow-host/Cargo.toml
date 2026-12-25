@@ -34,6 +34,7 @@ log.workspace = true
 paneflow-agent-config.workspace = true
 paneflow-api.workspace = true
 paneflow-config.workspace = true
+paneflow-files.workspace = true
 paneflow-home.workspace = true
 paneflow-ipc-client.workspace = true
 paneflow-peer.workspace = true

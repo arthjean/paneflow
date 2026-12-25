@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ pub(crate) fn is_staging(name: &str) -> bool {
         })
 }
 
-fn remove_tree(delete: impl Fn(bool) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn remove_tree(delete: impl Fn(bool) -> io::Result<()>) -> io::Result<()> {
     match delete(false) {
         Err(error)
             if !matches!(
@@ -34,12 +34,24 @@ fn remove_tree(delete: impl Fn(bool) -> io::Result<()>) -> io::Result<()> {
     }
 }
 
+pub fn remove_tree_counted(parent: &Folder, name: &OsStr, budget: &Arc<Budget>) -> io::Result<()> {
+    remove_tree(|unlocking| {
+        let share = budget.share().map_err(io::Error::other)?;
+        parent.delete_whole_named_in(name, unlocking, &|bytes| share.take(bytes).is_ok())
+    })
+}
+
 #[derive(Debug)]
-pub(crate) struct Staging {
+pub(crate) struct Closed {
     parent: Arc<Folder>,
     name: OsString,
-    folder: Arc<Folder>,
     noted: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Staging {
+    closed: Closed,
+    folder: Arc<Folder>,
 }
 
 fn forget(noted: Option<&Path>) {
@@ -82,19 +94,35 @@ impl Staging {
             })
             .inspect_err(|_| forget(noted.as_deref()))?;
         Ok(Self {
-            parent,
-            name,
+            closed: Closed {
+                parent,
+                name,
+                noted,
+            },
             folder: Arc::new(folder),
-            noted,
         })
     }
 
     pub(crate) fn folder(&self) -> &Arc<Folder> {
         &self.folder
     }
+
+    pub(crate) fn close(self) -> Closed {
+        self.closed
+    }
 }
 
-impl Drop for Staging {
+impl Closed {
+    pub(crate) fn open(self) -> io::Result<Staging> {
+        let folder = self.parent.movable_folder(&self.name)?;
+        Ok(Staging {
+            closed: self,
+            folder: Arc::new(folder),
+        })
+    }
+}
+
+impl Drop for Closed {
     fn drop(&mut self) {
         match remove_tree(|unlocking| {
             self.parent
@@ -103,7 +131,7 @@ impl Drop for Staging {
             Ok(()) => forget(self.noted.as_deref()),
             Err(error) => log::warn!(
                 "paneflow-files: a folder of a copy that ended stays at {}: {error}",
-                self.folder.path().display()
+                self.parent.path().join(&self.name).display()
             ),
         }
     }
@@ -126,13 +154,7 @@ pub fn sweep(left_behind: Vec<PathBuf>, budget: &Arc<Budget>) {
                 continue;
             };
             let is_a_folder = matches!(parent.kind_of(name), Ok(Some(Held::Folder)));
-            if is_a_folder
-                && let Err(error) = remove_tree(|unlocking| {
-                    let share = budget.share().map_err(io::Error::other)?;
-                    parent
-                        .delete_whole_named_in(name, unlocking, &|bytes| share.take(bytes).is_ok())
-                })
-            {
+            if is_a_folder && let Err(error) = remove_tree_counted(&parent, name, budget) {
                 log::warn!(
                     "paneflow-files: the folder of an interrupted copy stays at {}: {error}",
                     folder.display()
