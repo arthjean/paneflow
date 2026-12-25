@@ -3765,7 +3765,7 @@ paneflow.bind('y','broken')
         }
 
         fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
-            let (at, data) = unmasked(payload);
+            let (at, data) = crate::test_server::frame_content(payload);
             let request = serde_json::from_slice::<serde_json::Value>(&data).ok();
             let method = request
                 .as_ref()
@@ -3824,34 +3824,6 @@ paneflow.bind('y','broken')
         fn break_off(&self) {
             self.peer.break_off();
         }
-    }
-
-    fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
-        let Some(&length) = frame.get(1) else {
-            return (0, Vec::new());
-        };
-        let (length, at) = match length & 0x7f {
-            126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
-            127 => (
-                usize::try_from(u64::from_be_bytes(
-                    frame[2..10].try_into().unwrap_or_default(),
-                ))
-                .unwrap_or(usize::MAX),
-                10,
-            ),
-            short => (usize::from(short), 2),
-        };
-        if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
-            return (0, Vec::new());
-        }
-        let key = &frame[at..at + 4];
-        let data = frame[at + 4..]
-            .iter()
-            .take(length)
-            .enumerate()
-            .map(|(index, byte)| byte ^ key[index % 4])
-            .collect();
-        (at + 4, data)
     }
 
     struct TappedHost {

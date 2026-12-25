@@ -22,6 +22,62 @@ pub(crate) fn listen_until_a_line_comes() -> String {
     )
 }
 
+const LAST_EMPTY_BLOCK: [u8; 9] = [0x00, 0x00, 0xff, 0xff, 0x01, 0x00, 0x00, 0xff, 0xff];
+
+pub(crate) struct WireFrame {
+    pub(crate) is_text: bool,
+    pub(crate) content_at: usize,
+    pub(crate) end: usize,
+    pub(crate) content: Vec<u8>,
+}
+
+pub(crate) fn first_frame(bytes: &[u8]) -> Option<WireFrame> {
+    let (&kind, &length) = (bytes.first()?, bytes.get(1)?);
+    if kind & 0x80 == 0 {
+        return None;
+    }
+    let (length, header): (usize, usize) = match length & 0x7f {
+        126 => (
+            usize::from(u16::from_be_bytes(bytes.get(2..4)?.try_into().ok()?)),
+            4,
+        ),
+        127 => (
+            usize::try_from(u64::from_be_bytes(bytes.get(2..10)?.try_into().ok()?)).ok()?,
+            10,
+        ),
+        short => (usize::from(short), 2),
+    };
+    let masked = bytes[1] & 0x80 != 0;
+    let content_at = if masked { header + 4 } else { header };
+    let end = content_at.checked_add(length)?;
+    let mut content = bytes.get(content_at..end)?.to_vec();
+    if masked {
+        for (index, byte) in content.iter_mut().enumerate() {
+            *byte ^= bytes[header + index % 4];
+        }
+    }
+    if kind & 0x40 != 0 {
+        content.extend_from_slice(&LAST_EMPTY_BLOCK);
+        let mut inflated = Vec::new();
+        io::Read::read_to_end(
+            &mut flate2::read::DeflateDecoder::new(content.as_slice()),
+            &mut inflated,
+        )
+        .expect("a compressed frame inflates");
+        content = inflated;
+    }
+    Some(WireFrame {
+        is_text: kind & 0x0f == 1,
+        content_at,
+        end,
+        content,
+    })
+}
+
+pub(crate) fn frame_content(sent: &[u8]) -> (usize, Vec<u8>) {
+    first_frame(sent).map_or_else(Default::default, |frame| (frame.content_at, frame.content))
+}
+
 pub(crate) struct TestServer {
     pub(crate) endpoint: PathBuf,
     host: Arc<SessionHost>,

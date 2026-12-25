@@ -6,6 +6,7 @@ use gpui::{Entity, KeyDownEvent, KeyUpEvent, VisualTestContext};
 use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
 
 use super::*;
+use crate::test_server::first_frame;
 
 const SHORTCUT: &str = "ctrl-alt-shift-k";
 const FAILING_SHORTCUT: &str = "ctrl-alt-shift-j";
@@ -114,19 +115,26 @@ impl RemoteStream for KeyTunnel {
             .recv(buffer, Instant::now() + timeout)?;
         let mut unanswered = self.lane.unanswered.lock().unwrap();
         let mut heard = self.heard.lock().unwrap();
-        if unanswered.is_empty() {
-            heard.clear();
-        } else {
-            heard.extend_from_slice(&buffer[..count]);
-            let heard = String::from_utf8_lossy(&heard);
-            unanswered.retain(|id| !heard.contains(&format!("\"id\":\"{id}\"")));
+        heard.extend_from_slice(&buffer[..count]);
+        if heard.starts_with(b"HTTP/") {
+            let Some(end) = heard.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                return Ok(count);
+            };
+            heard.drain(..end + 4);
+        }
+        while let Some(frame) = first_frame(&heard) {
+            heard.drain(..frame.end);
+            let answer = String::from_utf8_lossy(&frame.content);
+            unanswered.retain(|id| !answer.contains(&format!("\"id\":\"{id}\"")));
         }
         Ok(count)
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
-        let (_, data) = unmasked(payload);
-        let request: serde_json::Value = serde_json::from_slice(&data).unwrap_or_default();
+        let request: serde_json::Value = first_frame(payload)
+            .filter(|frame| frame.is_text)
+            .map(|frame| serde_json::from_slice(&frame.content).expect("a readable request"))
+            .unwrap_or_default();
         let payload_of_one = [request["payload"].clone()];
         let keys = match request["method"].as_str() {
             Some("client.key") => payload_of_one.as_slice(),

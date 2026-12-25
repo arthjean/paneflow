@@ -3000,34 +3000,6 @@ mod tests {
         shared.stop();
     }
 
-    fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
-        let Some(&length) = frame.get(1) else {
-            return (0, Vec::new());
-        };
-        let (length, at) = match length & 0x7f {
-            126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
-            127 => (
-                usize::try_from(u64::from_be_bytes(
-                    frame[2..10].try_into().unwrap_or_default(),
-                ))
-                .unwrap_or(usize::MAX),
-                10,
-            ),
-            short => (usize::from(short), 2),
-        };
-        if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
-            return (0, Vec::new());
-        }
-        let key = &frame[at..at + 4];
-        let data = frame[at + 4..]
-            .iter()
-            .take(length)
-            .enumerate()
-            .map(|(index, byte)| byte ^ key[index % 4])
-            .collect();
-        (at + 4, data)
-    }
-
     pub(crate) fn counting_endpoint(
         path: std::path::PathBuf,
         refused: bool,
@@ -3060,7 +3032,7 @@ mod tests {
                 payload: &[u8],
                 timeout: std::time::Duration,
             ) -> std::io::Result<()> {
-                let (at, data) = unmasked(payload);
+                let (at, data) = crate::test_server::frame_content(payload);
                 let Some(found) = data.windows(11).position(|window| window == b"surface.own")
                 else {
                     return self.writer.lock().unwrap().send_all(payload, timeout);
