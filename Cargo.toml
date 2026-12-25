@@ -12,6 +12,7 @@ members = [
     "crates/paneflow-config",
     "crates/paneflow-dock-tile",
     "crates/paneflow-ipc-client",
+    "crates/paneflow-files",
     "crates/paneflow-ghostty-smoke",
     "crates/paneflow-highlights",
     "crates/paneflow-git",
@@ -87,6 +88,7 @@ paneflow-api = { path = "crates/paneflow-api" }
 paneflow-bootstrap = { path = "crates/paneflow-bootstrap" }
 paneflow-cli = { path = "crates/paneflow-cli" }
 paneflow-config = { path = "crates/paneflow-config" }
+paneflow-files = { path = "crates/paneflow-files" }
 paneflow-highlights = { path = "crates/paneflow-highlights" }
 paneflow-git = { path = "crates/paneflow-git" }
 paneflow-home = { path = "crates/paneflow-home" }

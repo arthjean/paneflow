@@ -1,0 +1,845 @@
+use std::ffi::OsStr;
+use std::fs::{self, File, FileTimes};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use paneflow_home::held::{Folder, Held, Names, NewFile, cause};
+use serde::{Deserialize, Serialize};
+
+use crate::archive::{Broken, Entry, Kind, Reader, Stamp};
+use crate::budget::{NoMemory, Share};
+use crate::counted::{Counted, CountedMap};
+use crate::local::{folder_named, opened, shown};
+use crate::names::{check_name, quoted};
+use crate::pack::{DEEPEST, Totals};
+use crate::problem::{Problem, Reason, is_full};
+use crate::reach::{Reach, below};
+use crate::rename::while_it_is_held;
+use crate::staging::Staging;
+
+const CHUNK: usize = 64 * 1024;
+const ROOM_CHECK: u64 = 16 * 1024 * 1024;
+const ENTRY_ON_DISK: u64 = 4096;
+const MOST_FAILURES_TOLD: usize = 10_000;
+const MOST_TEXT_TOLD: usize = 16 * 1024 * 1024;
+const COPIES_OF_A_PATH: usize = 12;
+const COPIES_OF_A_TARGET: usize = 10;
+const KEPT_FOR_A_LEVEL: usize = 512;
+
+#[derive(Debug)]
+pub struct Destination {
+    folder: Arc<Folder>,
+    name: Option<String>,
+}
+
+impl Destination {
+    pub fn find(path: &Path, must_be_a_folder: bool, roots: u64) -> Result<Self, Problem> {
+        if fs::metadata(path).is_ok_and(|told| told.is_dir()) {
+            return Ok(Self {
+                folder: Arc::new(opened(path)?),
+                name: None,
+            });
+        }
+        let refuse = |why: &str| {
+            Err(Problem::new(
+                Reason::BadPath,
+                format!("{} {why}", shown(path)),
+            ))
+        };
+        if must_be_a_folder {
+            folder_named(path)?;
+        }
+        if roots != 1 {
+            return refuse("is not a folder, and several files cannot share one name");
+        }
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return refuse("is not a place for a file");
+        };
+        let Some(name) = name.to_str() else {
+            return refuse("is not UTF-8");
+        };
+        check_name(name)?;
+        Ok(Self {
+            folder: Arc::new(opened(folder)?),
+            name: Some(name.to_string()),
+        })
+    }
+
+    pub fn path(&self) -> PathBuf {
+        match &self.name {
+            Some(name) => self.folder.path().join(name),
+            None => self.folder.path().to_path_buf(),
+        }
+    }
+
+    pub fn check(&self, size: u64, left_free: u64, replace: bool) -> Result<(), Problem> {
+        if let Some(name) = &self.name
+            && !replace
+            && matches!(self.folder.kind_of(OsStr::new(name)), Ok(Some(_)))
+        {
+            return Err(Problem::new(
+                Reason::Exists,
+                format!("{} already exists", shown(&self.path())),
+            ));
+        }
+        self.check_room(size, left_free)
+    }
+
+    fn check_room(&self, size: u64, left_free: u64) -> Result<(), Problem> {
+        let Ok(free) = self.folder.free_space() else {
+            return Ok(());
+        };
+        if size.saturating_add(left_free) <= free {
+            return Ok(());
+        }
+        Err(Problem::new(
+            Reason::NoSpace,
+            format!(
+                "the copy needs {size} bytes and must leave {left_free} free, but {} has {free} free",
+                shown(self.folder.path())
+            ),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub path: String,
+    #[serde(flatten)]
+    pub problem: Problem,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub placed: u64,
+    pub failed: u64,
+    pub failures: Vec<Failure>,
+    #[serde(skip)]
+    text_told: usize,
+}
+
+impl Report {
+    fn fail(&mut self, share: &Share, path: &str, entries: u64, problem: Problem) {
+        self.failed += entries;
+        let text = path.len() + problem.message.len();
+        if self.failures.len() < MOST_FAILURES_TOLD
+            && self.text_told + text <= MOST_TEXT_TOLD
+            && share.make_room(&mut self.failures, 1).is_ok()
+            && share.take(path.len() + problem.message.capacity()).is_ok()
+        {
+            self.text_told += text;
+            self.failures.push(Failure {
+                path: path.to_string(),
+                problem,
+            });
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Refusal {
+    #[error("{0}")]
+    Broken(String),
+    #[error("{0}")]
+    NoSpace(String),
+    #[error(transparent)]
+    NoMemory(#[from] NoMemory),
+    #[error("the copy was cut: {0}")]
+    Cut(io::Error),
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<Broken> for Refusal {
+    fn from(broken: Broken) -> Self {
+        match broken {
+            Broken::Malformed(why) => Self::Broken(why),
+            Broken::Read(error) => Self::Cut(error),
+            Broken::NoMemory(refused) => Self::NoMemory(refused),
+        }
+    }
+}
+
+fn broken<T>(why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::Broken(why.into()))
+}
+
+#[derive(Clone, Copy)]
+enum Known {
+    Made { mode: u32, modified: Option<Stamp> },
+    Failed,
+}
+
+struct Link {
+    path: String,
+    target: String,
+    to_folder: bool,
+}
+
+pub struct Staged {
+    share: Arc<Share>,
+    destination: Destination,
+    staging: Staging,
+}
+
+pub struct Received {
+    share: Arc<Share>,
+    destination: Destination,
+    staging: Staging,
+    folders: CountedMap<String, Known>,
+    report: Report,
+}
+
+struct Placing {
+    share: Arc<Share>,
+    from: Reach,
+    to: Reach,
+    destination: PathBuf,
+    folders: CountedMap<String, Known>,
+    report: Report,
+    replace: bool,
+}
+
+struct Receiving<'a, R> {
+    share: Arc<Share>,
+    reader: Reader<R>,
+    tree: Reach,
+    destination: &'a Destination,
+    announced: Totals,
+    left_free: u64,
+    seen: Totals,
+    written: u64,
+    folders: CountedMap<String, Known>,
+    links: Counted<Link>,
+    longest_path: usize,
+    longest_target: usize,
+    deepest: usize,
+    last_file: Option<String>,
+    report: Report,
+}
+
+fn checked(path: &str) -> Result<&str, Refusal> {
+    if path.starts_with('/') {
+        return broken(format!("{} is not a relative path", quoted(path)));
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path
+        .split('/')
+        .any(|part| matches!(part, "" | "." | "..") || part.contains('\0'))
+    {
+        return broken(format!("{} has a part that is not a name", quoted(path)));
+    }
+    if path.split('/').count() > DEEPEST {
+        return broken(format!("{} is too deep", quoted(path)));
+    }
+    Ok(path)
+}
+
+fn path_under(destination: &Destination, path: &str) -> Result<String, Refusal> {
+    let path = checked(path)?;
+    let Some(name) = &destination.name else {
+        return Ok(path.to_string());
+    };
+    let inside = path.find('/').map_or("", |at| &path[at..]);
+    Ok([name, inside].concat())
+}
+
+impl<R: Read> Receiving<'_, R> {
+    fn receive(&mut self) -> Result<(), Refusal> {
+        self.stretch(0)?;
+        while let Some(entry) = self.reader.next_entry()? {
+            if let Kind::Failed(problem) = entry.kind {
+                self.told_failed(&entry.path, problem)?;
+                continue;
+            }
+            self.last_file = None;
+            self.take(entry)?;
+        }
+        if self.seen.entries == 0 && self.report.failed == 0 {
+            return broken("the tar holds nothing");
+        }
+        let links = std::mem::replace(&mut self.links, Counted::new(&self.share));
+        for link in links.iter() {
+            self.make_link(link)?;
+        }
+        Ok(())
+    }
+
+    fn stretch(&mut self, path: usize) -> Result<(), NoMemory> {
+        let path = self.destination.folder.path().as_os_str().len() + 1 + path;
+        if path > self.longest_path {
+            self.share
+                .take(COPIES_OF_A_PATH * (path - self.longest_path))?;
+            self.longest_path = path;
+        }
+        Ok(())
+    }
+
+    fn stretch_target(&mut self, target: usize) -> Result<(), NoMemory> {
+        if target > self.longest_target {
+            self.share
+                .take(COPIES_OF_A_TARGET * (target - self.longest_target))?;
+            self.longest_target = target;
+        }
+        Ok(())
+    }
+
+    fn told_failed(&mut self, path: &str, problem: Problem) -> Result<(), Refusal> {
+        self.stretch(path.len())?;
+        let path = path_under(self.destination, path)?;
+        if self.last_file.take().is_some_and(|last| last == path) {
+            self.tree
+                .above(&path)
+                .and_then(|(folder, name)| folder.delete_file(name))
+                .map_err(|error| Refusal::Failed(format!("{path}: {}", cause(&error))))?;
+        }
+        self.report.fail(&self.share, &path, 1, problem);
+        if self.report.failed > self.announced.entries.saturating_add(crate::MOST_ENTRIES) {
+            return broken("the tar tells too many failures");
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, entry: Entry) -> Result<(), Refusal> {
+        self.stretch(entry.path.len())?;
+        let path = path_under(self.destination, &entry.path)?;
+        self.seen.entries += 1;
+        if self.seen.entries > self.announced.entries {
+            return broken(format!(
+                "the tar has more than the {} entries announced",
+                self.announced.entries
+            ));
+        }
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        if above.is_empty() {
+            self.seen.roots += 1;
+            if self.seen.roots > self.announced.roots {
+                return broken(format!(
+                    "the tar has more than the {} top-level entries announced",
+                    self.announced.roots
+                ));
+            }
+        } else {
+            match self.folders.get(above) {
+                Some(Known::Made { .. }) => {}
+                Some(Known::Failed) => {
+                    self.report.failed += 1;
+                    if entry.kind == Kind::Folder {
+                        self.keep_folder(path, Known::Failed)?;
+                    }
+                    return Ok(());
+                }
+                None => {
+                    return broken(format!(
+                        "{} is not inside a folder that comes before it",
+                        quoted(&path)
+                    ));
+                }
+            }
+        }
+        if let Kind::File { size } = entry.kind {
+            self.seen.size = self.seen.size.saturating_add(size);
+            if self.seen.size > self.announced.size {
+                return broken(format!(
+                    "the tar has more than the {} bytes announced",
+                    self.announced.size
+                ));
+            }
+        }
+        self.count_on_disk(ENTRY_ON_DISK)?;
+        self.share.take(Names::most_memory_for(name.len()))?;
+        if let Err(problem) = check_name(name) {
+            return self.fail(&path, &entry.kind, problem);
+        }
+        match entry.kind {
+            Kind::Folder => self.make_folder(path, entry.mode, entry.modified),
+            Kind::File { size } => self.write_file(path, size, entry.mode, entry.modified),
+            Kind::Link { target, to_folder } => {
+                self.stretch_target(target.len())?;
+                let text = path.capacity() + target.capacity();
+                let link = Link {
+                    path,
+                    target,
+                    to_folder,
+                };
+                Ok(self.links.push(link, text)?)
+            }
+            Kind::Failed(_) => Ok(()),
+        }
+    }
+
+    fn fail(&mut self, path: &str, kind: &Kind, problem: Problem) -> Result<(), Refusal> {
+        if *kind == Kind::Folder && self.folders.get(path).is_some() {
+            return broken(format!("{} appears twice in the tar", quoted(path)));
+        }
+        self.report.fail(&self.share, path, 1, problem);
+        if *kind == Kind::Folder {
+            self.keep_folder(path.to_string(), Known::Failed)?;
+        }
+        Ok(())
+    }
+
+    fn keep_folder(&mut self, path: String, known: Known) -> Result<(), Refusal> {
+        let depth = path.split('/').count();
+        if depth > self.deepest {
+            let base = self.destination.folder.path().as_os_str().len();
+            self.share
+                .take((depth - self.deepest) * (base + KEPT_FOR_A_LEVEL))?;
+            self.deepest = depth;
+        }
+        self.share.take(path.len())?;
+        let text = path.capacity();
+        self.folders.insert(path, known, text)?;
+        Ok(())
+    }
+
+    fn count_on_disk(&mut self, size: u64) -> Result<(), Refusal> {
+        let before = self.written / ROOM_CHECK;
+        self.written = self.written.saturating_add(size);
+        if self.written / ROOM_CHECK > before {
+            self.destination
+                .check_room(0, self.left_free)
+                .map_err(|problem| Refusal::NoSpace(problem.message))?;
+        }
+        Ok(())
+    }
+
+    fn refused(&mut self, path: &str, error: &io::Error) -> Result<Problem, Refusal> {
+        if is_full(error) {
+            return Err(Refusal::NoSpace(format!("{path}: {}", cause(error))));
+        }
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Ok(Problem::of(error, path));
+        }
+        let is_the_same_name = self
+            .tree
+            .above(path)
+            .and_then(|(folder, name)| Ok(folder.list()?.iter().any(|there| there == name)))
+            .unwrap_or(false);
+        if is_the_same_name {
+            return broken(format!("{} appears twice in the tar", quoted(path)));
+        }
+        Ok(Problem::new(
+            Reason::Exists,
+            format!("{path}: another entry of the copy has the same name on this disk"),
+        ))
+    }
+
+    fn make_folder(
+        &mut self,
+        path: String,
+        mode: u32,
+        modified: Option<Stamp>,
+    ) -> Result<(), Refusal> {
+        let made = self
+            .tree
+            .above(&path)
+            .and_then(|(folder, name)| folder.new_private_folder(name).map(drop));
+        if let Err(error) = made {
+            let problem = self.refused(&path, &error)?;
+            return self.fail(&path, &Kind::Folder, problem);
+        }
+        self.keep_folder(path, Known::Made { mode, modified })
+    }
+
+    fn write_file(
+        &mut self,
+        path: String,
+        size: u64,
+        mode: u32,
+        modified: Option<Stamp>,
+    ) -> Result<(), Refusal> {
+        let kind = Kind::File { size };
+        let made = self
+            .tree
+            .above(&path)
+            .and_then(|(folder, name)| folder.new_private_file(name));
+        let file = match made {
+            Ok(file) => file,
+            Err(error) => {
+                let problem = self.refused(&path, &error)?;
+                return self.fail(&path, &kind, problem);
+            }
+        };
+        let mut buffer = vec![0; usize::try_from(size).map_or(CHUNK, |size| size.min(CHUNK))];
+        loop {
+            let count = self.reader.data(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            if let Err(error) = file.file().write_all(&buffer[..count]) {
+                let problem = self.refused(&path, &error)?;
+                self.discard(&path, &file)?;
+                return self.fail(&path, &kind, problem);
+            }
+            self.count_on_disk(count as u64)?;
+        }
+        keep_marks(file.file(), mode, modified);
+        self.last_file = Some(path);
+        Ok(())
+    }
+
+    fn discard(&mut self, path: &str, file: &NewFile) -> Result<(), Refusal> {
+        self.tree
+            .above(path)
+            .and_then(|(folder, _)| folder.discard(file))
+            .map_err(|error| Refusal::Failed(format!("{path}: {}", cause(&error))))
+    }
+
+    fn make_link(&mut self, link: &Link) -> Result<(), Refusal> {
+        let to_folder = link.to_folder || self.leads_to_a_folder(link);
+        let made = self
+            .tree
+            .above(&link.path)
+            .and_then(|(folder, name)| folder.new_link(name, &link.target, to_folder));
+        if let Err(error) = made {
+            let problem = if cause(&error).raw_os_error() == LINKS_NEED_A_PRIVILEGE {
+                Problem::new(
+                    Reason::Unsupported,
+                    "Windows lets this account create no symbolic link; turn on Developer Mode",
+                )
+            } else {
+                self.refused(&link.path, &error)?
+            };
+            self.report.fail(&self.share, &link.path, 1, problem);
+        }
+        Ok(())
+    }
+
+    fn leads_to_a_folder(&self, link: &Link) -> bool {
+        if link.target.starts_with('/') {
+            return false;
+        }
+        let mut at = String::with_capacity(link.path.len() + 1 + link.target.len());
+        at.push_str(link.path.rsplit_once('/').map_or("", |(above, _)| above));
+        for part in link.target.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if at.is_empty() => return false,
+                ".." => at.truncate(at.rfind('/').unwrap_or(0)),
+                name => {
+                    if !at.is_empty() {
+                        at.push('/');
+                    }
+                    at.push_str(name);
+                }
+            }
+        }
+        self.folders.get(at.as_str()).is_some()
+    }
+}
+
+const LINKS_NEED_A_PRIVILEGE: Option<i32> = if cfg!(windows) { Some(1314) } else { None };
+
+fn keep_marks(file: &File, mode: u32, modified: Option<Stamp>) {
+    if let Some(time) = modified.and_then(Stamp::time) {
+        let _ = file.set_times(FileTimes::new().set_modified(time));
+    }
+    #[cfg(unix)]
+    let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode));
+    #[cfg(not(unix))]
+    if mode & 0o200 == 0
+        && let Ok(told) = file.metadata()
+        && told.is_file()
+    {
+        let mut permissions = told.permissions();
+        permissions.set_readonly(true);
+        let _ = file.set_permissions(permissions);
+    }
+}
+
+impl Staged {
+    pub fn beside(
+        destination: Destination,
+        journal: Option<&Path>,
+        share: Arc<Share>,
+    ) -> Result<Self, Problem> {
+        let staging = Staging::beside(Arc::clone(&destination.folder), journal)
+            .map_err(|error| Problem::of(&error, &shown(destination.folder.path())))?;
+        Ok(Self {
+            share,
+            destination,
+            staging,
+        })
+    }
+
+    pub fn receive(
+        self,
+        from: impl Read,
+        announced: Totals,
+        left_free: u64,
+    ) -> Result<Received, Refusal> {
+        let mut receiving = Receiving {
+            reader: Reader::sharing(from, Arc::clone(&self.share)),
+            share: Arc::clone(&self.share),
+            tree: Reach::new(Arc::clone(self.staging.folder())),
+            destination: &self.destination,
+            announced,
+            left_free,
+            seen: Totals::default(),
+            written: 0,
+            folders: CountedMap::new(&self.share),
+            links: Counted::new(&self.share),
+            longest_path: 0,
+            longest_target: 0,
+            deepest: 0,
+            last_file: None,
+            report: Report::default(),
+        };
+        receiving.receive()?;
+        let Receiving {
+            folders, report, ..
+        } = receiving;
+        Ok(Received {
+            folders,
+            report,
+            share: self.share,
+            destination: self.destination,
+            staging: self.staging,
+        })
+    }
+}
+
+impl Received {
+    pub const fn failed(&self) -> u64 {
+        self.report.failed
+    }
+
+    pub fn place(self, replace: bool) -> Result<Report, Problem> {
+        let Self {
+            share,
+            destination,
+            staging,
+            folders,
+            report,
+        } = self;
+        let mut placing = Placing {
+            share,
+            from: Reach::new(Arc::clone(staging.folder())),
+            to: Reach::new(Arc::clone(&destination.folder)),
+            destination: destination.folder.path().to_path_buf(),
+            folders,
+            report,
+            replace,
+        };
+        let names = placing
+            .names_in("")
+            .map_err(|error| Problem::of(&error, &shown(staging.folder().path())))?;
+        placing.each_below("", names, Placing::place_entry);
+        Ok(placing.report)
+    }
+}
+
+impl Placing {
+    fn names_in(&mut self, path: &str) -> io::Result<Names> {
+        let mut names = self.from.at(path)?.list()?;
+        names.sort_to_pop_in_order();
+        Ok(names)
+    }
+
+    fn each_below(&mut self, path: &str, mut names: Names, mut each: impl FnMut(&mut Self, &str)) {
+        while let Some(name) = names.pop() {
+            each(self, &below(path, &name.to_string_lossy()));
+        }
+    }
+
+    fn is_a_folder(&mut self, path: &str) -> bool {
+        self.from
+            .above(path)
+            .and_then(|(folder, name)| folder.kind_of(name))
+            .is_ok_and(|kind| kind == Some(Held::Folder))
+    }
+
+    fn taken_by(&mut self, path: &str) -> io::Result<Option<Held>> {
+        let (folder, name) = self.to.above(path)?;
+        folder.kind_of(name)
+    }
+
+    fn entries_in(&mut self, path: &str) -> u64 {
+        if path.split('/').count() > DEEPEST || !self.is_a_folder(path) {
+            return 1;
+        }
+        let names = self.names_in(path).unwrap_or_default();
+        let mut entries = 1;
+        self.each_below(path, names, |placing, path| {
+            entries += placing.entries_in(path);
+        });
+        entries
+    }
+
+    fn shown(&self, path: &str) -> String {
+        let mut place = self.destination.clone();
+        place.extend(path.split('/'));
+        shown(&place)
+    }
+
+    fn place_entry(&mut self, path: &str) {
+        if self.is_a_folder(path) {
+            self.place_folder(path);
+        } else {
+            self.place_file(path);
+        }
+    }
+
+    fn give_up(&mut self, path: &str, problem: Problem) {
+        let entries = self.entries_in(path);
+        self.report.fail(&self.share, path, entries, problem);
+    }
+
+    fn fail(&mut self, path: &str, error: &io::Error) {
+        let problem = Problem::of(error, &self.shown(path));
+        self.give_up(path, problem);
+    }
+
+    fn refuse(&mut self, path: &str, why: &str) {
+        let problem = Problem::new(Reason::Exists, format!("{} {why}", self.shown(path)));
+        self.give_up(path, problem);
+    }
+
+    fn move_there(&mut self, path: &str, in_place_of_another: bool) -> io::Result<()> {
+        while_it_is_held(|| {
+            let (from, name) = self.from.above(path)?;
+            let (to, _) = self.to.above(path)?;
+            from.move_to(name, to, name, in_place_of_another)
+        })
+    }
+
+    fn place_file(&mut self, path: &str) {
+        let moved = match self.move_there(path, false) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !self.replace {
+                    return self.refuse(path, "already exists and was kept");
+                }
+                if matches!(self.taken_by(path), Ok(Some(Held::Folder))) {
+                    return self.refuse(path, "is a folder, which a file never replaces");
+                }
+                let _ = self
+                    .from
+                    .above(path)
+                    .and_then(|(folder, name)| folder.file(name))
+                    .and_then(|file| file.sync_all());
+                self.move_there(path, true)
+            }
+            moved => moved,
+        };
+        match moved {
+            Ok(()) => self.report.placed += 1,
+            Err(error) => self.fail(path, &error),
+        }
+    }
+
+    fn place_folder(&mut self, path: &str) {
+        const NOT_A_FOLDER: &str = "is not a folder, and a folder never replaces it";
+
+        let mut is_new = false;
+        match self.taken_by(path) {
+            Ok(Some(Held::Folder)) => {}
+            Ok(Some(Held::Other)) => return self.refuse(path, NOT_A_FOLDER),
+            Ok(None) => {
+                let entries = self.entries_in(path);
+                self.settle_inside(path);
+                match self.move_there(path, false) {
+                    Ok(()) => {
+                        self.settle(path);
+                        self.report.placed += entries;
+                        return;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        if !matches!(self.taken_by(path), Ok(Some(Held::Folder))) {
+                            return self.refuse(path, NOT_A_FOLDER);
+                        }
+                    }
+                    Err(moving) => {
+                        let made = self
+                            .to
+                            .above(path)
+                            .and_then(|(folder, name)| folder.new_private_folder(name));
+                        if made.is_err() {
+                            return self.fail(path, &moving);
+                        }
+                        is_new = true;
+                    }
+                }
+            }
+            Err(error) => return self.fail(path, &error),
+        }
+        if let Ok((folder, name)) = self.from.above(path) {
+            let _ = folder.unlock(name);
+        }
+        match self.names_in(path) {
+            Ok(names) => {
+                self.report.placed += 1;
+                self.each_below(path, names, Self::place_entry);
+            }
+            Err(error) => self.fail(path, &error),
+        }
+        if is_new {
+            self.settle(path);
+        }
+    }
+
+    fn settle_inside(&mut self, path: &str) {
+        let names = self.names_in(path).unwrap_or_default();
+        self.each_below(path, names, |placing, path| {
+            if let Some(known) = placing.folders.get(path).copied()
+                && placing.is_a_folder(path)
+            {
+                placing.settle_inside(path);
+                known.mark(&mut placing.from, path);
+            }
+        });
+    }
+
+    fn settle(&mut self, path: &str) {
+        if let Some(known) = self.folders.get(path) {
+            known.mark(&mut self.to, path);
+        }
+    }
+}
+
+impl Known {
+    fn mark(self, tree: &mut Reach, path: &str) {
+        if let Self::Made { mode, modified } = self
+            && let Ok(folder) = tree.at(path).and_then(Folder::to_mark)
+        {
+            keep_marks(&folder, mode, modified);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::Budget;
+
+    #[test]
+    fn a_full_disk_ends_the_copy_and_another_error_fails_one_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = Destination::find(folder.path(), true, 1).unwrap();
+        let share = Arc::new(Arc::new(Budget::default()).share().unwrap());
+        let mut receiving = Receiving {
+            reader: Reader::new(io::empty()),
+            share: Arc::clone(&share),
+            tree: Reach::new(Arc::clone(&destination.folder)),
+            destination: &destination,
+            announced: Totals::default(),
+            left_free: 0,
+            seen: Totals::default(),
+            written: 0,
+            folders: CountedMap::new(&share),
+            links: Counted::new(&share),
+            longest_path: 0,
+            longest_target: 0,
+            deepest: 0,
+            last_file: None,
+            report: Report::default(),
+        };
+        for full in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            let ended = receiving.refused("a", &full.into());
+            assert!(matches!(ended, Err(Refusal::NoSpace(_))), "{full}");
+        }
+        let failed = receiving.refused("a", &io::ErrorKind::PermissionDenied.into());
+        assert_eq!(failed.unwrap().reason, Reason::AccessDenied);
+    }
+}

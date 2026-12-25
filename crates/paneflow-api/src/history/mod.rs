@@ -5,6 +5,7 @@ mod client_scripts;
 mod data_streams;
 mod detached_surfaces;
 mod event_schemas;
+mod files;
 mod grouped_input;
 mod groups;
 mod key_modes;
@@ -33,7 +34,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = targets::REVISION;
+pub const API_REVISION: u32 = files::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -253,6 +254,7 @@ impl History {
                 repeated_takes::revision(),
                 listed_detached::revision(),
                 targets::revision(),
+                files::revision(),
             ],
         }
     }

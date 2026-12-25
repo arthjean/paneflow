@@ -5987,6 +5987,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-files"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "libc",
+ "log",
+ "objc2-foundation 0.3.2",
+ "paneflow-home",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "paneflow-ghostty-smoke"
 version = "0.20.0"
 dependencies = [
@@ -6294,6 +6311,7 @@ dependencies = [
  "paneflow-agent-integrations",
  "paneflow-api",
  "paneflow-config",
+ "paneflow-files",
  "paneflow-git",
  "paneflow-home",
  "paneflow-host",
@@ -6313,6 +6331,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "uuid",
  "which",
  "windows-sys 0.59.0",
 ]
@@ -6328,6 +6347,7 @@ dependencies = [
  "paneflow-agent-config",
  "paneflow-api",
  "paneflow-config",
+ "paneflow-files",
  "paneflow-git",
  "paneflow-home",
  "paneflow-host",

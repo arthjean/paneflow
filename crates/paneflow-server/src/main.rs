@@ -200,6 +200,11 @@ struct ServeArgs {
     limits: LimitArgs,
     #[arg(
         long,
+        help = "Do not offer the files surface type, which lets a client list, copy, rename, create and trash files of this machine"
+    )]
+    no_files: bool,
+    #[arg(
+        long,
         help = "Keep the administrator rights of a terminal opened with Run as administrator, and admit only programs that have them (Windows only)"
     )]
     elevated: bool,
@@ -503,6 +508,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         restore,
         limits,
         sleep_after,
+        no_files,
         as_service: controller,
         ..
     } = asked;
@@ -562,7 +568,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             .map(|_| service::begin_restoring(home))
             .filter(|restore| *restore)
     });
-    let worker = match server::open_worker(home, &host, limits) {
+    let worker = match server::open_worker(home, &host, limits, !no_files) {
         Ok(worker) => worker,
         Err(message) => {
             eprintln!("paneflow-server: {message}");

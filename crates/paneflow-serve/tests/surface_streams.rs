@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::cutting_link::{Cut, Cuts};
 use crate::support::{self, Client};
 
-const WAIT: Duration = Duration::from_secs(60);
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 const HUNDRED_MIB: u64 = 100 * 1024 * 1024;
 
 type Seen = Arc<Mutex<Vec<(String, EndCode)>>>;
@@ -212,7 +212,7 @@ impl Bench {
     }
 }
 
-fn ok(client: &mut Client, method: &str, params: Value) -> Value {
+pub(crate) fn ok(client: &mut Client, method: &str, params: Value) -> Value {
     client
         .request(method, params)
         .unwrap_or_else(|error| panic!("{method}: {error}"))
@@ -222,7 +222,7 @@ fn ticket_of(answer: &Value) -> Ticket {
     Ticket::decode(answer["ticket"].as_str().unwrap()).unwrap()
 }
 
-fn ticket(client: &mut Client, surface: u64, reference: &str) -> Ticket {
+pub(crate) fn ticket(client: &mut Client, surface: u64, reference: &str) -> Ticket {
     ticket_of(&ok(
         client,
         "data.connect",
@@ -230,7 +230,7 @@ fn ticket(client: &mut Client, surface: u64, reference: &str) -> Ticket {
     ))
 }
 
-fn open(at: impl Into<Endpoint>, ticket: Ticket) -> Result<ByteStream, OpenError> {
+pub(crate) fn open(at: impl Into<Endpoint>, ticket: Ticket) -> Result<ByteStream, OpenError> {
     bytes::open(at, BYTES_SUBPROTOCOL, ticket, WAIT)
 }
 
@@ -524,9 +524,9 @@ fn a_terminal_keeps_talking_while_uploads_are_stuck() {
     assert_eq!(error["code"], "not_found", "{error}");
 }
 
-fn device(bench: &Bench, access: &RemoteAccess) -> Endpoint {
+pub(crate) fn device(server: &support::Server, access: &RemoteAccess) -> Endpoint {
     let door = remote_front_door(
-        Arc::clone(bench.server.worker().core.host()),
+        Arc::clone(server.worker().core.host()),
         Arc::default(),
         access.clone(),
     );
@@ -565,8 +565,8 @@ fn a_ticket_and_a_stream_serve_only_the_device_they_were_given_to() {
     let pipe = bench.place(&mut client).pipe;
     let laptop = RemoteAccess::authenticated("laptop".into());
     let (owner, thief) = (
-        device(&bench, &laptop),
-        device(&bench, &RemoteAccess::authenticated("phone".into())),
+        device(&bench.server, &laptop),
+        device(&bench.server, &RemoteAccess::authenticated("phone".into())),
     );
     let ask = json!({"api_revision": API_REVISION, "method": "data.connect",
         "payload": {"surface_id": pipe, "ref": "wait"}});
@@ -664,7 +664,7 @@ fn a_revoked_device_gets_nothing_more_of_a_stream_its_surface_finished() {
     let mut client = bench.client();
     let pipe = bench.place(&mut client).pipe;
     let laptop = RemoteAccess::authenticated("laptop".into());
-    let owner = device(&bench, &laptop);
+    let owner = device(&bench.server, &laptop);
     let ask = json!({"api_revision": API_REVISION, "method": "data.connect",
         "payload": {"surface_id": pipe, "ref": "give"}});
     let answer = call_once(&owner, &ask, WAIT).unwrap();

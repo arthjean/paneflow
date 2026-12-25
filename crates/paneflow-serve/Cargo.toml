@@ -27,6 +27,7 @@ notify.workspace = true
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-api.workspace = true
 paneflow-config.workspace = true
+paneflow-files.workspace = true
 paneflow-home.workspace = true
 paneflow-host.workspace = true
 paneflow-ipc-client.workspace = true
@@ -50,6 +51,7 @@ which.workspace = true
 
 [dev-dependencies]
 ratatui-widgets = { version = "0.3.2", default-features = false, features = ["std"] }
+uuid.workspace = true
 paneflow-git = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

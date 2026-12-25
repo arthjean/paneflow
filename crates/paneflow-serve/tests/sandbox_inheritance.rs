@@ -845,3 +845,32 @@ fn a_pane_stored_by_the_release_that_had_no_sandbox_starts_plain_panes() {
     assert!(!bench.launched_with(&session).sandbox);
     assert!(!bench.pane_split_by(&session).sandbox);
 }
+
+#[test]
+fn a_sandboxed_pane_reaches_no_file_through_the_files_service() {
+    let mut bench = Bench::new();
+    let sandboxed = bench.launch(true, true);
+    let plain = bench.launch(false, false);
+    bench.open_worker_with_a_plain_workspace();
+    let create = json!({"variant": "files", "detached": true,
+        "options": {"cwd": bench.tools.path()}});
+    let refused = |answer: Result<Value, String>| {
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|refused| refused.contains("not available to a sandboxed pane")),
+            "{answer:?}"
+        );
+    };
+    refused(bench.call(&pane(&sandboxed), "surface.create", create.clone()));
+    let made = bench
+        .call(&Principal::Window, "surface.create", create)
+        .unwrap();
+    let make = |name: &str| json!({"surface_id": made["surface_id"], "method": "create", "args": {"path": name}});
+    refused(bench.call(&pane(&sandboxed), "surface.call", make("escaped")));
+    assert!(!bench.tools.path().join("escaped").exists());
+    bench
+        .call(&pane(&plain), "surface.call", make("made"))
+        .unwrap();
+    assert!(bench.tools.path().join("made").exists());
+}

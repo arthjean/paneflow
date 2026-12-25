@@ -177,6 +177,7 @@ pub fn open_worker(
     home: &Path,
     host: &Arc<SessionHost>,
     limits: Limits,
+    files: bool,
 ) -> Result<RunningWorker, String> {
     let support = LaunchSupport {
         helper_bin_dir: paneflow_host::helpers::current_hook_dir(home)
@@ -187,6 +188,7 @@ pub fn open_worker(
         Launching {
             support,
             limits,
+            files,
             ..Default::default()
         },
     )

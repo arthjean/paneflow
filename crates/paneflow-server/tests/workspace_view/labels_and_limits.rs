@@ -426,3 +426,24 @@ fn a_pane_opens_with_as_many_surfaces_as_before_unless_the_option_is_given() {
         link.close();
     }
 }
+
+#[test]
+fn a_server_started_with_no_files_has_no_files_service() {
+    for (options, offered) in [(&[][..], true), (&["--no-files"][..], false)] {
+        let home = configured_home();
+        let server = serve(home.path(), &[], options);
+        let (link, _events) = open_link(&server, "app");
+        create_workspace(&link, "only", None);
+        let listed = call(&link, "surface_type.list", json!({}));
+        let types = listed["types"].as_array().unwrap();
+        assert_eq!(types.iter().any(|known| known["name"] == "files"), offered);
+        let create = json!({"variant": "files", "detached": true});
+        if offered {
+            call(&link, "surface.create", create);
+        } else {
+            let message = refusal(&link, "surface.create", create).to_string();
+            assert!(message.contains("no surface variant files"), "{message}");
+        }
+        link.close();
+    }
+}

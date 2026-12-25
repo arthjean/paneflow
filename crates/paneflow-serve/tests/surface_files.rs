@@ -1,0 +1,682 @@
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use paneflow_api::history::API_REVISION;
+use paneflow_files::{Budget, Entry, Kind, Problem, Reader, Reason, Report, Trash, Used, Writer};
+use paneflow_host::server::RemoteAccess;
+use paneflow_serve::Launching;
+use paneflow_serve::surface_types::files::Files;
+use paneflow_wire::Endpoint;
+use paneflow_wire::bytes::{ByteStream, EndCode};
+use paneflow_wire::client::call_once;
+use paneflow_wire::data::Ticket;
+use serde_json::{Value, json};
+
+use crate::cutting_link::{Cut, Cuts};
+use crate::support::{self, Client};
+use crate::surface_streams::{WAIT, device, ok, open, ticket};
+
+#[derive(Default)]
+struct Bin {
+    taken: Mutex<Vec<PathBuf>>,
+    is_missing: bool,
+}
+
+impl Trash for Bin {
+    fn take(&self, path: &Path) -> Result<(), Problem> {
+        if self.is_missing {
+            return Err(Problem::new(Reason::Unsupported, "there is no trash"));
+        }
+        self.taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+struct Machine {
+    home: tempfile::TempDir,
+    disk: tempfile::TempDir,
+    server: support::Server,
+    client: Client,
+    files: u64,
+}
+
+impl Machine {
+    fn with(bin: Arc<Bin>, left_free: u64) -> Self {
+        Self::having(|files| files.with_trash(bin).leaving_free(left_free))
+    }
+
+    fn having(set: impl FnOnce(Files) -> Files) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let disk = tempfile::tempdir().unwrap();
+        let files = set(Files::new(home.path()));
+        let server = support::open_with(
+            home.path(),
+            Launching {
+                surface_types: vec![Arc::new(files)],
+                ..Launching::default()
+            },
+        )
+        .unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let mut client = Client::connect(&endpoint, "surface-files").unwrap();
+        ok(
+            &mut client,
+            "workspace.create",
+            json!({"name": "w", "cwd": home.path()}),
+        );
+        let made = ok(
+            &mut client,
+            "surface.create",
+            json!({"variant": "files", "detached": true, "options": {"cwd": disk.path()}}),
+        );
+        Self {
+            files: made["surface_id"].as_u64().unwrap(),
+            home,
+            disk,
+            server,
+            client,
+        }
+    }
+
+    fn new() -> Self {
+        Self::with(Arc::default(), 0)
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.disk.path().join(name)
+    }
+
+    fn params(&self, method: &str, args: Value) -> Value {
+        json!({"surface_id": self.files, "method": method, "args": args})
+    }
+
+    fn call(&mut self, method: &str, args: Value) -> Value {
+        let params = self.params(method, args);
+        ok(&mut self.client, "surface.call", params)
+    }
+
+    fn refused(&mut self, method: &str, args: Value) -> (String, String) {
+        let params = self.params(method, args);
+        let error = self
+            .client
+            .call("surface.call", params, WAIT)
+            .expect_err("the call is refused");
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        (text(&error["code"]), text(&error["data"]["reason"]))
+    }
+
+    fn stream(&mut self, reference: &str) -> ByteStream {
+        let ticket = ticket(&mut self.client, self.files, reference);
+        open(
+            &*paneflow_home::host_endpoint_path(self.home.path()),
+            ticket,
+        )
+        .unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        names(self.disk.path())
+    }
+
+    fn is_clean(&self) {
+        let deadline = Instant::now() + WAIT;
+        let journal = self.home.path().join("file-copies");
+        while names(self.disk.path())
+            .iter()
+            .any(|name| name.starts_with('.'))
+            || !names(&journal).is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "a cut copy stays: {:?} {:?}",
+                self.names(),
+                names(&journal)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn new_ref(kind: &str) -> String {
+    format!("{kind}:{}", uuid::Uuid::new_v4())
+}
+
+fn everything(stream: &ByteStream) -> Vec<u8> {
+    let mut all = Vec::new();
+    { stream }.read_to_end(&mut all).unwrap();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+    all
+}
+
+fn report(stream: &ByteStream) -> Report {
+    serde_json::from_slice(&everything(stream)).unwrap()
+}
+
+struct Far {
+    endpoint: Endpoint,
+    files: u64,
+}
+
+impl Far {
+    fn of(machine: &Machine) -> Self {
+        let access = RemoteAccess::authenticated("the other machine".into());
+        Self {
+            endpoint: device(&machine.server, &access),
+            files: machine.files,
+        }
+    }
+
+    fn ask(&self, method: &str, payload: Value) -> Value {
+        let ask = json!({"api_revision": API_REVISION, "method": method, "payload": payload});
+        let answer = call_once(&self.endpoint, &ask, WAIT)
+            .unwrap()
+            .json()
+            .unwrap();
+        assert!(answer["payload"].is_object(), "{method}: {answer}");
+        answer["payload"].clone()
+    }
+
+    fn begin(&self, method: &str, args: Value) -> (Value, ByteStream) {
+        let begun = self.ask(
+            "surface.call",
+            json!({"surface_id": self.files, "method": method, "args": args}),
+        );
+        let connected = self.ask(
+            "data.connect",
+            json!({"surface_id": self.files, "ref": args["ref"]}),
+        );
+        let ticket = Ticket::decode(connected["ticket"].as_str().unwrap()).unwrap();
+        (begun, open(self.endpoint.clone(), ticket).unwrap())
+    }
+}
+
+#[test]
+fn a_tree_goes_from_one_machine_to_another() {
+    let (from, to) = (Machine::new(), Machine::new());
+    let mut deep = from.at("arbre 日本語");
+    fs::create_dir_all(deep.join("empty é")).unwrap();
+    fs::write(deep.join("🦀"), vec![3; 3_000_000]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(deep.join("run"), "x").unwrap();
+        fs::set_permissions(deep.join("run"), fs::Permissions::from_mode(0o751)).unwrap();
+        std::os::unix::fs::symlink("🦀", deep.join("link")).unwrap();
+    }
+    let top = deep.clone();
+    for _ in 0..5 {
+        deep.push("d".repeat(70));
+    }
+    let verbatim = |path: &Path| {
+        PathBuf::from(if cfg!(windows) {
+            format!(r"\\?\{}", path.display())
+        } else {
+            path.display().to_string()
+        })
+    };
+    fs::create_dir_all(verbatim(&deep)).unwrap();
+    fs::write(verbatim(&deep.join("leaf")), "deep").unwrap();
+
+    let (source, target) = (Far::of(&from), Far::of(&to));
+    let (begun, download) = source.begin(
+        "download_begin",
+        json!({"ref": new_ref("download"), "paths": [top], "recursive": true}),
+    );
+    let (landing, upload) = target.begin(
+        "upload_begin",
+        json!({"ref": new_ref("upload"), "path": "", "roots": begun["roots"],
+            "entries": begun["entries"], "size": begun["size"]}),
+    );
+    assert_eq!(landing["expires_in_ms"], 60_000);
+    std::io::copy(&mut &download, &mut &upload).unwrap();
+    assert_eq!(download.wait_for_the_end(), EndCode::Ok);
+    upload.finish_writing();
+    let report = report(&upload);
+    assert_eq!(
+        (report.placed, report.failures),
+        (begun["entries"].as_u64().unwrap(), vec![])
+    );
+
+    let copied = to.at("arbre 日本語");
+    assert_eq!(names(&copied), names(&top));
+    assert!(names(&copied.join("empty é")).is_empty());
+    assert_eq!(fs::read(copied.join("🦀")).unwrap(), vec![3; 3_000_000]);
+    let leaf = to.at("").join(deep.strip_prefix(from.disk.path()).unwrap());
+    let leaf = verbatim(&to.disk.path().join(leaf).join("leaf"));
+    assert!(leaf.as_os_str().len() > 360);
+    assert_eq!(fs::read(leaf).unwrap(), b"deep");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(copied.join("run"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o751);
+        assert_eq!(fs::read_link(copied.join("link")).unwrap(), Path::new("🦀"));
+    }
+    to.is_clean();
+}
+
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = Writer::new(Vec::new());
+    for (path, content) in files {
+        let size = content.len() as u64;
+        writer
+            .entry(&Entry {
+                path: (*path).into(),
+                kind: Kind::File { size },
+                mode: 0o644,
+                modified: None,
+            })
+            .unwrap();
+        writer.data(content).unwrap();
+        writer.end_of_data(size).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+fn upload(machine: &mut Machine, args: Value) -> ByteStream {
+    let reference = new_ref("upload");
+    let mut args = args;
+    args["ref"] = json!(reference);
+    machine.call("upload_begin", args);
+    machine.stream(&reference)
+}
+
+#[test]
+fn a_file_that_fails_is_told_both_ways_and_the_others_are_copied() {
+    let mut machine = Machine::new();
+    for name in ["a", "b", "c"] {
+        fs::write(machine.at(name), name).unwrap();
+    }
+    let reference = new_ref("download");
+    let paths = json!([machine.at("[a-c]")]);
+    let begun = machine.call("download_begin", json!({"ref": reference, "paths": paths}));
+    assert_eq!((&begun["roots"], &begun["size"]), (&json!(3), &json!(3)));
+    fs::remove_file(machine.at("b")).unwrap();
+    let tar = everything(&machine.stream(&reference));
+    let mut reader = Reader::new(&tar[..]);
+    let mut seen = Vec::new();
+    while let Some(entry) = reader.next_entry().unwrap() {
+        seen.push((entry.path, matches!(entry.kind, Kind::Failed(_))));
+    }
+    assert_eq!(
+        seen,
+        [("a".into(), false), ("b".into(), true), ("c".into(), false)]
+    );
+
+    let args = json!({"path": "", "roots": 2, "entries": 2, "size": 6});
+    let stream = upload(&mut machine, args.clone());
+    let tar = tar_of(&[("a", b"new"), ("d", b"new")]);
+    stream.write_all(&tar).unwrap();
+    stream.finish_writing();
+    let kept = report(&stream);
+    assert_eq!((kept.placed, kept.failed), (1, 1));
+    assert_eq!(kept.failures[0].path, "a");
+    assert_eq!(kept.failures[0].problem.reason, Reason::Exists);
+    assert_eq!(fs::read(machine.at("a")).unwrap(), b"a");
+    assert_eq!(fs::read(machine.at("d")).unwrap(), b"new");
+
+    let mut args = args;
+    args["replace"] = json!(true);
+    let stream = upload(&mut machine, args);
+    stream.write_all(&tar).unwrap();
+    stream.finish_writing();
+    assert_eq!(report(&stream).placed, 2);
+    assert_eq!(fs::read(machine.at("a")).unwrap(), b"new");
+}
+
+#[test]
+fn a_cancelled_upload_leaves_nothing_under_its_final_name() {
+    let mut machine = Machine::new();
+    let content = vec![1; 3_000_000];
+    let tar = tar_of(&[("one", b"1"), ("two", &content)]);
+    let args = json!({"path": "", "roots": 2, "entries": 2, "size": 3_000_001});
+    for how in [
+        "cancelled",
+        "dropped",
+        "ended early",
+        "closed with its surface",
+    ] {
+        let stream = upload(&mut machine, args.clone());
+        stream.write_all(&tar[..2_000_000]).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while !machine.names().iter().any(|name| name.starts_with('.')) {
+            assert!(Instant::now() < deadline, "the copy never starts");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match how {
+            "cancelled" => stream.end(EndCode::Aborted),
+            "dropped" => drop(stream),
+            "ended early" => {
+                stream.finish_writing();
+                assert_eq!(stream.wait_for_the_end(), EndCode::Policy);
+            }
+            _ => {
+                let close = json!({"op": {"op": "close_surface", "surface": machine.files}});
+                ok(&mut machine.client, "layout.apply", close);
+                assert_eq!(stream.wait_for_the_end(), EndCode::SurfaceClosed);
+            }
+        }
+        machine.is_clean();
+        assert_eq!(machine.names(), [""; 0], "{how}");
+    }
+}
+
+#[test]
+fn a_hostile_tar_is_refused_whole_and_writes_nothing_outside() {
+    let mut machine = Machine::new();
+    fs::create_dir(machine.at("into")).unwrap();
+    for path in ["../out", "/out", "a/../../out"] {
+        let args = json!({"path": "into", "roots": 9, "entries": 9, "size": 99});
+        let stream = upload(&mut machine, args);
+        let tar = tar_of(&[("fine", b"x"), (path, b"x")]);
+        let _ = stream.write_all(&tar);
+        stream.finish_writing();
+        assert_eq!(stream.wait_for_the_end(), EndCode::Policy, "{path}");
+        machine.is_clean();
+        assert_eq!(machine.names(), ["into"], "{path}");
+        assert!(names(&machine.at("into")).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn a_copy_survives_a_cut_connection() {
+    let mut machine = Machine::new();
+    let content = vec![9; 2_000_000];
+    let reference = new_ref("upload");
+    machine.call(
+        "upload_begin",
+        json!({"ref": reference, "path": "named", "roots": 1, "entries": 1, "size": 2_000_000}),
+    );
+    let ticket = ticket(&mut machine.client, machine.files, &reference);
+    let cuts = Cuts::planned(&[Cut::AfterSending(700_000)]);
+    let endpoint = paneflow_home::host_endpoint_path(machine.home.path());
+    let stream = open(cuts.endpoint("files-upload", &endpoint), ticket).unwrap();
+    stream.write_all(&tar_of(&[("given", &content)])).unwrap();
+    stream.finish_writing();
+    assert_eq!(report(&stream).placed, 1);
+    assert_eq!(cuts.made(), 1);
+    assert_eq!(machine.names(), ["named"]);
+    assert_eq!(fs::read(machine.at("named")).unwrap(), content);
+}
+
+fn is_whole(budget: &Budget, when: &str) {
+    let deadline = Instant::now() + WAIT;
+    while budget.used() != Used::default() {
+        assert!(Instant::now() < deadline, "{when}: {:?}", budget.used());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_memory_of_a_copy_is_given_back_however_it_ends() {
+    let budget = Arc::new(Budget::default());
+    let mut machine = Machine::having(|files| files.leaving_free(0).sharing(Arc::clone(&budget)));
+    let content = vec![1; 3_000_000];
+    let tar = tar_of(&[("one", b"1"), ("two", &content)]);
+    let args = json!({"path": "", "roots": 2, "entries": 2, "size": 3_000_001, "replace": true});
+
+    let stream = upload(&mut machine, args.clone());
+    stream.write_all(&tar).unwrap();
+    stream.finish_writing();
+    assert_eq!(report(&stream).placed, 2);
+    is_whole(&budget, "success");
+
+    let download = new_ref("download");
+    machine.call("download_begin", json!({"ref": download, "paths": ["*"]}));
+    assert!(budget.used().bytes > 0);
+    let stream = machine.stream(&download);
+    assert!(!everything(&stream).is_empty());
+    is_whole(&budget, "a download");
+    machine.refused(
+        "download_begin",
+        json!({"ref": new_ref("download"), "paths": ["*", "gone"]}),
+    );
+    is_whole(&budget, "a refused download");
+
+    let stream = upload(&mut machine, args.clone());
+    stream.write_all(&[7; 2048]).unwrap();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Policy);
+    is_whole(&budget, "error");
+
+    for how in ["cancel", "a dropped stream", "its surface closed"] {
+        let reference = new_ref("upload");
+        let mut args = args.clone();
+        args["ref"] = json!(reference);
+        machine.call("upload_begin", args);
+        let before = budget.used().bytes;
+        let ticket = ticket(&mut machine.client, machine.files, &reference);
+        let endpoint = paneflow_home::host_endpoint_path(machine.home.path());
+        let stream = open(&*endpoint, ticket).unwrap();
+        stream.write_all(&tar[..2_000_000]).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while budget.used().bytes == before {
+            assert!(Instant::now() < deadline, "the copy never starts");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match how {
+            "cancel" => stream.end(EndCode::Aborted),
+            "a dropped stream" => drop(stream),
+            _ => {
+                machine.call(
+                    "download_begin",
+                    json!({"ref": new_ref("download"), "paths": ["one"]}),
+                );
+                let close = json!({"op": {"op": "close_surface", "surface": machine.files}});
+                ok(&mut machine.client, "layout.apply", close);
+            }
+        }
+        is_whole(&budget, how);
+    }
+}
+
+#[test]
+fn the_memory_of_a_copy_whose_connection_never_comes_back_is_given_back() {
+    const LOST_FOR_GOOD: std::time::Duration = std::time::Duration::from_secs(120);
+
+    let budget = Arc::new(Budget::default());
+    let mut machine = Machine::having(|files| files.leaving_free(0).sharing(Arc::clone(&budget)));
+    let reference = new_ref("upload");
+    machine.call(
+        "upload_begin",
+        json!({"ref": reference, "path": "named", "roots": 1, "entries": 1, "size": 2_000_000}),
+    );
+    let ticket = ticket(&mut machine.client, machine.files, &reference);
+    let mut cuts = vec![Cut::AfterSending(0); 1000];
+    cuts[0] = Cut::AfterSending(700_000);
+    let cuts = Cuts::planned(&cuts);
+    let endpoint = paneflow_home::host_endpoint_path(machine.home.path());
+    let stream = open(cuts.endpoint("files-lost", &endpoint), ticket).unwrap();
+    stream
+        .write_all(&tar_of(&[("given", &vec![9; 2_000_000])])[..800_000])
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while cuts.made() == 0 {
+        assert!(Instant::now() < deadline, "the connection is never cut");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(stream);
+    assert_eq!(budget.used().copies, 1);
+    let deadline = Instant::now() + LOST_FOR_GOOD;
+    while budget.used() != Used::default() {
+        assert!(Instant::now() < deadline, "{:?}", budget.used());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    machine.is_clean();
+    assert_eq!(machine.names(), [""; 0]);
+}
+
+#[test]
+fn a_copy_that_finds_no_memory_left_is_told_so() {
+    let budget = Arc::new(Budget::default());
+    let mut machine = Machine::having(|files| files.leaving_free(0).sharing(Arc::clone(&budget)));
+    let mut held = Vec::new();
+    while let Ok(share) = budget.share() {
+        held.push(share);
+    }
+    fs::write(machine.at("a"), "a").unwrap();
+    let begin = |kind: &str| json!({"ref": new_ref(kind), "path": "", "paths": ["a"], "roots": 1, "entries": 1, "size": 1});
+    for kind in ["upload", "download"] {
+        let mut args = begin(kind);
+        let other = if kind == "upload" { "paths" } else { "path" };
+        args.as_object_mut().unwrap().remove(other);
+        if kind == "download" {
+            for name in ["roots", "entries", "size"] {
+                args.as_object_mut().unwrap().remove(name);
+            }
+        }
+        assert_eq!(
+            machine.refused(&format!("{kind}_begin"), args),
+            ("conflict".into(), "busy".into())
+        );
+    }
+    held.pop();
+    let stream = upload(
+        &mut machine,
+        json!({"path": "", "roots": 1, "entries": 1, "size": 1}),
+    );
+    stream.write_all(&tar_of(&[("b", b"b")])).unwrap();
+    stream.finish_writing();
+    assert_eq!(report(&stream).placed, 1);
+}
+
+#[test]
+fn a_ref_serves_one_stream_and_sixteen_wait_at_most() {
+    let mut machine = Machine::new();
+    let begin = |reference: &str| json!({"ref": reference, "path": "x", "roots": 1, "entries": 1, "size": 1});
+    for wrong in [
+        "x",
+        "upload:x",
+        "download:0b8f4b5e-0c39-4f0e-8d3a-2b1c5e6f7a80",
+    ] {
+        let (code, _) = machine.refused("upload_begin", begin(wrong));
+        assert_eq!(code, "bad_request", "{wrong}");
+    }
+    let refs: Vec<_> = (0..16).map(|_| new_ref("upload")).collect();
+    for reference in &refs {
+        machine.call("upload_begin", begin(reference));
+    }
+    let more = new_ref("upload");
+    assert_eq!(
+        machine.refused("upload_begin", begin(&more)),
+        ("conflict".into(), "busy".into())
+    );
+    let stream = machine.stream(&refs[0]);
+    stream.write_all(&tar_of(&[("y", b"y")])).unwrap();
+    stream.finish_writing();
+    assert_eq!(report(&stream).placed, 1);
+    machine.call("upload_begin", {
+        let mut free = begin(&more);
+        free["path"] = json!("z");
+        free
+    });
+    let again = machine.stream(&refs[0]);
+    assert_eq!(again.wait_for_the_end(), EndCode::RefNotFound);
+}
+
+#[test]
+fn a_pattern_that_takes_too_long_is_refused_and_leaves_the_service_free() {
+    let mut machine = Machine::having(|files| files.counting_for(std::time::Duration::ZERO));
+    fs::write(machine.at("a"), "a").unwrap();
+    for paths in [json!(["*"]), json!(["a"])] {
+        let args = json!({"ref": new_ref("download"), "paths": paths});
+        let params = machine.params("download_begin", args);
+        let refused = machine
+            .client
+            .call("surface.call", params, WAIT)
+            .expect_err("nothing is counted in no time");
+        assert!(refused.to_string().contains("in time"), "{refused}");
+    }
+    assert_eq!(machine.call("list", json!({}))["total"], 1);
+}
+
+#[test]
+fn a_copy_that_would_fill_the_disk_is_refused_before_it_starts() {
+    let mut machine = Machine::with(Arc::default(), u64::MAX / 2);
+    let args = json!({"ref": new_ref("upload"), "path": "x", "roots": 1, "entries": 1, "size": 1});
+    assert_eq!(
+        machine.refused("upload_begin", args),
+        ("too_large".into(), "no_space".into())
+    );
+    assert_eq!(machine.names(), [""; 0]);
+}
+
+#[test]
+fn files_are_listed_renamed_created_and_trashed() {
+    let bin = Arc::new(Bin::default());
+    let mut machine = Machine::with(Arc::clone(&bin), 0);
+    machine.call("create", json!({"path": "folder", "kind": "folder"}));
+    machine.call("create", json!({"path": "folder/é"}));
+    machine.call("rename", json!({"path": "folder/é", "name": "ü"}));
+    fs::write(machine.at("folder/a"), "abc").unwrap();
+    let page = machine.call("list", json!({"path": "folder", "limit": 1}));
+    assert_eq!((&page["total"], &page["next"]), (&json!(2), &json!("a")));
+    assert_eq!(page["entries"][0]["size"], 3);
+    let page = machine.call("list", json!({"path": "folder", "after": "a"}));
+    assert_eq!(page["entries"][0]["name"], "ü");
+    assert_eq!(page["next"], Value::Null);
+
+    let taken = ("conflict".to_string(), "exists".to_string());
+    assert_eq!(machine.refused("create", json!({"path": "folder"})), taken);
+    let rename = json!({"path": "folder/a", "name": "ü"});
+    assert_eq!(machine.refused("rename", rename), taken);
+    let (code, _) = machine.refused("rename", json!({"path": "folder/a", "name": "../b"}));
+    assert_eq!(code, "bad_request");
+    let (code, _) = machine.refused("list", json!({"path": "gone"}));
+    assert_eq!(code, "not_found");
+
+    machine.call("trash", json!({"path": "folder/a"}));
+    let taken = bin.taken.lock().unwrap().clone();
+    assert_eq!(taken.len(), 1);
+    assert!(taken[0].ends_with("folder/a"), "{taken:?}");
+}
+
+#[test]
+fn a_file_that_cannot_go_to_the_trash_stays_and_the_call_says_so() {
+    let bin = Bin {
+        is_missing: true,
+        ..Bin::default()
+    };
+    let mut machine = Machine::with(Arc::new(bin), 0);
+    fs::write(machine.at("kept"), "x").unwrap();
+    assert_eq!(
+        machine.refused("trash", json!({"path": "kept"})),
+        ("bad_request".into(), "unsupported".into())
+    );
+    assert_eq!(machine.names(), ["kept"]);
+}
+
+#[test]
+fn a_server_told_so_offers_no_files() {
+    for files in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let launching = Launching {
+            files,
+            ..Launching::default()
+        };
+        let _server = support::open_with(home.path(), launching).unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let mut client = Client::connect(&endpoint, "no-files").unwrap();
+        let listed = ok(&mut client, "surface_type.list", json!({}));
+        let types = listed["types"].as_array().unwrap();
+        assert_eq!(types.iter().any(|known| known["name"] == "files"), files);
+    }
+}

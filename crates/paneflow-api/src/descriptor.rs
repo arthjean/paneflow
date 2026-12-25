@@ -132,14 +132,14 @@ impl std::fmt::Debug for Descriptor {
     }
 }
 
-fn params_schema<T: JsonSchema>() -> Schema {
+pub(crate) fn params_schema<T: JsonSchema>() -> Schema {
     SchemaSettings::draft2020_12()
         .for_deserialize()
         .into_generator()
         .into_root_schema_for::<T>()
 }
 
-fn result_schema<T: JsonSchema>() -> Schema {
+pub(crate) fn result_schema<T: JsonSchema>() -> Schema {
     SchemaSettings::draft2020_12()
         .for_serialize()
         .into_generator()

@@ -666,6 +666,12 @@ pub(crate) fn api_call(worker: &Arc<Worker>, params: &Value) -> Option<(&'static
 pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<Value, ServeError> {
     let params = call.params;
     let asked = asked(worker, &params)?;
+    if !asked.known.driver.answers_a_sandboxed_pane() {
+        call.authority.refuse_in_sandbox(&format!(
+            "the method {} of a surface of type {}",
+            params.method, asked.shown.facts.type_name
+        ))?;
+    }
     worker
         .surfaces
         .ready(params.surface_id, &asked.shown.facts.type_name)?

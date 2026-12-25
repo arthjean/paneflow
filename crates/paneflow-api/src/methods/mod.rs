@@ -94,6 +94,7 @@ pub mod config;
 pub mod debug;
 pub mod events;
 pub mod facts;
+pub mod files;
 pub mod host;
 pub mod hosts;
 pub mod layout;

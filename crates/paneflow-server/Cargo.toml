@@ -38,6 +38,7 @@ libc.workspace = true
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-api.workspace = true
 paneflow-config.workspace = true
+paneflow-files.workspace = true
 paneflow-git.workspace = true
 paneflow-launch.workspace = true
 paneflow-peer.workspace = true

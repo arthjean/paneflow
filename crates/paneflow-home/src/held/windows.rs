@@ -11,33 +11,41 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
     FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
     FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
-    FileRenameInformation, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
+    FileFsFullSizeInformation, FileRenameInformation, FileRenameInformationEx, NtCreateFile,
+    NtFsControlFile, NtQueryVolumeInformationFile, NtSetInformationFile, REPARSE_DATA_BUFFER,
+    SYMLINK_FLAG_RELATIVE,
 };
+use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
-    HANDLE, NTSTATUS, RtlNtStatusToDosError, UNICODE_STRING,
+    ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
+    ERROR_NOT_SUPPORTED, HANDLE, NTSTATUS, RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
-    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-    FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
-    FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    SYNCHRONIZE, SetFileInformationByHandle,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
+    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::Kernel::OBJ_DONT_REPARSE;
+use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK;
 
-use super::{failed, refused, replaced};
+use super::{ANY_ROOM, Held, Names, Room, failed, joined, refused, replaced};
 
 const LEADS_ELSEWHERE: &str = "leads to another folder";
 
 const LISTING_UNITS: usize = 8 * 1024;
 
 const LONGEST_PATH: usize = 32 * 1024;
+
+const LARGEST_REPARSE_POINT: usize = 16 * 1024;
 
 const NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
 
@@ -72,7 +80,7 @@ impl NewFile {
 
 struct Emptied {
     folder: Folder,
-    left: Vec<OsString>,
+    left: Names,
 }
 
 struct Opening {
@@ -105,7 +113,7 @@ impl Folder {
         if !is_the_one(&folder.handle)? {
             return Err(replaced(path));
         }
-        folder.delete_with_what_it_holds(last)
+        folder.delete_with_what_it_holds(last, false, ANY_ROOM)
     }
 
     fn opened_where_it_says(path: &Path, access: u32, share: u32) -> io::Result<Option<Self>> {
@@ -167,6 +175,176 @@ impl Folder {
         )
     }
 
+    pub fn new_private_folder(&self, name: &OsStr) -> io::Result<Self> {
+        self.new_folder(name)
+    }
+
+    pub fn new_hidden_folder(&self, name: &OsStr) -> io::Result<Self> {
+        let folder = self.new_folder(name)?;
+        set_attributes(&folder.to_mark()?, FILE_ATTRIBUTE_HIDDEN)
+            .map_err(|error| failed(&folder.path, &error))?;
+        Ok(folder)
+    }
+
+    pub fn kind_of(&self, name: &OsStr) -> io::Result<Option<Held>> {
+        let handle = match self.whatever_is_at(name, 0, SHARED_WITH_ALL) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            opened => opened?,
+        };
+        Ok(Some(
+            if is_a_real_folder(&handle, &joined(&self.path, name))? {
+                Held::Folder
+            } else {
+                Held::Other
+            },
+        ))
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub const fn are_one(&self, _one: &OsStr, _other: &OsStr) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    pub fn to_mark(&self) -> io::Result<File> {
+        self.open_units(
+            &mut [],
+            &self.path,
+            &Opening {
+                access: FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                share: SHARED_WITH_ALL,
+                disposition: FILE_OPEN,
+                options: FILE_OPEN_FOR_BACKUP_INTENT,
+            },
+        )
+    }
+
+    pub fn unlock(&self, name: &OsStr) -> io::Result<()> {
+        let path = joined(&self.path, name);
+        let handle = self.whatever_is_at(name, FILE_WRITE_ATTRIBUTES, SHARED_WITH_ALL)?;
+        let mut permissions = handle.metadata()?.permissions();
+        if !permissions.readonly()
+            || attributes_of(&handle, &path)? & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Ok(());
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        handle
+            .set_permissions(permissions)
+            .map_err(|error| failed(&path, &error))
+    }
+
+    pub fn free_space(&self) -> io::Result<u64> {
+        let mut told = FILE_FS_FULL_SIZE_INFORMATION {
+            TotalAllocationUnits: 0,
+            CallerAvailableAllocationUnits: 0,
+            ActualAvailableAllocationUnits: 0,
+            SectorsPerAllocationUnit: 0,
+            BytesPerSector: 0,
+        };
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        let answer = unsafe {
+            NtQueryVolumeInformationFile(
+                self.handle.as_raw_handle(),
+                &raw mut status,
+                (&raw mut told).cast(),
+                size::<FILE_FS_FULL_SIZE_INFORMATION>(),
+                FileFsFullSizeInformation,
+            )
+        };
+        if answer < 0 {
+            return Err(failed(&self.path, &error_of(answer)));
+        }
+        Ok(u64::try_from(told.CallerAvailableAllocationUnits)
+            .unwrap_or_default()
+            .saturating_mul(u64::from(told.SectorsPerAllocationUnit))
+            .saturating_mul(u64::from(told.BytesPerSector)))
+    }
+
+    pub fn new_link(&self, name: &OsStr, target: &str, to_folder: bool) -> io::Result<()> {
+        let path = joined(&self.path, name);
+        let content = link_to(target).map_err(|error| failed(&path, &error))?;
+        let handle = self.open(
+            name,
+            &Opening {
+                access: FILE_WRITE_ATTRIBUTES | DELETE | SYNCHRONIZE,
+                share: FILE_SHARE_READ,
+                disposition: FILE_CREATE,
+                options: if to_folder {
+                    FILE_DIRECTORY_FILE
+                } else {
+                    FILE_NON_DIRECTORY_FILE
+                },
+            },
+        )?;
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        let answer = unsafe {
+            NtFsControlFile(
+                handle.as_raw_handle(),
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null(),
+                &raw mut status,
+                FSCTL_SET_REPARSE_POINT,
+                content.as_ptr().cast(),
+                u32::try_from(size_of_val(content.as_slice())).unwrap_or_default(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if answer < 0 {
+            let error = failed(&path, &error_of(answer));
+            let _ = delete(&handle, &path);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn move_to(
+        &self,
+        name: &OsStr,
+        to: &Self,
+        new_name: &OsStr,
+        in_place_of_another: bool,
+    ) -> io::Result<()> {
+        let moved = self.whatever_is_at(name, DELETE, SHARED_WITH_ALL)?;
+        set_name_below(
+            &moved,
+            to.handle.as_raw_handle(),
+            new_name,
+            in_place_of_another,
+        )
+        .map_err(|error| failed(&joined(&to.path, new_name), &error))
+    }
+
+    pub fn delete_whole_named(&self, name: &OsStr) -> io::Result<()> {
+        self.delete_whole_named_in(name, false, ANY_ROOM)
+    }
+
+    pub fn delete_whole_named_in(
+        &self,
+        name: &OsStr,
+        unlocking: bool,
+        room: Room,
+    ) -> io::Result<()> {
+        if unlocking {
+            let _ = self.unlock(name);
+        }
+        let opened = self.only_a_real_folder(
+            name,
+            &Opening {
+                access: DELETE | TO_LIST,
+                share: SHARED_WITH_ALL,
+                disposition: FILE_OPEN,
+                options: FILE_OPEN_FOR_BACKUP_INTENT,
+            },
+        );
+        match opened {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            opened => opened?.delete_with_what_it_holds(None, unlocking, room),
+        }
+    }
+
     pub fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
@@ -180,7 +358,7 @@ impl Folder {
     }
 
     fn only_a_real_folder(&self, name: &OsStr, opening: &Opening) -> io::Result<Self> {
-        let path = self.path.join(name);
+        let path = joined(&self.path, name);
         let handle = self.open(name, opening)?;
         if !is_a_real_folder(&handle, &path)? {
             return Err(refused(&path, "is a link or a file, not a folder"));
@@ -193,7 +371,7 @@ impl Folder {
     }
 
     fn regular_file(&self, name: &OsStr, access: u32, share: u32) -> io::Result<File> {
-        let path = self.path.join(name);
+        let path = joined(&self.path, name);
         let handle = self.whatever_is_at(name, access, share)?;
         let attributes = attributes_of(&handle, &path)?;
         if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
@@ -241,7 +419,7 @@ impl Folder {
         )?;
         Ok(NewFile {
             handle,
-            path: self.path.join(name),
+            path: joined(&self.path, name),
             can_be_moved: share & FILE_SHARE_DELETE != 0,
         })
     }
@@ -275,24 +453,13 @@ impl Folder {
         name: &OsStr,
         in_place_of_another: bool,
     ) -> io::Result<()> {
-        let replace = if in_place_of_another {
-            FILE_RENAME_REPLACE_IF_EXISTS
-        } else {
-            0
-        };
-        let rename_below = |folder: HANDLE| {
-            let posix = replace | FILE_RENAME_POSIX_SEMANTICS;
-            let renamed = set_name(file, folder, name, FileRenameInformationEx, posix);
-            if renamed.as_ref().is_err_and(is_unsupported) {
-                return set_name(file, folder, name, FileRenameInformation, replace);
-            }
-            renamed
-        };
+        let rename_below =
+            |folder: HANDLE| set_name_below(&file.handle, folder, name, in_place_of_another);
         let mut renamed = rename_below(self.handle.as_raw_handle());
         if !file.can_be_moved && renamed.as_ref().is_err_and(super::is_in_use) {
             renamed = rename_below(THE_FOLDER_IT_IS_IN);
         }
-        renamed.map_err(|error| failed(&self.path.join(name), &error))
+        renamed.map_err(|error| failed(&joined(&self.path, name), &error))
     }
 
     pub fn discard(&self, file: &NewFile) -> io::Result<()> {
@@ -304,11 +471,11 @@ impl Folder {
     }
 
     pub fn delete_opened(&self, name: &OsStr, file: &File) -> io::Result<()> {
-        delete(file, &self.path.join(name))
+        delete(file, &joined(&self.path, name))
     }
 
     pub fn delete_file(&self, name: &OsStr) -> io::Result<()> {
-        let path = self.path.join(name);
+        let path = joined(&self.path, name);
         let file = self.whatever_is_at(name, DELETE, SHARED_WITH_ALL)?;
         if attributes_of(&file, &path)? & FILE_ATTRIBUTE_DIRECTORY != 0 {
             return Err(refused(&path, "is a folder, not a file"));
@@ -334,7 +501,7 @@ impl Folder {
         if found != contents {
             return Ok(false);
         }
-        delete(&file, &self.path.join(name)).map(|()| true)
+        delete(&file, &joined(&self.path, name)).map(|()| true)
     }
 
     pub fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
@@ -346,33 +513,38 @@ impl Folder {
             handle: folder.handle.try_clone()?,
             path: folder.path.clone(),
         };
-        folder.delete_with_what_it_holds(None)
+        folder.delete_with_what_it_holds(None, false, ANY_ROOM)
     }
 
-    fn delete_with_what_it_holds(self, last: Option<&OsStr>) -> io::Result<()> {
-        let mut names = self.names()?;
-        if let Some(last) = last
-            && let Some(at) = names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(last))
-        {
-            let last = names.remove(at);
-            names.insert(0, last);
+    fn delete_with_what_it_holds(
+        self,
+        last: Option<&OsStr>,
+        unlocking: bool,
+        room: Room,
+    ) -> io::Result<()> {
+        let mut left = self.list_in(room)?;
+        if let Some(last) = last {
+            left.put_first(|name| name.eq_ignore_ascii_case(last));
         }
-        let mut open = vec![Emptied {
-            folder: self,
-            left: names,
-        }];
-        while let Some(current) = open.last_mut() {
+        let mut above: Vec<Emptied> = Vec::new();
+        let mut current = Emptied { folder: self, left };
+        loop {
             let Some(name) = current.left.pop() else {
-                if let Some(done) = open.pop() {
-                    delete(&done.folder.handle, &done.folder.path)?;
-                }
+                delete(&current.folder.handle, &current.folder.path)?;
+                let Some(mut parent) = above.pop() else {
+                    return Ok(());
+                };
+                parent.folder.path = std::mem::take(&mut current.folder.path);
+                parent.folder.path.pop();
+                current = parent;
                 continue;
             };
-            let path = current.folder.path.join(&name);
+            let path = joined(&current.folder.path, &name);
             #[cfg(test)]
             super::tests::about_to_delete(&path);
+            if unlocking {
+                let _ = current.folder.unlock(&name);
+            }
             let handle = current.folder.open(
                 &name,
                 &Opening {
@@ -384,22 +556,35 @@ impl Folder {
             )?;
             if is_a_real_folder(&handle, &path)? {
                 let folder = Self { handle, path };
-                let left = folder.names()?;
-                open.push(Emptied { folder, left });
+                let left = folder.list_in(room)?;
+                current.folder.path = PathBuf::new();
+                above.push(std::mem::replace(&mut current, Emptied { folder, left }));
             } else {
                 delete(&handle, &path)?;
             }
         }
-        Ok(())
     }
 
     fn open(&self, name: &OsStr, opening: &Opening) -> io::Result<File> {
-        let path = self.path.join(name);
+        let path = joined(&self.path, name);
         let mut units: Vec<u16> = name.encode_wide().collect();
+        if units.is_empty() || units.contains(&u16::from(b'\\')) {
+            return Err(failed(&path, &io::ErrorKind::InvalidFilename.into()));
+        }
+        let opened = self.open_units(&mut units, &path, opening);
+        let is_taken = opening.disposition == FILE_CREATE
+            && opened.is_err()
+            && self.kind_of(name).is_ok_and(|kind| kind.is_some());
+        if is_taken {
+            let taken = io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS.cast_signed());
+            return Err(failed(&path, &taken));
+        }
+        opened
+    }
+
+    fn open_units(&self, units: &mut [u16], path: &Path, opening: &Opening) -> io::Result<File> {
         let bytes = u16::try_from(units.len() * 2)
-            .ok()
-            .filter(|bytes| *bytes > 0 && !units.contains(&u16::from(b'\\')))
-            .ok_or_else(|| failed(&path, &io::ErrorKind::InvalidFilename.into()))?;
+            .map_err(|_| failed(path, &io::ErrorKind::InvalidFilename.into()))?;
         let name = UNICODE_STRING {
             Length: bytes,
             MaximumLength: bytes,
@@ -431,7 +616,7 @@ impl Folder {
             )
         };
         if answer < 0 {
-            return Err(failed(&path, &error_of(answer)));
+            return Err(failed(path, &error_of(answer)));
         }
         Ok(unsafe { File::from_raw_handle(handle) })
     }
@@ -454,8 +639,8 @@ impl Folder {
         }
     }
 
-    pub fn names(&self) -> io::Result<Vec<OsString>> {
-        let mut names = Vec::new();
+    pub(super) fn list_in(&self, room: Room) -> io::Result<Names> {
+        let mut names = Names::default();
         let mut listing = vec![0_u64; LISTING_UNITS];
         let mut class = FileFullDirectoryRestartInfo;
         loop {
@@ -485,7 +670,7 @@ impl Folder {
                     ((*info).NextEntryOffset as usize, OsString::from_wide(name))
                 };
                 if name != "." && name != ".." {
-                    names.push(name);
+                    names.push(&name, room)?;
                 }
                 if next == 0 {
                     break;
@@ -496,13 +681,92 @@ impl Folder {
     }
 }
 
-fn set_name(
-    file: &NewFile,
+fn set_attributes(handle: &File, attributes: u32) -> io::Result<()> {
+    let info = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: attributes,
+    };
+    dispose(handle, FileBasicInfo, &info)
+}
+
+fn link_to(target: &str) -> io::Result<Vec<u8>> {
+    let target = target.replace('/', r"\");
+    let bytes = target.as_bytes();
+    let has_a_drive =
+        bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
+    let (leads_to, is_relative) = if let Some(rest) = target.strip_prefix(r"\\?\") {
+        (format!(r"\??\{rest}"), false)
+    } else if target.starts_with(r"\\.\") || (has_a_drive && bytes.get(2) != Some(&b'\\')) {
+        return Err(io::ErrorKind::InvalidFilename.into());
+    } else if let Some(share) = target.strip_prefix(r"\\") {
+        (format!(r"\??\UNC\{share}"), false)
+    } else if has_a_drive {
+        (format!(r"\??\{target}"), false)
+    } else {
+        (target.clone(), true)
+    };
+    let leads_to: Vec<u16> = leads_to.encode_utf16().collect();
+    let told: Vec<u16> = target.encode_utf16().collect();
+    let (header, names) = (
+        std::mem::offset_of!(REPARSE_DATA_BUFFER, Anonymous),
+        size_of::<[u16; 4]>() + size_of::<u32>(),
+    );
+    let (substitute, print) = (
+        size_of_val(leads_to.as_slice()),
+        size_of_val(told.as_slice()),
+    );
+    let data = names + substitute + print;
+    if target.is_empty() || header + data > LARGEST_REPARSE_POINT {
+        return Err(io::ErrorKind::InvalidFilename.into());
+    }
+    let short = |length: usize| u16::try_from(length).unwrap_or_default().to_le_bytes();
+    let mut content = Vec::with_capacity(header + data);
+    content.extend(IO_REPARSE_TAG_SYMLINK.to_le_bytes());
+    content.extend(short(data));
+    content.extend([0; 2]);
+    for length in [0, substitute, substitute, print] {
+        content.extend(short(length));
+    }
+    content.extend(
+        if is_relative {
+            SYMLINK_FLAG_RELATIVE
+        } else {
+            0
+        }
+        .to_le_bytes(),
+    );
+    content.extend(
+        leads_to
+            .iter()
+            .chain(&told)
+            .flat_map(|unit| unit.to_le_bytes()),
+    );
+    Ok(content)
+}
+
+fn set_name_below(
+    file: &File,
     folder: HANDLE,
     name: &OsStr,
-    class: i32,
-    flags: u32,
+    in_place_of_another: bool,
 ) -> io::Result<()> {
+    let replace = if in_place_of_another {
+        FILE_RENAME_REPLACE_IF_EXISTS
+    } else {
+        0
+    };
+    let posix = replace | FILE_RENAME_POSIX_SEMANTICS;
+    let renamed = set_name(file, folder, name, FileRenameInformationEx, posix);
+    if renamed.as_ref().is_err_and(is_unsupported) {
+        return set_name(file, folder, name, FileRenameInformation, replace);
+    }
+    renamed
+}
+
+fn set_name(file: &File, folder: HANDLE, name: &OsStr, class: i32, flags: u32) -> io::Result<()> {
     let units: Vec<u16> = name.encode_wide().collect();
     let length = size_of::<FILE_RENAME_INFORMATION>() + size_of_val(units.as_slice());
     let mut rename = vec![0_u64; length.div_ceil(size_of::<u64>())];
@@ -515,7 +779,7 @@ fn set_name(
         let named = rename.cast::<u8>().add(NEW_NAME_OFFSET).cast::<u16>();
         std::ptr::copy_nonoverlapping(units.as_ptr(), named, units.len());
         NtSetInformationFile(
-            file.handle.as_raw_handle(),
+            file.as_raw_handle(),
             &raw mut status,
             rename.cast(),
             u32::try_from(length).unwrap_or_default(),

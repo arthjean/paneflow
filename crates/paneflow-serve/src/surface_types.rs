@@ -2,6 +2,7 @@ pub(crate) mod availability;
 mod bounded;
 pub(crate) mod callers;
 mod document;
+pub mod files;
 mod live;
 pub(crate) mod methods;
 mod streams;
@@ -116,6 +117,10 @@ pub trait SurfaceDriver: Send + Sync {
 
     fn deadline(&self) -> Duration {
         DEADLINE
+    }
+
+    fn answers_a_sandboxed_pane(&self) -> bool {
+        true
     }
 
     fn start(&self, _starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {

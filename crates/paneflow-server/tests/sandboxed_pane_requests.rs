@@ -12,11 +12,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
+use paneflow_files::{Entry, Kind, Writer};
 use paneflow_host::protocol::{ClientHello, encode_data};
 use paneflow_host::tmux_compat::TEAM_ENV;
 use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::Endpoint;
+use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, EndCode};
 use paneflow_wire::client::call_once;
+use paneflow_wire::data::Ticket;
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::{Value, json};
 
@@ -27,6 +30,7 @@ const REFUSED: &str = "not available to a sandboxed pane";
 const WRITE_FROM_INSIDE: &str = "write a file from inside the sandbox";
 const LINK_FROM_INSIDE: &str = "link a folder from inside the sandbox";
 const SWAP_FROM_INSIDE: &str = "swap folders for links from inside the sandbox";
+const SWAP_COPIES_FROM_INSIDE: &str = "swap the folders of copies from inside the sandbox";
 const SWAPPING_STOPS: &str = "swapping-stops";
 const SWAPS: &str = "swaps";
 const SWITCHED_REPO: &str = "PANEFLOW_TEST_SWITCHED_REPO";
@@ -189,6 +193,37 @@ fn swap_folders_for_links(git_dir: &Path, target: &Path, dir: &Path) {
     std::fs::write(dir.join(SWAPS), swaps.to_string()).unwrap();
 }
 
+fn swap_folders_of_copies(into: &Path, target: &Path, dir: &Path) {
+    let aside = dir.join("aside");
+    let mut swaps: u64 = 0;
+    while !dir.join(SWAPPING_STOPS).exists() {
+        let copies = std::fs::read_dir(into)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains(".paneflow-copy-"));
+        let places: Vec<PathBuf> = copies.chain([into.to_path_buf()]).collect();
+        for place in places {
+            for name in ["t/sub", "t"] {
+                let folder = place.join(name);
+                if std::fs::rename(&folder, &aside).is_err() {
+                    continue;
+                }
+                if try_to_link_folder(&folder, &target.join(name)) {
+                    swaps += 1;
+                    std::thread::sleep(Duration::from_millis(swaps % 7 * 3));
+                    let _ = std::fs::remove_dir(&folder).or_else(|_| std::fs::remove_file(&folder));
+                }
+                if std::fs::rename(&aside, &folder).is_err() {
+                    let _ = std::fs::remove_dir_all(&aside);
+                }
+            }
+        }
+    }
+    std::fs::write(dir.join(SWAPS), swaps.to_string()).unwrap();
+}
+
 fn files_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut found = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(folder).unwrap() {
@@ -290,6 +325,12 @@ fn relay_from_inside_the_sandbox() {
             let target = PathBuf::from(asked["params"]["target"].as_str().unwrap());
             let dir = dir.clone();
             std::thread::spawn(move || swap_folders_for_links(&git_dir, &target, &dir));
+            json!({"result": {}})
+        } else if method == SWAP_COPIES_FROM_INSIDE {
+            let into = PathBuf::from(asked["params"]["into"].as_str().unwrap());
+            let target = PathBuf::from(asked["params"]["target"].as_str().unwrap());
+            let dir = dir.clone();
+            std::thread::spawn(move || swap_folders_of_copies(&into, &target, &dir));
             json!({"result": {}})
         } else if let Some(address) = asked["address"].as_str() {
             call_over_the_network(address, method, &asked["params"])
@@ -2729,6 +2770,110 @@ fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwh
             ],
         );
     }
+}
+
+fn tree_to_copy(files: usize) -> (Vec<u8>, Value) {
+    let mut writer = Writer::new(Vec::new());
+    let mut write = |path: &str, kind: Kind| {
+        let is_a_file = matches!(kind, Kind::File { .. });
+        writer
+            .entry(&Entry {
+                path: path.into(),
+                kind,
+                mode: 0o755,
+                modified: None,
+            })
+            .unwrap();
+        if is_a_file {
+            writer.data(b"copy").unwrap();
+            writer.end_of_data(4).unwrap();
+        }
+    };
+    write("t", Kind::Folder);
+    write("t/sub", Kind::Folder);
+    for number in 0..files {
+        write(&format!("t/sub/{number}"), Kind::File { size: 4 });
+        write(&format!("t/{number}"), Kind::File { size: 4 });
+    }
+    write("t/sub/victim", Kind::File { size: 4 });
+    write("t/victim", Kind::File { size: 4 });
+    let entries = files * 2 + 4;
+    let announced = json!({"roots": 1, "entries": entries, "size": (files * 2 + 2) * 4});
+    (writer.finish().unwrap(), announced)
+}
+
+#[test]
+fn a_copy_into_the_folder_of_a_sandboxed_pane_that_swaps_folders_stays_in_it() {
+    let bench = Bench::open();
+    bench.needs_sandboxed_panes();
+    let into = real(bench.pane_dir.path()).join("into");
+    let target = bench.outside.path().join("target");
+    std::fs::create_dir(&into).unwrap();
+    std::fs::create_dir_all(target.join("t/sub")).unwrap();
+    for victim in ["t/victim", "t/sub/victim"] {
+        std::fs::write(target.join(victim), "precious").unwrap();
+    }
+    let untouched = files_in(&target);
+    let pane = bench.open_sandboxed_pane();
+    let files = bench.as_window(
+        "surface.create",
+        json!({"variant": "files", "detached": true, "options": {"cwd": into}}),
+    )["surface_id"]
+        .clone();
+    let (tar, announced) = tree_to_copy(150);
+    let copy = |number: usize| {
+        let reference = format!("upload:00000000-0000-0000-0000-{number:012}");
+        let mut args = announced.clone();
+        args["ref"] = json!(reference);
+        args["path"] = json!("");
+        args["replace"] = json!(true);
+        bench.as_window(
+            "surface.call",
+            json!({"surface_id": files, "method": "upload_begin", "args": args}),
+        );
+        let connected = bench.as_window(
+            "data.connect",
+            json!({"surface_id": files, "ref": reference}),
+        );
+        let ticket = Ticket::decode(connected["ticket"].as_str().unwrap()).unwrap();
+        let endpoint = Endpoint::from(&*bench.endpoint);
+        let stream = bytes::open(endpoint, BYTES_SUBPROTOCOL, ticket, PATIENCE).unwrap();
+        let _ = stream.write_all(&tar);
+        stream.finish_writing();
+        let mut report = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut &stream, &mut report);
+        (stream.wait_for_the_end(), report)
+    };
+
+    let probe = pane.dir.join("probe");
+    if pane.links(&probe, &target) {
+        unlink_folder(&probe);
+        let swapping = pane.call(
+            SWAP_COPIES_FROM_INSIDE,
+            json!({"into": into, "target": target}),
+        );
+        assert!(swapping["result"].is_object(), "{swapping}");
+    } else {
+        let (into, target, dir) = (into.clone(), target.clone(), pane.dir.clone());
+        std::thread::spawn(move || swap_folders_of_copies(&into, &target, &dir));
+    }
+    let ends: Vec<_> = (0..6).map(|number| copy(number).0).collect();
+    pane.write(&pane.dir.join(SWAPPING_STOPS), "");
+    let swaps: usize = wait_for("the last swap", || {
+        std::fs::read_to_string(pane.dir.join(SWAPS))
+            .ok()?
+            .parse()
+            .ok()
+    });
+    eprintln!("{swaps} swaps, copies ended with {ends:?}");
+    assert!(swaps > 0);
+    assert_eq!(files_in(&target), untouched);
+
+    std::fs::remove_dir_all(into.join("t")).unwrap();
+    let (end, report) = copy(12);
+    assert_eq!(end, EndCode::Ok);
+    let report: Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report["placed"], 304, "{report}");
 }
 
 #[test]

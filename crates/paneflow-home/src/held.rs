@@ -1,15 +1,18 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::Metadata;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::FolderIdentity;
 
+mod names;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use names::{Names, Room};
 #[cfg(unix)]
 pub use unix::{Folder, NewFile};
 #[cfg(windows)]
@@ -17,7 +20,44 @@ pub use windows::{Folder, NewFile};
 
 const MOST_TRIES: usize = 8;
 
+const ANY_ROOM: Room = &|_| true;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Folder,
+    Other,
+}
+
+#[derive(Debug)]
+struct At {
+    path: PathBuf,
+    error: io::Error,
+}
+
+impl fmt::Display for At {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", shown(&self.path), self.error)
+    }
+}
+
+impl std::error::Error for At {}
+
+pub fn cause(error: &io::Error) -> &io::Error {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<At>())
+        .map_or(error, |at| &at.error)
+}
+
 impl Folder {
+    pub fn list(&self) -> io::Result<Names> {
+        self.list_in(ANY_ROOM)
+    }
+
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        Ok(self.list()?.iter().map(OsStr::to_owned).collect())
+    }
+
     pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
         Self::delete_whole_if(path, last, |_| Ok(true))
     }
@@ -43,7 +83,7 @@ impl Folder {
                 made => return made.map(|folder| (folder, true)),
             }
         }
-        Err(changed(&self.path().join(name)))
+        Err(changed(&joined(self.path(), name)))
     }
 
     pub fn read(&self, name: &OsStr, cap: u64) -> io::Result<Option<Vec<u8>>> {
@@ -64,10 +104,17 @@ impl Folder {
         let mut bytes = Vec::new();
         file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap {
-            return Err(refused(&self.path().join(name), "is too large"));
+            return Err(refused(&joined(self.path(), name), "is too large"));
         }
         Ok(Some((bytes, metadata)))
     }
+}
+
+fn joined(path: &Path, name: &OsStr) -> PathBuf {
+    let mut joined = PathBuf::with_capacity(path.as_os_str().len() + 1 + name.len());
+    joined.push(path);
+    joined.push(name);
+    joined
 }
 
 fn shown(path: &Path) -> String {
@@ -97,7 +144,17 @@ fn failed(path: &Path, error: &io::Error) -> io::Error {
     } else {
         error.kind()
     };
-    io::Error::new(kind, format!("{}: {error}", shown(path)))
+    let error = match error.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(error.kind(), error.to_string()),
+    };
+    io::Error::new(
+        kind,
+        At {
+            path: path.to_path_buf(),
+            error,
+        },
+    )
 }
 
 #[cfg(windows)]
@@ -236,6 +293,136 @@ mod tests {
     }
 
     #[test]
+    fn a_move_never_replaces_unasked_and_never_goes_through_a_link() {
+        let (_dir, real) = real_folder();
+        let outside = real.join("outside");
+        for folder in ["outside", "from", "to", "to/inside", "from/full"] {
+            std::fs::create_dir(real.join(folder)).unwrap();
+        }
+        for file in ["from/a", "from/b", "from/full/x"] {
+            std::fs::write(real.join(file), file).unwrap();
+        }
+        std::fs::write(real.join("to/b"), "kept").unwrap();
+        let name = OsStr::new;
+        let from = Folder::at(&real.join("from")).unwrap();
+        let to = Folder::to_write_in(&real.join("to")).unwrap().unwrap();
+        let read = |file: &str| std::fs::read_to_string(real.join(file)).unwrap();
+
+        for (moved, over) in [
+            ("a", "b"),
+            ("a", "inside"),
+            ("full", "inside"),
+            ("full", "b"),
+        ] {
+            let error = from
+                .move_to(name(moved), &to, name(over), false)
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{moved} {over}");
+        }
+        assert_eq!(read("to/b"), "kept");
+        from.move_to(name("b"), &to, name("b"), true).unwrap();
+        from.move_to(name("full"), &to, name("new"), false).unwrap();
+        assert_eq!(
+            (read("to/b"), read("to/new/x")),
+            ("from/b".into(), "from/full/x".into())
+        );
+        assert_eq!(from.kind_of(name("full")).unwrap(), None);
+        assert_eq!(to.kind_of(name("new")).unwrap(), Some(Held::Folder));
+
+        let inside = to.movable_folder(name("inside")).unwrap();
+        std::fs::remove_dir(real.join("to/inside")).unwrap();
+        link_directory(&outside, &real.join("to/inside")).unwrap();
+        assert_eq!(to.kind_of(name("inside")).unwrap(), Some(Held::Other));
+        assert!(to.movable_folder(name("inside")).is_err());
+        let _ = from.move_to(name("a"), &inside, name("a"), true);
+        assert!(is_empty(&outside));
+        unlink_directory(&real.join("to/inside")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_move_into_a_held_folder_turned_into_a_link_stays_out_of_its_target() {
+        let (_dir, real) = real_folder();
+        let (outside, inside) = (real.join("outside"), real.join("inside"));
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(real.join("a"), "planted").unwrap();
+        let from = Folder::at(&real).unwrap();
+        let to = Folder::to_write_in(&inside).unwrap().unwrap();
+        crate::links::turn_into_a_link(&inside, &outside).unwrap();
+
+        let moved = from.move_to(OsStr::new("a"), &to, OsStr::new("a"), false);
+
+        assert!(is_empty(&outside), "{moved:?}");
+        drop(to);
+        let _ = unlink_directory(&inside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_without_an_exclusive_rename_still_replaces_nothing() {
+        let (_dir, real) = real_folder();
+        for (file, text) in [("a", "one"), ("b", "two")] {
+            std::fs::write(real.join(file), text).unwrap();
+        }
+        std::fs::create_dir(real.join("full")).unwrap();
+        std::fs::write(real.join("full/x"), "x").unwrap();
+        std::fs::create_dir(real.join("empty")).unwrap();
+        let root = Folder::at(&real).unwrap();
+        let moved = |from: &str, to: &str| {
+            root.rename_in_steps(OsStr::new(from), &root, OsStr::new(to))
+                .map_err(|error| error.kind())
+        };
+        for (from, to) in [("a", "b"), ("a", "empty"), ("full", "empty"), ("full", "b")] {
+            assert_eq!(
+                moved(from, to),
+                Err(io::ErrorKind::AlreadyExists),
+                "{from} to {to}"
+            );
+        }
+        moved("a", "c").unwrap();
+        moved("full", "moved").unwrap();
+        assert!(!real.join("a").exists() && !real.join("full").exists());
+        assert_eq!(std::fs::read(real.join("c")).unwrap(), b"one");
+        assert_eq!(std::fs::read(real.join("moved/x")).unwrap(), b"x");
+        assert_eq!(std::fs::read(real.join("b")).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_new_link_reads_back_as_it_was_asked() {
+        let (_dir, real) = real_folder();
+        std::fs::create_dir(real.join("folder")).unwrap();
+        std::fs::write(real.join("folder/x"), "x").unwrap();
+        let folder = Folder::at(&real).unwrap();
+        let whole = real.join("folder").to_str().unwrap().to_string();
+        let targets = ["folder", "../été 日本", "gone/deeper", "/rooted", &whole];
+        for (at, target) in targets.into_iter().enumerate() {
+            let name = format!("link {at}");
+            match folder.new_link(OsStr::new(&name), target, at == 0 || at == 4) {
+                Err(error) if cause(&error).raw_os_error() == Some(1314) => {
+                    eprintln!("this account creates no symbolic link: links are not checked");
+                    return;
+                }
+                made => made.unwrap(),
+            }
+            let told = std::fs::read_link(real.join(&name)).unwrap();
+            let expected = if cfg!(windows) {
+                target.replace('/', r"\")
+            } else {
+                target.into()
+            };
+            assert_eq!(told, PathBuf::from(expected));
+        }
+        for link in ["link 0", "link 4"] {
+            assert_eq!(std::fs::read(real.join(link).join("x")).unwrap(), b"x");
+        }
+        let taken = folder
+            .new_link(OsStr::new("folder"), "x", false)
+            .unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
     fn a_folder_swapped_for_a_link_during_a_deletion_never_leads_it_outside() {
         let swapped = [
             "top",
@@ -300,6 +487,62 @@ mod tests {
 
         assert_eq!(steps.borrow().last(), Some(&last));
         assert!(!real.join("top/above/folder").exists());
+    }
+
+    fn wide_folder(real: &Path) -> PathBuf {
+        let wide = real.join("wide");
+        let inside = wide.join("inside");
+        std::fs::create_dir_all(&inside).unwrap();
+        for folder in [&wide, &inside] {
+            for at in 0..3000 {
+                std::fs::write(folder.join(at.to_string()), "").unwrap();
+            }
+        }
+        wide
+    }
+
+    #[test]
+    fn what_comes_into_a_folder_during_its_deletion_stays_and_is_told() {
+        for into in ["wide", "wide/inside"] {
+            let (_dir, real) = real_folder();
+            let wide = wide_folder(&real);
+            let (aside, moved) = (real.join("aside"), real.join(into).join("moved"));
+            std::fs::write(&aside, "kept").unwrap();
+            let (folder, to) = (real.join(into), moved.clone());
+            let act = move |path: &Path| {
+                if path.parent() == Some(&folder) && aside.exists() {
+                    std::fs::rename(&aside, &to).unwrap();
+                }
+            };
+
+            let error = while_deleting(act, || Folder::delete_whole_at(&wide, None)).unwrap_err();
+
+            assert_eq!(error.kind(), io::ErrorKind::DirectoryNotEmpty, "{into}");
+            assert_eq!(std::fs::read(&moved).unwrap(), b"kept", "{into}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_others_keep_filling_is_deleted_in_a_bounded_number_of_steps() {
+        const THERE: usize = 6001;
+
+        let (_dir, real) = real_folder();
+        let wide = wide_folder(&real);
+        let steps = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (counted, filled) = (std::rc::Rc::clone(&steps), wide.clone());
+        let act = move |_: &Path| {
+            let step = counted.get();
+            counted.set(step + 1);
+            if step < 3 * THERE {
+                std::fs::write(filled.join(format!("new {step}")), "").unwrap();
+            }
+        };
+
+        let error = while_deleting(act, || Folder::delete_whole_at(&wide, None)).err();
+
+        assert_eq!(steps.get(), THERE);
+        assert_eq!(error.unwrap().kind(), io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!(std::fs::read_dir(&wide).unwrap().count(), THERE);
     }
 
     #[cfg(unix)]

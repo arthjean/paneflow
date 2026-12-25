@@ -181,8 +181,13 @@ pub(crate) fn assemble(
     let starter = launching
         .starter
         .unwrap_or_else(|| crate::launcher::HostStarter::shared(core.clone()));
+    let files: Option<Arc<dyn crate::surface_types::SurfaceDriver>> = if launching.files {
+        Some(Arc::new(crate::surface_types::files::Files::new(home)))
+    } else {
+        None
+    };
     let surfaces = Arc::new(crate::surface_types::Surfaces::with(
-        launching.surface_types,
+        files.into_iter().chain(launching.surface_types).collect(),
     ));
     let layout = Arc::new(crate::layout_authority::LayoutAuthority::open_with(
         home,
@@ -260,6 +265,7 @@ pub struct Launching {
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
     pub surface_types: Vec<Arc<dyn crate::surface_types::SurfaceDriver>>,
+    pub files: bool,
     pub limits: paneflow_layout::Limits,
 }
 
@@ -274,6 +280,7 @@ impl Default for Launching {
             usage_import: crate::usage::backfill::ImportLimits::default(),
             core_retry: crate::core_link::CoreRetry::default(),
             surface_types: Vec::new(),
+            files: true,
             limits: paneflow_layout::Limits::default(),
         }
     }
