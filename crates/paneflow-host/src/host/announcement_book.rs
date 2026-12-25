@@ -15,6 +15,14 @@ use crate::announcement_feed::{MAX_NOTIFICATIONS, ProgramAnnouncement};
 
 pub const COPY_KEPT_FOR: Duration = Duration::from_secs(60);
 const REMEMBERED_NOTIFICATIONS: usize = 8;
+const REMEMBERED_TAKES: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take<'a> {
+    Nothing,
+    Once,
+    Repeatable(&'a str),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +97,7 @@ struct Copied {
 pub(super) struct AnnouncementBook {
     last_id: u64,
     waiting: VecDeque<DesktopNotification>,
+    taken: VecDeque<(String, Vec<DesktopNotification>)>,
     copy: Option<Copied>,
     progress: Option<(ProgressReport, Instant)>,
 }
@@ -158,13 +167,25 @@ impl AnnouncementBook {
         }))
     }
 
-    fn read(&mut self, take: bool, owner: Option<String>) -> TerminalAnnouncements {
+    fn take_repeatably(&mut self, id: &str) -> Vec<DesktopNotification> {
+        if let Some((_, given)) = self.taken.iter().find(|(known, _)| known == id) {
+            return given.clone();
+        }
+        if self.taken.len() == REMEMBERED_TAKES {
+            self.taken.pop_front();
+        }
+        let given = Vec::from(std::mem::take(&mut self.waiting));
+        self.taken.push_back((id.to_owned(), given.clone()));
+        given
+    }
+
+    fn read(&mut self, take: Take<'_>, owner: Option<String>) -> TerminalAnnouncements {
         self.drop_an_expired_copy();
         TerminalAnnouncements {
-            notifications: if take {
-                std::mem::take(&mut self.waiting).into()
-            } else {
-                self.waiting.iter().cloned().collect()
+            notifications: match take {
+                Take::Nothing => self.waiting.iter().cloned().collect(),
+                Take::Once => std::mem::take(&mut self.waiting).into(),
+                Take::Repeatable(id) => self.take_repeatably(id),
             },
             copy: self.copy.as_ref().map(|copy| HeldCopy {
                 id: copy.id,
@@ -274,7 +295,7 @@ impl SessionHost {
     pub fn announcements(
         &self,
         session: &SessionId,
-        take: bool,
+        take: Take<'_>,
     ) -> Result<TerminalAnnouncements, HostError> {
         let owner = self
             .lock_sessions()
@@ -322,13 +343,33 @@ mod tests {
         let mut book = AnnouncementBook::default();
         book.note(notification("one"), 10);
         book.note(notification("two"), 10);
-        assert_eq!(bodies(&book.read(false, None)), ["one", "two"]);
-        assert_eq!(bodies(&book.read(true, None)), ["one", "two"]);
-        assert!(book.read(true, None).notifications.is_empty());
+        assert_eq!(bodies(&book.read(Take::Nothing, None)), ["one", "two"]);
+        assert_eq!(bodies(&book.read(Take::Once, None)), ["one", "two"]);
+        assert!(book.read(Take::Once, None).notifications.is_empty());
         for body in ["three", "four", "five", "six"] {
             book.note(notification(body), 10);
         }
-        assert_eq!(bodies(&book.read(true, None)), ["four", "five", "six"]);
+        assert_eq!(
+            bodies(&book.read(Take::Once, None)),
+            ["four", "five", "six"]
+        );
+    }
+
+    #[test]
+    fn a_repeated_take_gives_the_same_notifications_and_takes_no_other() {
+        let mut book = AnnouncementBook::default();
+        book.note(notification("one"), 10);
+        assert_eq!(bodies(&book.read(Take::Repeatable("a"), None)), ["one"]);
+        book.note(notification("two"), 10);
+        assert_eq!(bodies(&book.read(Take::Repeatable("a"), None)), ["one"]);
+        assert_eq!(bodies(&book.read(Take::Nothing, None)), ["two"]);
+        assert_eq!(bodies(&book.read(Take::Repeatable("b"), None)), ["two"]);
+        for turn in 0..REMEMBERED_TAKES - 1 {
+            book.read(Take::Repeatable(&turn.to_string()), None);
+        }
+        assert_eq!(bodies(&book.read(Take::Repeatable("b"), None)), ["two"]);
+        assert!(bodies(&book.read(Take::Repeatable("a"), None)).is_empty());
+        assert_eq!(book.taken.len(), REMEMBERED_TAKES);
     }
 
     #[test]
@@ -349,9 +390,9 @@ mod tests {
             bytes: 5_000,
         };
         assert_eq!(told, Announced::Clipboard(expected));
-        assert_eq!(book.read(true, None).copy.unwrap().text, text);
+        assert_eq!(book.read(Take::Once, None).copy.unwrap().text, text);
         book.copy.as_mut().unwrap().asked_at = now.checked_sub(COPY_KEPT_FOR).unwrap();
-        assert_eq!(book.read(false, None).copy, None);
+        assert_eq!(book.read(Take::Nothing, None).copy, None);
         assert!(book.copy.is_none());
     }
 

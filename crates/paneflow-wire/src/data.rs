@@ -38,6 +38,7 @@ pub const REJECT: u8 = 0x82;
 pub const HELLO_BYTES: usize = 1 + TICKET_BYTES;
 pub const RESUME_BYTES: usize = 1 + TICKET_BYTES + 8;
 pub const WELCOME_BYTES: usize = 32;
+const SENT_AFTER_WELCOME: &[u8] = b"welcome";
 
 pub const CLOSE_STREAM_ENDED: u16 = 1000;
 pub const CLOSE_GOING_AWAY: u16 = 1001;
@@ -349,8 +350,22 @@ impl Goodbye {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Arrival(Arc<AtomicBool>);
+
+impl Arrival {
+    pub fn confirm(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 pub struct Opening {
     pub welcome: Welcome,
+    pub welcome_arrival: Arrival,
     pub source: Box<dyn StreamSource>,
 }
 
@@ -456,6 +471,7 @@ fn message_bytes(message: &Message) -> usize {
 fn read_after_welcome(
     mut reader: MessageReader,
     heard: &Heard,
+    welcome_arrival: &Arrival,
     slice: Duration,
     close_linger: Duration,
 ) {
@@ -475,6 +491,9 @@ fn read_after_welcome(
             }
             Ok(MessageRead::Message(message)) => {
                 heard.note();
+                if matches!(&message, Message::Pong(echoed) if echoed == SENT_AFTER_WELCOME) {
+                    welcome_arrival.confirm();
+                }
                 if let Some((until, drained)) = drain.as_mut() {
                     *drained = drained.saturating_add(message_bytes(&message));
                     if *drained >= LINGER_BYTES || Instant::now() >= *until {
@@ -511,6 +530,7 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
     };
     let Opening {
         welcome,
+        welcome_arrival,
         mut source,
     } = match provider.open(&peer, &subprotocol, handshake) {
         Ok(Served::Output(opening)) => opening,
@@ -544,8 +564,11 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
     let close_linger = limits.close_linger;
     let read = std::thread::Builder::new()
         .name("paneflow-data-read".into())
-        .spawn(move || read_after_welcome(reader, &reader_heard, slice, close_linger));
+        .spawn(move || {
+            read_after_welcome(reader, &reader_heard, &welcome_arrival, slice, close_linger);
+        });
     writer.frames().keep_reader_after_failed_send();
+    let _ = writer.ping(SENT_AFTER_WELCOME, limits.write_deadline);
     let pumped = pump(&mut *source, &mut writer, &heard, &limits);
     heard.gone.store(true, Ordering::Release);
     if pumped == Pumped::Lost {

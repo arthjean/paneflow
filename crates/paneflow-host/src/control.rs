@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
+use paneflow_api::retry::MAX_KEY_BYTES;
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
     fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback, search_text,
@@ -11,7 +12,7 @@ use paneflow_ipc_client::send_text::{
 };
 use serde_json::{Value, json};
 
-use crate::host::{HostError, SessionHost, SessionSummary, WriteTarget};
+use crate::host::{HostError, SessionHost, SessionSummary, Take, WriteTarget};
 use crate::manifest::HookRecord;
 use crate::protocol::InputOrigin;
 use crate::runtime_observer::RuntimeObservation;
@@ -534,7 +535,20 @@ fn answer(
         }
         "surface.announcements" => {
             let session = resolve_session(aliases, params)?;
-            let take = params.get("take").and_then(Value::as_bool) == Some(true);
+            let take = match (
+                params.get("take").and_then(Value::as_bool),
+                params.get("take_id").and_then(Value::as_str),
+            ) {
+                (_, Some(id)) if id.len() > MAX_KEY_BYTES => {
+                    return Err(ControlError::Params(format!(
+                        "take_id is {} bytes, and the limit is {MAX_KEY_BYTES}",
+                        id.len()
+                    )));
+                }
+                (Some(true), Some(id)) if !id.is_empty() => Take::Repeatable(id),
+                (Some(true), _) => Take::Once,
+                _ => Take::Nothing,
+            };
             Ok(json!(host.announcements(&session, take)?))
         }
         "fleet.list" => {

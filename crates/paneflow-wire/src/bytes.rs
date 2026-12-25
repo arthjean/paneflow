@@ -164,8 +164,8 @@ impl ResumeTokens {
         }
     }
 
-    pub fn accept(&self, token: &Token, link: &StreamLink) -> bool {
-        if link.is_newest_welcome_proven() {
+    pub fn accept(&self, token: &Token, newest_arrived: bool) -> bool {
+        if newest_arrived {
             self.issued.back() == Some(token)
         } else {
             self.issued.contains(token)
@@ -930,7 +930,7 @@ impl StreamLink {
         self.0.cut_short(code);
     }
 
-    fn is_newest_welcome_proven(&self) -> bool {
+    pub fn is_newest_welcome_proven(&self) -> bool {
         self.0.state().confirmed
     }
 

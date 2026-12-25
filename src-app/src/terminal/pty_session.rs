@@ -207,7 +207,7 @@ pub struct TerminalState {
     pub(crate) full_command: Option<ForegroundCommand>,
     pub font_size_override: Option<f32>,
     pub osc52_mode: Osc52Mode,
-    focused_since: Option<Instant>,
+    pub(super) focused_since: Option<Instant>,
     clipboard_gate: Arc<ClipboardGate>,
     pub(super) shell_quoting: ShellQuoting,
     pub(super) pending_clipboard_ops: Vec<String>,

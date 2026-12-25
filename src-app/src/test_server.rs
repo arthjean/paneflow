@@ -330,6 +330,121 @@ pub(crate) fn pair_through(
     (pending.wait(device_home).unwrap(), device)
 }
 
+pub(crate) struct AnswerCuts {
+    asks: fn(&[u8]) -> bool,
+    planned: Mutex<std::collections::VecDeque<usize>>,
+    refuses: AtomicBool,
+    made: AtomicUsize,
+    last_to_ask: Mutex<Option<paneflow_wire::Peer>>,
+}
+
+impl AnswerCuts {
+    pub(crate) fn to_what(asks: fn(&[u8]) -> bool) -> Arc<Self> {
+        Arc::new(Self {
+            asks,
+            planned: Mutex::default(),
+            refuses: AtomicBool::new(false),
+            made: AtomicUsize::new(0),
+            last_to_ask: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn plan(&self, bytes_let_through: &[usize]) {
+        self.planned.lock().unwrap().extend(bytes_let_through);
+    }
+
+    pub(crate) fn is_plan_done(&self) -> bool {
+        self.planned.lock().unwrap().is_empty()
+    }
+
+    pub(crate) fn made(&self) -> usize {
+        self.made.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn refuse_past_the_plan(&self, refuses: bool) {
+        self.refuses.store(refuses, Ordering::Release);
+    }
+
+    pub(crate) fn cut_the_last_to_ask(&self) {
+        if let Some(peer) = &*self.last_to_ask.lock().unwrap() {
+            peer.break_off();
+        }
+    }
+
+    pub(crate) fn endpoint(self: &Arc<Self>, server: &Path) -> paneflow_wire::Endpoint {
+        let (cuts, server) = (Arc::clone(self), server.to_path_buf());
+        paneflow_wire::Endpoint::remote("lab", move |timeout| {
+            let duplex = paneflow_wire::Duplex::connect(&server, timeout)?;
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            Ok(AnswerCutWire {
+                cuts: Arc::clone(&cuts),
+                peer,
+                reader: Mutex::new(reader),
+                writer: Mutex::new(writer),
+                left: Mutex::new(None),
+            })
+        })
+        .unwrap()
+    }
+}
+
+struct AnswerCutWire {
+    cuts: Arc<AnswerCuts>,
+    peer: paneflow_wire::Peer,
+    reader: Mutex<RecvHalf>,
+    writer: Mutex<SendHalf>,
+    left: Mutex<Option<usize>>,
+}
+
+impl AnswerCutWire {
+    fn cut(&self) -> io::Error {
+        self.cuts.made.fetch_add(1, Ordering::AcqRel);
+        self.peer.break_off();
+        io::ErrorKind::ConnectionReset.into()
+    }
+}
+
+impl RemoteStream for AnswerCutWire {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if *self.left.lock().unwrap() == Some(0) {
+            return Err(self.cut());
+        }
+        let count = self
+            .reader
+            .lock()
+            .unwrap()
+            .recv(buffer, Instant::now() + timeout)?;
+        let mut left = self.left.lock().unwrap();
+        let Some(left) = left.as_mut() else {
+            return Ok(count);
+        };
+        if *left == 0 {
+            return Err(self.cut());
+        }
+        let through = count.min(*left);
+        *left -= through;
+        Ok(through)
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        if (self.cuts.asks)(payload) {
+            let planned = self.cuts.planned.lock().unwrap().pop_front();
+            if planned.is_none() && self.cuts.refuses.load(Ordering::Acquire) {
+                self.peer.break_off();
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            *self.left.lock().unwrap() = planned;
+            *self.cuts.last_to_ask.lock().unwrap() = Some(self.peer.clone());
+        }
+        self.writer.lock().unwrap().send_all(payload, timeout)
+    }
+
+    fn break_off(&self) {
+        self.peer.break_off();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Relay {
     pub(crate) offline: AtomicBool,

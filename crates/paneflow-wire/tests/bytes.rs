@@ -59,7 +59,7 @@ impl DataProvider for Streams {
             Handshake::Resume { token, count } => {
                 let (link, tokens) = links
                     .iter_mut()
-                    .find(|(link, tokens)| tokens.accept(&token, link))
+                    .find(|(link, tokens)| tokens.accept(&token, link.is_newest_welcome_proven()))
                     .ok_or(Reject::Unknown)?;
                 self.resumed.fetch_add(1, Ordering::SeqCst);
                 (link.clone(), tokens.renew(&token), count)
@@ -566,16 +566,22 @@ fn a_late_repeat_of_a_resume_leaves_every_token_the_client_may_hold() {
     let answered = tokens.renew(&first);
     let answered_late = tokens.renew(&first);
     for token in [first, answered, answered_late] {
-        assert!(tokens.accept(&token, &link));
+        assert!(tokens.accept(&token, link.is_newest_welcome_proven()));
     }
     let newest = tokens.renew(&answered);
-    assert!(!tokens.accept(&first, &link), "the client moved past it");
-    assert!(tokens.accept(&newest, &link));
+    assert!(
+        !tokens.accept(&first, link.is_newest_welcome_proven()),
+        "the client moved past it"
+    );
+    assert!(tokens.accept(&newest, link.is_newest_welcome_proven()));
     for _ in 0..100 {
         tokens.renew(&answered);
     }
-    assert!(!tokens.accept(&newest, &link), "only so many are kept");
-    assert!(tokens.accept(&answered, &link));
+    assert!(
+        !tokens.accept(&newest, link.is_newest_welcome_proven()),
+        "only so many are kept"
+    );
+    assert!(tokens.accept(&answered, link.is_newest_welcome_proven()));
 }
 
 #[test]

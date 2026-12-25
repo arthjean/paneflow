@@ -20165,6 +20165,13 @@
               "boolean",
               "null"
             ]
+          },
+          "take_id": {
+            "description": "Makes a take safe to send again when its answer was lost: a repeat with the same take_id gives the same notifications, and takes no other. A random string of at most 128 bytes, a new one after each answer; a connection that speaks an API revision before this field is refused",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "title": "AnnouncementsParams",

@@ -60,7 +60,9 @@ impl SurfaceRecord {
     }
 
     fn accepts(&self, token: &Token) -> bool {
-        self.state().tokens.accept(token, &self.link)
+        self.state()
+            .tokens
+            .accept(token, self.link.is_newest_welcome_proven())
     }
 
     fn allowed(&self, host: &SessionHost) -> bool {
@@ -139,7 +141,7 @@ impl DataBook {
         let (terminals, same_caller) = {
             let streams = lock(&self.streams);
             let same = streams
-                .values()
+                .iter()
                 .filter(|stream| {
                     stream
                         .origin
@@ -290,7 +292,10 @@ impl HostData {
             return Err(Reject::WrongSubprotocol);
         }
         let mut state = record.state();
-        if !state.tokens.accept(token, &record.link) {
+        if !state
+            .tokens
+            .accept(token, record.link.is_newest_welcome_proven())
+        {
             return Err(Reject::Unknown);
         }
         let fresh_slot = match &state.slot {

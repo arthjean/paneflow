@@ -7553,23 +7553,43 @@ paneflow.bind('y','broken')
         cols: u16,
     }
 
+    fn history_that_expects_no_announcements() -> paneflow_api::history::History {
+        use paneflow_api::history::{API_REVISION, History, Revision};
+
+        History::new(
+            1,
+            API_REVISION,
+            vec![Revision {
+                added_methods: &["surface.announcements"],
+                ..Revision::new(API_REVISION + 1)
+            }],
+        )
+        .expect("a client newer than its server")
+    }
+
     impl HostedShell {
         fn of_a_server_without_announcements(self) -> Self {
-            use paneflow_api::history::{API_REVISION, History, Revision};
-
-            let newer_client = History::new(
-                1,
-                API_REVISION,
-                vec![Revision {
-                    added_methods: &["surface.announcements"],
-                    ..Revision::new(API_REVISION + 1)
-                }],
-            )
-            .expect("a client newer than its server");
             crate::control_link::adopt_history_for_test(
                 self.server.as_ref().expect("the server runs").endpoint(),
-                newer_client,
+                history_that_expects_no_announcements(),
             );
+            self
+        }
+
+        fn watched_without_announcements_through(
+            mut self,
+            cuts: &Arc<crate::test_server::AnswerCuts>,
+        ) -> Self {
+            let mut hello = paneflow_wire::link::LinkHello::new(
+                crate::control_link::APP_KIND,
+                crate::terminal::host_link::CLIENT_NAME,
+                env!("CARGO_PKG_VERSION"),
+            );
+            hello.history = history_that_expects_no_announcements();
+            let server = self.server.as_ref().expect("the server runs").endpoint();
+            let link = Link::open(cuts.endpoint(server), hello, |_, _| {}).expect("a link");
+            self.attachment.route = crate::terminal::host_link::HostRoute::Remote(link);
+            self.stream = None;
             self
         }
 
@@ -8547,6 +8567,98 @@ paneflow.bind('y','broken')
         );
         slow.state.ghostty_session().shutdown();
         prompt.state.ghostty_session().shutdown();
+    }
+
+    fn a_pane_hears_once_what_it_missed_when_its_resume_is_cut(
+        runs_of_cuts: &[Vec<usize>],
+        falls_behind: bool,
+    ) {
+        const HELD_BYTES: usize = 64 * 1024;
+        let _accounting = checkpoint_accounting_lock();
+        let cuts =
+            crate::test_server::AnswerCuts::to_what(|sent| sent.starts_with(b"GET /api/data "));
+        let mut shell = HostedShell::open(paneflow_host::HostTimings {
+            output_tail_bytes: HELD_BYTES,
+            ..paneflow_host::HostTimings::default()
+        })
+        .watched_without_announcements_through(&cuts);
+        for runs in runs_of_cuts.chunks(MAX_NOTIFICATIONS_PER_WINDOW) {
+            hears_once_after_each_of(
+                runs,
+                &cuts,
+                &mut shell,
+                falls_behind.then_some(4 * HELD_BYTES),
+            );
+        }
+    }
+
+    fn hears_once_after_each_of(
+        runs_of_cuts: &[Vec<usize>],
+        cuts: &crate::test_server::AnswerCuts,
+        shell: &mut HostedShell,
+        flood: Option<usize>,
+    ) {
+        let mut pane = WatchedPane::of(shell, true);
+        pane.state.focused_since = Instant::now().checked_sub(Duration::from_secs(60));
+        let attached = format!("ATTACHED_{}_END", runs_of_cuts[0][0]);
+        shell.types(&[&attached]);
+        pane.shows(&attached);
+        for run in runs_of_cuts {
+            let (at, made) = (run[0], cuts.made());
+            let (body, text) = (format!("build {at}"), format!("copy {at}"));
+            let copy = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &text);
+            cuts.refuse_past_the_plan(true);
+            cuts.cut_the_last_to_ask();
+            let end = format!("ASKED_{at}_END");
+            shell.asks(
+                &[
+                    &format!("\x1b]52;c;{copy}\x07"),
+                    &notifies(&body),
+                    &filler(8 * 1024),
+                ],
+                &end,
+            );
+            cuts.plan(run);
+            eventually(&format!("no cut from {at}"), || {
+                cuts.made() == made + run.len()
+            });
+            if let Some(bytes) = flood {
+                shell.floods(bytes);
+                cuts.plan(run);
+                eventually("the pane never tried again", || cuts.is_plan_done());
+            }
+            cuts.refuse_past_the_plan(false);
+            let after = format!("AFTER_{at}_END");
+            shell.types(&[&after]);
+            pane.shows(&after);
+            assert_eq!(pane.notified(), [body], "cuts from {at}");
+            assert_eq!(pane.state.pending_clipboard_ops, [text], "cuts from {at}");
+            pane.state.pending_notifications.clear();
+            pane.state.pending_clipboard_ops.clear();
+        }
+        pane.state.ghostty_session().shutdown();
+    }
+
+    #[test]
+    fn a_resume_cut_at_every_byte_and_eight_times_in_a_row_neither_loses_nor_repeats_a_request() {
+        a_pane_hears_once_what_it_missed_when_its_resume_is_cut(
+            &(0..32)
+                .map(|run| (8 * run..8 * (run + 1)).collect())
+                .collect::<Vec<_>>(),
+            false,
+        );
+    }
+
+    #[test]
+    fn a_pane_that_fell_behind_while_its_resume_was_cut_still_hears_a_request_once() {
+        a_pane_hears_once_what_it_missed_when_its_resume_is_cut(
+            &(0..256)
+                .step_by(16)
+                .chain([5_000])
+                .map(|at| vec![at, at])
+                .collect::<Vec<_>>(),
+            true,
+        );
     }
 
     #[test]

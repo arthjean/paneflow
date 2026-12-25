@@ -2848,6 +2848,7 @@ paneflow.surface.actions = function(params) end
 ---@field session? string Name the session instead of the surface that shows it
 ---@field surface_id? integer
 ---@field take? boolean true: you show the notifications of the reply to the user, and nobody else gets them from this method again
+---@field take_id? string Makes a take safe to send again when its answer was lost: a repeat with the same take_id gives the same notifications, and takes no other. A random string of at most 128 bytes, a new one after each answer; a connection that speaks an API revision before this field is refused
 
 ---@class paneflow.surface.announcements.result
 ---@field copy? table

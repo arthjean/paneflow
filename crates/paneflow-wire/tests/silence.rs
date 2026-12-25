@@ -175,6 +175,7 @@ impl DataProvider for QuietStreams {
                 resume_window_ms: 60_000,
                 nonce: 7,
             },
+            welcome_arrival: data::Arrival::default(),
             source: Box::new(Quiet),
         }
         .into())

@@ -38,7 +38,7 @@ mod staging;
 mod terminal_reads;
 mod types;
 
-pub use announcement_book::Announced;
+pub use announcement_book::{Announced, Take};
 pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
 pub use spawn_env::*;

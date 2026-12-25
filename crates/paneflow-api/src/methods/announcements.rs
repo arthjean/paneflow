@@ -81,6 +81,11 @@ pub struct AnnouncementsParams {
         description = "true: you show the notifications of the reply to the user, and nobody else gets them from this method again"
     )]
     pub take: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Makes a take safe to send again when its answer was lost: a repeat with the same take_id gives the same notifications, and takes no other. A random string of at most 128 bytes, a new one after each answer; a connection that speaks an API revision before this field is refused"
+    )]
+    pub take_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -131,6 +136,7 @@ method! {
         notes: &[
             "terminal.desktop_notification, terminal.clipboard_written and terminal.progress_report tell every client at once. Call this after one of them, and after a cut.",
             "To show each notification to the user only once, take it: the first client that sends take true gets it, and the others no longer do. A notification nobody took waits for the next client.",
+            "When the connection is cut before the answer to a take, take again with the same take_id: the server remembers the last 16 takes of each terminal. The rest of that answer is current.",
             "This never reads the clipboard of the user. A program that asks for it with OSC 52 is refused."
         ],
         params: AnnouncementsParams,

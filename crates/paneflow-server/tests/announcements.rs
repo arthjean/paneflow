@@ -252,6 +252,43 @@ fn two_clients_hear_a_notification_one_takes_it_and_the_next_client_catches_up_o
 }
 
 #[test]
+fn a_take_sent_again_after_a_cut_gives_the_same_notifications_and_leaves_the_next_ones() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut client = Client::open(&server);
+    let terminal = client.open_terminal("telling", work.path());
+    client.order(&terminal, "9;first");
+    client.until("notification", |event| event["type"] == NOTIFICATION);
+    let take = |id: &str| json!({"session": terminal.session, "take": true, "take_id": id});
+    let bodies = |answer: Value| -> Vec<Value> {
+        let notifications = answer["notifications"].as_array().unwrap();
+        notifications
+            .iter()
+            .map(|one| one["body"].clone())
+            .collect()
+    };
+    assert_eq!(
+        bodies(client.call("surface.announcements", take("a"))),
+        ["first"]
+    );
+    client.heard.clear();
+    client.order(&terminal, "9;second");
+    client.until("notification", |event| event["type"] == NOTIFICATION);
+    drop(client);
+
+    let mut back = Client::open(&server);
+    for (id, expected) in [("a", "first"), ("b", "second"), ("b", "second")] {
+        assert_eq!(
+            bodies(back.call("surface.announcements", take(id))),
+            [expected]
+        );
+    }
+    assert!(bodies(back.call("surface.announcements", take("c"))).is_empty());
+    let refused = back.try_call("surface.announcements", take(&"x".repeat(129)));
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+}
+
+#[test]
 fn a_program_that_floods_its_terminal_sends_few_events_and_always_its_last_copy() {
     let (_home, server) = start();
     let work = tempfile::tempdir().unwrap();

@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::Principal;
 use paneflow_wire::Peer;
-use paneflow_wire::bytes::StreamMemory;
+use paneflow_wire::bytes::{ResumeTokens, StreamMemory};
 use paneflow_wire::data::{
-    CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, CLOSE_UNAVAILABLE,
-    DataProvider, Goodbye, Handshake, Opening, PROVIDER_CANCELED, PROVIDER_FAILED,
-    PROVIDER_UNAVAILABLE, Pull, RECONNECT_REQUIRED, RESUME_WINDOW, RESUMED_ELSEWHERE, Reject,
-    SURFACE_CLOSED, Served, StreamSource, TERMINAL_SUBPROTOCOL, TICKET_LIFETIME, Ticket, Token,
-    Welcome,
+    Arrival, CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED,
+    CLOSE_UNAVAILABLE, DataProvider, Goodbye, Handshake, Opening, PROVIDER_CANCELED,
+    PROVIDER_FAILED, PROVIDER_UNAVAILABLE, Pull, RECONNECT_REQUIRED, RESUME_WINDOW,
+    RESUMED_ELSEWHERE, Reject, SURFACE_CLOSED, Served, StreamSource, TERMINAL_SUBPROTOCOL,
+    TICKET_LIFETIME, Ticket, Token, Welcome,
 };
 
 use crate::HostError;
@@ -76,7 +76,8 @@ struct Prefix {
 }
 
 struct RecordState {
-    token: Token,
+    tokens: ResumeTokens,
+    newest_arrival: Arrival,
     epoch: u64,
     connection: Option<Peer>,
     goodbye: Option<Goodbye>,
@@ -92,6 +93,12 @@ struct RecordState {
 
 struct CatchUp {
     requests_seen: Option<u64>,
+}
+
+struct Turn {
+    token: Token,
+    arrival: Arrival,
+    epoch: u64,
 }
 
 struct StreamRecord {
@@ -111,6 +118,11 @@ struct StreamRecord {
 }
 
 impl RecordState {
+    fn accepts(&self, token: &Token) -> bool {
+        self.tokens
+            .accept(token, self.newest_arrival.is_confirmed())
+    }
+
     fn ended(&self) -> bool {
         self.ended || self.goodbye.as_ref().is_some_and(Goodbye::was_said)
     }
@@ -128,7 +140,7 @@ impl StreamRecord {
         while Instant::now() < deadline {
             {
                 let state = self.state();
-                if state.token != *token || !state.connected || state.ended() {
+                if !state.accepts(token) || !state.connected || state.ended() {
                     return;
                 }
             }
@@ -150,7 +162,7 @@ impl StreamRecord {
 #[derive(Default)]
 pub(crate) struct DataBook {
     tickets: Mutex<HashMap<Ticket, Issued>>,
-    streams: Mutex<HashMap<Token, Arc<StreamRecord>>>,
+    streams: Mutex<Vec<Arc<StreamRecord>>>,
     surfaces: SurfaceBook,
     lifetime: Option<Duration>,
 }
@@ -160,13 +172,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DataBook {
+    fn stream(&self, token: &Token) -> Option<Arc<StreamRecord>> {
+        lock(&self.streams)
+            .iter()
+            .find(|record| record.state().accepts(token))
+            .cloned()
+    }
+
     pub(super) fn attached(
         &self,
         client: &str,
         session: &SessionId,
         generation: SessionGeneration,
     ) -> bool {
-        lock(&self.streams).values().any(|r| {
+        lock(&self.streams).iter().any(|r| {
             r.client == client
                 && &r.session == session
                 && r.generation == generation
@@ -293,7 +312,7 @@ impl DataBook {
         origin: &Origin,
         caller: &Principal,
     ) -> bool {
-        lock(&self.streams).values().any(|record| {
+        lock(&self.streams).iter().any(|record| {
             record.session == *session
                 && record.generation == generation
                 && record.origin.same_quota(origin, &record.caller, caller)
@@ -307,8 +326,8 @@ impl DataBook {
         issued: &Issued,
         (session, generation): (&SessionId, SessionGeneration),
     ) -> CatchUp {
-        let requests_seen = lock(&self.streams)
-            .get(behind)
+        let requests_seen = self
+            .stream(behind)
             .filter(|record| {
                 record.session == *session
                     && record.generation == generation
@@ -326,7 +345,7 @@ impl DataBook {
     pub(super) fn sweep(&self) {
         self.surfaces.sweep();
         let window = self.resume_window();
-        lock(&self.streams).retain(|_, record| {
+        lock(&self.streams).retain(|record| {
             if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
                 return false;
             }
@@ -342,13 +361,12 @@ impl DataBook {
     }
 
     fn insert(&self, record: Arc<StreamRecord>) -> Result<(), Reject> {
-        let token = record.state().token;
         let (elsewhere, same_elsewhere) = self.surfaces.count(&record.origin, &record.caller);
         let mut streams = lock(&self.streams);
         if elsewhere + streams.len() >= MAX_STREAMS
             || same_elsewhere
                 + streams
-                    .values()
+                    .iter()
                     .filter(|stream| {
                         stream
                             .origin
@@ -359,20 +377,18 @@ impl DataBook {
         {
             return Err(Reject::Limit);
         }
-        streams.insert(token, record);
+        streams.push(record);
         Ok(())
     }
 
-    fn rekey(&self, old: &Token, new: Token) -> Result<(), Reject> {
-        let mut streams = lock(&self.streams);
-        let record = streams.remove(old).ok_or(Reject::Unknown)?;
-        streams.insert(new, record);
-        Ok(())
+    fn holds(&self, record: &Arc<StreamRecord>) -> bool {
+        lock(&self.streams)
+            .iter()
+            .any(|known| Arc::ptr_eq(known, record))
     }
 
     fn forget(&self, record: &Arc<StreamRecord>) {
-        let token = record.state().token;
-        lock(&self.streams).remove(&token);
+        lock(&self.streams).retain(|known| !Arc::ptr_eq(known, record));
     }
 
     #[cfg(test)]
@@ -392,24 +408,21 @@ pub(crate) struct HostData {
 }
 
 impl HostData {
-    fn welcome(&self, record: &Arc<StreamRecord>, position: u64) -> Opening {
-        let (token, epoch) = {
-            let state = record.state();
-            (state.token, state.epoch)
-        };
+    fn welcome(&self, record: &Arc<StreamRecord>, turn: Turn, position: u64) -> Opening {
         Opening {
             welcome: Welcome {
-                token,
+                token: turn.token,
                 resume_window_ms: self.book.resume_window_ms(),
                 nonce: record.nonce,
             },
+            welcome_arrival: turn.arrival,
             source: Box::new(Source {
                 host: Arc::clone(&self.host),
                 book: Arc::clone(&self.book),
                 record: Arc::clone(record),
                 shutdown: Arc::clone(&self.shutdown),
                 position,
-                epoch,
+                epoch: turn.epoch,
                 closing: None,
             }),
         }
@@ -417,9 +430,10 @@ impl HostData {
 
     fn hello(
         &self,
-        ticket: &Ticket,
-        behind: Option<&Token>,
+        peer: &Peer,
         subprotocol: &str,
+        (ticket, behind): (&Ticket, Option<&Token>),
+        slot: Option<super::super::ConnectionGuard>,
     ) -> Result<Opening, Reject> {
         let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
         let Target::Terminal {
@@ -445,6 +459,11 @@ impl HostData {
             .ok();
         let catch_up =
             behind.map(|behind| self.book.catch_up(behind, &issued, (&session, generation)));
+        let turn = Turn {
+            token: Token::random(),
+            arrival: Arrival::default(),
+            epoch: 0,
+        };
         let record = Arc::new(StreamRecord {
             client: issued.client,
             caller: issued.caller,
@@ -459,11 +478,12 @@ impl HostData {
             stream: source.map(|(_, _, stream)| stream.follow()),
             catch_up,
             state: Mutex::new(RecordState {
-                token: Token::random(),
-                epoch: 0,
-                connection: None,
+                tokens: ResumeTokens::starting_with(turn.token),
+                newest_arrival: turn.arrival.clone(),
+                epoch: turn.epoch,
+                connection: Some(peer.clone()),
                 goodbye: None,
-                slot: None,
+                slot,
                 ended: false,
                 prefix: None,
                 sent: 0,
@@ -474,23 +494,27 @@ impl HostData {
             }),
         });
         self.book.insert(Arc::clone(&record))?;
-        Ok(self.welcome(&record, 0))
+        Ok(self.welcome(&record, turn, 0))
     }
 
-    fn resume(&self, token: &Token, count: u64, subprotocol: &str) -> Result<Opening, Reject> {
-        let record = lock(&self.book.streams)
-            .get(token)
-            .cloned()
-            .ok_or(Reject::Unknown)?;
-        self.resume_record(&record, token, count, subprotocol)
+    fn resume(
+        &self,
+        peer: &Peer,
+        subprotocol: &str,
+        token: &Token,
+        count: u64,
+    ) -> Result<Opening, Reject> {
+        let record = self.book.stream(token).ok_or(Reject::Unknown)?;
+        self.resume_record(&record, peer, subprotocol, token, count)
     }
 
     fn resume_record(
         &self,
         record: &Arc<StreamRecord>,
+        peer: &Peer,
+        subprotocol: &str,
         token: &Token,
         count: u64,
-        subprotocol: &str,
     ) -> Result<Opening, Reject> {
         if !record.origin.same_grant(&self.origin) || !record.allowed(&self.host) {
             return Err(Reject::Unknown);
@@ -498,11 +522,10 @@ impl HostData {
         if record.subprotocol != subprotocol {
             return Err(Reject::WrongSubprotocol);
         }
-        let fresh = Token::random();
         record.wait_for_a_goodbye_in_transit(token);
-        let replaced = {
+        let (turn, replaced) = {
             let mut state = record.state();
-            if state.token != *token || state.ended() {
+            if !state.accepts(token) || state.ended() {
                 return Err(Reject::Unknown);
             }
             if state.unavailable {
@@ -530,16 +553,22 @@ impl HostData {
             }
             state.connected = true;
             state.dropped_at = None;
-            state.token = fresh;
+            state.newest_arrival = Arrival::default();
             state.epoch += 1;
             state.goodbye = None;
-            state.connection.take()
+            let turn = Turn {
+                token: state.tokens.renew(token),
+                arrival: state.newest_arrival.clone(),
+                epoch: state.epoch,
+            };
+            (turn, state.connection.replace(peer.clone()))
         };
-        let rekeyed = self.book.rekey(token, fresh);
         if let Some(replaced) = replaced {
             replaced.break_off();
         }
-        rekeyed?;
+        if !self.book.holds(record) {
+            return Err(Reject::Unknown);
+        }
         self.host.control_shared().terminal_changed(
             &self.host,
             &record.client,
@@ -547,7 +576,7 @@ impl HostData {
             record.generation,
             "restore",
         );
-        Ok(self.welcome(record, count))
+        Ok(self.welcome(record, turn, count))
     }
 
     fn streaming_slot(&self) -> Result<Option<super::super::ConnectionGuard>, Reject> {
@@ -561,13 +590,19 @@ impl HostData {
             .ok_or(Reject::Limit)
     }
 
-    fn open_stream(&self, subprotocol: &str, handshake: Handshake) -> Result<Opening, Reject> {
+    fn open_stream(
+        &self,
+        peer: &Peer,
+        subprotocol: &str,
+        handshake: Handshake,
+        slot: Option<super::super::ConnectionGuard>,
+    ) -> Result<Opening, Reject> {
         self.book.sweep();
         match handshake {
             Handshake::Hello { ticket, behind } => {
-                self.hello(&ticket, behind.as_ref(), subprotocol)
+                self.hello(peer, subprotocol, (&ticket, behind.as_ref()), slot)
             }
-            Handshake::Resume { token, count } => self.resume(&token, count, subprotocol),
+            Handshake::Resume { token, count } => self.resume(peer, subprotocol, &token, count),
         }
     }
 }
@@ -583,8 +618,9 @@ impl DataProvider for HostData {
                 Handshake::Hello { ticket, .. } => lock(&self.book.tickets)
                     .get(ticket)
                     .map(|issued| (issued.caller.clone(), issued.process)),
-                Handshake::Resume { token, .. } => lock(&self.book.streams)
-                    .get(token)
+                Handshake::Resume { token, .. } => self
+                    .book
+                    .stream(token)
                     .map(|record| (record.caller.clone(), record.process))
                     .or_else(|| {
                         self.book
@@ -630,15 +666,8 @@ impl DataProvider for HostData {
                 .open_surface_stream(peer, subprotocol, handshake, slot)
                 .map(Served::Bytes);
         }
-        let opening = self.open_stream(subprotocol, handshake)?;
-        if let Some(record) = lock(&self.book.streams).get(&opening.welcome.token) {
-            let mut state = record.state();
-            state.connection = Some(peer.clone());
-            if slot.is_some() {
-                state.slot = slot;
-            }
-        }
-        Ok(opening.into())
+        self.open_stream(peer, subprotocol, handshake, slot)
+            .map(Served::from)
     }
 }
 
@@ -1009,32 +1038,42 @@ mod tests {
         let data = host_data(&host, DataBook::default());
         let hello = || {
             data.hello(
-                &local_ticket(&data.book, &Principal::External).unwrap(),
-                None,
+                &some_peer(),
                 TERMINAL_SUBPROTOCOL,
+                (
+                    &local_ticket(&data.book, &Principal::External).unwrap(),
+                    None,
+                ),
+                None,
             )
             .unwrap()
         };
         let mut opening = hello();
-        let opened = lock(&data.book.streams)[&opening.welcome.token].opened;
+        let opened = data.book.stream(&opening.welcome.token).unwrap().opened;
         for _ in 0..3 {
             opening.source.disconnected(false);
             opening = data
-                .resume(&opening.welcome.token, 0, TERMINAL_SUBPROTOCOL)
+                .resume(
+                    &some_peer(),
+                    TERMINAL_SUBPROTOCOL,
+                    &opening.welcome.token,
+                    0,
+                )
                 .unwrap();
             assert_eq!(
-                lock(&data.book.streams)[&opening.welcome.token].opened,
+                data.book.stream(&opening.welcome.token).unwrap().opened,
                 opened
             );
         }
         let token = opening.welcome.token;
         opening.source.disconnected(false);
         drop(opening);
-        Arc::get_mut(lock(&data.book.streams).get_mut(&token).unwrap())
+        Arc::get_mut(&mut lock(&data.book.streams)[0])
             .unwrap()
             .opened -= STREAM_LIFETIME;
         assert_eq!(
-            data.resume(&token, 0, TERMINAL_SUBPROTOCOL).err(),
+            data.resume(&some_peer(), TERMINAL_SUBPROTOCOL, &token, 0)
+                .err(),
             Some(Reject::Unknown)
         );
         assert_ne!(hello().welcome.token, token);
@@ -1069,9 +1108,11 @@ mod tests {
                 (&caller, "test", None),
             )
             .unwrap();
-        let mut opening = data.hello(&ticket, None, TERMINAL_SUBPROTOCOL).unwrap();
+        let mut opening = data
+            .hello(&some_peer(), TERMINAL_SUBPROTOCOL, (&ticket, None), None)
+            .unwrap();
         let token = opening.welcome.token;
-        let record = Arc::clone(&lock(&data.book.streams)[&token]);
+        let record = data.book.stream(&token).unwrap();
         while record
             .state()
             .prefix
@@ -1095,7 +1136,8 @@ mod tests {
         }
 
         assert_eq!(
-            data.resume(&token, 1, TERMINAL_SUBPROTOCOL).err(),
+            data.resume(&some_peer(), TERMINAL_SUBPROTOCOL, &token, 1)
+                .err(),
             Some(Reject::Unavailable)
         );
         assert!(
@@ -1140,9 +1182,14 @@ mod tests {
                 )
                 .unwrap();
             let mut opening = data
-                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket, behind })
+                .open_stream(
+                    &some_peer(),
+                    TERMINAL_SUBPROTOCOL,
+                    Handshake::Hello { ticket, behind },
+                    None,
+                )
                 .unwrap();
-            let record = Arc::clone(&lock(&data.book.streams)[&opening.welcome.token]);
+            let record = data.book.stream(&opening.welcome.token).unwrap();
             let mut sent = Vec::new();
             while record
                 .state()
@@ -1213,7 +1260,7 @@ mod tests {
         let mut second = None;
         first.source.disconnected(false);
         for _ in 0..3 {
-            if let Some(dropped_at) = &mut lock(&data.book.streams)[&token].state().dropped_at {
+            if let Some(dropped_at) = &mut data.book.stream(&token).unwrap().state().dropped_at {
                 *dropped_at -= RESUME_WINDOW * 2 / 3;
             }
             let youngest = after_the_copy.elapsed();
@@ -1244,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_concurrent_resume_leaves_the_new_token_usable() {
+    fn a_token_works_until_its_successor_arrives_and_then_never_again() {
         let home = tempfile::tempdir().unwrap();
         let host = SessionHost::open(
             home.path(),
@@ -1255,17 +1302,38 @@ mod tests {
         let data = host_data(&host, DataBook::default());
         let ticket = local_ticket(&data.book, &Principal::External).unwrap();
         let mut initial = data
-            .open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket))
+            .open_stream(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket), None)
             .unwrap();
         let old = initial.welcome.token;
         initial.source.disconnected(false);
-        let pending = Arc::clone(&lock(&data.book.streams)[&old]);
-        let resume =
-            |token| data.open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 });
+        let pending = data.book.stream(&old).unwrap();
+        let resume = |token| {
+            data.open_stream(
+                &some_peer(),
+                TERMINAL_SUBPROTOCOL,
+                Handshake::Resume { token, count: 0 },
+                None,
+            )
+        };
+        let first_answers: Vec<Token> = (0..20)
+            .map(|_| {
+                let mut lost = resume(old).expect("the client may not have the answer");
+                lost.source.disconnected(false);
+                lost.welcome.token
+            })
+            .collect();
         let mut winner = resume(old).unwrap();
+        assert!(
+            resume(first_answers[0]).is_err(),
+            "the server keeps a few answers, not all of them"
+        );
+        winner.welcome_arrival.confirm();
         winner.source.disconnected(false);
+        for replaced in first_answers.iter().chain([&old]) {
+            assert_eq!(resume(*replaced).err(), Some(Reject::Unknown));
+        }
         assert_eq!(
-            data.resume_record(&pending, &old, 0, TERMINAL_SUBPROTOCOL)
+            data.resume_record(&pending, &some_peer(), TERMINAL_SUBPROTOCOL, &old, 0)
                 .err(),
             Some(Reject::Unknown)
         );
@@ -1275,9 +1343,13 @@ mod tests {
         let _ = host.request_shutdown(true);
     }
 
-    struct NoWire;
+    fn some_peer() -> Peer {
+        paneflow_wire::Duplex::remote(WatchedWire(Arc::default())).peer()
+    }
 
-    impl paneflow_wire::transport::RemoteStream for NoWire {
+    struct WatchedWire(Arc<AtomicBool>);
+
+    impl paneflow_wire::transport::RemoteStream for WatchedWire {
         fn recv(&self, _: &mut [u8], _: Duration) -> std::io::Result<usize> {
             Ok(0)
         }
@@ -1286,11 +1358,137 @@ mod tests {
             Ok(())
         }
 
-        fn break_off(&self) {}
+        fn break_off(&self) {
+            self.0.store(true, Ordering::Release);
+        }
     }
 
-    fn some_peer() -> Peer {
-        paneflow_wire::Duplex::remote(NoWire).peer()
+    struct Overlap {
+        _home: tempfile::TempDir,
+        host: Arc<SessionHost>,
+        data: HostData,
+        token: Token,
+        openings: Vec<Opening>,
+        cut: [Arc<AtomicBool>; 2],
+    }
+
+    impl Drop for Overlap {
+        fn drop(&mut self) {
+            let _ = self.host.request_shutdown(true);
+        }
+    }
+
+    impl Overlap {
+        fn of_two_resumes() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let host = SessionHost::open(
+                home.path(),
+                std::path::Path::new("data-overlap"),
+                crate::HostTimings::default(),
+            )
+            .unwrap();
+            let data = host_data(&host, DataBook::default());
+            let ticket = local_ticket(&data.book, &Principal::External).unwrap();
+            let mut initial = data
+                .open_stream(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket), None)
+                .unwrap();
+            let token = initial.welcome.token;
+            initial.source.disconnected(false);
+            let record = data.book.stream(&token).unwrap();
+            let cut: [Arc<AtomicBool>; 2] = Default::default();
+            let shared = host.control_shared();
+            let openings = std::thread::scope(|scope| {
+                let after_the_state_lock = shared.owners(&host);
+                let resumes: Vec<_> = (1..)
+                    .zip(&cut)
+                    .map(|(epoch, cut)| {
+                        let peer =
+                            paneflow_wire::Duplex::remote(WatchedWire(Arc::clone(cut))).peer();
+                        let data = &data;
+                        let resume = scope.spawn(move || {
+                            data.open_stream(
+                                &peer,
+                                TERMINAL_SUBPROTOCOL,
+                                Handshake::Resume { token, count: 0 },
+                                None,
+                            )
+                        });
+                        let deadline = Instant::now() + Duration::from_secs(60);
+                        while record.state().epoch != epoch && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        resume
+                    })
+                    .collect();
+                assert_eq!(record.state().epoch, 2, "both resumes are under way");
+                assert!(resumes.iter().all(|resume| !resume.is_finished()));
+                drop(after_the_state_lock);
+                resumes
+                    .into_iter()
+                    .map(|resume| resume.join().unwrap().unwrap())
+                    .collect()
+            });
+            Self {
+                _home: home,
+                host,
+                data,
+                token,
+                openings,
+                cut,
+            }
+        }
+
+        fn resume(&self, token: Token) -> Result<Opening, Reject> {
+            self.data.open_stream(
+                &some_peer(),
+                TERMINAL_SUBPROTOCOL,
+                Handshake::Resume { token, count: 0 },
+                None,
+            )
+        }
+    }
+
+    #[test]
+    fn the_first_of_two_overlapping_resumes_neither_streams_nor_ends_the_second() {
+        let mut overlap = Overlap::of_two_resumes();
+        let first = &mut overlap.openings[0];
+        assert!(matches!(
+            first.source.pull(&mut Vec::new(), 16, Duration::ZERO),
+            Pull::Close(CLOSE_GOING_AWAY, RESUMED_ELSEWHERE)
+        ));
+        first.source.disconnected(false);
+        let second = overlap.openings[1].welcome.token;
+        let record = overlap.data.book.stream(&second).unwrap();
+        assert!(record.state().connected);
+    }
+
+    #[test]
+    fn the_first_of_two_overlapping_resumes_never_confirms_the_token_of_the_second() {
+        let overlap = Overlap::of_two_resumes();
+        overlap.openings[0].welcome_arrival.confirm();
+        assert!(
+            overlap.resume(overlap.token).is_ok(),
+            "nobody received the token of the second resume"
+        );
+        let overlap = Overlap::of_two_resumes();
+        overlap.openings[1].welcome_arrival.confirm();
+        assert_eq!(overlap.resume(overlap.token).err(), Some(Reject::Unknown));
+    }
+
+    #[test]
+    fn each_overlapping_resume_cuts_the_connection_before_it() {
+        let overlap = Overlap::of_two_resumes();
+        let cut = || {
+            overlap
+                .cut
+                .each_ref()
+                .map(|cut| cut.load(Ordering::Acquire))
+        };
+        assert_eq!(cut(), [true, false]);
+        overlap
+            .resume(overlap.openings[1].welcome.token)
+            .expect("the newest token resumes");
+        assert_eq!(cut(), [true, true]);
     }
 
     #[test]
@@ -1364,8 +1562,20 @@ mod tests {
         );
         assert!(matches!(pull(&mut held).0, Pull::Bytes(_)));
 
-        let mut resumed = resume(&owner, first, count).expect("the owner takes its stream over");
+        let mut unheard = resume(&owner, first, count).expect("the owner takes its stream over");
+        assert_eq!(
+            resume(&stranger, first, count).err(),
+            Some(Reject::Unknown),
+            "a token that still works opens nothing for another device"
+        );
+        let mut resumed = resume(&owner, first, count).expect("the answer may be lost");
+        assert!(matches!(
+            pull(&mut unheard).0,
+            Pull::Close(CLOSE_GOING_AWAY, _)
+        ));
+        unheard.source.disconnected(false);
         let token = resumed.welcome.token;
+        resumed.welcome_arrival.confirm();
         assert_eq!(
             resume(&owner, first, count).err(),
             Some(Reject::Unknown),
@@ -1377,7 +1587,7 @@ mod tests {
         ));
         held.source.delivered(1 << 20);
         held.source.disconnected(true);
-        let record = Arc::clone(&lock(&book.streams)[&token]);
+        let record = book.stream(&token).unwrap();
         assert!(record.state().connected && record.state().sent < 1 << 20);
         assert_eq!(
             hello().err(),
@@ -1401,7 +1611,8 @@ mod tests {
         .unwrap();
         let data = host_data(&host, DataBook::default());
         let issue = |caller: &Principal| local_ticket(&data.book, caller).unwrap();
-        let hello = |ticket| data.open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket));
+        let hello =
+            |ticket| data.open_stream(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket), None);
         let mut streams = Vec::new();
         for id in 0..MAX_STREAMS / STREAMS_PER_CALLER {
             let caller = Principal::Pane {
@@ -1420,11 +1631,13 @@ mod tests {
         assert_eq!(hello(issue(&Principal::Window)).err(), Some(Reject::Limit));
         let mut resumed = data
             .open_stream(
+                &some_peer(),
                 TERMINAL_SUBPROTOCOL,
                 Handshake::Resume {
                     token: dropped.welcome.token,
                     count: 0,
                 },
+                None,
             )
             .unwrap();
         resumed.source.disconnected(true);
@@ -1445,34 +1658,44 @@ mod tests {
         let expired = host_data(&host, DataBook::with_lifetime(Duration::ZERO));
         let ticket = local_ticket(&shipped.book, &Principal::External).unwrap();
         let mut opened = shipped
-            .open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket))
+            .open_stream(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(ticket), None)
             .expect("a fresh ticket opens a stream");
         let token = opened.welcome.token;
         opened.source.disconnected(false);
-        let dropped = lock(&shipped.book.streams)
-            .get(&token)
-            .cloned()
+        let dropped = shipped
+            .book
+            .stream(&token)
             .expect("a dropped stream waits for its resume");
         expired.book.insert(dropped).unwrap();
         let stale = local_ticket(&expired.book, &Principal::External).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
             expired
-                .open_stream(TERMINAL_SUBPROTOCOL, fresh(stale))
+                .open_stream(&some_peer(), TERMINAL_SUBPROTOCOL, fresh(stale), None)
                 .err(),
             Some(Reject::Unknown),
             "an expired ticket"
         );
         assert_eq!(
             expired
-                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 })
+                .open_stream(
+                    &some_peer(),
+                    TERMINAL_SUBPROTOCOL,
+                    Handshake::Resume { token, count: 0 },
+                    None
+                )
                 .err(),
             Some(Reject::Unknown),
             "an expired token"
         );
         assert!(
             shipped
-                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 })
+                .open_stream(
+                    &some_peer(),
+                    TERMINAL_SUBPROTOCOL,
+                    Handshake::Resume { token, count: 0 },
+                    None
+                )
                 .is_ok(),
             "the same token resumes within the shipped window"
         );
@@ -1537,7 +1760,7 @@ mod tests {
             let stream = open(own).map(|mut stream| {
                 let deadline = Instant::now() + wait;
                 let snapshot_len = |token| {
-                    let record = Arc::clone(&lock(&book.streams)[&token]);
+                    let record = book.stream(&token).unwrap();
                     let state = record.state();
                     state.prefix.as_ref().map(|prefix| prefix.len)
                 };

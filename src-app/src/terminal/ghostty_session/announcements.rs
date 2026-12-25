@@ -1,6 +1,8 @@
 use std::sync::{MutexGuard, PoisonError, Weak};
 
-use paneflow_api::methods::announcements::{ProgressReport, ProgressState, TerminalAnnouncements};
+use paneflow_api::methods::announcements::{
+    DesktopNotification, ProgressReport, ProgressState, TerminalAnnouncements,
+};
 use paneflow_api::methods::events::SURFACE_EVENT;
 use paneflow_wire::link::{Link, LinkError, News, Watch};
 use serde::Deserialize;
@@ -123,6 +125,15 @@ struct Follower {
     signal: Arc<Signal>,
     newest_progress: Arc<Mutex<u64>>,
     last_copy: u64,
+    unanswered_take: Option<String>,
+}
+
+fn read_of(session: &str) -> Value {
+    json!({"session": session, "take": false})
+}
+
+fn take_of(session: &str, id: &str) -> Value {
+    json!({"session": session, "take": true, "take_id": id})
 }
 
 pub(super) fn follow_announcements(
@@ -142,6 +153,7 @@ pub(super) fn follow_announcements(
         signal: Arc::clone(&signal),
         newest_progress: Arc::default(),
         last_copy: 0,
+        unanswered_take: None,
     };
     let watch = follower.watch(&link);
     std::thread::Builder::new()
@@ -256,21 +268,39 @@ impl Follower {
         }
     }
 
-    fn read(&self, link: &Link, take: bool) -> Result<TerminalAnnouncements, LinkError> {
-        let answer = link.call(
-            ANNOUNCEMENTS,
-            json!({"session": self.session, "take": take}),
-            ASK_DEADLINE,
-        )?;
+    fn ask(&self, link: &Link, params: Value) -> Result<TerminalAnnouncements, LinkError> {
+        let answer = link.call(ANNOUNCEMENTS, params, ASK_DEADLINE)?;
         serde_json::from_value(answer).map_err(|error| {
             LinkError::of_response(&Value::from_iter([("message", error.to_string())]))
         })
     }
 
+    fn take(&mut self, link: &Link) -> Result<Vec<DesktopNotification>, LinkError> {
+        let id = self
+            .unanswered_take
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        let mut params = take_of(&self.session, id);
+        if !link.supports(ANNOUNCEMENTS, &params)
+            && let Some(fields) = params.as_object_mut()
+        {
+            fields.remove("take_id");
+        }
+        let taken = self.ask(link, params)?.notifications;
+        self.unanswered_take = None;
+        Ok(taken)
+    }
+
     fn catch_up(&mut self, link: &Link) -> Result<(), LinkError> {
+        if self.unanswered_take.is_some()
+            && let Some(inner) = self.inner.upgrade()
+        {
+            for asked in self.take(link)? {
+                queue_notification(&inner, sanitized_notification(asked.title, asked.body));
+            }
+        }
         let newest_before = *lock(&self.newest_progress);
         let asked_at = Instant::now();
-        let told = self.read(link, false)?;
+        let told = self.ask(link, read_of(&self.session))?;
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
@@ -301,7 +331,7 @@ impl Follower {
         if owned_elsewhere && !self.signal.pause(OWNER_GOES_FIRST) {
             return Ok(());
         }
-        for asked in self.read(link, true)?.notifications {
+        for asked in self.take(link)? {
             queue_notification(&inner, sanitized_notification(asked.title, asked.body));
         }
         Ok(())
@@ -664,6 +694,76 @@ mod tests {
         assert_eq!(clipboard(cx), "mine");
         view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
         announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_notification_is_shown_once_when_its_answer_is_cut_at_any_of_its_first_bytes(
+        cx: &mut TestAppContext,
+    ) {
+        for start in [0, 24, 48] {
+            assert!(cut_at_every_byte_from(start, cx), "no answer is so short");
+        }
+    }
+
+    #[gpui::test]
+    fn a_notification_is_shown_once_when_its_answer_is_cut_at_any_of_its_next_bytes(
+        cx: &mut TestAppContext,
+    ) {
+        for start in [72, 96, 120] {
+            assert!(cut_at_every_byte_from(start, cx), "no answer is so short");
+        }
+    }
+
+    #[gpui::test]
+    fn a_notification_is_shown_once_when_its_answer_is_cut_at_any_byte_up_to_its_last(
+        cx: &mut TestAppContext,
+    ) {
+        let mut start = 144;
+        while cut_at_every_byte_from(start, cx) {
+            start += 24;
+        }
+    }
+
+    fn cut_at_every_byte_from(start: usize, cx: &mut TestAppContext) -> bool {
+        fn takes(sent: &[u8]) -> bool {
+            let (_, content) = crate::test_server::frame_content(sent);
+            String::from_utf8_lossy(&content).contains(r#""take":true"#)
+        }
+        const IN_A_ROW: usize = 8;
+        const NOTIFICATIONS_IN_A_MINUTE: usize = 3;
+        let cx = &mut cx.clone();
+        cx.executor().allow_parking();
+        let mut passed_the_end = false;
+        let announcer = Announcer::start();
+        let cuts = crate::test_server::AnswerCuts::to_what(takes);
+        let link = window_link_through(cuts.endpoint(&announcer.server.endpoint));
+        let (view, notified, cx) = announcer.window_over(link, cx);
+        focus(&view, cx);
+        let mut told = Vec::new();
+        for turn in 0..NOTIFICATIONS_IN_A_MINUTE {
+            let at = start + turn * IN_A_ROW;
+            cuts.plan(&(at..at + IN_A_ROW).collect::<Vec<_>>());
+            let body = format!("cut at {at}");
+            let text = format!("copy {at}");
+            let copy = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &text);
+            announcer.announces(
+                &body.replace(' ', "_"),
+                &format!("\x1b]52;c;{copy}\x07\x1b]9;{body}\x07"),
+            );
+            until(&body, cx, |cx| {
+                notified.borrow().last() == Some(&body) && clipboard(cx) == text
+            });
+            told.push(body);
+            passed_the_end = cuts.made() < (turn + 1) * IN_A_ROW;
+            if passed_the_end {
+                break;
+            }
+        }
+        keep_running(cx, LONGER_THAN_THE_OWNER_WAIT);
+        assert_eq!(*notified.borrow(), told);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+        !passed_the_end
     }
 
     #[gpui::test]
