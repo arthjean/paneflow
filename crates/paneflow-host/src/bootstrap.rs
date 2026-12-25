@@ -34,8 +34,7 @@ const STARTUP_STEP_RECHECK: Duration = Duration::from_millis(250);
 pub const HOST_LOG_FILE_NAME: &str = "host.log";
 pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
-const RESTORE_WAIT: Duration = Duration::from_secs(120);
-pub const RESTORE_LAUNCH_DRAIN: Duration = Duration::from_secs(30);
+const RESTORE_WAIT: Duration = Duration::from_secs(30);
 const STOP_STEP_RECHECK: Duration = Duration::from_secs(1);
 pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
 const REPLACEMENT_RECHECK: Duration = Duration::from_millis(500);
@@ -885,7 +884,7 @@ impl Default for HostStart {
     fn default() -> Self {
         Self {
             lifetime: HostLifetime::OutlivesCaller,
-            restore: false,
+            restore: true,
             after_failures: false,
             flags: Vec::new(),
             variables: Vec::new(),
@@ -1006,15 +1005,8 @@ fn replacement_wait() -> Duration {
     REPLACEMENT_WAIT
 }
 
-fn restored_ready_wait() -> Duration {
-    STARTUP_WAIT
-        + restore_wait()
-        + RESTORE_LAUNCH_DRAIN
-        + crate::HostTimings::DEFAULT.shutdown_budget
-}
-
 fn longest_restart() -> Duration {
-    replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + restored_ready_wait() + PROBE_PATIENCE
+    replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + STARTUP_WAIT + PROBE_PATIENCE
 }
 
 fn legacy_client(home: &Path, patience: Duration) -> Option<HostClient> {
@@ -1076,7 +1068,6 @@ pub fn migrate_legacy_host(
         home,
         client_name,
         &HostStart {
-            restore: true,
             after_failures: true,
             ..HostStart::default()
         },
@@ -1132,7 +1123,6 @@ pub fn restart_host_with(
         home,
         client_name,
         &HostStart {
-            restore: true,
             after_failures: true,
             ..HostStart::default()
         },
@@ -1163,12 +1153,7 @@ fn start_host(
         source,
     })?;
     let mut child = spawn_detached_host(&executable, home, &log, start, writer)?;
-    let ready_wait = if restore {
-        restored_ready_wait()
-    } else {
-        STARTUP_WAIT
-    };
-    let deadline = Instant::now() + ready_wait;
+    let deadline = Instant::now() + STARTUP_WAIT;
     let instance = match await_ready(reader, deadline) {
         Ok(instance) => instance,
         Err(error) => {
@@ -1186,7 +1171,7 @@ fn start_host(
             if error.kind() == io::ErrorKind::TimedOut {
                 return Err(BootstrapError::StartupTimeout {
                     endpoint,
-                    waited: ready_wait,
+                    waited: STARTUP_WAIT,
                     log,
                     tail,
                 });
@@ -1246,7 +1231,7 @@ fn start_through(
     let repaired = service
         .repair(program, home)
         .map_err(|error| BootstrapError::Service(error.to_string()))?;
-    let deadline = Instant::now() + restored_ready_wait();
+    let deadline = Instant::now() + STARTUP_WAIT;
     loop {
         if let Err(error) = service.start(home, start.after_failures || repaired) {
             let state = service.state(home).ok().flatten();

@@ -462,18 +462,11 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
         ]}]
     });
     save_layout(&bench.home, &layout);
-    let path_a = manifest_path(&bench.home, &first);
-    let path_b = manifest_path(&bench.home, &second);
-    let repaired = read_manifest(&path_b).unwrap();
+    let path = manifest_path(&bench.home, &first);
+    let repaired = read_manifest(&path).unwrap();
     let mut broken = repaired.clone();
     broken.launch.shell = bench.work.join("missing-shell.exe").display().to_string();
-    broken
-        .launch
-        .env
-        .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "1500".into());
     write_manifest(&bench.home, &broken).unwrap();
-    let saved_a = std::fs::read(&path_a).unwrap();
-    let saved_b = std::fs::read(&path_b).unwrap();
     paneflow_host::cold_text::write(&bench.home, &first, "prior output").unwrap();
     let mut restore = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
     restore
@@ -482,34 +475,36 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
         .args(["serve", "--restore"])
         .stdin(std::process::Stdio::null());
     bench.host = Some(restore.spawn().unwrap());
-    let status = wait_for("the partial restore to fail", || {
-        bench.host.as_mut().unwrap().try_wait().unwrap()
+    bench.summary_until(&second, "the healthy pane going live", |summary| {
+        summary.live
     });
-    assert!(!status.success());
-    bench.host.take();
+    let given_up = bench.summary_until(&first, "the broken pane being given up", |summary| {
+        !summary.live && !summary.pending_launch
+    });
     assert!(
-        read_manifest(&path_a)
-            .unwrap()
+        given_up
+            .manifest
             .program_resume
             .get(record)
             .unwrap()
             .settled()
     );
-    assert!(std::fs::read(&path_a).unwrap() == saved_a);
-    assert!(std::fs::read(&path_b).unwrap() == saved_b);
+    assert!(bench.summary(&second).live);
+    bench.kill_host();
+    let kept = read_manifest(&path).unwrap();
+    assert!(kept.program_resume.get(record).unwrap().settled());
     assert_eq!(
         paneflow_host::cold_text::read(&bench.home, &first).as_deref(),
         Some("prior output")
     );
-    if let Ok(pid) = std::fs::read_to_string(bench.work.join("argv.pid")) {
-        assert!(paneflow_peer::process_start_time(pid.parse().unwrap()).is_none());
-        std::fs::remove_file(bench.work.join("argv.pid")).unwrap();
-        std::fs::remove_file(bench.work.join("argv.dump")).unwrap();
-    }
+    assert!(!bench.work.join("argv.pid").exists());
     write_manifest(&bench.home, &repaired).unwrap();
     bench.host = Some(restore.spawn().unwrap());
-    assert!(bench.summary(&first).live);
-    assert!(bench.summary(&second).live);
+    for session in [&first, &second] {
+        bench.summary_until(session, "the repaired pane going live", |summary| {
+            summary.live
+        });
+    }
     let (dump, _) = bench.dump();
     assert_exact_dump(&dump, &bench.trusted_argv());
 }

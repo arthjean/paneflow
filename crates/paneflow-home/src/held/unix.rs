@@ -117,6 +117,28 @@ impl Folder {
         Ok(Self { handle, path })
     }
 
+    pub fn folder_on_same_mount(&self, name: &OsStr) -> io::Result<Self> {
+        let folder = self.folder(name)?;
+        self.check_same_mount(&folder)?;
+        Ok(folder)
+    }
+
+    fn check_same_mount(&self, folder: &Self) -> io::Result<()> {
+        let same = same_mount(&self.handle, &folder.handle).map_err(|error| {
+            failed(
+                &folder.path,
+                &io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("mount identity is unavailable: {error}"),
+                ),
+            )
+        })?;
+        if !same {
+            return Err(refused(&folder.path, "is a mount point"));
+        }
+        Ok(())
+    }
+
     pub fn movable_folder(&self, name: &OsStr) -> io::Result<Self> {
         self.folder(name)
     }
@@ -355,6 +377,12 @@ impl Folder {
         self.delete_whole_named_in(name, false, ANY_ROOM)
     }
 
+    pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
+        let folder = self.folder_on_same_mount(name)?;
+        folder.delete_what_it_holds(None, false, ANY_ROOM, true)?;
+        self.delete_if_empty(&folder)
+    }
+
     pub fn delete_whole_named_in(
         &self,
         name: &OsStr,
@@ -368,7 +396,7 @@ impl Folder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
-        folder.delete_what_it_holds(None, unlocking, room)?;
+        folder.delete_what_it_holds(None, unlocking, room, false)?;
         self.delete_if_empty(&folder)
     }
 
@@ -476,6 +504,10 @@ impl Folder {
         open(&self.handle, OsStr::new("."), A_FOLDER, 0)?.sync_all()
     }
 
+    pub fn sync_file(&self, name: &OsStr) -> io::Result<()> {
+        self.file(name)?.sync_all()
+    }
+
     pub fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
         let file = match self.file(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
@@ -498,7 +530,7 @@ impl Folder {
     }
 
     pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
-        folder.delete_what_it_holds(None, false, ANY_ROOM)?;
+        folder.delete_what_it_holds(None, false, ANY_ROOM, false)?;
         self.delete_if_empty(folder)
     }
 
@@ -528,7 +560,7 @@ impl Folder {
         if !is_the_one(&folder.handle)? {
             return Err(replaced(path));
         }
-        folder.delete_what_it_holds(last, false, ANY_ROOM)?;
+        folder.delete_what_it_holds(last, false, ANY_ROOM, false)?;
         parent.delete_if_empty(&folder)
     }
 
@@ -537,6 +569,7 @@ impl Folder {
         last: Option<&OsStr>,
         unlocking: bool,
         room: Room,
+        same_mount: bool,
     ) -> io::Result<()> {
         let mut current = Self {
             handle: self.handle.try_clone()?,
@@ -556,6 +589,9 @@ impl Folder {
                     current.unlink(&name, 0)?;
                     continue;
                 };
+                if same_mount {
+                    current.check_same_mount(&inside)?;
+                }
                 let held = current.handle.metadata()?;
                 above.push(Above {
                     device: held.dev(),
@@ -568,13 +604,13 @@ impl Folder {
             let Some(parent) = above.pop() else {
                 return Ok(());
             };
-            current = current.back_in(&parent)?;
+            current = current.back_in(&parent, same_mount)?;
             current.unlink(&parent.entered, libc::AT_REMOVEDIR)?;
             left = parent.left;
         }
     }
 
-    fn back_in(mut self, parent: &Above) -> io::Result<Self> {
+    fn back_in(mut self, parent: &Above, check_mount: bool) -> io::Result<Self> {
         let flags = ONLY_ITS_PLACE | A_FOLDER;
         let handle = open(&self.handle, OsStr::new(".."), flags, 0)
             .map_err(|error| failed(&self.path, &error))?;
@@ -583,10 +619,14 @@ impl Folder {
             return Err(changed(&self.path));
         }
         self.path.pop();
-        Ok(Self {
+        let above = Self {
             handle,
             path: self.path,
-        })
+        };
+        if check_mount && !same_mount(&self.handle, &above.handle)? {
+            return Err(changed(&above.path));
+        }
+        Ok(above)
     }
 
     fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
@@ -638,6 +678,40 @@ fn done(result: libc::c_int) -> io::Result<()> {
 
 fn is_not_a_real_folder(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+}
+
+#[cfg(target_os = "linux")]
+fn same_mount(first: &File, second: &File) -> io::Result<bool> {
+    fn mount_id(file: &File) -> io::Result<u64> {
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+        info.lines()
+            .find_map(|line| line.strip_prefix("mnt_id:"))
+            .and_then(|id| id.trim().parse().ok())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Unsupported, "mount identity is unavailable")
+            })
+    }
+    Ok(mount_id(first)? == mount_id(second)?)
+}
+
+#[cfg(target_os = "macos")]
+fn same_mount(first: &File, second: &File) -> io::Result<bool> {
+    fn mounted_at(file: &File) -> io::Result<[libc::c_char; 1024]> {
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        done(unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) })?;
+        Ok(unsafe { info.assume_init() }.f_mntonname)
+    }
+
+    Ok(first.metadata()?.dev() == second.metadata()?.dev()
+        && mounted_at(first)? == mounted_at(second)?)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn same_mount(_: &File, _: &File) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "mount identity is unavailable",
+    ))
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {

@@ -9,6 +9,7 @@ use paneflow_api::methods::events::{EmittedEvent, EventData, EventIds};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{AvailableAction, SurfaceType};
 use paneflow_config::schema::SurfaceDefinition;
+use paneflow_home::held::Folder;
 use paneflow_host::drawn::{DrawnProgram, Screen, ScreenHandle};
 use paneflow_host::protocol::{ERR_BUSY, ERR_DEADLINE};
 use paneflow_layout::{Op, Surface, SurfaceId};
@@ -22,6 +23,7 @@ use super::{Registered, RunningSurface, Starting, Surfaces};
 use crate::layout_authority::{ConnectionId, WantedSurface};
 use crate::registry::ServeError;
 use crate::server::Worker;
+use crate::surface_states::StatePart;
 
 pub(super) enum Stage {
     Starting,
@@ -37,6 +39,7 @@ pub(crate) struct Running {
     pub(super) streams: OpenStreams,
     calls: Arc<Slots>,
     events: Arc<Slots>,
+    saves: Arc<Slots>,
     presence: Arc<Presence>,
     canvas: Arc<Canvas>,
 }
@@ -113,6 +116,14 @@ impl Running {
         );
         settled.store(true, Ordering::Release);
         answer
+    }
+
+    pub(super) fn surface(&self) -> u64 {
+        self.presence.surface()
+    }
+
+    pub(super) fn save(&self, folder: Arc<Folder>) -> Result<bool, ServeError> {
+        self.ask(&self.saves, "a save", move |surface| surface.save(&folder))
     }
 
     fn is(&self, other: &Self) -> bool {
@@ -332,6 +343,7 @@ pub(super) struct Instance {
     pub(super) type_name: String,
     pub(super) placed: bool,
     pub(super) try_now: bool,
+    pub(super) save_at: Option<Instant>,
     failures: u32,
     failure: Option<String>,
     waiting: Vec<EventData>,
@@ -345,6 +357,7 @@ impl Instance {
             type_name: registered.described.name.clone(),
             placed,
             try_now: false,
+            save_at: None,
             failures,
             failure: None,
             waiting: Vec::new(),
@@ -382,6 +395,18 @@ impl SurfaceHandle {
             );
         }
         Ok(())
+    }
+
+    pub fn changed(&self) {
+        if let Some(worker) = self.worker.upgrade()
+            && let Some(instance) = worker
+                .surfaces
+                .live()
+                .get_mut(&self.surface)
+                .filter(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))
+        {
+            instance.save_at.get_or_insert_with(Instant::now);
+        }
     }
 
     pub fn end(&self) {
@@ -637,6 +662,14 @@ impl Worker {
         let started = registered
             .startable(definition)
             .and_then(|definition| {
+                let saved = self
+                    .layout
+                    .saved_state(surface, StatePart::Contents)
+                    .map_err(|error| {
+                        ServeError::invalid_params(format!(
+                            "cannot open saved surface state: {error}"
+                        ))
+                    })?;
                 let (presence, slot) = take()?;
                 registered.run_in(
                     slot,
@@ -645,6 +678,7 @@ impl Worker {
                         let surface = driver.start(Starting {
                             surface,
                             definition,
+                            saved,
                             handle,
                         })?;
                         Ok(Leaving {
@@ -663,6 +697,7 @@ impl Worker {
                 streams: OpenStreams::default(),
                 calls: Arc::default(),
                 events: Arc::new(Slots::of(1)),
+                saves: Arc::new(Slots::of(1)),
                 presence: started.presence,
                 canvas: started.canvas,
             });

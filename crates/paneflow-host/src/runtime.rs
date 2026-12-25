@@ -940,10 +940,21 @@ impl SessionRuntime {
     }
 
     pub fn input_from(&self, bytes: Vec<u8>, origin: InputOrigin) -> Result<usize, RuntimeError> {
+        self.queue_input(bytes, origin)?.wait()
+    }
+
+    pub(crate) fn queue_input(
+        &self,
+        bytes: Vec<u8>,
+        origin: InputOrigin,
+    ) -> Result<PendingReply<usize>, RuntimeError> {
         if !self.is_live() {
             return Err(RuntimeError::NotLive);
         }
-        self.ask(|reply| Command::Input(bytes, origin, reply))
+        let deadline = Instant::now() + REQUEST_DEADLINE;
+        self.send_within(deadline, REQUEST_DEADLINE, |reply| {
+            Command::Input(bytes, origin, reply)
+        })
     }
 
     pub(crate) fn input_parts(
@@ -1051,11 +1062,15 @@ pub struct PendingReply<T> {
 
 impl<T> PendingReply<T> {
     pub fn wait(self) -> Result<T, RuntimeError> {
+        self.answer().unwrap_or_else(Err)
+    }
+
+    pub(crate) fn answer(self) -> Result<Result<T, RuntimeError>, RuntimeError> {
         match self
             .reply
             .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
         {
-            Ok(result) => result,
+            Ok(result) => Ok(result),
             Err(RecvTimeoutError::Timeout) => Err(RuntimeError::Deadline(self.budget)),
             Err(RecvTimeoutError::Disconnected) => Err(RuntimeError::Gone),
         }
@@ -1131,6 +1146,7 @@ struct Session {
     pending_ground: Vec<GroundOp>,
     writer: Option<SyncSender<Vec<u8>>>,
     drawn: Option<Arc<drawn::Line>>,
+    test_input_delay: Option<Duration>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child_pid: u32,
     process_tree: OwnedTree,
@@ -1505,7 +1521,7 @@ fn start_child(
             command.env(WSLENV, kept);
         }
     }
-    if let Some(delay) = test_spawn_delay(&spec.env) {
+    if let Some(delay) = test_delay(&spec.env, "PANEFLOW_TEST_SPAWN_DELAY_MS") {
         std::thread::sleep(delay);
     }
     observer(RuntimeNotice::ChildStarting);
@@ -1669,6 +1685,7 @@ impl Session {
             pending_ground: Vec::new(),
             writer: None,
             drawn: None,
+            test_input_delay: test_delay(&spec.env, "PANEFLOW_TEST_INPUT_DELAY_MS"),
             far: None,
             master: None,
             child_pid: 0,
@@ -2601,6 +2618,9 @@ impl Session {
                 let _ = reply.send(result);
             }
             Command::Input(bytes, origin, reply) => {
+                if let Some(delay) = self.test_input_delay {
+                    std::thread::sleep(delay);
+                }
                 let _ = reply.send(self.send_input(bytes, origin));
             }
             Command::Resize {
@@ -3480,14 +3500,14 @@ fn is_user_input(bytes: &[u8]) -> bool {
 }
 
 #[cfg(debug_assertions)]
-fn test_spawn_delay(env: &BTreeMap<String, String>) -> Option<Duration> {
-    env.get("PANEFLOW_TEST_SPAWN_DELAY_MS")
+fn test_delay(env: &BTreeMap<String, String>, name: &str) -> Option<Duration> {
+    env.get(name)
         .and_then(|delay| delay.parse::<u64>().ok())
         .map(|delay| Duration::from_millis(delay.min(30_000)))
 }
 
 #[cfg(not(debug_assertions))]
-fn test_spawn_delay(_env: &BTreeMap<String, String>) -> Option<Duration> {
+fn test_delay(_env: &BTreeMap<String, String>, _name: &str) -> Option<Duration> {
     None
 }
 

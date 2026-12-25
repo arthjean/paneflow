@@ -63,7 +63,8 @@ fn resume_intent(
         | HostLinkState::Attached
         | HostLinkState::CatchingUp
         | HostLinkState::Reconnecting
-        | HostLinkState::WaitingForAnotherPane => None,
+        | HostLinkState::WaitingForAnotherPane
+        | HostLinkState::WaitingForTheSavedState(_) => None,
     }
 }
 
@@ -105,6 +106,7 @@ impl TerminalView {
         match &self.terminal.host_link {
             HostLinkState::Attaching
             | HostLinkState::WaitingForAnotherPane
+            | HostLinkState::WaitingForTheSavedState(_)
             | HostLinkState::Unavailable(_) => self.attach_remote_again(cx),
             HostLinkState::Ended(_) => {
                 let shown = self.launches.shown;
@@ -179,6 +181,7 @@ impl TerminalView {
             confine_to: None,
             fallback_to: None,
             space_env: None,
+            declared: None,
         };
         let (mut terminal, pending) = TerminalState::new_pending_with_shell_quoting(
             80,
@@ -218,7 +221,7 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             let resolved = host_link::resolve_until_settled(
                 session.clone(),
-                async || {
+                async |_| {
                     let (link, session) = (link.clone(), session.clone());
                     let shown_in = started_for.clone();
                     executor
@@ -431,11 +434,11 @@ impl TerminalView {
                     .await;
                 let resolved = host_link::resolve_until_settled(
                     request.session.clone(),
-                    async || {
+                    async |server| {
                         let attempt = request.clone();
                         let shown_in = started_for.clone();
                         smol::unblock(move || {
-                            host_link::resolve(attempt, &|| shown_in.was_shut_down())
+                            host_link::resolve(attempt, server, &|| shown_in.was_shut_down())
                         })
                         .await
                     },
@@ -847,6 +850,7 @@ impl TerminalView {
                 None,
                 None,
             ),
+            HostLinkState::WaitingForTheSavedState(why) => (why.clone(), None, None),
             HostLinkState::CatchingUp => ("Catching up with the program".into(), None, None),
             HostLinkState::Reconnecting if self.terminal.remote => {
                 ("Reconnecting".into(), None, None)
@@ -875,7 +879,11 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (text, action, secondary) = self.host_link_notice()?;
-        let wraps = matches!(&self.terminal.host_link, HostLinkState::Ended(end) if end.access_was_removed());
+        let wraps = match &self.terminal.host_link {
+            HostLinkState::Ended(end) => end.access_was_removed(),
+            HostLinkState::WaitingForTheSavedState(_) => true,
+            _ => false,
+        };
 
         let mut bar = div()
             .flex()
@@ -1750,6 +1758,151 @@ mod tests {
         }
         server.stop();
         shown
+    }
+
+    #[gpui::test]
+    fn a_pane_waits_for_its_unread_saved_state_then_attaches_by_itself(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if !crate::app::layout_pins::ran_in_its_own_home(
+            a_pane_waits_for_its_unread_saved_state_then_attaches_by_itself,
+        ) {
+            a_restored_pane_waits_for_the_server(cx, true);
+        }
+    }
+
+    #[gpui::test]
+    fn a_pane_with_a_pending_restore_waits_if_its_server_stops(cx: &mut gpui::TestAppContext) {
+        if !crate::app::layout_pins::ran_in_its_own_home(
+            a_pane_with_a_pending_restore_waits_if_its_server_stops,
+        ) {
+            a_restored_pane_waits_for_the_server(cx, false);
+        }
+    }
+
+    fn a_restored_pane_waits_for_the_server(cx: &mut gpui::TestAppContext, withhold_copy: bool) {
+        use crate::test_server::{TestServer, Withheld, call};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let patience = Duration::from_secs(60);
+        let home = paneflow_home::paneflow_home().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let config = json!({"default_shell": shell, "shell_integration": false});
+        std::fs::write(home.join("paneflow.json"), config.to_string()).unwrap();
+        let config = serde_json::from_value(config).unwrap();
+        cx.update(|cx| crate::config_snapshot::publish(&config, cx));
+
+        let server = TestServer::start(&home);
+        let made = call(
+            &server.endpoint,
+            "workspace.create",
+            json!({"name": "w", "cwd": home}),
+            patience,
+        );
+        assert!(made.is_object(), "{made}");
+        let shown = call(&server.endpoint, "layout.view", json!({}), patience);
+        let surface = &shown["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["surface"];
+        let surface_id = surface["id"].as_u64().unwrap();
+        let deadline = Instant::now() + patience;
+        let session = loop {
+            if let Some(row) = server.host().list(None).into_iter().find(|row| row.live) {
+                break row.manifest.session;
+            }
+            assert!(Instant::now() < deadline, "the first terminal never ran");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        server.stop();
+        let record = withhold_copy.then(|| {
+            let versions = paneflow_home::surface_states_dir_in(&home)
+                .join(surface_id.to_string())
+                .join("session");
+            let copies: Vec<_> = std::fs::read_dir(versions).unwrap().flatten().collect();
+            let [copy] = copies.as_slice() else {
+                panic!("a stopped server leaves one copy: {copies:?}");
+            };
+            let withheld = Withheld::new(copy.path().join("record.json"), &home);
+            std::fs::remove_file(paneflow_host::manifest::manifest_path(&home, &session)).unwrap();
+            withheld
+        });
+
+        let server = TestServer::start_after(&home, |host| {
+            if !withhold_copy {
+                host.expect_restore(&session, true);
+                assert!(host.inspect(&session).unwrap().pending_launch);
+            }
+        });
+        if withhold_copy {
+            server.restore_every_terminal();
+        }
+        let view = cx.new(|cx| {
+            let mut view =
+                TerminalView::attach_restored(1, Some(home.clone()), None, session.clone(), cx);
+            view.launch.surface_id = surface_id;
+            view.recover_when_restored();
+            view
+        });
+        let settle = |done: fn(&HostLinkState) -> bool| {
+            let deadline = Instant::now() + patience;
+            loop {
+                cx.run_until_parked();
+                let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
+                if done(&shown) || Instant::now() >= deadline {
+                    let notice = view.read_with(cx, |view, _| view.host_link_notice());
+                    let id = view.read_with(cx, |view, _| view.terminal.session_id.clone());
+                    break (shown, notice, id);
+                }
+                let step = Duration::from_millis(20);
+                std::thread::sleep(step);
+                cx.executor().advance_clock(step);
+            }
+        };
+        let (link, notice, waiting_for) = settle(|link| *link != HostLinkState::Attaching);
+        assert_eq!(waiting_for, session);
+        if withhold_copy {
+            let (message, action, _) = notice.expect("the pane says why it waits");
+            assert!(message.contains("cannot be read yet"), "{message}");
+            assert!(message.contains("record.json"), "{message}");
+            assert!(action.is_none());
+            assert!(server.host().list(None).is_empty(), "nothing new started");
+        } else {
+            assert_eq!(link, HostLinkState::Reconnecting);
+            assert!(!server.host().inspect(&session).unwrap().live);
+        }
+
+        let endpoint = server.endpoint.clone();
+        server.stop();
+        const NO_SERVER: &str = "The terminal server is stopped. Waiting for it to start.";
+        let (shown, notice, waiting_for) = settle(|link| match link {
+            HostLinkState::WaitingForTheSavedState(message) => message == NO_SERVER,
+            HostLinkState::Attached | HostLinkState::Ended(_) | HostLinkState::Unavailable(_) => {
+                true
+            }
+            _ => false,
+        });
+        assert_eq!(
+            shown,
+            HostLinkState::WaitingForTheSavedState(NO_SERVER.into())
+        );
+        assert_eq!(notice, Some((NO_SERVER.into(), None, None)));
+        assert_eq!(waiting_for, session);
+        assert!(host_link::connect(&endpoint).is_err());
+
+        if let Some(record) = record {
+            record.give_back();
+        }
+        let server = TestServer::start(&home);
+        server.restore_every_terminal();
+        let (link, _, attached_to) = settle(|link| {
+            matches!(
+                link,
+                HostLinkState::Attached | HostLinkState::Ended(_) | HostLinkState::Unavailable(_)
+            )
+        });
+        assert_eq!((link, attached_to), (HostLinkState::Attached, session));
+        view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        server.stop();
     }
 
     #[test]

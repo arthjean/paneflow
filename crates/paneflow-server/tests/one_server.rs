@@ -345,6 +345,14 @@ fn a_confirmed_restart_restores_both_workspaces() {
     assert_eq!(host_identity(home).pid, successor.id());
     let mut window =
         HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while !before
+        .iter()
+        .all(|prior| window.inspect(&prior.session).unwrap().live)
+    {
+        assert!(Instant::now() < deadline, "a terminal never came back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let resumed = window.inspect(&reporter.session).unwrap();
     assert!(
         resumed

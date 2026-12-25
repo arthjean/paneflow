@@ -203,6 +203,14 @@ impl TestServer {
         &self.host
     }
 
+    pub(crate) fn restore_every_terminal(&self) {
+        if let Some(worker) = &self.worker {
+            worker
+                .worker()
+                .restore_sessions(paneflow_serve::surface_types::Restored::Everything, || ());
+        }
+    }
+
     pub(crate) fn stop(mut self) {
         self.shut();
     }
@@ -235,6 +243,49 @@ impl TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.shut();
+    }
+}
+
+pub(crate) struct Withheld {
+    file: PathBuf,
+    #[cfg(windows)]
+    held: std::fs::File,
+    #[cfg(unix)]
+    aside: PathBuf,
+}
+
+#[cfg(windows)]
+impl Withheld {
+    pub(crate) fn new(file: PathBuf, _: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(&file)
+            .unwrap();
+        Self { file, held }
+    }
+
+    pub(crate) fn give_back(self) {
+        assert!(self.file.exists());
+        drop(self.held);
+    }
+}
+
+#[cfg(unix)]
+impl Withheld {
+    pub(crate) fn new(file: PathBuf, home: &Path) -> Self {
+        let aside = home.join("record.aside");
+        std::fs::hard_link(&file, &aside).unwrap();
+        let folder = home.join("record.folder");
+        std::os::unix::fs::symlink(home, &folder).unwrap();
+        std::fs::rename(&folder, &file).unwrap();
+        Self { file, aside }
+    }
+
+    pub(crate) fn give_back(self) {
+        std::fs::rename(&self.aside, &self.file).unwrap();
     }
 }
 

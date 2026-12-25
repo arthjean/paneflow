@@ -11,7 +11,7 @@ use crate::layout::{LayoutTree, SplitDirection};
 use crate::pane::PaneSurface;
 
 pub(super) fn surface_definition(surface: &PaneSurface, cx: &App) -> SurfaceDefinition {
-    match surface {
+    let shown = match surface {
         PaneSurface::Terminal(view) => {
             let terminal = &view.read(cx).terminal;
             SurfaceDefinition {
@@ -33,7 +33,8 @@ pub(super) fn surface_definition(surface: &PaneSurface, cx: &App) -> SurfaceDefi
             ..SurfaceDefinition::default()
         },
         PaneSurface::Unsupported(view) => view.read(cx).definition.clone(),
-    }
+    };
+    crate::surface_ui::as_declared(surface, shown, cx)
 }
 
 impl LayoutBridge {
@@ -85,7 +86,11 @@ impl LayoutBridge {
         }
         let drawn_by_the_server = definition.has_session() && !definition.is_terminal();
         if !drawn_by_the_server {
+            let kind = crate::surface_ui::DeclaredType::of(&live);
             definition.surface_type = live.surface_type;
+            if let Some(kind) = kind {
+                definition = kind.on(definition);
+            }
         }
         definition.custom_name = live.custom_name;
         definition.session = live.session;

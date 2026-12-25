@@ -297,8 +297,8 @@ fn a_worktree_that_a_layout_set_aside_may_still_use_is_kept_and_listed() {
         ignore_a_secret_in(&bench.path);
         let lost = bound_session(&bench.link, bench.stays);
         bench.close(&bench.link, bench.feature, 600);
-        bench.link.close();
         bench.server.stop();
+        bench.link.close();
         spoil(bench.home.path(), &lost, whole_file);
 
         for start in ["first", "second"] {
@@ -364,8 +364,8 @@ fn a_folder_that_took_the_place_of_the_worktree_while_the_server_was_down_is_kep
         let mut bench = Bench::start();
         bench.close(&bench.link, bench.feature, 600);
         bench.stays_on_disk();
-        bench.link.close();
         bench.server.stop();
+        bench.link.close();
         let aside = bench.root.path().join("aside");
         bench.move_the_folder_to(&aside);
         let kept = if is_a_link {

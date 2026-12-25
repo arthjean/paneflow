@@ -27,6 +27,51 @@ fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct DeclaredType(SurfaceDefinition);
+
+impl DeclaredType {
+    pub(crate) fn of(definition: &SurfaceDefinition) -> Option<Self> {
+        let built_in = [TERMINAL_SURFACE, DOCUMENT_SURFACE].contains(&definition.type_name());
+        (!built_in).then(|| {
+            Self(SurfaceDefinition {
+                surface_type: definition.surface_type.clone(),
+                variant: definition.variant.clone(),
+                ui: definition.ui.clone(),
+                options: definition.options.clone(),
+                ..SurfaceDefinition::default()
+            })
+        })
+    }
+
+    pub(crate) fn on(&self, shown: SurfaceDefinition) -> SurfaceDefinition {
+        let Self(declared) = self.clone();
+        SurfaceDefinition {
+            surface_type: declared.surface_type,
+            variant: declared.variant,
+            ui: declared.ui,
+            options: declared.options,
+            ..shown
+        }
+    }
+}
+
+pub(crate) fn as_declared(
+    surface: &PaneSurface,
+    shown: SurfaceDefinition,
+    cx: &gpui::App,
+) -> SurfaceDefinition {
+    let declared = match surface {
+        PaneSurface::Terminal(view) => view.read(cx).declared_type(),
+        PaneSurface::Markdown(view) => view.read(cx).declared_type.as_ref(),
+        PaneSurface::Unsupported(_) => None,
+    };
+    match declared {
+        Some(declared) => declared.on(shown),
+        None => shown,
+    }
+}
+
 pub(crate) fn known_ui(definition: &SurfaceDefinition) -> Option<KnownUi> {
     interfaces(definition).into_iter().find_map(|ui| match ui {
         "terminal" => Some(KnownUi::Terminal),
@@ -44,9 +89,11 @@ pub(crate) fn view_without_terminal<T: 'static>(
 ) -> Option<PaneSurface> {
     match known_ui(definition) {
         Some(KnownUi::Terminal) if definition.is_terminal() || definition.session.is_some() => None,
-        Some(KnownUi::Document(path)) => Some(PaneSurface::Markdown(
-            cx.new(|cx| MarkdownView::open(path, cx)),
-        )),
+        Some(KnownUi::Document(path)) => Some(PaneSurface::Markdown(cx.new(|cx| {
+            let mut view = MarkdownView::open(path, cx);
+            view.declared_type = DeclaredType::of(definition);
+            view
+        }))),
         Some(KnownUi::Terminal) | None => {
             let definition = definition.clone();
             Some(PaneSurface::Unsupported(cx.new(|cx| UnsupportedView {

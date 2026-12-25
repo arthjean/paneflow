@@ -990,6 +990,39 @@ fn a_stopped_server_leaves_no_terminal_on_its_hosts() {
     assert!(rows.iter().all(|row| row["live"] == false), "{rows:?}");
 }
 
+#[test]
+fn a_restart_brings_back_the_local_terminal_and_never_starts_the_remote_one_here() {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, local) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
+    );
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    let mut client = Client::of(&near);
+    wait_for("the local terminal", || {
+        near.sessions()
+            .iter()
+            .any(|row| row["live"] == true)
+            .then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let rows = near.sessions();
+    let live = rows.iter().filter(|row| row["live"] == true).count();
+    assert_eq!(live, 1, "{rows:?}");
+    let shown = client.surfaces(workspace);
+    let remote = shown
+        .iter()
+        .find(|surface| surface["surface_id"] == created["surface_id"])
+        .unwrap_or_else(|| panic!("{shown:?}"));
+    assert!(!remote.to_string().contains("restore_failed"), "{remote}");
+}
+
 fn far_workspaces(machine: &Machine) -> usize {
     let listed = asked(
         &mut control(machine.home.path()),

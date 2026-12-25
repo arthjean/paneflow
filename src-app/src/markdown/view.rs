@@ -43,6 +43,7 @@ static MARKDOWN_VIEW_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct MarkdownView {
     pub path: PathBuf,
+    pub(crate) declared_type: Option<crate::surface_ui::DeclaredType>,
     ast: Option<Vec<MdNode>>,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -125,6 +126,7 @@ impl MarkdownView {
         .detach();
         Self {
             path,
+            declared_type: None,
             ast: None,
             error: Some("Loading...".into()),
             focus_handle: cx.focus_handle(),

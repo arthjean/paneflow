@@ -22,6 +22,7 @@ pub mod config_runtime;
 pub mod control_follow;
 pub mod control_lane;
 pub mod controller;
+mod conversations;
 pub mod core;
 pub mod core_link;
 mod departure;
@@ -46,6 +47,7 @@ pub mod snapshot_digest;
 pub mod state;
 pub mod state_store;
 pub mod structural;
+pub mod surface_states;
 pub mod surface_types;
 pub mod sweep;
 #[cfg(test)]

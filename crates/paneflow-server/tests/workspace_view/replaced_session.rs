@@ -58,7 +58,11 @@ fn a_session_that_replaces_another_stays_the_program_of_its_surface_after_a_rest
     let server = restart_server(home.path());
     let (window, _events) = open_link(&server, "app");
     assert_eq!(bound_session(&window, workspace), after);
-    assert!(is_live(&window, &after));
+    let deadline = Instant::now() + PATIENCE;
+    while !is_live(&window, &after) {
+        assert!(Instant::now() < deadline, "the program never came back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(!is_live(&window, &before));
     assert_eq!(sweep(&window), json!([]));
     assert!(is_live(&window, &after));

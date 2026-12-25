@@ -628,6 +628,13 @@ impl WorkerLane for ControlLane {
             .start_in_surface(paneflow_layout::SurfaceId(surface), session, start)
     }
 
+    fn why_not_known_yet(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+    ) -> Option<paneflow_host::HostError> {
+        self.worker.upgrade()?.surfaces.why_not_known_yet(session)
+    }
+
     fn work_counters(&self) -> Option<Value> {
         self.worker.upgrade().map(|worker| worker.work_counters())
     }

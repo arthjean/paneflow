@@ -1209,6 +1209,14 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                     );
                 }
                 HostError::SurfaceGone(_) => ERR_SURFACE_GONE,
+                HostError::SurfaceUnavailable { availability, .. } => {
+                    return error_envelope(
+                        id,
+                        protocol::ERR_SURFACE_UNAVAILABLE,
+                        error.to_string(),
+                        Some(availability.to_value()),
+                    );
+                }
                 HostError::LayoutNotSaved(_) => {
                     return error_envelope(
                         id,
@@ -1221,6 +1229,17 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
             error_envelope(id, code, error.to_string(), None)
         }
     }
+}
+
+fn place_to_start<'a>(
+    host: &'a SessionHost,
+    asked: Option<u64>,
+    session: &SessionId,
+) -> Option<(u64, &'a Arc<dyn crate::worker_lane::WorkerLane>)> {
+    let lane = host.worker_lane()?;
+    let shown = || Some(lane.terminal_address(session.as_str())?.1);
+    let surface = asked.or_else(shown)?;
+    Some((surface, lane))
 }
 
 fn param_session(params: &Value) -> Result<SessionId, DispatchError> {
@@ -1366,11 +1385,11 @@ fn dispatch(
         "session.create" => {
             let mut request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| DispatchError::Params(format!("invalid create request: {e}")))?;
-            let placed = param_u64(params, "surface_id")?.zip(host.worker_lane());
-            let Some((surface, lane)) = placed else {
+            let session = request.session.get_or_insert_default().clone();
+            let asked = param_u64(params, "surface_id")?;
+            let Some((surface, lane)) = place_to_start(host, asked, &session) else {
                 return Ok(to_value(&host.create_for(caller, request)?));
             };
-            let session = request.session.get_or_insert_default().clone();
             let started = lane.start_in_surface(surface, &session, &mut || {
                 host.create_for(caller, request.clone())
             })?;
@@ -1378,7 +1397,14 @@ fn dispatch(
         }
         "session.inspect" => {
             let session = param_session(params)?;
-            Ok(to_value(&host.inspect(&session)?))
+            let known = host.inspect(&session).or_else(|_| {
+                let lane = host.worker_lane();
+                match lane.and_then(|lane| lane.why_not_known_yet(&session)) {
+                    Some(not_yet) => Err(not_yet),
+                    None => host.inspect(&session),
+                }
+            })?;
+            Ok(to_value(&known))
         }
         "session.resume_records" => {
             let session = match params.get("session") {
@@ -1406,11 +1432,7 @@ fn dispatch(
             let resume = param_resume(params, Some("resume"))?;
             let mut restart = || host.restart_for(caller, &session, generation, resume.as_ref());
             let asked = param_u64(params, "surface_id")?;
-            let placed = host.worker_lane().and_then(|lane| {
-                let shown = || Some(lane.terminal_address(session.as_str())?.1);
-                asked.or_else(shown).map(|surface| (surface, lane))
-            });
-            let restarted = match placed {
+            let restarted = match place_to_start(host, asked, &session) {
                 Some((surface, lane)) => lane.start_in_surface(surface, &session, &mut restart)?,
                 None => restart()?,
             };

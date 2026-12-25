@@ -484,6 +484,7 @@ impl TerminalView {
             env,
             shell,
             on_another_host,
+            declared,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -498,6 +499,7 @@ impl TerminalView {
                 surface_id: 0,
                 shell,
                 on_another_host,
+                declared,
             },
             SessionIntent::Create,
             None,
@@ -516,6 +518,7 @@ impl TerminalView {
             env,
             shell,
             on_another_host,
+            declared,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -530,6 +533,7 @@ impl TerminalView {
                 surface_id: 0,
                 shell,
                 on_another_host,
+                declared,
             },
             SessionIntent::Create,
             None,
@@ -548,6 +552,7 @@ impl TerminalView {
             env,
             shell,
             on_another_host,
+            declared,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -562,6 +567,7 @@ impl TerminalView {
                 surface_id: 0,
                 shell,
                 on_another_host,
+                declared,
             },
             SessionIntent::Reattach,
             Some(session),
@@ -1066,6 +1072,10 @@ impl TerminalView {
             .or_else(|| self.launch.saved_sandbox_folder().cloned())
     }
 
+    pub(crate) fn declared_type(&self) -> Option<&crate::surface_ui::DeclaredType> {
+        self.launch.declared.as_ref()
+    }
+
     pub(crate) fn shell(&self) -> Option<String> {
         self.launch.shell.clone()
     }
@@ -1114,6 +1124,7 @@ impl TerminalView {
                 surface_id: crate::layout_ids::allocate(),
                 shell: None,
                 on_another_host: false,
+                declared: None,
             },
             terminal,
             cx,
@@ -1140,6 +1151,7 @@ pub(crate) struct SurfaceStart {
     pub(crate) env: Option<std::collections::HashMap<String, String>>,
     pub(crate) shell: Option<String>,
     pub(crate) on_another_host: bool,
+    pub(crate) declared: Option<crate::surface_ui::DeclaredType>,
 }
 
 impl From<Option<std::collections::HashMap<String, String>>> for SurfaceStart {
@@ -1157,6 +1169,7 @@ impl From<&paneflow_config::schema::SurfaceDefinition> for SurfaceStart {
             env: definition.env.clone(),
             shell: definition.shell.clone(),
             on_another_host: definition.host.is_some(),
+            declared: crate::surface_ui::DeclaredType::of(definition),
         }
     }
 }
@@ -1174,6 +1187,7 @@ struct HostedLaunch {
     surface_id: u64,
     shell: Option<String>,
     on_another_host: bool,
+    declared: Option<crate::surface_ui::DeclaredType>,
 }
 
 impl HostedLaunch {
@@ -2449,6 +2463,7 @@ mod tests {
                 ),
                 ("GIT_AUTHOR_NAME".to_string(), "Work Me".to_string()),
             ])),
+            declared: None,
         };
         let env = launch.launch_env().expect("a launch env");
         assert_eq!(

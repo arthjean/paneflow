@@ -163,6 +163,10 @@ impl Folder {
         )
     }
 
+    pub fn folder_on_same_mount(&self, name: &OsStr) -> io::Result<Self> {
+        self.folder(name)
+    }
+
     pub fn movable_folder(&self, name: &OsStr) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
@@ -319,6 +323,10 @@ impl Folder {
 
     pub fn delete_whole_named(&self, name: &OsStr) -> io::Result<()> {
         self.delete_whole_named_in(name, false, ANY_ROOM)
+    }
+
+    pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
+        self.delete_whole_named(name)
     }
 
     pub fn delete_whole_named_in(
@@ -485,6 +493,11 @@ impl Folder {
 
     pub fn sync(&self) -> io::Result<()> {
         Ok(())
+    }
+
+    pub fn sync_file(&self, name: &OsStr) -> io::Result<()> {
+        self.regular_file(name, FILE_GENERIC_WRITE, SHARED_WITH_ALL)?
+            .sync_all()
     }
 
     pub fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {

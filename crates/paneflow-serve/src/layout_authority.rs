@@ -1,3 +1,5 @@
+mod saved;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -86,16 +88,27 @@ fn with_the_files_found(home: &Path, known: &[SetAside]) -> std::io::Result<Vec<
     Ok(kept)
 }
 
-fn note_the_sessions_of_then(
+fn note_what_was_there_then(
     home: &Path,
     host: &crate::core::Core,
     store: &mut StateStore,
     set_aside: Vec<SetAside>,
 ) -> Vec<SetAside> {
     let mut set_aside = with_the_files_found(home, &set_aside).unwrap_or(set_aside);
-    if set_aside.iter().all(|aside| aside.sessions_then.is_some()) {
+    if set_aside
+        .iter()
+        .all(|aside| aside.sessions_then.is_some() && aside.copies_then.is_some())
+    {
         return set_aside;
     }
+    let surface_states = paneflow_home::surface_states_dir_in(home);
+    let copies = crate::surface_states::copies_in(home, &surface_states)
+        .inspect_err(|error| {
+            log::warn!(
+                "paneflow-serve: the saved surfaces are not listed, so no copy is removed: {error}"
+            );
+        })
+        .ok();
     let listed: BTreeSet<SessionId> = host
         .host()
         .list(None)
@@ -104,10 +117,11 @@ fn note_the_sessions_of_then(
         .collect();
     for aside in &mut set_aside {
         aside.sessions_then.get_or_insert_with(|| listed.clone());
+        aside.copies_then = aside.copies_then.take().or_else(|| copies.clone());
     }
     if let Err(error) = store.remember_set_aside(&set_aside) {
         log::warn!(
-            "paneflow-serve: the sessions of a layout set aside are noted at the next start: {error}"
+            "paneflow-serve: what belongs to a layout set aside is noted at the next start: {error}"
         );
     }
     set_aside
@@ -186,7 +200,8 @@ pub struct SessionPlaces {
 
 pub struct LayoutAuthority {
     home: PathBuf,
-    store: Mutex<Option<StateStore>>,
+    store: saved::SharedStore,
+    saved: saved::Saved,
     host: crate::core::Core,
     epoch: String,
     core: Mutex<Core>,
@@ -345,6 +360,10 @@ pub(crate) fn surface_ids(state: &paneflow_layout::State, surface: SurfaceId) ->
             .and_then(|known| known.session())
             .map(ToString::to_string),
     })
+}
+
+fn asks_for_a_sandbox(env: Option<&HashMap<String, String>>) -> bool {
+    env.is_some_and(|env| env.contains_key(SANDBOX_REQUEST_ENV))
 }
 
 fn workspace_of(
@@ -803,6 +822,17 @@ fn invalid_params(message: impl Into<String>) -> ServeError {
     ServeError::invalid_params(message)
 }
 
+fn not_started_in(error: &HostError) -> ServeError {
+    match error {
+        HostError::SurfaceUnavailable { availability, .. } => ServeError {
+            code: paneflow_host::protocol::ERR_SURFACE_UNAVAILABLE,
+            message: error.to_string(),
+            data: Some(availability.to_value()),
+        },
+        _ => launch_refused(&LaunchError::Refused(error.to_string())),
+    }
+}
+
 fn launch_refused(error: &LaunchError) -> ServeError {
     match error {
         LaunchError::Unreachable(message) => refused(
@@ -1124,9 +1154,11 @@ impl LayoutAuthority {
             origin,
             notices,
             set_aside,
+            surfaces: saved_surfaces,
         } = crate::state_store::open(home)?;
         model.set_limits(limits);
-        let set_aside = note_the_sessions_of_then(home, &host, &mut store, set_aside);
+        let set_aside = note_what_was_there_then(home, &host, &mut store, set_aside);
+        let saved = saved::Saved::open(home, saved_surfaces, &set_aside, &mut store);
         let live_sweep_due = !matches!(origin, Origin::Unreadable(_));
         let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
         views.refresh(model.state(), &surfaces);
@@ -1134,7 +1166,8 @@ impl LayoutAuthority {
         Ok(Self {
             layouts,
             home: home.to_path_buf(),
-            store: Mutex::new(Some(store)),
+            store: Arc::new(Mutex::new(Some(store))),
+            saved,
             host,
             epoch,
             core: Mutex::new(Core {
@@ -1872,11 +1905,13 @@ impl LayoutAuthority {
         }
     }
 
-    fn replace_in(
+    fn take_to_start(
         &self,
         surface: SurfaceId,
         session: &SessionId,
     ) -> Result<Replacing<'_>, HostError> {
+        self.surfaces
+            .may_start_in(self, self.host.host(), surface.get())?;
         let mut core = self.lock();
         if let Some(starting) = core.replacing.get(&surface) {
             return Err(HostError::LaunchPending(starting.clone()));
@@ -1895,7 +1930,7 @@ impl LayoutAuthority {
         start: &mut dyn FnMut() -> Result<SessionSummary, HostError>,
         log_events: LogEvents<'_>,
     ) -> Result<SessionSummary, HostError> {
-        let _replacing = self.replace_in(surface, session)?;
+        let _replacing = self.take_to_start(surface, session)?;
         let (shown_before, replaced, workspace) = {
             let core = self.lock();
             let state = core.model.state();
@@ -1975,6 +2010,12 @@ impl LayoutAuthority {
         self.note_sandboxes();
         self.follow_moved_terminals();
         self.wake_the_worker();
+        if started.is_ok() && placed.is_ok() {
+            self.continue_conversation(surface.get(), session);
+            if self.surfaces.started_again(surface.get()) {
+                self.refresh_views(log_events);
+            }
+        }
         placed.and(started)
     }
 
@@ -2138,8 +2179,21 @@ impl LayoutAuthority {
         state: &paneflow_layout::State,
         surface: SurfaceId,
         session: SessionId,
-        inputs: LaunchInputs,
+        mut inputs: LaunchInputs,
     ) -> Result<(Vec<String>, Option<CreatedSession>), ServeError> {
+        let _starting = match self.take_to_start(surface, &session) {
+            Ok(starting) => starting,
+            Err(HostError::LaunchPending(starting)) if starting == session => {
+                return Ok((Vec::new(), None));
+            }
+            Err(error) => return Err(not_started_in(&error)),
+        };
+        if let Some(folder) = self.folder_of_its_conversation(surface.get())
+            && !asks_for_a_sandbox(inputs.env.as_ref())
+        {
+            inputs.cwd = Some(folder);
+            inputs.confine_to = None;
+        }
         let prepared = crate::launcher::prepare(
             &self.home,
             &self.support,
@@ -2180,7 +2234,12 @@ impl LayoutAuthority {
             })
             .map_err(|error| launch_refused(&error));
         match created {
-            Ok(created) => Ok((prepared.notices, created)),
+            Ok(created) => {
+                if created.is_some() {
+                    self.continue_conversation(surface.get(), &session);
+                }
+                Ok((prepared.notices, created))
+            }
             Err(error) => {
                 self.lock().launching.remove(&session);
                 Err(error)
@@ -2990,6 +3049,11 @@ impl LayoutAuthority {
             Err(Unsaved::Failed(error)) => Err(format!("cannot save the layout: {error}")),
             Ok(()) | Err(Unsaved::Closed) => Ok(()),
         }
+    }
+
+    pub(crate) fn stop_background_work(&self) {
+        self.lock().closed = true;
+        self.wake_the_worker();
     }
 
     pub fn close(&self) {

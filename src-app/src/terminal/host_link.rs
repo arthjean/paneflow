@@ -137,26 +137,32 @@ pub(crate) fn connect_or(
     target: &HostEndpoint,
     start: impl FnOnce() -> Result<(), HostLinkError>,
 ) -> Result<HostClient, HostLinkError> {
-    match connect(&target.endpoint) {
+    match connect_to_home(target) {
         Ok(client) => {
-            if paneflow_home::home_fingerprint(Path::new(&client.identity().home))
-                != paneflow_home::home_fingerprint(&target.home)
-            {
-                return Err(BootstrapError::EndpointFaulted(
-                    target.endpoint.clone(),
-                    "the endpoint belongs to another state home".into(),
-                )
-                .into());
-            }
             if !client.found_stopping() || StoppingEverything::under_way() {
                 return Ok(client);
             }
         }
-        Err(error) if error.is_endpoint_absent() && !StoppingEverything::under_way() => {}
-        Err(error) => return Err(error.into()),
+        Err(HostLinkError::Client(error))
+            if error.is_endpoint_absent() && !StoppingEverything::under_way() => {}
+        Err(error) => return Err(error),
     }
     start()?;
-    Ok(connect(&target.endpoint)?)
+    connect_to_home(target)
+}
+
+fn connect_to_home(target: &HostEndpoint) -> Result<HostClient, HostLinkError> {
+    let client = connect(&target.endpoint)?;
+    if paneflow_home::home_fingerprint(Path::new(&client.identity().home))
+        != paneflow_home::home_fingerprint(&target.home)
+    {
+        return Err(BootstrapError::EndpointFaulted(
+            target.endpoint.clone(),
+            "the endpoint belongs to another state home".into(),
+        )
+        .into());
+    }
+    Ok(client)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,6 +567,7 @@ pub(crate) enum HostLinkState {
     CatchingUp,
     Reconnecting,
     WaitingForAnotherPane,
+    WaitingForTheSavedState(String),
     Ended(HostLinkEnd),
     Unavailable(String),
 }
@@ -855,6 +862,7 @@ pub(crate) static HELD_ATTACH_FOR_TEST: std::sync::Mutex<Option<SessionId>> =
 
 pub(super) fn resolve(
     request: AttachRequest,
+    server: ResolveServer,
     abandoned: &dyn Fn() -> bool,
 ) -> Result<ResolveOutcome, HostLinkError> {
     #[cfg(test)]
@@ -870,7 +878,7 @@ pub(super) fn resolve(
     #[cfg(test)]
     {
         let session = request.session.clone();
-        let resolved = resolve_unless(request, target, abandoned);
+        let resolved = resolve_unless(request, target, server, abandoned);
         while HELD_ATTACH_FOR_TEST
             .lock()
             .is_ok_and(|held| held.as_ref() == Some(&session))
@@ -880,7 +888,7 @@ pub(super) fn resolve(
         resolved
     }
     #[cfg(not(test))]
-    resolve_unless(request, target, abandoned)
+    resolve_unless(request, target, server, abandoned)
 }
 
 #[cfg(test)]
@@ -888,15 +896,20 @@ fn resolve_at(
     request: AttachRequest,
     target: HostEndpoint,
 ) -> Result<ResolveOutcome, HostLinkError> {
-    resolve_unless(request, target, &|| false)
+    resolve_unless(request, target, ResolveServer::StartIfNeeded, &|| false)
 }
 
 fn resolve_unless(
     request: AttachRequest,
     target: HostEndpoint,
+    server: ResolveServer,
     abandoned: &dyn Fn() -> bool,
 ) -> Result<ResolveOutcome, HostLinkError> {
-    let mut client = match connect_or_start(&target) {
+    let connected = match server {
+        ResolveServer::StartIfNeeded => connect_or_start(&target),
+        ResolveServer::AlreadyRunning => connect_to_home(&target),
+    };
+    let mut client = match connected {
         Ok(client) => client,
         Err(HostLinkError::Client(HostClientError::Incompatible(message)))
         | Err(HostLinkError::Bootstrap(BootstrapError::Incompatible(_, message))) => {
@@ -907,6 +920,9 @@ fn resolve_unless(
         }
         Err(error) => return Err(error),
     };
+    if server == ResolveServer::AlreadyRunning && client.found_stopping() {
+        return Ok(ResolveOutcome::Starting);
+    }
     let existing = inspect_optional(&mut client, &request.session)?;
     let live = match (request.intent, existing) {
         (_, Some(summary)) if summary.live && summary.owned => summary,
@@ -1100,6 +1116,7 @@ pub(crate) const TRANSIENT_RETRY_BUDGET: std::time::Duration = std::time::Durati
 pub(crate) const TRANSIENT_QUIET_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 const TRANSIENT_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(250);
 const TRANSIENT_RETRY_CEILING: std::time::Duration = std::time::Duration::from_secs(4);
+const SAVED_STATE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) fn transient_retry_delay(session: &SessionId, attempt: u32) -> std::time::Duration {
     use std::hash::{Hash, Hasher};
@@ -1129,6 +1146,13 @@ fn waits_for_another_pane(result: &Result<ResolveOutcome, HostLinkError>) -> boo
         Err(HostLinkError::Stream(error)) => error.is_caller_undecided(),
         _ => false,
     }
+}
+
+fn waits_for_the_saved_state(result: &Result<ResolveOutcome, HostLinkError>) -> Option<String> {
+    let Err(HostLinkError::Client(error)) = result else {
+        return None;
+    };
+    Some(error.unavailability()?.explanation().to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1172,14 +1196,45 @@ impl TransientRetry {
     }
 }
 
-pub(crate) async fn resolve_until_settled(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResolveServer {
+    StartIfNeeded,
+    AlreadyRunning,
+}
+
+pub(super) async fn resolve_until_settled(
     session: SessionId,
-    mut attempt: impl AsyncFnMut() -> Result<ResolveOutcome, HostLinkError>,
+    mut attempt: impl AsyncFnMut(ResolveServer) -> Result<ResolveOutcome, HostLinkError>,
     mut pause: impl AsyncFnMut(RetryPause) -> bool,
 ) -> Option<Result<ResolveOutcome, HostLinkError>> {
     let mut retry = TransientRetry::new(session);
+    let mut server = ResolveServer::StartIfNeeded;
     loop {
-        let resolved = attempt().await;
+        let resolved = attempt(server).await;
+        if matches!(&resolved, Ok(ResolveOutcome::Starting)) {
+            server = ResolveServer::AlreadyRunning;
+        }
+        let missing_during_restore = server == ResolveServer::AlreadyRunning
+            && matches!(&resolved, Err(HostLinkError::Client(error)) if error.is_endpoint_absent());
+        let why = if missing_during_restore {
+            Some("The terminal server is stopped. Waiting for it to start.".into())
+        } else {
+            waits_for_the_saved_state(&resolved)
+        };
+        if let Some(why) = why {
+            server = ResolveServer::AlreadyRunning;
+            let until_the_server_tried_again = RetryPause {
+                quiet: std::time::Duration::ZERO,
+                announce: true,
+                visible: SAVED_STATE_RETRY,
+                shown: HostLinkState::WaitingForTheSavedState(why),
+            };
+            if !pause(until_the_server_tried_again).await {
+                return None;
+            }
+            retry = TransientRetry::new(retry.session);
+            continue;
+        }
         if !is_transient(&resolved) {
             return Some(resolved);
         }
@@ -2465,7 +2520,7 @@ mod tests {
         let mut pauses = Vec::new();
         let settled = smol::block_on(resolve_until_settled(
             SessionId::new(),
-            async || {
+            async |_| {
                 attempts += 1;
                 script.next().unwrap_or_else(busy)
             },
@@ -2501,7 +2556,7 @@ mod tests {
             let mut attempts = 0;
             let settled = smol::block_on(resolve_until_settled(
                 SessionId::new(),
-                async || {
+                async |_| {
                     attempts += 1;
                     first.take().unwrap_or_else(busy)
                 },
@@ -2513,7 +2568,7 @@ mod tests {
         let mut attempts = 0;
         let canceled = smol::block_on(resolve_until_settled(
             SessionId::new(),
-            async || {
+            async |_| {
                 attempts += 1;
                 busy()
             },
@@ -2570,7 +2625,7 @@ mod tests {
         let mut refusals = 0;
         let settled = smol::block_on(resolve_until_settled(
             session.clone(),
-            async || {
+            async |_| {
                 let resolved = resolve_at(request.clone(), target.clone());
                 if is_transient(&resolved) {
                     refusals += 1;
@@ -2780,7 +2835,7 @@ mod tests {
                     std::thread::spawn(move || {
                         smol::block_on(resolve_until_settled(
                             session,
-                            async || resolve_at(request.clone(), target.clone()),
+                            async |_| resolve_at(request.clone(), target.clone()),
                             async |_| {
                                 std::thread::sleep(std::time::Duration::from_millis(5));
                                 true
@@ -2958,7 +3013,7 @@ mod tests {
             };
             let settled = smol::block_on(resolve_until_settled(
                 recovered.clone(),
-                async || resolve_at(shell_request(intent, recovered.clone()), target.clone()),
+                async |_| resolve_at(shell_request(intent, recovered.clone()), target.clone()),
                 async |pause| {
                     std::thread::sleep(pause.quiet + pause.visible);
                     true

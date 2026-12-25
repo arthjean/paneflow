@@ -114,3 +114,65 @@ fn pin_a_restored_surface_the_server_draws_is_shown_as_a_terminal(cx: &mut TestA
     });
     assert_eq!(title, "Roster of 3");
 }
+
+#[gpui::test]
+fn pin_a_window_restored_without_its_server_keeps_the_type_of_each_surface(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_window_restored_without_its_server_keeps_the_type_of_each_surface,
+    ) {
+        return;
+    }
+    let of_type = |name: &str, ui: &str| SurfaceDefinition {
+        surface_type: Some(name.into()),
+        variant: Some("plain".into()),
+        ui: vec![ui.into()],
+        options: Some(serde_json::Map::from_iter([("from".into(), 3.into())])),
+        ..SurfaceDefinition::default()
+    };
+    let saved = vec![
+        SurfaceDefinition {
+            session: Some(SessionId::new()),
+            focus: Some(true),
+            ..of_type("roster", "terminal")
+        },
+        SurfaceDefinition {
+            path: Some(std::env::temp_dir().join("a.md").display().to_string()),
+            ..of_type("report", "document")
+        },
+        of_type("counter", "abacus"),
+        SurfaceDefinition {
+            surface_type: Some("terminal".into()),
+            session: Some(SessionId::new()),
+            ..SurfaceDefinition::default()
+        },
+    ];
+    let mut rig = Rig::mount_restored_rendered(cx, &saved_with(saved.clone()));
+    let kept = rig.state();
+    let Some(LayoutNode::Pane { surfaces }) = &kept.workspaces[0].tabs[0].layout else {
+        panic!("the tab still holds one pane");
+    };
+    let kinds = |surfaces: &[SurfaceDefinition]| -> Vec<_> {
+        surfaces
+            .iter()
+            .map(|surface| {
+                (
+                    surface.surface_type.clone(),
+                    surface.variant.clone(),
+                    surface.ui.clone(),
+                    surface.options.clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(kinds(surfaces), kinds(&saved));
+    let held: Vec<SurfaceDefinition> = rig.act(|app, _, _| {
+        let state = app.layout.model().state();
+        state
+            .surfaces()
+            .map(|surface| surface.definition.clone())
+            .collect()
+    });
+    assert_eq!(kinds(&held), kinds(&saved));
+}

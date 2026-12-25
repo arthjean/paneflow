@@ -7,6 +7,7 @@ use logging::{LogFormat, LogLevel, LogSize};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::server::{BuildInfo, OriginPattern, ServeOptions};
 use paneflow_host::{HostClient, HostClientError, HostError};
+use paneflow_serve::surface_types::Restored;
 use paneflow_serve::{Limits, client_scripts};
 use serde_json::{Value, json};
 
@@ -514,7 +515,6 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     } = asked;
     let limits = limits.into_limits();
     cap_malloc_arenas();
-    let startup_deadline = std::time::Instant::now() + paneflow_host::bootstrap::STARTUP_WAIT;
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
     let endpoint = endpoint.unwrap_or_else(|| paneflow_host::endpoint::host_endpoint_path(home));
     let mut timings = paneflow_host::HostTimings::from_debug_environment();
@@ -562,12 +562,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         host.retire();
         return EXIT_RUNTIME;
     }
-    let restore = restore.or_else(|| {
-        supervisor
-            .as_ref()
-            .map(|_| service::begin_restoring(home))
-            .filter(|restore| *restore)
-    });
+    let restore = restore.or_else(|| supervisor.as_ref().map(|_| service::begin_restoring(home)));
     let worker = match server::open_worker(home, &host, limits, !no_files) {
         Ok(worker) => worker,
         Err(message) => {
@@ -578,26 +573,27 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     };
     let served =
         paneflow_host::server::serve_with(Arc::clone(&host), &endpoint, shutdown, options, || {
-            if restore == Some(true) {
-                if supervisor.is_none() && std::time::Instant::now() >= startup_deadline {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "server startup timed out before restore",
-                    ));
-                }
-                server::restore(&worker, &host)?;
-            }
             if ready_stdout {
                 use std::io::Write;
                 let mut output = std::io::stdout().lock();
                 output.write_all(host.identity().host_instance.as_str().as_bytes())?;
                 output.flush()?;
             }
+            let restored = match restore {
+                Some(true) => Restored::Everything,
+                None => Restored::DrawnByTheServer,
+                Some(false) => Restored::Nothing,
+            };
+            let mark = supervisor.is_some().then(|| home.to_path_buf());
+            worker.worker().restore_sessions(restored, move || {
+                if let Some(home) = mark {
+                    service::end_restoring(&home);
+                }
+            });
             if maintain_integrations {
                 worker.start_maintenance();
             }
             if let Some(supervisor) = &supervisor {
-                service::end_restoring(home);
                 supervisor.tell_ready();
             }
             Ok(())

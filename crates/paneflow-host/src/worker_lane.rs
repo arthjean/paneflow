@@ -174,6 +174,11 @@ pub trait WorkerLane: Send + Sync {
         start: &mut dyn FnMut() -> Result<crate::SessionSummary, crate::HostError>,
     ) -> Result<crate::SessionSummary, crate::HostError>;
 
+    fn why_not_known_yet(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+    ) -> Option<crate::HostError>;
+
     fn work_counters(&self) -> Option<Value>;
 
     fn server_build_id(&self) -> &str;

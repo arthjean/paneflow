@@ -12,45 +12,51 @@ impl LayoutTree {
                 let surfaces: Vec<SurfaceDefinition> = pane_ref
                     .surfaces()
                     .enumerate()
-                    .map(|(index, tab)| match tab {
-                        crate::pane::PaneSurface::Terminal(tv) => {
-                            let tv_ref = tv.read(cx);
-                            let name = if tv_ref.terminal.title.is_empty() {
-                                None
-                            } else {
-                                Some(tv_ref.terminal.title.clone())
-                            };
-                            let cwd = tv_ref.terminal.current_cwd.clone().or_else(|| {
-                                tv_ref.terminal.cwd_now().map(|p| p.display().to_string())
-                            });
-                            SurfaceDefinition {
-                                surface_type: Some("terminal".to_string()),
-                                name,
-                                custom_name: tv_ref.terminal.custom_name.clone(),
-                                cwd,
-                                env: tv_ref.persisted_env(),
-                                focus: Some(index == active),
-                                agent: tv_ref.terminal.detected_agent.map(|a| a.tag().to_string()),
-                                font_size: tv_ref.terminal.font_size_override,
-                                session: Some(tv_ref.terminal.session_id.clone()),
-                                agent_session: tv_ref.agent_session().cloned(),
-                                shell: tv_ref.shell(),
-                                ..SurfaceDefinition::default()
+                    .map(|(index, tab)| {
+                        let shown = match tab {
+                            crate::pane::PaneSurface::Terminal(tv) => {
+                                let tv_ref = tv.read(cx);
+                                let name = if tv_ref.terminal.title.is_empty() {
+                                    None
+                                } else {
+                                    Some(tv_ref.terminal.title.clone())
+                                };
+                                let cwd = tv_ref.terminal.current_cwd.clone().or_else(|| {
+                                    tv_ref.terminal.cwd_now().map(|p| p.display().to_string())
+                                });
+                                SurfaceDefinition {
+                                    surface_type: Some("terminal".to_string()),
+                                    name,
+                                    custom_name: tv_ref.terminal.custom_name.clone(),
+                                    cwd,
+                                    env: tv_ref.persisted_env(),
+                                    focus: Some(index == active),
+                                    agent: tv_ref
+                                        .terminal
+                                        .detected_agent
+                                        .map(|a| a.tag().to_string()),
+                                    font_size: tv_ref.terminal.font_size_override,
+                                    session: Some(tv_ref.terminal.session_id.clone()),
+                                    agent_session: tv_ref.agent_session().cloned(),
+                                    shell: tv_ref.shell(),
+                                    ..SurfaceDefinition::default()
+                                }
                             }
-                        }
-                        crate::pane::PaneSurface::Markdown(markdown) => {
-                            let path = markdown.read(cx).path.display().to_string();
-                            SurfaceDefinition {
-                                surface_type: Some("document".to_string()),
-                                path: Some(path),
-                                focus: Some(index == active),
-                                ..SurfaceDefinition::default()
+                            crate::pane::PaneSurface::Markdown(markdown) => {
+                                let path = markdown.read(cx).path.display().to_string();
+                                SurfaceDefinition {
+                                    surface_type: Some("document".to_string()),
+                                    path: Some(path),
+                                    focus: Some(index == active),
+                                    ..SurfaceDefinition::default()
+                                }
                             }
-                        }
-                        crate::pane::PaneSurface::Unsupported(view) => SurfaceDefinition {
-                            focus: Some(index == active),
-                            ..view.read(cx).definition.clone()
-                        },
+                            crate::pane::PaneSurface::Unsupported(view) => SurfaceDefinition {
+                                focus: Some(index == active),
+                                ..view.read(cx).definition.clone()
+                            },
+                        };
+                        crate::surface_ui::as_declared(tab, shown, cx)
                     })
                     .collect();
                 LayoutNode::Pane { surfaces }

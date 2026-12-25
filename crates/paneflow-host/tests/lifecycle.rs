@@ -71,6 +71,18 @@ fn wait_unreachable(home: &Path, endpoint: &Path, hello: &ClientHello) -> bool {
     false
 }
 
+fn once_live(client: &mut HostClient, wanted: usize) -> Vec<paneflow_host::host::SessionRow> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let rows = client.list(None).unwrap();
+        if rows.iter().filter(|row| row.live).count() >= wanted {
+            return rows;
+        }
+        assert!(Instant::now() < deadline, "not all live: {rows:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn shell_params() -> serde_json::Value {
     #[cfg(windows)]
     let (shell, args) = ("cmd.exe", vec!["/Q", "/D"]);
@@ -116,102 +128,8 @@ fn simultaneous_clients_join_one_ready_server() {
     assert!(wait_unreachable(home.path(), &endpoint, &hello));
 }
 
-#[cfg(debug_assertions)]
-use crate::child;
-
-#[cfg(debug_assertions)]
 #[test]
-fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
-    if std::env::var_os("PANEFLOW_TEST_RESTORE_WAIT_MS").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                child::name(restore_timeout_leaves_the_previous_generations_available_for_retry),
-                "--nocapture",
-            ])
-            .env("PANEFLOW_TEST_RESTORE_WAIT_MS", "300")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    allow_breakaway_like_the_desktop_does();
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    let endpoint = paneflow_home::host_endpoint_path(home);
-    let hello = ClientHello::local("lifecycle-test");
-    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-    std::fs::write(
-        home.join("paneflow.json"),
-        json!({
-            "default_shell":shell, "shell_integration":false
-        })
-        .to_string(),
-    )
-    .unwrap();
-    bootstrap::ensure_host_running_for(
-        home,
-        &host_executable(),
-        "lifecycle-test",
-        bootstrap::HostLifetime::EndsWithCaller,
-    )
-    .unwrap();
-    let mut worker =
-        HostClient::connect(&endpoint, &ClientHello::control("lifecycle-test")).unwrap();
-    worker
-        .call("workspace.create", json!({"cwd":home}))
-        .unwrap();
-    worker
-        .call(
-            "surface.split",
-            json!({"direction":"vertical","env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
-        )
-        .unwrap();
-    drop(worker);
-    let rows = HostClient::connect(&endpoint, &hello)
-        .unwrap()
-        .list(None)
-        .unwrap();
-    assert_eq!(rows.len(), 2);
-    let result = bootstrap::restart_host_with(home, "lifecycle-test", || Ok(host_executable()));
-    let error = result.unwrap_err();
-    assert!(
-        matches!(error, bootstrap::BootstrapError::ExitedEarly { .. }),
-        "{error}"
-    );
-    assert!(
-        error.to_string().contains("session restore timed out"),
-        "{error}"
-    );
-    let output = std::process::Command::new(host_executable())
-        .arg("--home")
-        .arg(home)
-        .args(["serve", "--restore", "--ready-stdout"])
-        .env("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "100")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("session restore timed out"), "{error}");
-    let _owner = bootstrap::OwnerLock::acquire(home, Duration::from_secs(30)).unwrap();
-    for row in rows {
-        let path = paneflow_host::manifest::manifest_path(home, &row.session);
-        assert_eq!(
-            paneflow_host::manifest::read_manifest(&path)
-                .unwrap()
-                .generation,
-            row.generation
-        );
-    }
-}
-
-#[test]
-fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adoption() {
+fn confirmed_restart_replaces_the_server_and_restores_every_terminal() {
     allow_breakaway_like_the_desktop_does();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -252,7 +170,7 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
     drop(client);
     let next = bootstrap::restart_host_with(home, "lifecycle-test", || Ok(host_executable()));
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
-    let restored = client.list(None);
+    let restored = once_live(&mut client, rows.len());
     client
         .call("host.shutdown", json!({"force":true, "save":true}))
         .unwrap();
@@ -262,7 +180,6 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
         first.identity.host_instance,
         next.unwrap().identity.host_instance
     );
-    let restored = restored.unwrap();
     for row in rows {
         let current = restored.iter().find(|r| r.session == row.session).unwrap();
         assert!(current.live);
@@ -281,11 +198,10 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
     let mut token = [0; 36];
     std::io::Read::read_exact(successor.stdout.as_mut().unwrap(), &mut token).unwrap();
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
-    let after_pending = client.list(None);
+    let after_pending = once_live(&mut client, restored.len());
     client.call("host.shutdown", json!({"force":true})).unwrap();
     drop(client);
     assert!(successor.wait().unwrap().success());
-    let after_pending = after_pending.unwrap();
     for row in restored {
         let current = after_pending
             .iter()
@@ -350,7 +266,7 @@ fn a_confirmed_restart_reopens_a_floating_terminal_without_an_orphan() {
     let restored = HostClient::connect(&endpoint, &control_hello)
         .and_then(|mut control| control.call("layout.view", json!({})));
     let mut host = HostClient::connect(&endpoint, &hello).unwrap();
-    let sessions = host.list(None);
+    let sessions = once_live(&mut host, 1);
     let manifest = host.inspect(&session).map(|summary| summary.manifest);
     let stopping = host.call("host.shutdown", json!({"force": true, "save": true}));
     drop(host);
@@ -372,7 +288,6 @@ fn a_confirmed_restart_reopens_a_floating_terminal_without_an_orphan() {
         session.as_str()
     );
     let live_sessions: Vec<_> = sessions
-        .unwrap()
         .into_iter()
         .filter(|row| row.live)
         .map(|row| row.session)

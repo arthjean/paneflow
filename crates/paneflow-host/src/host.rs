@@ -33,6 +33,7 @@ mod announcement_book;
 mod program_feed;
 mod resume;
 mod resume_notices;
+mod saved_sessions;
 mod spawn_env;
 mod staging;
 mod terminal_reads;
@@ -41,6 +42,7 @@ mod types;
 pub use announcement_book::{Announced, Take};
 pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
+pub use saved_sessions::SessionLook;
 pub use spawn_env::*;
 pub use staging::*;
 pub(crate) use terminal_reads::SizeCause;
@@ -154,6 +156,7 @@ struct PendingLaunch {
     early_start: Option<resume::EarlyStart>,
     child: LaunchChild,
     replaced_leader: Option<paneflow_peer::PaneLeader>,
+    late_restore: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +196,7 @@ struct SessionRecord {
     drawn: Option<crate::drawn::DrawnProgram>,
     resume_attempt: Option<ResumeAttemptReport>,
     far: Option<Arc<crate::far::Far>>,
+    awaits_restore: bool,
 }
 
 impl SessionRecord {
@@ -215,6 +219,7 @@ impl SessionRecord {
             drawn: None,
             resume_attempt: None,
             far: None,
+            awaits_restore: false,
         }
     }
 
@@ -1060,6 +1065,32 @@ impl SessionHost {
         Ok(())
     }
 
+    fn take_over_record(
+        &self,
+        manifest: &mut SessionManifest,
+    ) -> (bool, Vec<resume::UntakenAttempt>) {
+        crate::manifest::keep_folder_of_a_sandboxed_pane(&self.home, manifest);
+        let mut rewrite = false;
+        if manifest.lifecycle.holds_ownership() {
+            manifest.lifecycle = SessionLifecycle::Lost;
+            manifest.updated_at_ms = now_ms();
+            rewrite = true;
+        }
+        if manifest.host_protocol_version != HOST_PROTOCOL_VERSION {
+            manifest.host_protocol_version = HOST_PROTOCOL_VERSION;
+            rewrite = true;
+        }
+        let build_id = crate::protocol::host_build_id();
+        if manifest.host_build_id != build_id {
+            manifest.host_build_id = build_id;
+            rewrite = true;
+        }
+        let session_dir = self.session_data_dir(&manifest.session);
+        let closed = resume::close_untaken_attempts(manifest, &session_dir);
+        rewrite |= !closed.is_empty();
+        (rewrite, closed)
+    }
+
     fn adopt_previous_records(&self) {
         let saved = paneflow_home::saved_sessions_dir_in(&self.home);
         if paneflow_home::host_sessions_dir_in(&self.home) != saved
@@ -1095,26 +1126,7 @@ impl SessionHost {
                     continue;
                 }
             };
-            crate::manifest::keep_folder_of_a_sandboxed_pane(&self.home, &manifest);
-            let adopted_at = now_ms();
-            let mut rewrite = false;
-            if manifest.lifecycle.holds_ownership() {
-                manifest.lifecycle = SessionLifecycle::Lost;
-                manifest.updated_at_ms = adopted_at;
-                rewrite = true;
-            }
-            if manifest.host_protocol_version != HOST_PROTOCOL_VERSION {
-                manifest.host_protocol_version = HOST_PROTOCOL_VERSION;
-                rewrite = true;
-            }
-            let build_id = crate::protocol::host_build_id();
-            if manifest.host_build_id != build_id {
-                manifest.host_build_id = build_id;
-                rewrite = true;
-            }
-            let session_dir = self.session_data_dir(&manifest.session);
-            let closed = resume::close_untaken_attempts(&mut manifest, &session_dir);
-            rewrite |= !closed.is_empty();
+            let (rewrite, closed) = self.take_over_record(&mut manifest);
             untaken.extend(closed);
             if rewrite {
                 rewrites.push(manifest.clone());
@@ -1160,11 +1172,15 @@ impl SessionHost {
         let live = record.is_live();
         let owned = manifest.host_instance == self.identity.host_instance;
         let durability_error = record.durability.unsaved_reason();
+        let queued = record.awaits_restore && !live && record.launch.is_none();
+        if queued {
+            manifest.lifecycle = SessionLifecycle::Starting;
+        }
         SessionSummary {
             manifest,
             live,
-            owned,
-            pending_launch: record.launch.is_some(),
+            owned: owned || queued,
+            pending_launch: queued || record.launch.is_some(),
             launch_operation: record.launch.as_ref().map(|launch| launch.operation),
             descendants_unresolved: record
                 .runtime
@@ -2199,6 +2215,7 @@ impl SessionHost {
                 early_start: None,
                 child: LaunchChild::NotStarted,
                 replaced_leader: None,
+                late_restore: false,
             });
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
@@ -2334,9 +2351,8 @@ impl SessionHost {
             {
                 return Err(HostError::ShuttingDown);
             }
-            let pending = sessions
-                .values()
-                .filter(|record| record.launch.is_some())
+            let pending = pending_launches(&sessions)
+                .filter(|launch| !launch.late_restore)
                 .count();
             if pending < MAX_PENDING_LAUNCHES {
                 return Ok(sessions);
@@ -2652,6 +2668,7 @@ impl SessionHost {
                 early_start: None,
                 child: LaunchChild::NotStarted,
                 replaced_leader,
+                late_restore: false,
             });
             record.durability.clear_error();
             self.persistence.reserve_final(&record.durability);
@@ -3554,23 +3571,36 @@ impl SessionHost {
         &self,
         created: &CreatedSession,
         bytes: &[u8],
-    ) -> Result<(), HostError> {
-        let session = &created.session;
+    ) -> Result<(), TypingError> {
+        let mut refused: fn(HostError) -> TypingError = TypingError::NothingQueued;
         for chunk in bytes.chunks(crate::protocol::DATA_CHUNK_RAW_BYTES) {
-            let runtime = {
-                let sessions = self.lock_sessions();
-                let same = sessions.get(session).is_some_and(|record| {
-                    std::ptr::eq(Arc::as_ptr(&record.manifest), created.record.as_ptr())
-                });
-                if !same {
-                    return Err(HostError::SessionNotFound(session.clone()));
-                }
-                Self::live_runtime(&sessions, session, None)?
-            };
-            runtime.input_from(chunk.to_vec(), InputOrigin::Typed)?;
-            self.settle_started_attempt(session);
+            let pending = self
+                .runtime_of_created(created)
+                .and_then(|runtime| Ok(runtime.queue_input(chunk.to_vec(), InputOrigin::Typed)?))
+                .map_err(refused)?;
+            pending
+                .answer()
+                .map_err(|error| TypingError::MaybeQueued(error.into()))?
+                .map_err(|error| refused(error.into()))?;
+            refused = TypingError::MaybeQueued;
+            self.settle_started_attempt(&created.session);
         }
         Ok(())
+    }
+
+    fn runtime_of_created(
+        &self,
+        created: &CreatedSession,
+    ) -> Result<Arc<SessionRuntime>, HostError> {
+        let session = &created.session;
+        let sessions = self.lock_sessions();
+        let same = sessions.get(session).is_some_and(|record| {
+            std::ptr::eq(Arc::as_ptr(&record.manifest), created.record.as_ptr())
+        });
+        if !same {
+            return Err(HostError::SessionNotFound(session.clone()));
+        }
+        Self::live_runtime(&sessions, session, None)
     }
 
     fn live_runtime(
@@ -4363,7 +4393,7 @@ impl SessionHost {
         deadline: Instant,
     ) -> Result<ShutdownReport, HostError> {
         let owned = {
-            let sessions = self.lock_sessions();
+            let mut sessions = self.lock_sessions();
             if self.is_shutting_down() {
                 return Err(HostError::ShuttingDown);
             }
@@ -4376,6 +4406,9 @@ impl SessionHost {
             admits(owned.len())?;
             self.shutting_down.store(true, Ordering::Release);
             self.shutdown_attempts.fetch_add(1, Ordering::AcqRel);
+            for record in sessions.values_mut() {
+                record.awaits_restore = false;
+            }
             owned
         };
         self.launch_slots.notify_all();

@@ -254,7 +254,10 @@ fn a_launch_command_follows_its_session_through_a_restart_but_not_to_a_replaceme
     host.create(again).unwrap();
     let refused = host.type_into_created(&created, b"echo into-a-replacement\r");
     assert!(
-        matches!(refused, Err(HostError::SessionNotFound(_))),
+        matches!(
+            refused,
+            Err(TypingError::NothingQueued(HostError::SessionNotFound(_)))
+        ),
         "{refused:?}"
     );
     host.stop(&session, None).unwrap();
@@ -2041,6 +2044,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
             early_start: None,
             child: LaunchChild::Starting,
             replaced_leader: None,
+            late_restore: false,
         });
     }
     host.fail_launch_owner_spawn.store(true, Ordering::Release);
@@ -2122,6 +2126,7 @@ fn hold_unresolved_launches(host: &SessionHost, count: usize) -> Vec<(SessionId,
                 early_start: None,
                 child: LaunchChild::Starting,
                 replaced_leader: None,
+                late_restore: false,
             });
             sessions.insert(session.clone(), record);
             (session, operation)
@@ -2134,6 +2139,42 @@ fn pending_launches(host: &SessionHost) -> usize {
         .values()
         .filter(|record| record.launch.is_some())
         .count()
+}
+
+#[test]
+fn a_create_waits_for_capacity_when_the_late_restores_are_full() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("restoration-admission"),
+        HostTimings {
+            launch_admission_deadline: Duration::ZERO,
+            ..HostTimings::default()
+        },
+    )
+    .unwrap();
+    let held = hold_unresolved_launches(
+        &host,
+        MAX_PENDING_LAUNCHES + saved_sessions::MAX_LATE_RESTORES,
+    );
+    for (session, _) in &held {
+        host.admit_late_restore(session, SessionGeneration::FIRST);
+    }
+
+    let refused = host.create(shell_request(80, 24));
+    if let Ok(created) = &refused {
+        host.stop(&created.manifest.session, None).unwrap();
+    }
+    assert!(matches!(refused, Err(HostError::Busy(_))), "{refused:?}");
+    assert_eq!(host.resource_report().pending_launches, held.len());
+
+    let (session, operation) = &held[0];
+    let _ = host.fail_launch(session, *operation, "released by the test".into());
+    host.admit_late_restore(&held.last().unwrap().0, SessionGeneration::FIRST);
+    let created = host.create(shell_request(80, 24)).unwrap();
+    assert!(created.live);
+    host.stop(&created.manifest.session, None).unwrap();
+    host.lock_sessions().clear();
 }
 
 #[test]

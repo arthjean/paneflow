@@ -1,12 +1,13 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_host::HostClient;
-use paneflow_host::host::CreatedSession;
+use paneflow_host::host::{CreatedSession, TypingError};
 use paneflow_host::protocol::ClientHello;
 
 const LAUNCH_FLOOR: Duration = Duration::from_millis(700);
 const LAUNCH_MAX: Duration = Duration::from_millis(4000);
+const PROMPT_MAX: Duration = Duration::from_secs(30);
 const LAUNCH_POLL: Duration = Duration::from_millis(100);
 const PREFILL_FLOOR: Duration = Duration::from_millis(1800);
 const PREFILL_MAX: Duration = Duration::from_millis(8000);
@@ -60,31 +61,12 @@ fn type_now(
     created: &CreatedSession,
     typed: &Typed,
 ) -> Result<(), String> {
-    let write = |bytes: &[u8]| {
-        core.host()
-            .type_into_created(created, bytes)
-            .map_err(|error| error.to_string())
-    };
     let mut client = core
         .connect(&ClientHello::local(HOST_CLIENT))
         .map_err(|error| error.to_string())?;
     if let Some(command) = &typed.command {
-        let settled = wait_for_settle(
-            &mut client,
-            created.session(),
-            LAUNCH_FLOOR,
-            LAUNCH_MAX,
-            LAUNCH_POLL,
-        );
-        if !settled {
-            log::warn!(
-                "paneflow-serve: session {} still producing output after {LAUNCH_MAX:?}; launch command sent best-effort",
-                created.session()
-            );
-        }
-        let mut bytes = command.as_bytes().to_vec();
-        bytes.push(b'\r');
-        write(&bytes)?;
+        settle_before_the_command(&mut client, created.session());
+        write_command(core, created, command).map_err(|error| error.to_string())?;
     }
     if let Some(prompt) = &typed.prompt {
         let settled = wait_for_settle(
@@ -100,8 +82,54 @@ fn type_now(
                 created.session()
             );
         }
-        write(prompt_input(prompt).as_bytes())?;
+        write(core, created, prompt_input(prompt).as_bytes()).map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+fn write(
+    core: &crate::core::Core,
+    created: &CreatedSession,
+    bytes: &[u8],
+) -> Result<(), TypingError> {
+    core.host().type_into_created(created, bytes)
+}
+
+pub(crate) fn write_command(
+    core: &crate::core::Core,
+    created: &CreatedSession,
+    command: &str,
+) -> Result<(), TypingError> {
+    write(core, created, format!("{command}\r").as_bytes())
+}
+
+fn settle_before_the_command(client: &mut HostClient, session: &SessionId) {
+    if !wait_for_settle(client, session, LAUNCH_FLOOR, LAUNCH_MAX, LAUNCH_POLL) {
+        log::warn!(
+            "paneflow-serve: session {session} still producing output after {LAUNCH_MAX:?}; launch command sent best-effort"
+        );
+    }
+}
+
+pub(crate) fn wait_for_the_prompt(
+    core: &crate::core::Core,
+    created: &CreatedSession,
+) -> Result<(), String> {
+    let mut client = core
+        .connect(&ClientHello::local(HOST_CLIENT))
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + PROMPT_MAX;
+    while output_mark(&mut client, created.session()).is_none_or(|text| text.trim().is_empty()) {
+        if Instant::now() >= deadline {
+            log::warn!(
+                "paneflow-serve: session {} showed nothing within {PROMPT_MAX:?}; its command is typed anyway",
+                created.session()
+            );
+            break;
+        }
+        std::thread::sleep(LAUNCH_POLL);
+    }
+    settle_before_the_command(&mut client, created.session());
     Ok(())
 }
 

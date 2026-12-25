@@ -88,6 +88,14 @@ pub struct CreatedSession {
     pub(super) record: std::sync::Weak<std::sync::Mutex<crate::manifest::SessionManifest>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TypingError {
+    #[error("{0}")]
+    NothingQueued(HostError),
+    #[error("{0}, and a part of the text may still be typed")]
+    MaybeQueued(HostError),
+}
+
 impl CreatedSession {
     pub fn session(&self) -> &SessionId {
         &self.session
@@ -497,6 +505,11 @@ pub enum HostError {
     SurfaceTaken { surface: u64, session: SessionId },
     #[error("surface {0} is no longer a terminal of the layout")]
     SurfaceGone(u64),
+    #[error("surface {surface} is unavailable: {}", .availability.explanation())]
+    SurfaceUnavailable {
+        surface: u64,
+        availability: Box<paneflow_api::methods::availability::Availability>,
+    },
     #[error("{0}")]
     LayoutNotSaved(String),
 }

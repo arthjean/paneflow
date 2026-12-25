@@ -196,7 +196,7 @@ pub fn delete_saved_sessions(home: &Path) -> std::io::Result<()> {
     for folder in [HOST_SESSIONS_DIR_NAME, HOST_SESSION_DATA_DIR_NAME] {
         gone(std::fs::remove_dir_all(host.join(folder)))?;
     }
-    Ok(())
+    gone(std::fs::remove_dir_all(home.join(SURFACE_STATES_DIR_NAME)))
 }
 
 pub fn serve_from(home: &Path) {
@@ -257,6 +257,12 @@ fn saved_layout_dir_in(home: &Path) -> PathBuf {
 
 pub fn session_path_in(home: &Path) -> PathBuf {
     saved_layout_dir_in(home).join(SESSION_FILE_NAME)
+}
+
+const SURFACE_STATES_DIR_NAME: &str = "surfaces";
+
+pub fn surface_states_dir_in(home: &Path) -> PathBuf {
+    saved_layout_dir_in(home).join(SURFACE_STATES_DIR_NAME)
 }
 
 pub fn state_database_path_in(home: &Path) -> PathBuf {

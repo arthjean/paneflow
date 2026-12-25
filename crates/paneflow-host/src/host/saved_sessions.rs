@@ -1,0 +1,258 @@
+use std::collections::btree_map::Entry;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use paneflow_config::schema::{SessionGeneration, SessionId};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    CellSize, HostError, MAX_PENDING_LAUNCHES, ResumeRequest, SessionAppearance, SessionHost,
+    SessionRecord, pending_launches,
+};
+use crate::manifest::{ManifestError, SessionManifest, manifest_path, now_ms, read_manifest};
+use crate::persistence::WriteClass;
+use crate::process::{ProcessIdentity, ProcessVerdict};
+
+pub(super) const MAX_LATE_RESTORES: usize = 2 * MAX_PENDING_LAUNCHES;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<SessionAppearance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<CellSize>,
+}
+
+fn without_the_last_run(manifest: SessionManifest) -> SessionManifest {
+    SessionManifest {
+        title: None,
+        last_hook: None,
+        hook_revision: 0,
+        generation_started_at_ms: None,
+        declared_status: None,
+        program_status_capable: false,
+        program_status_reported: false,
+        facts: Default::default(),
+        runtime: None,
+        final_output: None,
+        updated_at_ms: 0,
+        ..manifest
+    }
+}
+
+impl SessionHost {
+    pub fn record_to_save(&self, session: &SessionId) -> Option<(SessionManifest, SessionLook)> {
+        let sessions = self.lock_sessions();
+        let record = sessions.get(session)?;
+        if record.launch.is_some() || record.awaits_restore {
+            return None;
+        }
+        let manifest = record
+            .manifest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let look = SessionLook {
+            appearance: record.appearance.clone(),
+            cell: record.cell,
+        };
+        Some((without_the_last_run(manifest), look))
+    }
+
+    pub fn take_back(&self, saved: SessionManifest) -> Result<(), ManifestError> {
+        let session = saved.session.clone();
+        if self.lock_sessions().contains_key(&session) {
+            return Ok(());
+        }
+        let mut manifest = match read_manifest(&manifest_path(&self.home, &session)) {
+            Ok(unread_before) => unread_before,
+            Err(ManifestError::UnsupportedSchema { .. }) => return Ok(()),
+            Err(ManifestError::Io(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.into());
+            }
+            Err(error) => {
+                log::warn!(
+                    "paneflow-host: session {session} comes back from the copy saved with its pane: {error}"
+                );
+                SessionManifest {
+                    updated_at_ms: now_ms(),
+                    ..saved
+                }
+            }
+        };
+        let (_, untaken) = self.take_over_record(&mut manifest);
+        match self.lock_sessions().entry(session.clone()) {
+            Entry::Occupied(_) => return Ok(()),
+            Entry::Vacant(free) => {
+                free.insert(SessionRecord::fresh(Arc::new(Mutex::new(manifest))));
+            }
+        }
+        match self.persist_record(&session, WriteClass::Critical) {
+            Ok(_) => untaken
+                .iter()
+                .for_each(|closed| self.withdraw_untaken_handoff(closed)),
+            Err(error) => {
+                log::warn!("paneflow-host: session {session} is not saved yet: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn give_look(&self, session: &SessionId, look: SessionLook) {
+        let appearance = look
+            .appearance
+            .filter(|appearance| appearance.validate().is_ok());
+        let for_the_running_one = {
+            let mut sessions = self.lock_sessions();
+            let Some(record) = sessions.get_mut(session) else {
+                return;
+            };
+            record.cell = record
+                .cell
+                .or(look.cell.filter(|cell| cell.validate().is_ok()));
+            if record.appearance.is_some() {
+                return;
+            }
+            if record.runtime.is_none() {
+                record.appearance = appearance;
+                return;
+            }
+            appearance
+        };
+        if let Some(appearance) = for_the_running_one
+            && let Err(error) = self.set_appearance(session, None, appearance)
+        {
+            log::warn!("paneflow-host: session {session} keeps the default colors: {error}");
+        }
+    }
+
+    pub fn restart_in(&self, session: &SessionId, folder: &std::path::Path) {
+        if let Some(record) = self.lock_sessions().get(session)
+            && record.runtime.is_none()
+        {
+            let mut manifest = record
+                .manifest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !manifest.launch.sandbox {
+                manifest.current_cwd = Some(folder.display().to_string());
+            }
+        }
+    }
+
+    pub fn expect_restore(&self, session: &SessionId, expected: bool) {
+        if let Some(record) = self.lock_sessions().get_mut(session) {
+            record.awaits_restore = expected;
+        }
+        self.launch_slots.notify_all();
+    }
+
+    pub(super) fn admit_late_restore(&self, session: &SessionId, generation: SessionGeneration) {
+        let mut sessions = self.lock_sessions();
+        if pending_launches(&sessions)
+            .filter(|launch| launch.late_restore)
+            .count()
+            >= MAX_LATE_RESTORES
+        {
+            return;
+        }
+        if let Some(launch) = sessions
+            .get_mut(session)
+            .and_then(|record| record.launch.as_mut())
+            .filter(|launch| launch.generation == generation && !launch.late_restore)
+        {
+            launch.late_restore = true;
+            self.launch_slots.notify_all();
+        }
+    }
+
+    fn restart_when_a_slot_is_free(
+        &self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        resume: Option<&ResumeRequest>,
+    ) -> Result<super::SessionSummary, HostError> {
+        loop {
+            match self.restart_with(session, Some(generation), resume) {
+                Err(HostError::Busy(_)) => {}
+                outcome => return outcome,
+            }
+        }
+    }
+
+    pub fn restore_session(&self, session: &SessionId, wait: Duration) -> Result<(), HostError> {
+        let (manifest, runs) = {
+            let sessions = self.lock_sessions();
+            let record = sessions
+                .get(session)
+                .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
+            let manifest = record
+                .manifest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            (manifest, record.is_live() || record.launch.is_some())
+        };
+        let expected = if runs {
+            manifest.generation
+        } else {
+            let resume = self
+                .resume_candidate(&manifest, false)
+                .filter(|candidate| candidate.settled && candidate.blocked.is_none())
+                .filter(|candidate| {
+                    manifest
+                        .program_resume
+                        .get(candidate.record)
+                        .is_some_and(|record| {
+                            ProcessIdentity {
+                                pid: record.owner.pid,
+                                started_at: Some(record.owner.started_at),
+                            }
+                            .verify()
+                                == ProcessVerdict::Gone
+                        })
+                })
+                .map(|candidate| ResumeRequest {
+                    record: Some(candidate.record),
+                });
+            match self.restart_when_a_slot_is_free(session, manifest.generation, resume.as_ref()) {
+                Ok(_) => manifest.generation.next(),
+                Err(HostError::LaunchPending(_)) => {
+                    let generation = manifest.generation.next();
+                    self.admit_late_restore(session, generation);
+                    generation
+                }
+                Err(HostError::SessionLive(_) | HostError::GenerationMismatch { .. }) => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        match self.wait_for_restored_session(session, expected, Instant::now() + wait) {
+            Err(HostError::GenerationMismatch { .. }) => Ok(()),
+            outcome => outcome,
+        }
+    }
+
+    pub fn resumes_a_program(&self, session: &SessionId) -> bool {
+        self.lock_sessions().get(session).is_some_and(|record| {
+            record.resume_attempt.as_ref().is_some_and(|attempt| {
+                !matches!(
+                    attempt.outcome,
+                    super::AttemptOutcome::Refused | super::AttemptOutcome::Failed
+                )
+            })
+        })
+    }
+
+    pub fn running_session(&self, session: &SessionId) -> Option<super::CreatedSession> {
+        let sessions = self.lock_sessions();
+        let record = sessions
+            .get(session)
+            .filter(|record| record.is_live() || record.launch.is_some())?;
+        Some(super::CreatedSession {
+            session: session.clone(),
+            record: Arc::downgrade(&record.manifest),
+        })
+    }
+}

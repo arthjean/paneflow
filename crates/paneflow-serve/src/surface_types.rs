@@ -5,11 +5,13 @@ mod document;
 pub mod files;
 mod live;
 pub(crate) mod methods;
+mod restores;
+mod saving;
 mod streams;
 mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,9 @@ use live::Instance;
 pub(crate) use live::Running;
 pub use live::SurfaceHandle;
 pub use paneflow_host::worker_lane::SurfaceStream;
+use restores::FailedRestore;
+pub use restores::Restored;
+use saving::{SavedSession, UnreadSession};
 
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -45,6 +50,7 @@ const DEADLINE: Duration = Duration::from_secs(30);
 pub struct Starting {
     pub surface: u64,
     pub definition: SurfaceDefinition,
+    pub saved: Option<paneflow_home::held::Folder>,
     pub handle: SurfaceHandle,
 }
 
@@ -69,6 +75,10 @@ pub trait RunningSurface: Send + Sync {
 
     fn draw(&self, _screen: Screen) -> Result<(), String> {
         Err("this surface draws nothing".into())
+    }
+
+    fn save(&self, _folder: &paneflow_home::held::Folder) -> Result<bool, ServeError> {
+        Ok(false)
     }
 
     fn stop(&self) {}
@@ -214,6 +224,12 @@ pub struct Surfaces {
     present: Arc<Present>,
     pub(crate) callers: Callers,
     streaming: Arc<AtomicUsize>,
+    failed_restores: Mutex<HashMap<u64, FailedRestore>>,
+    restored: OnceLock<Restored>,
+    saved_sessions: Mutex<HashMap<u64, SavedSession>>,
+    unread_sessions: Mutex<HashMap<u64, UnreadSession>>,
+    saving_sessions: AtomicBool,
+    session_saves: Mutex<()>,
 }
 
 fn check(described: &SurfaceType) -> Result<(), String> {

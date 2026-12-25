@@ -41,6 +41,7 @@ paneflow-script.workspace = true
 paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }
 paneflow-wire.workspace = true
 rusqlite.workspace = true
+regex = "1"
 ratatui-core = { version = "0.1.2", default-features = false, features = ["std", "underline-color"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -11,7 +11,7 @@ use super::{DEADLINE, Registered, Surfaces};
 use crate::registry::ServeError;
 use crate::server::Worker;
 
-const TRIES: u32 = 2;
+pub(super) const TRIES: u32 = 2;
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 const QUICK_START: Duration = Duration::from_millis(100);
 
@@ -45,6 +45,10 @@ impl From<Outage> for Availability {
     }
 }
 
+pub(super) fn next_try() -> SystemTime {
+    whole_second_after(SystemTime::now() + RETRY_AFTER)
+}
+
 pub(super) struct FailedStart {
     pub(super) availability: Availability,
     pub(super) next_try: Option<SystemTime>,
@@ -61,7 +65,7 @@ impl FailedStart {
                 next_try: None,
             };
         }
-        let next_try = whole_second_after(SystemTime::now() + RETRY_AFTER);
+        let next_try = next_try();
         Self {
             availability: Outage {
                 reason: RESTORE_FAILED.into(),
@@ -126,6 +130,9 @@ impl Surfaces {
     }
 
     pub(crate) fn availability(&self, surface: u64, type_name: &str) -> Option<Availability> {
+        if let Some(failed) = self.failed_restore(surface) {
+            return Some(failed);
+        }
         if let Some(instance) = self.live().get(&surface) {
             return match &instance.stage {
                 Stage::Starting => instance.placed.then(Availability::starting),
@@ -248,7 +255,9 @@ impl Worker {
     }
 
     fn surfaces_went_down(self: &Arc<Self>, type_name: &str) {
-        for running in self.surfaces.take_down(type_name) {
+        let running = self.surfaces.take_down(type_name);
+        self.save_contents(&running);
+        for running in running {
             running.go_away();
         }
         self.announce_surface_types();

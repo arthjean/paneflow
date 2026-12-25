@@ -96,7 +96,9 @@ impl RunningWorker {
     }
 
     pub fn stop(mut self) {
+        self.worker.layout.stop_background_work();
         self.worker.request_shutdown();
+        self.worker.save_everything();
         self.worker.layout.close();
         self.worker.stop_surfaces();
         self.worker.config.stop(crate::bootstrap::DRAIN_WAIT);
@@ -200,6 +202,7 @@ pub(crate) fn assemble(
         Arc::clone(&surfaces),
         launching.limits,
     )?);
+    surfaces.give_the_saved_sessions_back(&layout, core.host());
     layout.start();
     let worker = Arc::new(Worker {
         identity,
@@ -513,6 +516,8 @@ fn sweep(worker: &Arc<Worker>) {
     worker.broadcast_snapshot_if_changed(sessions);
     worker.absorb_turn_signals();
     worker.sweep_usage();
+    worker.forget_restores_that_started();
+    worker.save_what_changed();
 }
 
 fn core_poll_interval(following: bool) -> Duration {

@@ -1,20 +1,23 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use paneflow_config::schema::SessionId;
 use paneflow_config::session_file::{SessionIoRetry, retry_session_io};
+use paneflow_host::host::TypingError;
 use paneflow_layout::{LEASE_BLOCK, Model, State, Surface, Tab, Workspace, WorkspaceId};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::conversations::{Conversation, NotOpened};
 use crate::session_import::{
     SessionFile, read_session, session_digest, session_files, session_files_in_place,
 };
+use crate::surface_states::{SavedCopy, StateKey, StatePart};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 const APPLICATION_ID: i64 = 0x5046_4c57;
 const BUSY_WAIT: Duration = Duration::from_millis(500);
 const OPEN_RETRIES: u32 = 5;
@@ -53,6 +56,20 @@ CREATE TABLE detached (
 ) STRICT;
 ";
 
+const SURFACES_SCHEMA: &str = "
+CREATE TABLE surface_states (
+    surface INTEGER NOT NULL,
+    part TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    PRIMARY KEY (surface, part)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE conversations (
+    surface INTEGER PRIMARY KEY,
+    command TEXT NOT NULL,
+    folder TEXT
+) STRICT;
+";
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("another program holds the saved layout {0}; close it, then start Paneflow again")]
@@ -82,6 +99,7 @@ pub struct SetAside {
     pub kept: PathBuf,
     pub holds_a_lost_part: bool,
     pub sessions_then: Option<BTreeSet<SessionId>>,
+    pub copies_then: Option<BTreeSet<SavedCopy>>,
 }
 
 impl SetAside {
@@ -90,6 +108,7 @@ impl SetAside {
             kept,
             holds_a_lost_part,
             sessions_then: None,
+            copies_then: None,
         }
     }
 
@@ -143,6 +162,108 @@ pub struct OpenedState {
     pub origin: Origin,
     pub notices: Vec<Notice>,
     pub set_aside: Vec<SetAside>,
+    pub surfaces: SavedSurfaces,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedSurfaces {
+    pub states: BTreeMap<StateKey, u64>,
+    pub states_unread: bool,
+    pub conversations: Vec<Conversation>,
+}
+
+impl SavedSurfaces {
+    fn read(db: &Connection) -> Self {
+        let read_states = || {
+            let mut states = BTreeMap::new();
+            let mut statement = db.prepare("SELECT surface, part, version FROM surface_states")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let part: String = row.get(1)?;
+                if let Some(part) = StatePart::named(&part) {
+                    let surface: i64 = row.get(0)?;
+                    let version: i64 = row.get(2)?;
+                    states.insert((surface.cast_unsigned(), part), version.cast_unsigned());
+                }
+            }
+            Ok::<_, rusqlite::Error>(states)
+        };
+        let read_conversations = || {
+            db.prepare("SELECT surface, command, folder FROM conversations ORDER BY surface")?
+                .query_map([], |row| {
+                    Ok(Conversation {
+                        surface: row.get::<_, i64>(0)?.cast_unsigned(),
+                        command: row.get(1)?,
+                        folder: row.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()
+        };
+        let (states, states_unread) = match read_states() {
+            Ok(states) => (states, false),
+            Err(error) => {
+                log::warn!(
+                    "paneflow-serve: the saved state of the surfaces is not read, so every copy is kept and none is replaced: {error}"
+                );
+                (BTreeMap::new(), true)
+            }
+        };
+        let conversations = read_conversations().unwrap_or_else(|error: rusqlite::Error| {
+            log::warn!("paneflow-serve: the saved conversations wait for the next start: {error}");
+            Vec::new()
+        });
+        Self {
+            states,
+            states_unread,
+            conversations,
+        }
+    }
+
+    fn unread() -> Self {
+        Self {
+            states_unread: true,
+            ..Self::default()
+        }
+    }
+
+    fn only_in(mut self, state: &State) -> Self {
+        let shown: HashSet<u64> = state.surfaces().map(|surface| surface.id.get()).collect();
+        self.states
+            .retain(|(surface, _), _| shown.contains(surface));
+        self.conversations
+            .retain(|conversation| shown.contains(&conversation.surface));
+        self
+    }
+
+    fn write(&self, db: &Connection) -> rusqlite::Result<()> {
+        for (key, version) in &self.states {
+            name_state(db, *key, *version)?;
+        }
+        for conversation in &self.conversations {
+            record_conversation(db, conversation)?;
+        }
+        Ok(())
+    }
+}
+
+fn record_conversation(db: &Connection, conversation: &Conversation) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO conversations (surface, command, folder) VALUES (?1, ?2, ?3)",
+        params![
+            conversation.surface.cast_signed(),
+            conversation.command,
+            conversation.folder
+        ],
+    )
+    .map(drop)
+}
+
+fn name_state(db: &Connection, (surface, part): StateKey, version: u64) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO surface_states (surface, part, version) VALUES (?1, ?2, ?3) ON CONFLICT (surface, part) DO UPDATE SET version = excluded.version",
+        params![surface.cast_signed(), part.name(), version.cast_signed()],
+    )
+    .map(drop)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,6 +319,7 @@ struct Contents {
     notices: Vec<Notice>,
     set_aside: Vec<SetAside>,
     session_digest: String,
+    surfaces: SavedSurfaces,
 }
 
 struct Remembered {
@@ -483,16 +605,31 @@ fn contents_of_a_kept_database(home: &Path, kept: &Path) -> Result<Contents, Fai
         Inspected::Sound { model, .. } => (None, Some(model)),
         Inspected::Flawed { flaw, salvaged } => (Some(flaw), salvaged),
     };
+    let (remembered, surfaces) = match connect(kept, false) {
+        Ok(db) => {
+            let surfaces = match number(&db, "PRAGMA user_version") {
+                Ok(1) => SavedSurfaces::default(),
+                Ok(_) => SavedSurfaces::read(&db),
+                Err(_) => SavedSurfaces::unread(),
+            };
+            (Remembered::read(home, &db)?, surfaces)
+        }
+        Err(error) if is_about_access(&error) => return Err(error.into()),
+        Err(_) => (
+            Remembered::forgotten(home, Vec::new(), Vec::new())?,
+            SavedSurfaces::unread(),
+        ),
+    };
     let Remembered {
         mut notices,
         mut set_aside,
         session_digest,
-    } = match connect(kept, false) {
-        Ok(db) => Remembered::read(home, &db)?,
-        Err(error) if is_about_access(&error) => return Err(error.into()),
-        Err(_) => Remembered::forgotten(home, Vec::new(), Vec::new())?,
-    };
+    } = remembered;
     let model = salvaged.map_or_else(Model::new, |model| *model);
+    let surfaces = surfaces.only_in(model.state());
+    if surfaces.states_unread {
+        note_set_aside(&mut set_aside, kept.to_path_buf(), true);
+    }
     let restored = match model.state().workspaces.len() {
         0 => "The layout starts empty.".to_string(),
         1 => "1 workspace could still be read and is open.".to_string(),
@@ -515,6 +652,7 @@ fn contents_of_a_kept_database(home: &Path, kept: &Path) -> Result<Contents, Fai
             notices,
             set_aside,
             session_digest,
+            surfaces,
         });
     };
     let (reason, message) = match &flaw {
@@ -544,6 +682,7 @@ fn contents_of_a_kept_database(home: &Path, kept: &Path) -> Result<Contents, Fai
         notices,
         set_aside,
         session_digest,
+        surfaces,
     })
 }
 
@@ -632,6 +771,9 @@ fn contents_of_the_session_file(home: &Path) -> Result<Contents, Failure> {
             kept: path,
         });
     let notices: Vec<Notice> = notice.into_iter().chain(left_unread).collect();
+    let config =
+        paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(home));
+    let conversations = crate::conversations::left_by_an_older_version(model.state(), &config);
     Ok(Contents {
         model,
         origin,
@@ -641,6 +783,10 @@ fn contents_of_the_session_file(home: &Path) -> Result<Contents, Failure> {
             .collect(),
         notices,
         session_digest: digest_of_the_session_files(home)?,
+        surfaces: SavedSurfaces {
+            conversations,
+            ..SavedSurfaces::default()
+        },
     })
 }
 
@@ -892,6 +1038,7 @@ fn create(path: &Path, contents: &Contents) -> Result<(), Failure> {
     let mut db = connect(&unfinished, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(SURFACES_SCHEMA)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     set_meta(&tx, SESSION_FILE, &contents.session_digest)?;
@@ -904,6 +1051,7 @@ fn create(path: &Path, contents: &Contents) -> Result<(), Failure> {
         state,
         &Head::of(state, contents.model.next_id(), contents.model.revision()),
     )?;
+    contents.surfaces.write(&tx)?;
     tx.commit()?;
     db.close().map_err(|(_, error)| error)?;
     rename(&unfinished, path)?;
@@ -933,6 +1081,13 @@ fn resume(
     if journal != "wal" {
         log::info!("paneflow-serve: the layout is saved with the {journal} journal");
     }
+    if number(&db, "PRAGMA user_version")? == 1 {
+        let grown = db.unchecked_transaction()?;
+        grown.execute_batch(SURFACES_SCHEMA)?;
+        grown.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        grown.commit()?;
+    }
+    let surfaces = SavedSurfaces::read(&db).only_in(model.state());
     let Remembered {
         mut set_aside,
         session_digest: known,
@@ -1001,6 +1156,7 @@ fn resume(
         origin,
         notices,
         set_aside,
+        surfaces,
     })
 }
 
@@ -1024,6 +1180,68 @@ impl StateStore {
         self.saved = state.clone();
         self.head = Some(head);
         Ok(())
+    }
+
+    pub fn name_state(&mut self, key: StateKey, version: u64) -> Result<(), String> {
+        name_state(&self.db, key, version).map_err(|error| error.to_string())
+    }
+
+    pub fn forget_state(&mut self, (surface, part): StateKey) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM surface_states WHERE surface = ?1 AND part = ?2",
+                params![surface.cast_signed(), part.name()],
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn forget_surface(&mut self, surface: u64) -> Result<(), String> {
+        let forget = || {
+            let tx = self.db.unchecked_transaction()?;
+            for table in ["surface_states", "conversations"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE surface = ?1"),
+                    [surface.cast_signed()],
+                )?;
+            }
+            tx.commit()
+        };
+        forget().map_err(|error: rusqlite::Error| error.to_string())
+    }
+
+    pub fn forget_conversation(&mut self, surface: u64) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM conversations WHERE surface = ?1",
+                [surface.cast_signed()],
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn hand_over(
+        &mut self,
+        conversation: &Conversation,
+        write: impl FnOnce() -> Result<(), TypingError>,
+    ) -> Result<(), NotOpened> {
+        let surface = conversation.surface;
+        self.forget_conversation(surface)?;
+        log::info!(
+            "paneflow-serve: the conversation of surface {surface} opens again: {}",
+            conversation.command
+        );
+        write().map_err(|error| match error {
+            TypingError::MaybeQueued(error) => NotOpened::GivenUp(error.to_string()),
+            TypingError::NothingQueued(refusal) => {
+                match record_conversation(&self.db, conversation) {
+                    Ok(()) => NotOpened::Waits(refusal.to_string()),
+                    Err(error) => NotOpened::Waits(format!(
+                        "{refusal}, and the next start will not open it, because it could not be recorded again: {error}"
+                    )),
+                }
+            }
+        })
     }
 
     pub fn forget_notices(&mut self) -> Result<(), String> {

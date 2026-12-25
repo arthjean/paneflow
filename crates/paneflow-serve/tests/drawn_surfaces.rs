@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use paneflow_host::drawn;
 use paneflow_host::server::{RemoteAccess, remote_front_door};
 use paneflow_serve::Launching;
-use paneflow_serve::surface_types::{Outage, SurfaceDriver};
+use paneflow_serve::surface_types::{Outage, Restored, SurfaceDriver};
 use paneflow_wire::Duplex;
 use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use paneflow_wire::transport::TcpLink;
@@ -909,4 +909,34 @@ fn a_drawn_surface_of_another_host_is_refused_and_starts_nothing_there() {
     assert_eq!(far.roster.starts.load(Ordering::Acquire), 0);
     let there = call(&far.client().0, "session.list", json!({}));
     assert_eq!(there["sessions"], json!([]));
+}
+
+#[test]
+fn a_drawn_surface_starts_again_by_itself_with_its_size_and_colors() {
+    let mut bench = Bench::open();
+    let (link, _events) = bench.client();
+    let shown = bench.show(&link, "roster");
+    let shell = session_of(&link, shown.terminal);
+    let session = &shown.session;
+    call(
+        &link,
+        "workspace.attach",
+        json!({"workspace_id": shown.workspace}),
+    );
+    own(&link, session, "take", 70, 15);
+    color(&link, session, [16, 32, 48]);
+    shows(&link, session, "70x15 on #102030");
+    link.close();
+
+    bench.start();
+    bench
+        .server
+        .as_ref()
+        .unwrap()
+        .worker()
+        .restore_sessions(Restored::DrawnByTheServer, || ());
+    let (link, _events) = bench.client();
+    shows(&link, session, "70x15 on #102030");
+    let row = call(&link, "session.inspect", json!({"session": shell}));
+    assert_eq!(row["live"], false, "{row}");
 }

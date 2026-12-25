@@ -373,9 +373,9 @@ fn the_layout_keeps_the_sandbox_of_a_pane_after_its_record_and_its_server_are_go
     bench.open_worker_with_a_plain_workspace();
     let shown = bench.launch(true, true);
     let launched = bench.core().inspect(&shown).unwrap().manifest;
-    let folder = launched
-        .launch
-        .sandbox_folder
+    let recorded_folder = launched.launch.sandbox_folder;
+    let folder = recorded_folder
+        .clone()
         .unwrap_or_else(|| PathBuf::from(launched.cwd));
     let view = bench
         .call(&Principal::Window, "layout.view", json!({}))
@@ -410,12 +410,17 @@ fn the_layout_keeps_the_sandbox_of_a_pane_after_its_record_and_its_server_are_go
         asked,
         "the layout holds the sandbox as soon as it shows the pane"
     );
+    let record = paneflow_host::manifest::manifest_path(bench.home.path(), &shown);
     bench.close_core();
-    std::fs::remove_file(paneflow_host::manifest::manifest_path(
-        bench.home.path(),
-        &shown,
-    ))
-    .unwrap();
+    std::fs::remove_file(&record).unwrap();
+    bench.open_core();
+    bench.open_worker();
+    let taken_back = bench.core().inspect(&shown).unwrap().manifest.launch;
+    assert!(taken_back.sandbox);
+    assert_eq!(taken_back.sandbox_folder, recorded_folder);
+    bench.close_core();
+    std::fs::remove_file(&record).unwrap();
+    std::fs::remove_dir_all(paneflow_home::surface_states_dir_in(bench.home.path())).unwrap();
     bench.open_core();
     bench.open_worker();
     assert!(bench.core().inspect(&shown).is_err());

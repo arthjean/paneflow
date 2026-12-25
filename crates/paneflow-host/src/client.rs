@@ -84,6 +84,17 @@ impl HostClientError {
         }
     }
 
+    pub fn unavailability(&self) -> Option<paneflow_api::methods::availability::Availability> {
+        match self {
+            Self::Rpc {
+                code: protocol::ERR_SURFACE_UNAVAILABLE,
+                data: Some(data),
+                ..
+            } => serde_json::from_value(data.clone()).ok(),
+            _ => None,
+        }
+    }
+
     pub fn is_session_gone(&self) -> bool {
         matches!(
             self.code(),
