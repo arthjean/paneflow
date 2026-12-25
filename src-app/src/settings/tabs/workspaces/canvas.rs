@@ -121,7 +121,7 @@ pub(super) fn agent_logo(
     size: f32,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    crate::pane::agent_round_icon(agent, px(size), ui.background.l > 0.5)
+    crate::pane_group::agent_round_icon(agent, px(size), ui.background.l > 0.5)
 }
 
 pub(super) fn glyph(path: &'static str, size: f32, color: Hsla) -> AnyElement {

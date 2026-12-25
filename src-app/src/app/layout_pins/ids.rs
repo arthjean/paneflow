@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::Rig;
 use crate::SplitVertically;
-use crate::pane::PaneEvent;
+use crate::pane_group::PaneEvent;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));

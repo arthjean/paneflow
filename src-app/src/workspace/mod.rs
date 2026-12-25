@@ -16,7 +16,7 @@ use paneflow_config::schema::ButtonCommand;
 
 use crate::ai_types::AgentSession;
 use crate::layout::{LayoutTree, Limits, limits};
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 fn next_workspace_id() -> u64 {
     crate::layout_ids::allocate()
@@ -58,7 +58,7 @@ pub struct Workspace {
     pub(crate) pending_pull_requests: Vec<(String, crate::app::pull_request::PullRequest)>,
 }
 
-pub fn panes_across(workspaces: &[Workspace]) -> Vec<Entity<Pane>> {
+pub fn panes_across(workspaces: &[Workspace]) -> Vec<Entity<PaneGroup>> {
     workspaces
         .iter()
         .flat_map(Workspace::collect_panes)
@@ -157,7 +157,7 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub fn with_id(id: u64, title: impl Into<String>, pane: Entity<Pane>) -> Self {
+    pub fn with_id(id: u64, title: impl Into<String>, pane: Entity<PaneGroup>) -> Self {
         let cwd = crate::launch_cwd::implicit_launch_cwd()
             .display()
             .to_string();
@@ -255,7 +255,7 @@ impl Workspace {
         }
     }
 
-    pub fn tab_index_containing_pane(&self, pane: &Entity<Pane>) -> Option<usize> {
+    pub fn tab_index_containing_pane(&self, pane: &Entity<PaneGroup>) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.contains_pane(pane))
     }
 
@@ -282,11 +282,11 @@ impl Workspace {
         self.tabs.iter().map(Tab::pane_count).sum()
     }
 
-    pub fn any_pane(&self, mut f: impl FnMut(&Entity<Pane>) -> bool) -> bool {
+    pub fn any_pane(&self, mut f: impl FnMut(&Entity<PaneGroup>) -> bool) -> bool {
         self.tabs.iter().any(|tab| tab.any_pane(&mut f))
     }
 
-    pub fn collect_panes(&self) -> Vec<Entity<Pane>> {
+    pub fn collect_panes(&self) -> Vec<Entity<PaneGroup>> {
         let mut panes = Vec::new();
         for tab in &self.tabs {
             for pane in tab.collect_panes() {
@@ -310,7 +310,7 @@ impl Workspace {
         self.active_tab().serialize_without_scrollback(cx)
     }
 
-    pub fn tab_for_pane(&self, pane: &gpui::Entity<Pane>) -> Option<&Tab> {
+    pub fn tab_for_pane(&self, pane: &gpui::Entity<PaneGroup>) -> Option<&Tab> {
         self.tabs.iter().find(|tab| tab.contains_pane(pane))
     }
 
@@ -413,18 +413,18 @@ mod tests {
 
     fn test_workspace(cx: &mut impl AppContext) -> Workspace {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal, 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal, 1, cx));
         Workspace::build(1, "ws".to_string(), String::new(), LayoutTree::Leaf(pane))
     }
 
-    fn test_pane(cx: &mut impl AppContext) -> gpui::Entity<crate::pane::Pane> {
+    fn test_pane(cx: &mut impl AppContext) -> gpui::Entity<crate::pane_group::PaneGroup> {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        cx.new(|cx| crate::pane::Pane::new(terminal, 1, cx))
+        cx.new(|cx| crate::pane_group::PaneGroup::new(terminal, 1, cx))
     }
 
     fn zoomed_tab(
-        zoomed: &gpui::Entity<crate::pane::Pane>,
-        hidden: &gpui::Entity<crate::pane::Pane>,
+        zoomed: &gpui::Entity<crate::pane_group::PaneGroup>,
+        hidden: &gpui::Entity<crate::pane_group::PaneGroup>,
     ) -> Tab {
         Tab::zoomed_for_test(
             "zoomed",

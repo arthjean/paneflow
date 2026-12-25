@@ -2051,7 +2051,7 @@ paneflow.client.inspect = function(params) end
 ---@field owner? string
 ---@field written? boolean
 
----Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. A Lua function bound to the key runs first; when it does not return true, the next function bound to the key runs, then the key goes to the program. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. A Lua function bound to the key runs first; when it does not return true, the next function bound to the key runs, then the key goes to the program. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received. API revision 33: when an attachment is given and its terminal is now in another workspace, the not_found refusal has moved_to in its data, the id of that workspace; nothing was written, so the same key can be sent there.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message
@@ -2982,7 +2982,7 @@ paneflow.surface.disown = function(params) end
 ---@class paneflow.surface.event.result
 ---@field sent boolean
 
----Send mouse, wheel, paste, or focus input using the terminal's active modes.
+---Send mouse, wheel, paste, or focus input using the terminal's active modes. API revision 33: when an attachment is given and its terminal is now in another workspace, the not_found refusal has moved_to in its data, the id of that workspace; nothing was written, so the same event can be sent there.
 ---@param params paneflow.surface.event.params
 ---@return paneflow.surface.event.result? result
 ---@return string? message

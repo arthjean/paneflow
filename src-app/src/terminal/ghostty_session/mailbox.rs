@@ -344,6 +344,13 @@ impl RuntimeMailbox {
             .output_count
     }
 
+    pub(super) fn refuse_new_input(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepting_input = false;
+    }
+
     pub(super) fn stop_accepting_input(&self) -> usize {
         let mut state = self
             .state

@@ -1,6 +1,6 @@
 use gpui::{Bounds, Entity, Pixels, point, px, size};
 
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 use super::tree::{LayoutTree, MIN_PANE_SIZE, SplitDirection};
 
@@ -59,7 +59,7 @@ impl LayoutTree {
         &self,
         bounds: Bounds<Pixels>,
         divider_px: f32,
-    ) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
+    ) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let mut frames = Vec::new();
         self.collect_frames(bounds, divider_px, &mut frames);
         frames
@@ -69,7 +69,7 @@ impl LayoutTree {
         &self,
         bounds: Bounds<Pixels>,
         divider_px: f32,
-        frames: &mut Vec<(Entity<Pane>, Bounds<Pixels>)>,
+        frames: &mut Vec<(Entity<PaneGroup>, Bounds<Pixels>)>,
     ) {
         match self {
             LayoutTree::Leaf(pane) => frames.push((pane.clone(), bounds)),

@@ -11,7 +11,6 @@ impl LayoutTree {
                 let active = pane_ref.active_surface_idx();
                 let surfaces: Vec<SurfaceDefinition> = pane_ref
                     .surfaces()
-                    .iter()
                     .enumerate()
                     .map(|(index, tab)| match tab {
                         crate::pane::PaneSurface::Terminal(tv) => {
@@ -86,15 +85,15 @@ mod tests {
     use gpui::{AppContext, Entity, TestAppContext};
     use paneflow_config::schema::LayoutNode;
 
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
     use crate::workspace::{Tab, Workspace};
 
     use super::super::tree::{LayoutTree, SplitDirection};
 
-    fn test_pane(cx: &mut impl AppContext) -> Entity<Pane> {
+    fn test_pane(cx: &mut impl AppContext) -> Entity<PaneGroup> {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        cx.new(|cx| Pane::new(terminal, 1, cx))
+        cx.new(|cx| PaneGroup::new(terminal, 1, cx))
     }
 
     fn pane_leaf_count(node: &LayoutNode) -> usize {

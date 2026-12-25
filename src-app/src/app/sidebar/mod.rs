@@ -48,7 +48,7 @@ use crate::ui_primitives::AccessibleControlExt as _;
 use crate::{
     PaneFlowApp, SIDEBAR_WIDTH, TabDrag, TabKey, WorkspaceDrag, WorkspaceDragPreview, ai_types,
     app::pull_request::PullRequest,
-    pane_drag::PaneDrag,
+    pane_drag::{PaneDrag, SurfaceDrag},
     settings::components::with_alpha,
     workspace::{Tab, Workspace},
 };

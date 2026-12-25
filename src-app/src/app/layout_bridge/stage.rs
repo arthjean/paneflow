@@ -8,16 +8,16 @@ use super::LayoutBridge;
 use super::adopt::surface_definition;
 use crate::PaneFlowApp;
 use crate::layout::{LayoutTree, SplitDirection};
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::workspace::{Tab, Workspace};
 
 impl LayoutBridge {
-    fn stage_pane(&mut self, pane: &Entity<Pane>, cx: &App) -> NewPane {
+    fn stage_pane(&mut self, pane: &Entity<PaneGroup>, cx: &App) -> NewPane {
         let id = SlotId(self.model.reserve());
         self.register_pane(id, pane.clone());
         let pane_ref = pane.read(cx);
         let active = pane_ref.active_surface_idx();
-        let surfaces = pane_ref.surfaces().to_vec();
+        let surfaces: Vec<_> = pane_ref.surfaces().cloned().collect();
         NewPane {
             id,
             surfaces: surfaces

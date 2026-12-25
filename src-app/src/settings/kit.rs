@@ -668,7 +668,7 @@ pub(crate) fn disc_holding(fill: Hsla, inside: AnyElement) -> AnyElement {
 }
 
 pub(crate) fn agent_mark(agent: TerminalAgent, size: f32, ink: Ink) -> AnyElement {
-    crate::pane::agent_round_icon(agent, px(size), ink.light)
+    crate::pane_group::agent_round_icon(agent, px(size), ink.light)
 }
 
 fn seed_of(text: &str) -> u32 {

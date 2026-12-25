@@ -38,7 +38,7 @@ use serde_json::Value;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::{FakeHost, HostRequest};
-use crate::pane::{Pane, PaneEvent};
+use crate::pane_group::{PaneEvent, PaneGroup};
 use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
@@ -437,7 +437,7 @@ impl<'a> Rig<'a> {
         })
     }
 
-    pub(super) fn pane(&mut self, name: &str) -> Entity<Pane> {
+    pub(super) fn pane(&mut self, name: &str) -> Entity<PaneGroup> {
         let terminal = self.terminal(name);
         self.cx.update(|_, cx| {
             let app = self.app.read(cx);

@@ -3,7 +3,7 @@ use paneflow_layout::{Op, SlotId, Step, Toward};
 
 use super::LayoutBridge;
 use crate::PaneFlowApp;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaneMotion {
@@ -26,7 +26,7 @@ impl LayoutBridge {
 impl PaneFlowApp {
     pub(crate) fn move_pane_focus(
         &mut self,
-        from: Option<Entity<Pane>>,
+        from: Option<Entity<PaneGroup>>,
         motion: PaneMotion,
         window: &mut Window,
         cx: &mut Context<Self>,

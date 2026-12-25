@@ -9,8 +9,8 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::layout::{LayoutTree, PaneDensity};
-use crate::pane::Pane;
 use crate::pane_drag::{DropEdge, PaneDrag, pane_drop_edge};
+use crate::pane_group::PaneGroup;
 
 pub(crate) const PANE_REARRANGE_MOTION: Duration = Duration::from_millis(180);
 const LIFTED_MIN_RADIUS: f32 = 6.;
@@ -28,7 +28,7 @@ enum Phase {
 }
 
 pub(crate) struct PaneRearrange {
-    dragged: Entity<Pane>,
+    dragged: Entity<PaneGroup>,
     grab: Point<Pixels>,
     pointer: Point<Pixels>,
     grid: Bounds<Pixels>,
@@ -93,10 +93,10 @@ pub(crate) fn drop_target(
 }
 
 fn shown(
-    frames: &[(Entity<Pane>, Bounds<Pixels>)],
+    frames: &[(Entity<PaneGroup>, Bounds<Pixels>)],
     from: &HashMap<EntityId, Bounds<Pixels>>,
     t: f32,
-) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
+) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
     frames
         .iter()
         .map(|(pane, to)| {
@@ -108,7 +108,9 @@ fn shown(
         .collect()
 }
 
-pub(crate) fn ids_of(frames: &[(Entity<Pane>, Bounds<Pixels>)]) -> Vec<(EntityId, Bounds<Pixels>)> {
+pub(crate) fn ids_of(
+    frames: &[(Entity<PaneGroup>, Bounds<Pixels>)],
+) -> Vec<(EntityId, Bounds<Pixels>)> {
     frames
         .iter()
         .map(|(pane, frame)| (pane.entity_id(), *frame))
@@ -144,7 +146,7 @@ impl PaneFlowApp {
         &self,
         state: &PaneRearrange,
         divider_px: f32,
-    ) -> Option<Vec<(Entity<Pane>, Bounds<Pixels>)>> {
+    ) -> Option<Vec<(Entity<PaneGroup>, Bounds<Pixels>)>> {
         let tree = match &state.predicted {
             Some(tree) => tree,
             None => self.rearrangeable_root()?,
@@ -157,7 +159,7 @@ impl PaneFlowApp {
         state: &PaneRearrange,
         divider_px: f32,
         now: Instant,
-    ) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
+    ) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let t = motion_progress(
             now.saturating_duration_since(state.started),
             crate::ui_primitives::reduce_motion(),
@@ -329,7 +331,7 @@ impl PaneFlowApp {
     fn rearranged_element(
         &self,
         state: &PaneRearrange,
-        frames: &[(Entity<Pane>, Bounds<Pixels>)],
+        frames: &[(Entity<PaneGroup>, Bounds<Pixels>)],
     ) -> AnyElement {
         let origin = state.grid.origin;
         let dragged = state.dragged.entity_id();

@@ -97,6 +97,7 @@ jobs:
               - 'src-app/src/theme/**'
               - 'src-app/src/window_chrome/**'
               - 'src-app/src/pane.rs'
+              - 'src-app/src/pane_group.rs'
               - 'src-app/src/layout/render.rs'
 
   check_style:

@@ -83,7 +83,7 @@ impl PaneFlowApp {
 
     pub(crate) fn fork_conversation_in(
         &mut self,
-        pane: Entity<crate::pane::Pane>,
+        pane: Entity<crate::pane_group::PaneGroup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

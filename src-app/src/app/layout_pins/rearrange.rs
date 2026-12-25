@@ -10,8 +10,8 @@ use crate::agent_sessions::SessionAgent;
 use crate::app::drag::TabDrag;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::PaneDensity;
-use crate::pane::PaneEvent;
 use crate::pane_drag::DropEdge;
+use crate::pane_group::PaneEvent;
 use crate::{
     LayoutEvenHorizontal, LayoutEvenVertical, LayoutMainVertical, LayoutTiled, SplitEqualize,
     SplitHorizontally, SplitVertically, ToggleZoom,
@@ -202,6 +202,278 @@ fn pin_dropping_a_surface_joins_the_target_pane_or_splits_it(cx: &mut TestAppCon
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 H(0.500 b, 0.500 c))");
     assert_eq!(rig.focused().as_deref(), Some("c"));
     assert_eq!(rig.requests(), Vec::<String>::new());
+}
+
+fn centre_of(rig: &mut Rig<'_>, drawn: &'static str) -> gpui::Point<gpui::Pixels> {
+    let bounds = rig.cx.debug_bounds(drawn);
+    bounds
+        .unwrap_or_else(|| panic!("{drawn} is drawn"))
+        .center()
+}
+
+pub(super) fn hold_over(rig: &mut Rig<'_>, from: &'static str, to: &'static str) {
+    let (start, end) = (centre_of(rig, from), centre_of(rig, to));
+    let (button, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    rig.cx.simulate_mouse_down(start, button, none);
+    let nudged = gpui::point(start.x + gpui::px(6.), start.y);
+    rig.cx.simulate_mouse_move(nudged, button, none);
+    rig.cx.simulate_mouse_move(end, button, none);
+}
+
+pub(super) fn release_over(rig: &mut Rig<'_>, to: &'static str) {
+    let end = centre_of(rig, to);
+    let none = gpui::Modifiers::default();
+    rig.cx.simulate_mouse_up(end, gpui::MouseButton::Left, none);
+    rig.act(|_, _, _| {});
+}
+
+fn drag_tab_onto_tab(rig: &mut Rig<'_>, from: &'static str, to: &'static str) {
+    hold_over(rig, from, to);
+    release_over(rig, to);
+}
+
+fn landing_line_is_drawn(rig: &mut Rig<'_>) -> bool {
+    rig.act(|_, window, _| window.refresh());
+    rig.cx.run_until_parked();
+    rig.cx.debug_bounds("tab-landing-line").is_some()
+}
+
+fn close_tab(rig: &mut Rig<'_>, name: &str) {
+    let closing = rig.terminal(name);
+    rig.emit(name, PaneEvent::CloseSurfaceRequested(closing));
+}
+
+#[gpui::test]
+fn the_landing_line_leaves_with_the_drag_however_it_ends(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(the_landing_line_leaves_with_the_drag_however_it_ends) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    for _ in 0..3 {
+        rig.emit("a", PaneEvent::NewTab);
+    }
+    let none = gpui::Modifiers::default();
+    for ending in ["escape", "elsewhere", "outside"] {
+        hold_over(&mut rig, "pane-tab-0", "pane-tab-2");
+        assert!(landing_line_is_drawn(&mut rig), "{ending}: while dragging");
+        let mut end = centre_of(&mut rig, "pane-tab-2");
+        match ending {
+            "escape" => rig.cx.simulate_keystrokes("escape"),
+            "elsewhere" => end.y += gpui::px(300.),
+            _ => end = gpui::point(gpui::px(-40.), gpui::px(-40.)),
+        }
+        if ending != "escape" {
+            rig.cx.simulate_mouse_up(end, gpui::MouseButton::Left, none);
+        }
+        assert!(!landing_line_is_drawn(&mut rig), "{ending}: once over");
+        rig.cx.simulate_mouse_up(end, gpui::MouseButton::Left, none);
+        rig.cx.simulate_mouse_move(end, None, none);
+        assert!(!landing_line_is_drawn(&mut rig), "{ending}: afterwards");
+        assert_eq!(rig.shape(0, 0), "a+b+c+d*", "{ending}");
+    }
+}
+
+#[gpui::test]
+fn a_tab_closed_during_a_drag_leaves_no_line_and_the_release_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_tab_closed_during_a_drag_leaves_no_line_and_the_release_changes_nothing,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    for _ in 0..3 {
+        rig.emit("a", PaneEvent::NewTab);
+    }
+    let none = gpui::Modifiers::default();
+    let left = gpui::MouseButton::Left;
+
+    hold_over(&mut rig, "pane-tab-0", "pane-tab-3");
+    let end = centre_of(&mut rig, "pane-tab-3");
+    assert!(landing_line_is_drawn(&mut rig));
+    close_tab(&mut rig, "d");
+    assert!(!landing_line_is_drawn(&mut rig), "the target closed");
+    rig.cx.simulate_mouse_up(end, left, none);
+    rig.act(|_, _, _| {});
+    assert_eq!(rig.shape(0, 0), "a+b+c*");
+
+    hold_over(&mut rig, "pane-tab-0", "pane-tab-2");
+    assert!(landing_line_is_drawn(&mut rig));
+    close_tab(&mut rig, "a");
+    let end = centre_of(&mut rig, "pane-tab-1");
+    rig.cx.simulate_mouse_move(end, left, none);
+    assert!(!landing_line_is_drawn(&mut rig), "the dragged tab closed");
+    rig.cx.simulate_mouse_up(end, left, none);
+    rig.act(|_, _, _| {});
+    assert_eq!(rig.shape(0, 0), "b+c*");
+}
+
+#[gpui::test]
+fn a_tab_hidden_by_a_floating_window_shows_no_landing_line(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_tab_hidden_by_a_floating_window_shows_no_landing_line) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    for _ in 0..3 {
+        rig.emit("a", PaneEvent::NewTab);
+    }
+    hold_over(&mut rig, "pane-tab-3", "pane-tab-1");
+    assert!(landing_line_is_drawn(&mut rig));
+    let floated = rig.pane("b");
+    rig.act(|app, _, cx| app.toggle_floating_pane(&floated, cx));
+    rig.act(|app, _, cx| {
+        let layer = app.layout.model().state().workspaces[0].tabs[0].floating[0].id;
+        let bounds = paneflow_layout::Bounds {
+            x: 0.,
+            y: 0.,
+            width: 0.9,
+            height: 0.9,
+        };
+        app.apply_layout_op(paneflow_layout::Op::PlaceLayer { layer, bounds }, cx)
+            .expect("the window is placed over the tabs");
+    });
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(!landing_line_is_drawn(&mut rig));
+    let hidden = centre_of(&mut rig, "pane-tab-1");
+    let none = gpui::Modifiers::default();
+    rig.cx
+        .simulate_mouse_move(hidden, gpui::MouseButton::Left, none);
+    assert!(!landing_line_is_drawn(&mut rig));
+}
+
+#[gpui::test]
+fn a_tab_hidden_under_the_bar_buttons_leaves_the_drop_to_the_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_tab_hidden_under_the_bar_buttons_leaves_the_drop_to_the_pane) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.cx
+        .simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+    rig.workspace("alpha");
+    rig.focus("a");
+    for _ in 0..8 {
+        rig.emit("a", PaneEvent::NewTab);
+    }
+    let group = rig.pane("a");
+    rig.act(|_, _, cx| group.update(cx, |group, cx| group.activate_surface(0, cx)));
+    rig.act(|_, window, _| window.refresh());
+    rig.act(|_, window, _| window.refresh());
+    let bar = rig.cx.debug_bounds("pane-tab-bar").expect("the bar");
+    let beside_the_tabs = gpui::point(bar.right() - gpui::px(12.), bar.center().y);
+    let hidden = [
+        "pane-tab-3",
+        "pane-tab-4",
+        "pane-tab-5",
+        "pane-tab-6",
+        "pane-tab-7",
+        "pane-tab-8",
+    ]
+    .into_iter()
+    .any(|tab| {
+        let bounds = rig.cx.debug_bounds(tab);
+        bounds.is_some_and(|bounds| bounds.contains(&beside_the_tabs))
+    });
+    assert!(hidden, "a tab lies under the buttons of the bar");
+    hold_over(&mut rig, "pane-tab-0", "pane-tab-1");
+    let none = gpui::Modifiers::default();
+    let left = gpui::MouseButton::Left;
+    rig.cx.simulate_mouse_move(beside_the_tabs, left, none);
+    assert!(!landing_line_is_drawn(&mut rig));
+    rig.cx.simulate_mouse_up(beside_the_tabs, left, none);
+    rig.act(|_, _, _| {});
+    assert_eq!(
+        rig.shape(0, 0),
+        "V(0.500 b*+c+d+e+f+g+h, 0.500 a)",
+        "the buttons of the bar still take the tab as an edge of the pane"
+    );
+}
+
+#[gpui::test]
+fn a_tab_dragged_onto_a_tab_of_its_group_takes_its_place_and_keeps_the_focus(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_tab_dragged_onto_a_tab_of_its_group_takes_its_place_and_keeps_the_focus,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    rig.emit("a", PaneEvent::NewTab);
+    rig.emit("a", PaneEvent::NewTab);
+    assert_eq!(rig.shape(0, 0), "a+b+c*");
+    drag_tab_onto_tab(&mut rig, "pane-tab-0", "pane-tab-2");
+    assert_eq!(rig.shape(0, 0), "b+c*+a");
+    assert_eq!(rig.focused().as_deref(), Some("c"));
+    drag_tab_onto_tab(&mut rig, "pane-tab-1", "pane-tab-0");
+    assert_eq!(rig.shape(0, 0), "c*+b+a");
+    assert_eq!(rig.focused().as_deref(), Some("c"));
+    drag_tab_onto_tab(&mut rig, "pane-tab-1", "pane-tab-1");
+    assert_eq!(rig.shape(0, 0), "c*+b+a");
+}
+
+#[gpui::test]
+fn a_tab_dropped_on_a_tab_of_a_floating_window_joins_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_tab_dropped_on_a_tab_of_a_floating_window_joins_it) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    rig.emit("a", PaneEvent::NewTab);
+    rig.focus("b");
+    split_v(&mut rig);
+    let floated = rig.pane("c");
+    rig.act(|app, _, cx| app.toggle_floating_pane(&floated, cx));
+    let source_pane_id = rig.pane_id("b");
+    let surface_id = rig.drag_surface_id("b");
+    rig.emit(
+        "c",
+        PaneEvent::DropSurfaceOnTab {
+            source_pane_id,
+            surface_id,
+            index: 0,
+        },
+    );
+    assert_eq!(rig.pane("b"), floated);
+    assert_ne!(rig.pane("a"), floated);
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+}
+
+#[gpui::test]
+fn a_tab_dropped_on_the_sidebar_leaves_its_group_for_a_tab_of_its_own(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_tab_dropped_on_the_sidebar_leaves_its_group_for_a_tab_of_its_own,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    rig.emit("a", PaneEvent::NewTab);
+    rig.workspace("beta");
+    rig.requests();
+    for (name, ws) in [("b", 1), ("b", 0)] {
+        let drag = crate::pane_drag::SurfaceDrag {
+            pane_id: rig.pane_id(name),
+            surface_id: rig.drag_surface_id(name),
+            title: "b".into(),
+            icon: "icons/terminal.svg".into(),
+        };
+        rig.act(|app, window, cx| app.move_surface_to_new_tab(&drag, ws, 1, window, cx));
+        assert_eq!(rig.focused().as_deref(), Some("b"));
+        assert_eq!(rig.requests(), ["assign b"]);
+    }
+    assert_eq!(rig.tabs(0), ["=a", "*=b"]);
 }
 
 #[gpui::test]

@@ -16,7 +16,7 @@ pub(crate) use crate::app::notifications::{
 };
 use crate::layout::LayoutTree;
 use crate::layout::SplitDirection;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};

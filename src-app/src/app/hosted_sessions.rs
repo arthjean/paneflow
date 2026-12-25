@@ -7,7 +7,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_host::SessionLifecycle;
 use paneflow_host::protocol::ERR_PROCESS_UNVERIFIED;
 
-use crate::pane::{Pane, PaneSurface};
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::terminal::host_link::{self, HostLinkState};
 use crate::workspace::Tab;
@@ -50,7 +50,7 @@ pub(crate) struct ListedRecord {
     pub(crate) lifecycle: SessionLifecycle,
 }
 
-pub(crate) fn pane_terminals(pane: &Entity<Pane>, cx: &App) -> Vec<Entity<TerminalView>> {
+pub(crate) fn pane_terminals(pane: &Entity<PaneGroup>, cx: &App) -> Vec<Entity<TerminalView>> {
     pane.read(cx).terminals().cloned().collect()
 }
 
@@ -59,13 +59,6 @@ pub(crate) fn tab_terminals(tab: &Tab, cx: &App) -> Vec<Entity<TerminalView>> {
         .iter()
         .flat_map(|pane| pane_terminals(pane, cx))
         .collect()
-}
-
-pub(crate) fn surface_terminal(surface: &PaneSurface) -> Option<Entity<TerminalView>> {
-    match surface {
-        PaneSurface::Terminal(terminal) => Some(terminal.clone()),
-        PaneSurface::Markdown(_) | PaneSurface::Unsupported(_) => None,
-    }
 }
 
 pub(crate) fn stop_and_forget(targets: Vec<StopTarget>) -> Vec<SessionId> {

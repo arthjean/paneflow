@@ -731,6 +731,28 @@ impl ControlLink {
         })
     }
 
+    fn send_queued_input(&self, inner: &SessionInner, message: RuntimeMessage) {
+        let Some(bytes) = message.queued_input_bytes() else {
+            return;
+        };
+        release_queued_input_bytes(inner, bytes);
+        match message {
+            RuntimeMessage::Input(bytes) => self.send_input(inner, &bytes),
+            RuntimeMessage::ProgramInput(bytes) => {
+                self.send_input_from(inner, &bytes, InputOrigin::Program);
+            }
+            RuntimeMessage::KeyInput(key) => {
+                self.enqueue_input(inner, ControlRequest::Key(key, Instant::now()));
+            }
+            RuntimeMessage::Surface(params, bottom_return) => self.enqueue_input(
+                inner,
+                ControlRequest::Surface(*params, bottom_return, Instant::now()),
+            ),
+            _ => {}
+        }
+        notify_command_capacity(inner);
+    }
+
     fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
         let Err(refused) = self.queue(request) else {
             return;
@@ -961,6 +983,37 @@ impl KeysDown {
     }
 }
 
+fn server_workspace(inner: &SessionInner) -> Option<WorkspaceId> {
+    *inner
+        .server_workspace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn follows_the_move(
+    inner: &SessionInner,
+    asked: Option<WorkspaceId>,
+    error: &HostClientError,
+) -> bool {
+    let Some(now) = error
+        .unwritten_since_the_surface_moved_to()
+        .map(WorkspaceId)
+    else {
+        return false;
+    };
+    if asked == Some(now) {
+        return false;
+    }
+    let mut shown = inner
+        .server_workspace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *shown == asked {
+        *shown = Some(now);
+    }
+    true
+}
+
 fn one_call(
     run: &[KeyToSend],
     attachment: paneflow_api::methods::host::SurfaceAttachment,
@@ -1111,7 +1164,7 @@ impl HostControl {
             .until
             .get_or_insert_with(|| Instant::now() + self.budget);
         loop {
-            if self.gone || link.stopped() || !link.attached.load(Ordering::Acquire) {
+            if self.gone || !link.attached.load(Ordering::Acquire) {
                 return None;
             }
             if self.stalled || (self.client.is_none() && self.attachment.route.is_cut()) {
@@ -1447,6 +1500,12 @@ impl HostControl {
             self.run_lost(inner, link, run, None);
             return;
         };
+        let asked = server_workspace(inner);
+        if let Some(workspace) = asked {
+            for sent in &mut run {
+                sent.key.typed.params.workspace_id = workspace.0;
+            }
+        }
         let answers = if one_key_per_call && let [only] = run.as_mut_slice() {
             only.key.typed.params.attachment = Some(attachment);
             match client.call("client.key", serde_json::json!(only.key.typed.params)) {
@@ -1459,7 +1518,11 @@ impl HostControl {
         self.server_clock = clock;
         match answers {
             Ok(Some(answers)) if answers.is_empty() => self.run_lost(inner, link, run, None),
-            Ok(Some(answers)) => {
+            Ok(Some(mut answers)) => {
+                if matches!(answers.last(), Some(Err(error)) if follows_the_move(inner, asked, error))
+                {
+                    answers.pop();
+                }
                 let left = run.split_off(answers.len());
                 for sent in left.into_iter().rev() {
                     keys.push_front(sent.key);
@@ -1616,12 +1679,22 @@ impl HostControl {
     ) {
         params.attachment = Some(self.surface_attachment());
         let pasted = pasted(&params);
-        let Some(client) = self.lane(inner, link) else {
-            self.lose_unsent(inner, link, "surface", queued, pasted, &PASTE_LOST);
-            return;
+        let answer = loop {
+            let Some(client) = self.lane(inner, link) else {
+                self.lose_unsent(inner, link, "surface", queued, pasted, &PASTE_LOST);
+                return;
+            };
+            let asked = server_workspace(inner);
+            if let Some(workspace) = asked {
+                params.workspace_id = workspace.0;
+            }
+            params.event = params.event.for_revision(client.revision());
+            match client.call("surface.event", serde_json::json!(params)) {
+                Err(error) if follows_the_move(inner, asked, &error) => {}
+                answer => break answer,
+            }
         };
-        params.event = params.event.for_revision(client.revision());
-        match client.call("surface.event", serde_json::json!(params)) {
+        match answer {
             Ok(reply)
                 if reply["sent"] == false
                     && matches!(
@@ -2363,31 +2436,13 @@ pub(super) fn run_attached_runtime(
                     }
                 }
             }
-            Ok(Some(RuntimeMessage::Input(bytes))) => {
-                release_queued_input_bytes(&inner, bytes.len());
-                control.send_input(&inner, &bytes);
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::ProgramInput(bytes))) => {
-                release_queued_input_bytes(&inner, bytes.len());
-                control.send_input_from(&inner, &bytes, InputOrigin::Program);
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::KeyInput(key))) => {
-                release_queued_input_bytes(&inner, key_input_bytes(&key.params));
-                control.enqueue_input(&inner, ControlRequest::Key(key, Instant::now()));
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::Surface(params, bottom_return))) => {
-                release_queued_input_bytes(&inner, surface_input_bytes(&params));
-                if let SurfaceEvent::Paste { text, .. } = &params.event {
+            Ok(Some(message)) if message.queued_input_bytes().is_some() => {
+                if let RuntimeMessage::Surface(params, _) = &message
+                    && let SurfaceEvent::Paste { text, .. } = &params.event
+                {
                     paste_trace.note_paste(text.len());
                 }
-                control.enqueue_input(
-                    &inner,
-                    ControlRequest::Surface(*params, bottom_return, Instant::now()),
-                );
-                notify_command_capacity(&inner);
+                control.send_queued_input(&inner, message);
             }
             Ok(Some(RuntimeMessage::Resize(command))) => {
                 let size = command.size;
@@ -2443,6 +2498,9 @@ pub(super) fn run_attached_runtime(
         notify_command_capacity(&inner);
     }
     link.stop.store(true, Ordering::Release);
+    while let Ok(message) = mailbox.recv(Some(Duration::ZERO)) {
+        control.send_queued_input(&inner, message);
+    }
     stop_session_input(&inner);
 }
 
@@ -3500,6 +3558,96 @@ paneflow.bind('z','spin')
             assert!(Instant::now() < deadline, "the next keys were lost");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn moves_to_a_workspace_of_its_own(keyed: &KeyedPane) -> WorkspaceId {
+        let call = |method, params| keyed.wire.call(method, params, KeyedPane::WAIT).unwrap();
+        let made = call("workspace.create", serde_json::json!({"name": "beside"}));
+        let asked = serde_json::json!({"workspace_id": keyed.workspace});
+        let tab = call("workspace.view", asked)["tabs"][0]["tab_id"].clone();
+        let to = made["workspace_id"].clone();
+        let op = serde_json::json!({"op": "move_tab", "tab": tab, "workspace": to});
+        call("layout.apply", serde_json::json!({"ops": [op]}));
+        WorkspaceId(to.as_u64().unwrap())
+    }
+
+    fn typed_run(
+        keyed: &KeyedPane,
+        pane: &GhosttySession,
+        keys: &[(&str, &str)],
+    ) -> ControlRequest {
+        let typed = keys.iter().map(|(letter, mods)| {
+            QueuedKey::new(
+                Box::new(pane.type_key(keyed.key(letter, mods))),
+                Instant::now(),
+            )
+        });
+        ControlRequest::Keys(typed.collect())
+    }
+
+    #[test]
+    fn keys_after_a_failed_shortcut_arrive_once_when_the_terminal_moves_meanwhile() {
+        let mut keyed = KeyedPane::open("");
+        let started_in = WorkspaceId(keyed.workspace.as_u64().unwrap());
+        let (pane, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        pane.is_in_the_server_workspace(started_in);
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = HostControl::new(&keyed.attachment, Weak::new());
+        let (session, generation) = (
+            keyed.attachment.session.clone(),
+            keyed.attachment.generation,
+        );
+        keyed
+            .client
+            .input(&session, generation, b"echo PF")
+            .unwrap();
+        let run = typed_run(&keyed, &pane, &[("t", "shift+ctrl"), ("e", ""), ("f", "")]);
+        std::thread::scope(|threads| {
+            let served = threads.spawn(|| control.serve(&link, &pane.inner, run));
+            let deadline = Instant::now() + KeyedPane::WAIT;
+            while !keyed.client.text(&session).unwrap().text.contains("PFef") {
+                assert!(Instant::now() < deadline, "the keys never arrived");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            pane.is_in_the_server_workspace(moves_to_a_workspace_of_its_own(&keyed));
+            assert!(served.join().unwrap());
+        });
+        assert!(control.serve(&link, &pane.inner, typed_run(&keyed, &pane, &[("g", "")])));
+        keyed.client.input(&session, generation, b"END\r").unwrap();
+        keyed.eventually_shows("PFefgEND");
+    }
+
+    #[test]
+    fn a_failed_shortcut_leaves_the_keys_of_a_later_move_protected() {
+        let mut keyed = KeyedPane::open("");
+        let started_in = WorkspaceId(keyed.workspace.as_u64().unwrap());
+        let (pane, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        pane.is_in_the_server_workspace(started_in);
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = HostControl::new(&keyed.attachment, Weak::new());
+        let (session, generation) = (
+            keyed.attachment.session.clone(),
+            keyed.attachment.generation,
+        );
+        keyed
+            .client
+            .input(&session, generation, b"echo PF")
+            .unwrap();
+        let failed = typed_run(&keyed, &pane, &[("t", "shift+ctrl")]);
+        assert!(control.serve(&link, &pane.inner, failed));
+        moves_to_a_workspace_of_its_own(&keyed);
+        for keys in [
+            &[("b", ""), ("u", "")][..],
+            &[("t", "shift+ctrl"), ("r", "")],
+        ] {
+            assert!(control.serve(&link, &pane.inner, typed_run(&keyed, &pane, keys)));
+        }
+        keyed.client.input(&session, generation, b"END\r").unwrap();
+        keyed.eventually_shows("PFburEND");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
 use crate::diff::{ComparisonPolicy, DiffOptions};
 use crate::layout::CardFrame;
-use crate::pane::CardShape;
+use crate::pane_group::CardShape;
 use crate::settings::components::with_alpha;
 use crate::ui_primitives::TooltipDelayExt;
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt, ROW_RADIUS, squircle_skin};
@@ -22,7 +22,7 @@ pub(super) fn dock_card_background(
     backdrop: crate::window_chrome::veil::Backdrop,
 ) -> Hsla {
     if backdrop.is_blended() {
-        crate::pane::pane_card_background(theme, backdrop, true)
+        crate::pane_group::pane_card_background(theme, backdrop, true)
     } else {
         ui.background
     }
@@ -97,7 +97,7 @@ pub(super) fn render_diff_tab_strip(
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let chip_radius = CardShape::from(frame).tab_chip_radius();
-    let mut chips = crate::pane::tab_list(div().id("diff-dock-tab-chips"), DOCK_TABS_LABEL)
+    let mut chips = crate::pane_group::tab_list(div().id("diff-dock-tab-chips"), DOCK_TABS_LABEL)
         .flex()
         .flex_row()
         .items_center()
@@ -109,7 +109,7 @@ pub(super) fn render_diff_tab_strip(
     for (index, tab) in tabs.iter().enumerate() {
         chips = chips.child(render_diff_tab(
             tab,
-            crate::pane::TabPlace {
+            crate::pane_group::TabPlace {
                 index,
                 count: tabs.len(),
                 selected: index == active,
@@ -137,7 +137,7 @@ pub(super) fn render_diff_tab_strip(
         .flex_row()
         .items_center()
         .gap(px(DOCK_ACTION_GAP))
-        .pl(px(crate::pane::unified_tab_bar_inset()))
+        .pl(px(crate::pane_group::unified_tab_bar_inset()))
         .pr(px(if trailing_reserve > 0. {
             trailing_reserve
         } else {
@@ -160,11 +160,11 @@ pub(super) fn render_diff_tab_strip(
                     }
                 }))
                 .child(chips)
-                .child(crate::pane::tab_strip_fades(
+                .child(crate::pane_group::tab_strip_fades(
                     scroll.clone(),
                     card_background,
                 ))
-                .child(crate::pane::keep_active_tab_in_view(
+                .child(crate::pane_group::keep_active_tab_in_view(
                     scroll.clone(),
                     active,
                     strip_width.clone(),
@@ -194,7 +194,7 @@ pub(super) fn render_diff_tab_strip(
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 if let Some(pane) = this.focused_or_first_pane(window, cx) {
                     pane.update(cx, |_, cx| {
-                        cx.emit(crate::pane::PaneEvent::ToggleAgentSessions)
+                        cx.emit(crate::pane_group::PaneEvent::ToggleAgentSessions)
                     });
                 }
             }),
@@ -243,13 +243,13 @@ pub(super) const UNSAVED_TAB_DESCRIPTION: &str = "Unsaved changes";
 
 fn dock_tab_chip(
     title: &str,
-    place: crate::pane::TabPlace,
+    place: crate::pane_group::TabPlace,
     dirty: bool,
     group: SharedString,
     chip_radius: Option<Pixels>,
 ) -> gpui::Stateful<gpui::Div> {
-    crate::pane::expose_tab(
-        crate::pane::unified_tab_chip(
+    crate::pane_group::expose_tab(
+        crate::pane_group::unified_tab_chip(
             SharedString::from(format!("diff-dock-tab-{}", place.index)),
             group,
             place.selected,
@@ -264,7 +264,7 @@ fn dock_tab_chip(
 
 fn render_diff_tab(
     tab: &DiffDockTab,
-    place: crate::pane::TabPlace,
+    place: crate::pane_group::TabPlace,
     close_armed: bool,
     chip_radius: Option<Pixels>,
     ui: crate::theme::ColorPalette,
@@ -315,16 +315,20 @@ fn render_diff_tab(
     };
     let group = SharedString::from(format!("diff-dock-tab-{index}-group"));
     let icon_element = match tab {
-        DiffDockTab::Changes => crate::pane::tile_tab_badge(CHANGES_BADGE, CHANGES_BADGE_DARK),
-        DiffDockTab::PendingFile => crate::pane::tile_tab_badge(FILES_BADGE, FILES_BADGE_DARK),
+        DiffDockTab::Changes => {
+            crate::pane_group::tile_tab_badge(CHANGES_BADGE, CHANGES_BADGE_DARK)
+        }
+        DiffDockTab::PendingFile => {
+            crate::pane_group::tile_tab_badge(FILES_BADGE, FILES_BADGE_DARK)
+        }
         DiffDockTab::Terminal(terminal) => {
-            crate::pane::tab_badge(terminal.read(cx).terminal.detected_agent)
+            crate::pane_group::tab_badge(terminal.read(cx).terminal.detected_agent)
         }
         _ if icon_is_colored(icon) => file_icon_element(icon, px(16.), ui.text_muted_color),
-        _ => crate::pane::unified_tab_icon(icon, ui.text_muted_color),
+        _ => crate::pane_group::unified_tab_icon(icon, ui.text_muted_color),
     };
 
-    let glyph = px(crate::pane::UNIFIED_TAB_CLOSE_GLYPH_SIZE);
+    let glyph = px(crate::pane_group::UNIFIED_TAB_CLOSE_GLYPH_SIZE);
     let mark: AnyElement = if dirty && !close_armed {
         div()
             .relative()
@@ -392,7 +396,7 @@ fn render_diff_tab(
                 .child(icon_element),
         )
         .child(
-            crate::pane::unified_tab_label(text)
+            crate::pane_group::unified_tab_label(text)
                 .debug_selector(move || format!("diff-dock-tab-label-{index}"))
                 .when(!active, |label| {
                     label.group_hover(group.clone(), |style| style.text_color(ui.text_color))
@@ -400,13 +404,13 @@ fn render_diff_tab(
                 .child(label),
         )
         .child(
-            crate::pane::tab_close_button(
+            crate::pane_group::tab_close_button(
                 SharedString::from(format!("diff-dock-tab-close-{index}")),
                 chip_radius.is_none(),
                 &title,
             )
             .when(!dirty && !close_armed && !active, |button| {
-                crate::pane::hide_until_hover(button, &group)
+                crate::pane_group::hide_until_hover(button, &group)
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -970,7 +974,7 @@ mod tests {
                 );
                 assert_eq!(
                     dock_card_background(&theme, ui, blended),
-                    crate::pane::pane_card_background(&theme, blended, true)
+                    crate::pane_group::pane_card_background(&theme, blended, true)
                 );
             }
         }
@@ -1040,7 +1044,7 @@ mod tests {
             gpui::Element::write_a11y_info(element, &mut node);
             (role, node)
         }
-        let (role, node) = exposed(&crate::pane::tab_list(
+        let (role, node) = exposed(&crate::pane_group::tab_list(
             div().id("diff-dock-tab-chips"),
             DOCK_TABS_LABEL,
         ));
@@ -1052,7 +1056,7 @@ mod tests {
         ];
         for (index, (title, dirty)) in tabs.into_iter().enumerate() {
             let selected = index == 1;
-            let place = crate::pane::TabPlace {
+            let place = crate::pane_group::TabPlace {
                 index,
                 count: tabs.len(),
                 selected,
@@ -1071,7 +1075,7 @@ mod tests {
                 "{title}"
             );
             assert!(node.supports_action(Action::Click), "{title}");
-            let close = crate::pane::tab_close_button("close".into(), true, title)
+            let close = crate::pane_group::tab_close_button("close".into(), true, title)
                 .on_activate(|_, _, _| {});
             let (role, node) = exposed(&close);
             assert_eq!(role, Role::Button, "{title}");

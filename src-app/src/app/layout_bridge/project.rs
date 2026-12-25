@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{Context, Entity};
@@ -7,7 +7,8 @@ use paneflow_layout::{Direction, Node};
 
 use crate::PaneFlowApp;
 use crate::layout::{LayoutChild, LayoutTree, SplitCells, SplitDirection};
-use crate::pane::{Pane, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::workspace::{FloatingLayer, Tab, Workspace};
 
 impl PaneFlowApp {
@@ -100,14 +101,51 @@ impl PaneFlowApp {
             ws.project_tabs(tabs, model_ws.active_tab);
             projected.push(ws);
         }
+        let kept = projected.len();
+        projected.extend(previous.into_values());
         self.workspaces = projected;
+        self.hand_over_the_moved_terminals(cx);
+        let removed = self.workspaces.split_off(kept);
         self.active_idx = state
             .active_workspace
             .min(self.workspaces.len().saturating_sub(1));
         self.active_space = state.active_space.clone();
-        let removed: Vec<Workspace> = previous.into_values().collect();
         if tabs_removed || !removed.is_empty() {
             self.release_removed_workspaces(removed, had_workspaces, cx);
+        }
+    }
+
+    fn hand_over_the_moved_terminals(&mut self, cx: &mut Context<Self>) {
+        let mut moves: HashMap<(u64, u64), HashSet<u64>> = HashMap::new();
+        for workspace in &self.workspaces {
+            let shown_in = workspace.id;
+            let on_the_server = self.layout.workspace_id(shown_in);
+            for pane in crate::workspace::panes_across(std::slice::from_ref(workspace)) {
+                if pane.read(cx).workspace_id != shown_in {
+                    pane.update(cx, |pane, cx| {
+                        pane.workspace_id = shown_in;
+                        cx.notify();
+                    });
+                }
+                let terminals: Vec<_> = pane.read(cx).terminals().cloned().collect();
+                for terminal in terminals {
+                    let (left, surface) = {
+                        let view = terminal.read(cx);
+                        (view.launch_workspace_id(), view.surface_id())
+                    };
+                    if let Some(on_the_server) = on_the_server {
+                        terminal.update(cx, |view, _| {
+                            view.move_to_workspace(shown_in, on_the_server);
+                        });
+                    }
+                    if left != shown_in {
+                        moves.entry((left, shown_in)).or_default().insert(surface);
+                    }
+                }
+            }
+        }
+        for ((left, joined), surfaces) in moves {
+            self.hand_surfaces_between(left, joined, &surfaces);
         }
     }
 
@@ -233,7 +271,7 @@ impl PaneFlowApp {
         surfaces: Vec<PaneSurface>,
         app_ws: u64,
         cx: &mut Context<Self>,
-    ) -> Entity<Pane> {
+    ) -> Entity<PaneGroup> {
         if let Some(pane) = self.layout.pane(slot.id) {
             let active = slot.active;
             pane.update(cx, |pane, cx| pane.project_surfaces(surfaces, active, cx));
@@ -253,7 +291,7 @@ fn mark_panes(tab: &Tab, cx: &mut Context<PaneFlowApp>) {
         .and(tab.root.as_ref())
         .and_then(LayoutTree::first_leaf);
     for pane in tab.collect_panes() {
-        let place = crate::pane::PanePlace {
+        let place = crate::pane_group::PanePlace {
             floating: tab.layer_of(&pane).is_some(),
             alone,
             zoomed: tiled_zoom.as_ref() == Some(&pane)
@@ -323,7 +361,7 @@ fn saved_worktree(tab: &paneflow_layout::Tab) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 impl Tab {
-    pub(crate) fn zoomed_for_test(title: &str, shown: Entity<Pane>, full: LayoutTree) -> Self {
+    pub(crate) fn zoomed_for_test(title: &str, shown: Entity<PaneGroup>, full: LayoutTree) -> Self {
         let mut tab = Tab::new(title, Some(LayoutTree::Leaf(shown)));
         tab.saved_layout = Some(full);
         tab

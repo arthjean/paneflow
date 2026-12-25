@@ -58,6 +58,7 @@ impl PaneFlowApp {
         let group = SharedString::from(format!("drop-slot-{key}"));
         let mut band = div()
             .id(SharedString::from(format!("drop-band-{key}")))
+            .debug_selector(move || format!("drop-band-{key}"))
             .group(group.clone())
             .absolute()
             .top(px(-SIDEBAR_DROP_BAND_REACH))
@@ -85,6 +86,9 @@ impl PaneFlowApp {
                 }))
                 .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
                     this.move_pane_to_new_tab(drag.pane_id, ws_idx, tab_idx, window, cx);
+                }))
+                .on_drop(cx.listener(move |this, drag: &SurfaceDrag, window, cx| {
+                    this.move_surface_to_new_tab(drag, ws_idx, tab_idx, window, cx);
                 }));
             if leaves_its_workspace(
                 self.sidebar_tab_drag
@@ -95,7 +99,9 @@ impl PaneFlowApp {
             ) {
                 line = line.group_drag_over::<TabDrag>(group.clone(), move |style| style.bg(color));
             }
-            line = line.group_drag_over::<PaneDrag>(group.clone(), move |style| style.bg(color));
+            line = line
+                .group_drag_over::<PaneDrag>(group.clone(), move |style| style.bg(color))
+                .group_drag_over::<SurfaceDrag>(group.clone(), move |style| style.bg(color));
         }
 
         if let Some(ws_slot) = slot.workspace {

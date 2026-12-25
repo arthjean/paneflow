@@ -94,17 +94,10 @@ impl PaneFlowApp {
 
     pub(crate) fn select_surface_through_model(
         &mut self,
-        pane: &gpui::Entity<crate::pane::Pane>,
+        pane: &gpui::Entity<crate::pane_group::PaneGroup>,
         cx: &mut Context<Self>,
     ) {
-        let Some(active) = pane
-            .read(cx)
-            .surfaces()
-            .get(pane.read(cx).active_surface_idx())
-            .map(super::surface_entity)
-        else {
-            return;
-        };
+        let active = super::surface_entity(pane.read(cx).surface());
         let Some(surface) = self.layout.surface_id_of(active) else {
             return;
         };

@@ -1,7 +1,7 @@
 use gpui::{App, Entity, Focusable as _, Window};
 
 use crate::layout::LayoutTree;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 pub use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
 
 pub fn next_tab_id() -> u64 {
@@ -21,7 +21,7 @@ pub struct Tab {
     pub root: Option<LayoutTree>,
     pub saved_layout: Option<LayoutTree>,
     pub floating: Vec<FloatingLayer>,
-    pub floating_zoomed: Option<Entity<Pane>>,
+    pub floating_zoomed: Option<Entity<PaneGroup>>,
     pub worktree: Option<std::path::PathBuf>,
     worktree_generation: u64,
     pub files_sidebar_open: bool,
@@ -123,22 +123,22 @@ impl Tab {
             .chain(self.visible_layers().map(|layer| &layer.tree))
     }
 
-    pub fn layer_of(&self, pane: &Entity<Pane>) -> Option<&FloatingLayer> {
+    pub fn layer_of(&self, pane: &Entity<PaneGroup>) -> Option<&FloatingLayer> {
         self.floating
             .iter()
             .find(|layer| layer.tree.contains_leaf(pane))
     }
 
-    pub fn shows_pane(&self, pane: &Entity<Pane>) -> bool {
+    pub fn shows_pane(&self, pane: &Entity<PaneGroup>) -> bool {
         self.shown_trees().any(|tree| tree.contains_leaf(pane))
     }
 
-    pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<Pane>> {
+    pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<PaneGroup>> {
         self.shown_trees()
             .find_map(|tree| tree.focused_pane(window, cx))
     }
 
-    pub fn zoom_covers(&self, pane: &Entity<Pane>) -> bool {
+    pub fn zoom_covers(&self, pane: &Entity<PaneGroup>) -> bool {
         match self.layer_of(pane) {
             Some(layer) => self
                 .floating_zoomed
@@ -148,14 +148,14 @@ impl Tab {
         }
     }
 
-    pub fn first_pane(&self) -> Option<Entity<Pane>> {
+    pub fn first_pane(&self) -> Option<Entity<PaneGroup>> {
         self.root
             .iter()
             .chain(self.visible_layers().rev().map(|layer| &layer.tree))
             .find_map(LayoutTree::first_leaf)
     }
 
-    pub fn shown_panes(&self) -> Vec<Entity<Pane>> {
+    pub fn shown_panes(&self) -> Vec<Entity<PaneGroup>> {
         self.shown_trees()
             .flat_map(LayoutTree::collect_leaves)
             .collect()
@@ -174,11 +174,11 @@ impl Tab {
         crate::layout::Limits::allows(crate::layout::limits().panes_per_tab, self.pane_count() + 1)
     }
 
-    pub fn contains_pane(&self, pane: &Entity<Pane>) -> bool {
+    pub fn contains_pane(&self, pane: &Entity<PaneGroup>) -> bool {
         self.trees().any(|tree| tree.contains_leaf(pane))
     }
 
-    pub fn any_pane(&self, f: &mut impl FnMut(&Entity<Pane>) -> bool) -> bool {
+    pub fn any_pane(&self, f: &mut impl FnMut(&Entity<PaneGroup>) -> bool) -> bool {
         self.trees().any(|tree| tree.any_leaf(f))
     }
 
@@ -192,7 +192,7 @@ impl Tab {
         ids
     }
 
-    pub fn collect_panes(&self) -> Vec<Entity<Pane>> {
+    pub fn collect_panes(&self) -> Vec<Entity<PaneGroup>> {
         let mut panes = Vec::new();
         for pane in self.trees().flat_map(LayoutTree::collect_leaves) {
             if !panes.contains(&pane) {

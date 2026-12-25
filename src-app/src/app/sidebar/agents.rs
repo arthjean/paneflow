@@ -307,7 +307,7 @@ mod tests {
     fn candidates_come_from_the_workspace_sessions_with_their_pane_states_and_spaces(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::pane::Pane;
+        use crate::pane_group::PaneGroup;
         use crate::terminal::TerminalView;
         use gpui::AppContext as _;
 
@@ -319,7 +319,7 @@ mod tests {
             .map(|(id, space)| {
                 let terminal = cx.new(|cx| TerminalView::display_only_for_test(id, cx));
                 surfaces_by_workspace.push(terminal.read_with(cx, |view, _| view.surface_id()));
-                let pane = cx.new(|cx| Pane::new(terminal, id, cx));
+                let pane = cx.new(|cx| PaneGroup::new(terminal, id, cx));
                 let mut workspace = Workspace::with_id(id, format!("ws{id}"), pane);
                 workspace.space = space;
                 workspace

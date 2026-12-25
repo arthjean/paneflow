@@ -3,7 +3,7 @@ use paneflow_layout::{Op, OpError, Preset, TabId};
 
 use crate::PaneFlowApp;
 use crate::layout::LayoutTree;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 impl PaneFlowApp {
     fn model_active_tab(&mut self, ws_idx: usize, cx: &mut Context<Self>) -> Option<TabId> {
@@ -12,7 +12,7 @@ impl PaneFlowApp {
         self.layout.tab_id(tab)
     }
 
-    fn model_zoomed_pane(&self, tab: TabId) -> Option<Entity<Pane>> {
+    fn model_zoomed_pane(&self, tab: TabId) -> Option<Entity<PaneGroup>> {
         let state = self.layout.model.state();
         let (ws, idx) = state.find_tab(tab)?;
         let tab = &state.workspaces[ws].tabs[idx];
@@ -24,7 +24,7 @@ impl PaneFlowApp {
     pub(crate) fn zoom_pane_through_model(
         &mut self,
         ws_idx: usize,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(tab) = self.model_active_tab(ws_idx, cx) else {
@@ -47,7 +47,7 @@ impl PaneFlowApp {
         &mut self,
         ws_idx: usize,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<Pane>> {
+    ) -> Option<Entity<PaneGroup>> {
         let tab = self.model_active_tab(ws_idx, cx)?;
         let zoomed = self.model_zoomed_pane(tab)?;
         self.apply_layout_op(Op::SetZoom { tab, pane: None }, cx)
@@ -91,7 +91,7 @@ impl PaneFlowApp {
     pub(crate) fn reveal_pane_through_model(
         &mut self,
         ws_idx: usize,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
         let holding_tab = self.workspaces.get(ws_idx).and_then(|ws| {
@@ -143,7 +143,7 @@ impl PaneFlowApp {
         &mut self,
         ws_idx: usize,
         tree: &LayoutTree,
-        focus: Option<&Entity<Pane>>,
+        focus: Option<&Entity<PaneGroup>>,
         cwd: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), OpError> {

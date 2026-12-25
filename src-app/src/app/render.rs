@@ -732,7 +732,7 @@ impl Render for PaneFlowApp {
                     primary_sidebar_width
                         + main_panel_left_inset
                         + pane_grid_left_gutter
-                        + crate::pane::unified_tab_bar_inset(),
+                        + crate::pane_group::unified_tab_bar_inset(),
                 ),
                 trailing_inset: if flush_shell || window_controls_card {
                     crate::window_chrome::title_band::band_trailing_inset(

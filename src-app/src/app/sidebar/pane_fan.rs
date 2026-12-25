@@ -607,7 +607,7 @@ fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> 
     let pose = card.pose;
     let width = pose.width * stretch.width;
     let height = pose.height * stretch.height;
-    let art = crate::pane::stretched_badge(
+    let art = crate::pane_group::stretched_badge(
         pane.agent,
         style.light,
         gpui::size(px(width), px(height)),

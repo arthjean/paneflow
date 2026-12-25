@@ -13,6 +13,7 @@ mod layout_limits;
 mod layouts;
 mod listed_detached;
 mod machines;
+mod moved_surfaces;
 mod navigation;
 mod pairing;
 mod pointer_input;
@@ -34,7 +35,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = files::REVISION;
+pub const API_REVISION: u32 = moved_surfaces::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -255,6 +256,7 @@ impl History {
                 listed_detached::revision(),
                 targets::revision(),
                 files::revision(),
+                moved_surfaces::revision(),
             ],
         }
     }

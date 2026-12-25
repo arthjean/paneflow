@@ -62,7 +62,10 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn pane_names_a_row(&self, pane: &gpui::Entity<crate::pane::Pane>) -> bool {
+    pub(crate) fn pane_names_a_row(
+        &self,
+        pane: &gpui::Entity<crate::pane_group::PaneGroup>,
+    ) -> bool {
         self.workspaces
             .iter()
             .flat_map(|ws| ws.tabs())

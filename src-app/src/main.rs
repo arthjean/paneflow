@@ -60,6 +60,7 @@ mod markdown;
 mod opencode_sessions;
 mod pane;
 mod pane_drag;
+mod pane_group;
 mod pane_state;
 mod pane_text;
 mod perform_queue;
@@ -114,7 +115,8 @@ use gpui::{
 };
 use gpui_platform::application;
 
-use crate::pane::{Pane, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::workspace::Workspace;
 use launch::run;
@@ -352,7 +354,7 @@ struct PaneFlowApp {
     detached_menu: Option<crate::app::sidebar::detached::DetachedMenu>,
     pane_menu_open: Option<PaneContextMenu>,
     pane_buttons_menu_open: Option<PaneButtonsMenu>,
-    pending_pane_focus: Option<Entity<Pane>>,
+    pending_pane_focus: Option<Entity<PaneGroup>>,
     user_moved_focus: bool,
     window_touched: bool,
     window_size: Option<gpui::Size<gpui::Pixels>>,

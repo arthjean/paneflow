@@ -1,11 +1,11 @@
 use gpui::{App, Edges, Entity, Focusable, Window};
 
-use crate::pane::{Pane, SplitFocus};
+use crate::pane_group::{PaneGroup, SplitFocus};
 
 use super::density::{CardFrame, PaneDensity, child_edges};
 use super::tree::{LayoutTree, SplitDirection};
 
-pub(crate) fn sync_unfocused_dim(panes: &[Entity<Pane>], window: &Window, cx: &mut App) {
+pub(crate) fn sync_unfocused_dim(panes: &[Entity<PaneGroup>], window: &Window, cx: &mut App) {
     let focused = panes
         .iter()
         .position(|pane| pane.read(cx).focus_handle(cx).is_focused(window));
@@ -81,7 +81,7 @@ impl LayoutTree {
             .find_map(|child| child.node.split_ratios(key))
     }
 
-    pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<Pane>> {
+    pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<PaneGroup>> {
         match self {
             LayoutTree::Leaf(pane) => {
                 if pane.read(cx).focus_handle(cx).is_focused(window) {
@@ -104,7 +104,7 @@ impl LayoutTree {
     pub(crate) fn leaf_edges(
         &self,
         edges: Edges<bool>,
-        visit: &mut impl FnMut(&Entity<Pane>, Edges<bool>),
+        visit: &mut impl FnMut(&Entity<PaneGroup>, Edges<bool>),
     ) {
         match self {
             LayoutTree::Leaf(pane) => visit(pane, edges),
@@ -126,7 +126,7 @@ impl LayoutTree {
         &self,
         density: PaneDensity,
         outer: Edges<bool>,
-        split_preview: Option<(&Entity<Pane>, SplitDirection)>,
+        split_preview: Option<(&Entity<PaneGroup>, SplitDirection)>,
         cx: &mut App,
     ) -> CardFrame {
         let shape = |grid: Edges<bool>| Edges {
@@ -165,7 +165,7 @@ impl LayoutTree {
         }
     }
 
-    pub fn collect_leaves(&self) -> Vec<Entity<Pane>> {
+    pub fn collect_leaves(&self) -> Vec<Entity<PaneGroup>> {
         match self {
             LayoutTree::Leaf(pane) => vec![pane.clone()],
             LayoutTree::Container { children, .. } => children
@@ -175,7 +175,7 @@ impl LayoutTree {
         }
     }
 
-    pub fn any_leaf(&self, pred: &mut impl FnMut(&Entity<Pane>) -> bool) -> bool {
+    pub fn any_leaf(&self, pred: &mut impl FnMut(&Entity<PaneGroup>) -> bool) -> bool {
         match self {
             LayoutTree::Leaf(p) => pred(p),
             LayoutTree::Container { children, .. } => {
@@ -189,11 +189,11 @@ impl LayoutTree {
         }
     }
 
-    pub fn contains_leaf(&self, pane: &Entity<Pane>) -> bool {
+    pub fn contains_leaf(&self, pane: &Entity<PaneGroup>) -> bool {
         self.any_leaf(&mut |p| p == pane)
     }
 
-    pub fn first_leaf(&self) -> Option<Entity<Pane>> {
+    pub fn first_leaf(&self) -> Option<Entity<PaneGroup>> {
         match self {
             LayoutTree::Leaf(pane) => Some(pane.clone()),
             LayoutTree::Container { children, .. } => {
@@ -230,13 +230,13 @@ mod tests {
     use super::{DimPolicy, dim_policy};
     use crate::layout::density::{CardFrame, PaneDensity, grid_edges};
     use crate::layout::tree::{LayoutChild, LayoutTree, SplitDirection};
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
 
-    fn test_pane(cx: &mut TestAppContext) -> Entity<Pane> {
+    fn test_pane(cx: &mut TestAppContext) -> Entity<PaneGroup> {
         cx.update(|cx| {
             let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-            cx.new(|cx| Pane::new(terminal, 1, cx))
+            cx.new(|cx| PaneGroup::new(terminal, 1, cx))
         })
     }
 
@@ -286,7 +286,7 @@ mod tests {
             window_corners: gpui::Corners::default(),
         }));
         cx.update(|cx| tree.sync_card_frames(PaneDensity::COMPACT, grid_edges(false), None, cx));
-        let reserve = |pane: &Entity<Pane>, cx: &mut TestAppContext| {
+        let reserve = |pane: &Entity<PaneGroup>, cx: &mut TestAppContext| {
             cx.update(|cx| pane.read(cx).title_band_slot().map(|slot| slot.trailing))
         };
         let (left_reserve, right_reserve) = (reserve(&left, cx), reserve(&right, cx));
@@ -315,7 +315,7 @@ mod tests {
                 ),
             ],
         );
-        let frame_of = |pane: &Entity<Pane>, cx: &mut TestAppContext| {
+        let frame_of = |pane: &Entity<PaneGroup>, cx: &mut TestAppContext| {
             cx.update(|cx| pane.read(cx).card_frame())
         };
 

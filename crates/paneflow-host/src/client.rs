@@ -101,6 +101,15 @@ impl HostClientError {
         )
     }
 
+    pub fn unwritten_since_the_surface_moved_to(&self) -> Option<u64> {
+        match self {
+            Self::Rpc {
+                data: Some(data), ..
+            } if !self.is_action_failure() => data[paneflow_api::client_key::MOVED_TO].as_u64(),
+            _ => None,
+        }
+    }
+
     pub fn is_capacity_refusal(&self) -> bool {
         self.code() == Some(protocol::ERR_BUSY)
             || matches!(

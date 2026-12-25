@@ -217,6 +217,49 @@ fn a_function_bound_to_a_key_reads_the_key_and_decides_who_gets_it() {
 }
 
 #[test]
+fn a_key_for_a_terminal_that_moved_is_refused_with_its_new_workspace() {
+    let pane = EchoPane::open("");
+    let live = call(&pane.link, "session.list", json!({}));
+    let generation = live["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|known| known["session"] == pane.session.as_str())
+        .unwrap_or_else(|| panic!("{live}"))["generation"]
+        .clone();
+    let held = json!({"session": pane.session, "generation": generation});
+    let to =
+        call(&pane.link, "workspace.create", json!({"name": "beside"}))["workspace_id"].clone();
+    let tab = view(&pane.link, pane.workspace)["tabs"][0]["tab_id"].clone();
+    let moved = json!({"op": "move_tab", "tab": tab, "workspace": to});
+    call(&pane.link, "layout.apply", json!({"ops": [moved]}));
+
+    let known = json!({"surface_id": pane.surface, "attachment": held});
+    let key = pane.typed(letter('a'), known.clone());
+    let refused = refusal(&pane.link, "client.key", key);
+    assert_eq!(refused.code, "not_found", "{refused:?}");
+    assert_eq!(refused.data.as_deref(), Some(&json!({"moved_to": to})));
+    let paste = json!({"workspace_id": pane.workspace, "surface_id": pane.surface, "attachment": held,
+        "event": {"type": "paste", "payload": {"text": "p", "require_bracketed": false}}});
+    let refused = refusal(&pane.link, "surface.event", paste);
+    assert_eq!(refused.data.as_deref(), Some(&json!({"moved_to": to})));
+
+    let blind = pane.typed(letter('a'), json!({"surface_id": pane.surface}));
+    let refused = refusal(&pane.link, "client.key", blind);
+    assert_eq!(
+        refused.data, None,
+        "a caller that holds no terminal is told nothing"
+    );
+    let mut failing = pane.typed(named("key_t", "shift+ctrl"), known);
+    failing["workspace_id"] = to;
+    let refused = refusal(&pane.link, "client.key", failing);
+    let data = refused.data.expect("a failed action");
+    assert_eq!(data["action_failed"], true, "{data}");
+    assert!(data["moved_to"].is_null(), "{data}");
+    pane.link.close();
+}
+
+#[test]
 fn a_key_without_a_surface_is_refused_while_a_document_is_in_front() {
     let pane = EchoPane::open(
         "paneflow.bind('ctrl-e', 'open_settings')\n\

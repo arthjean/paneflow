@@ -591,10 +591,11 @@ impl TerminalView {
     }
 
     pub(super) fn write_surface_event(&self, event: SurfaceEvent) {
+        let (workspace_id, surface_id) = self.server_address();
         self.terminal.write_surface_event(EventParams {
             attachment: None,
-            workspace_id: self.launch_workspace_id(),
-            surface_id: self.surface_id(),
+            workspace_id,
+            surface_id,
             event,
         });
     }
@@ -1467,7 +1468,7 @@ impl TerminalView {
         let clears_the_selection =
             !text.is_empty() && matches!(location, ghostty::ClipboardLocation::Standard);
         let result = self.terminal.write_ghostty_paste(
-            (self.launch_workspace_id(), self.surface_id()),
+            self.server_address(),
             text,
             confirmed,
             self.bottom_return_when_written(),
@@ -1476,6 +1477,11 @@ impl TerminalView {
             self.terminal.session_backend().clear_selection();
         }
         result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paste_for_test(&mut self, text: &str) {
+        self.write_paste_text(text);
     }
 
     pub(super) fn write_paste_text(&mut self, text: &str) {

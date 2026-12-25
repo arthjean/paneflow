@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::Entity;
 
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SplitDirection {
@@ -26,7 +26,7 @@ pub struct LayoutChild {
 }
 
 pub enum LayoutTree {
-    Leaf(Entity<Pane>),
+    Leaf(Entity<PaneGroup>),
     Container {
         direction: SplitDirection,
         children: Vec<LayoutChild>,
@@ -177,14 +177,14 @@ impl LayoutTree {
 mod tests {
     use gpui::{AppContext, Entity, TestAppContext};
 
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
 
     use super::*;
 
-    fn test_pane(cx: &mut impl AppContext, workspace_id: u64) -> Entity<Pane> {
+    fn test_pane(cx: &mut impl AppContext, workspace_id: u64) -> Entity<PaneGroup> {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(workspace_id, cx));
-        cx.new(|cx| Pane::new(terminal, workspace_id, cx))
+        cx.new(|cx| PaneGroup::new(terminal, workspace_id, cx))
     }
 
     #[test]

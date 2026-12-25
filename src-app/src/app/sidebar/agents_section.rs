@@ -36,8 +36,8 @@ const AGENT_GROUP_SPACING: f32 = SIDEBAR_TITLE_ROW_GAP;
 const AGENT_GROUP_HEADER_INSET: f32 = SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_LEFT;
 const AGENT_GROUP_COUNT_GAP: f32 = 6.;
 const AGENT_GROUP_HEADING_LEVEL: usize = 2;
-const AGENT_BADGE_WIDTH: f32 = crate::pane::TAB_BADGE_WIDTH;
-const AGENT_BADGE_HEIGHT: f32 = crate::pane::TAB_BADGE_HEIGHT;
+const AGENT_BADGE_WIDTH: f32 = crate::pane_group::TAB_BADGE_WIDTH;
+const AGENT_BADGE_HEIGHT: f32 = crate::pane_group::TAB_BADGE_HEIGHT;
 const NO_STATUS_GRACE: Duration = Duration::from_secs(3);
 const AGENTS_ENTER_MOTION: Duration = Duration::from_millis(240);
 const AGENTS_EXIT_MOTION: Duration = Duration::from_millis(180);
@@ -697,7 +697,7 @@ pub(super) fn agent_surface_location(
     workspaces: &[Workspace],
     surface_id: u64,
     cx: &App,
-) -> Option<(usize, gpui::Entity<crate::pane::Pane>, usize)> {
+) -> Option<(usize, gpui::Entity<crate::pane_group::PaneGroup>, usize)> {
     workspaces
         .iter()
         .enumerate()
@@ -707,7 +707,7 @@ pub(super) fn agent_surface_location(
                 .iter()
                 .flat_map(|tab| tab.collect_panes())
                 .find_map(|pane| {
-                    let surface_idx = pane.read(cx).surfaces().iter().position(|surface| {
+                    let surface_idx = pane.read(cx).surfaces().position(|surface| {
                         surface
                             .as_terminal()
                             .is_some_and(|terminal| terminal.read(cx).surface_id() == surface_id)
@@ -898,7 +898,7 @@ fn render_agent_row(
         .h(px(AGENT_BADGE_HEIGHT))
         .mt(px((SIDEBAR_ROW_LINE_HEIGHT - AGENT_BADGE_HEIGHT) / 2.))
         .debug_selector(move || format!("agent-logo-{surface_id}"))
-        .child(crate::pane::sized_badge(
+        .child(crate::pane_group::sized_badge(
             Some(row.tool),
             ui.background.l > 0.5,
             gpui::size(px(AGENT_BADGE_WIDTH), px(AGENT_BADGE_HEIGHT)),
@@ -1546,7 +1546,7 @@ mod tests {
     use super::*;
 
     use crate::ai_types::{AgentSession, AgentState};
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
     use gpui::{AppContext as _, Modifiers, TestAppContext};
     use std::cell::{Cell, RefCell};
@@ -2254,7 +2254,7 @@ mod tests {
             let terminal =
                 cx.new(|cx| TerminalView::display_only_for_test(id * 10 + index as u64, cx));
             surfaces.push(terminal.read_with(cx, |view, _| view.surface_id()));
-            let pane = cx.new(|cx| Pane::new(terminal, id, cx));
+            let pane = cx.new(|cx| PaneGroup::new(terminal, id, cx));
             match workspace.as_mut() {
                 None => workspace = Some(Workspace::with_id(id, name, pane)),
                 Some(workspace) => {
@@ -2708,7 +2708,7 @@ mod tests {
         let pane = workspace.tabs()[1].collect_panes()[0].clone();
         cx.update(|_, cx| {
             pane.update(cx, |pane, cx| {
-                let mut surfaces = pane.surfaces().to_vec();
+                let mut surfaces: Vec<_> = pane.surfaces().cloned().collect();
                 surfaces.push(crate::pane::PaneSurface::Terminal(second_terminal));
                 pane.project_surfaces(surfaces, 0, cx);
             });
@@ -3271,8 +3271,8 @@ mod tests {
             assert_eq!(
                 logo.size,
                 gpui::size(
-                    px(crate::pane::TAB_BADGE_WIDTH),
-                    px(crate::pane::TAB_BADGE_HEIGHT)
+                    px(crate::pane_group::TAB_BADGE_WIDTH),
+                    px(crate::pane_group::TAB_BADGE_HEIGHT)
                 ),
                 "{tool:?}"
             );

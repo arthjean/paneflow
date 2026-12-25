@@ -1,6 +1,7 @@
 use gpui::{App, Entity, EntityId};
 
 use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::workspace::Tab;
 
 pub(crate) const EMPTY_TAB_TEXT: &str = crate::app::pane_palette::PALETTE_TAB_TITLE;
@@ -28,7 +29,7 @@ pub(crate) fn window_title(text: &str) -> String {
     format!("{text} - Paneflow")
 }
 
-pub(crate) fn shown_pane(tab: &Tab, focused: Option<EntityId>) -> Option<Entity<Pane>> {
+pub(crate) fn shown_pane(tab: &Tab, focused: Option<EntityId>) -> Option<Entity<PaneGroup>> {
     let panes = tab.collect_panes();
     focused
         .and_then(|focused| {

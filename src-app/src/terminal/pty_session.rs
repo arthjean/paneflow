@@ -1112,7 +1112,9 @@ impl TerminalState {
         self.dispatch_ghostty_input(PendingTerminalInput::Key(typed), true)
     }
 
-    pub(super) fn retarget_pending_events(&mut self, workspace_id: u64, surface_id: u64) {
+    pub(super) fn is_at(&mut self, workspace: paneflow_layout::WorkspaceId, surface_id: u64) {
+        self.ghostty.is_in_the_server_workspace(workspace);
+        let workspace_id = workspace.0;
         let pending = self
             .pending_input
             .get_mut()
@@ -1472,7 +1474,7 @@ mod tests {
             BackendInputResult::Accepted
         );
 
-        state.retarget_pending_events(11, 12);
+        state.is_at(paneflow_layout::WorkspaceId(11), 12);
         let events = state.pending_surface_events();
         assert_eq!(events.len(), 3);
         assert!(

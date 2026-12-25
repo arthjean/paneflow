@@ -7,9 +7,9 @@ use gpui::{
 use paneflow_layout::{Node, Op};
 
 use super::Rig;
-use crate::pane::Pane;
 use crate::pane::PaneSurface;
 use crate::pane_drag::DropEdge;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::terminal::view::{
     SharedTerminal, counting_endpoint, echo_through, enter_the_alternate_screen, redraw,
@@ -21,7 +21,14 @@ use crate::{ClosePane, SplitVertically};
 const MOTION: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(30);
 
-fn mount(cx: &mut TestAppContext) -> (Rig<'_>, SharedTerminal, Entity<TerminalView>, Entity<Pane>) {
+fn mount(
+    cx: &mut TestAppContext,
+) -> (
+    Rig<'_>,
+    SharedTerminal,
+    Entity<TerminalView>,
+    Entity<PaneGroup>,
+) {
     let mut rig = Rig::mount_rendered(cx);
     let shared = SharedTerminal::start();
     let build = shared.viewer();
@@ -120,7 +127,7 @@ const NEXT_TAB_KEYS: [&str; 2] = [
     "cmd-]",
 ];
 
-fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<Pane>, what: &str) {
+fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<PaneGroup>, what: &str) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));

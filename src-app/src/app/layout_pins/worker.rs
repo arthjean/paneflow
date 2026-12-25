@@ -822,14 +822,14 @@ fn pin_the_window_follows_the_limits_its_server_was_started_with(cx: &mut TestAp
     assert_eq!(rig.toasts().last(), Some(&refused));
     assert_eq!(rig.cx.update(|_, cx| shown_panes(rig.app.read(cx))), 2);
     for surfaces in 3..=10 {
-        rig.emit("a", crate::pane::PaneEvent::NewTab);
+        rig.emit("a", crate::pane_group::PaneEvent::NewTab);
         pump(&mut rig, "another surface of a", |app| {
             shown_surfaces(app) == surfaces
         });
     }
     assert_converged(&mut rig, &home);
     rig.toasts();
-    rig.emit("a", crate::pane::PaneEvent::NewTab);
+    rig.emit("a", crate::pane_group::PaneEvent::NewTab);
     let refused = "Maximum tab count reached (9)".to_string();
     assert_eq!(rig.toasts().last(), Some(&refused));
     finish(&mut rig, server);
@@ -1029,7 +1029,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     rig.focus("a");
     split(&mut rig);
     assert_converged(&mut rig, &home);
-    rig.emit("b", crate::pane::PaneEvent::NewTab);
+    rig.emit("b", crate::pane_group::PaneEvent::NewTab);
     pump(&mut rig, "the new surface of b", |app| {
         shown_surfaces(app) == 3
     });
@@ -1041,7 +1041,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     let surface = rig.drag_surface_id("c");
     rig.emit(
         "a",
-        crate::pane::PaneEvent::DropSurfaceMove {
+        crate::pane_group::PaneEvent::DropSurfaceMove {
             source_pane_id: source,
             surface_id: surface,
             edge: None,
@@ -1060,7 +1060,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
         < 1 + paneflow_layout::MAX_GROUP_PANES + 1
     {
         let before = rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)));
-        rig.emit("b", crate::pane::PaneEvent::NewTab);
+        rig.emit("b", crate::pane_group::PaneEvent::NewTab);
         pump(&mut rig, "another surface of b", |app| {
             shown_surfaces(app) == before + 1
         });
@@ -1072,7 +1072,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     let surface = rig.drag_surface_id("a");
     rig.emit(
         "b",
-        crate::pane::PaneEvent::DropSurfaceMove {
+        crate::pane_group::PaneEvent::DropSurfaceMove {
             source_pane_id: source,
             surface_id: surface,
             edge: None,
@@ -1850,9 +1850,12 @@ fn told_unavailable(app: &PaneFlowApp, cx: &gpui::App) -> Vec<(u64, Value)> {
         .iter()
         .flat_map(|pane| {
             let pane = pane.read(cx);
-            pane.availabilities()
+            pane.panes()
                 .iter()
-                .map(|(view, availability)| (*view, availability.to_value()))
+                .filter_map(|pane| {
+                    let availability = pane.availability()?.to_value();
+                    Some((pane.surface().entity_id(), availability))
+                })
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -2785,6 +2788,310 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
     finish(&mut rig, server);
 }
 
+fn attach_with_the_keyboard(rig: &mut Rig<'_>, name: &str) {
+    rig.cx.update(|window, _| window.activate_window());
+    rig.act(|_, window, cx| {
+        cx.on_focus_lost(window, |app, window, cx| app.handle_focus_lost(window, cx))
+            .detach();
+    });
+    attach(rig);
+    rig.act(|_, window, _| window.refresh());
+    rig.focus(name);
+    rig.act(|_, window, _| window.refresh());
+}
+
+fn open_tabs_beside(rig: &mut Rig<'_>, name: &str, count: usize) {
+    for _ in 0..count {
+        let before = rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)));
+        rig.emit(name, crate::pane_group::PaneEvent::NewTab);
+        pump(rig, "another tab of the pane", |app| {
+            shown_surfaces(app) == before + 1
+        });
+        rig.act(|_, window, _| window.refresh());
+        rig.act(|_, window, _| window.refresh());
+    }
+}
+
+fn await_the_keyboard(rig: &mut Rig<'_>, name: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while rig.focused().as_deref() != Some(name) {
+        rig.act(|app, window, cx| {
+            app.process_layout_client(cx);
+            window.refresh();
+        });
+        assert!(
+            Instant::now() < deadline,
+            "the keyboard is in {:?}, not in {name}",
+            rig.focused()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn let_the_motion_end(rig: &mut Rig<'_>) {
+    std::thread::sleep(Duration::from_millis(250));
+    rig.act(|_, window, _| window.refresh());
+    rig.act(|_, window, _| window.refresh());
+}
+
+fn drop_on_the_band(rig: &mut Rig<'_>, tab: &'static str, band: &'static str) {
+    let_the_motion_end(rig);
+    super::rearrange::hold_over(rig, tab, band);
+    super::rearrange::release_over(rig, band);
+}
+
+#[gpui::test]
+fn a_tab_or_a_pane_dropped_on_the_sidebar_is_shown_with_the_keyboard(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_tab_or_a_pane_dropped_on_the_sidebar_is_shown_with_the_keyboard)
+    {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach_with_the_keyboard(&mut rig, "a");
+    open_tabs_beside(&mut rig, "a", 2);
+    assert_converged(&mut rig, &home);
+    await_the_keyboard(&mut rig, "c");
+
+    drop_on_the_band(&mut rig, "pane-tab-0", "drop-band-2");
+    pump(&mut rig, "the tab of its own", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.tabs(0), ["=b+c*", "*=a"]);
+    await_the_keyboard(&mut rig, "a");
+
+    split(&mut rig);
+    pump(&mut rig, "the split", |app| shown_panes(app) == 2);
+    assert_converged(&mut rig, &home);
+    let left = rig.pane_id("a");
+    rig.focus("d");
+    rig.act(|app, window, cx| app.move_pane_to_new_tab(left, 0, 2, window, cx));
+    pump(&mut rig, "the pane in a tab", |app| shown_tabs(app) == 3);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.tabs(0), ["=b+c*", "=d", "*=a"]);
+    await_the_keyboard(&mut rig, "a");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn a_tab_dropped_in_another_workspace_is_shown_there_with_the_keyboard(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_tab_dropped_in_another_workspace_is_shown_there_with_the_keyboard,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    call(&home, "workspace.create", json!({"name": "beta"}));
+    attach_with_the_keyboard(&mut rig, "a");
+    rig.act(|app, window, cx| app.select_workspace(0, window, cx));
+    pump(&mut rig, "alpha being shown", |app| {
+        settled(app) && app.shown_workspace_idx() == Some(0)
+    });
+    rig.act(|_, window, _| window.refresh());
+    open_tabs_beside(&mut rig, "a", 1);
+    assert_converged(&mut rig, &home);
+    let moved = rig.drag_surface_id("a");
+    let drag = crate::pane_drag::SurfaceDrag {
+        pane_id: rig.pane_id("a"),
+        surface_id: moved,
+        title: "a".into(),
+        icon: "icons/terminal.svg".into(),
+    };
+    rig.act(|app, window, cx| app.move_surface_to_new_tab(&drag, 1, 1, window, cx));
+    pump(&mut rig, "beta being shown", |app| {
+        settled(app) && app.shown_workspace_idx() == Some(1) && shown_tabs(app) == 2
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.workspaces(), ["alpha", "*beta"]);
+    assert_eq!(model_active_tab_of(&mut rig), Some(1));
+    await_the_keyboard(&mut rig, "a");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn the_agent_of_a_tab_another_client_moves_follows_it_to_its_workspace(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        the_agent_of_a_tab_another_client_moves_follows_it_to_its_workspace,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    call(&home, "workspace.create", json!({"name": "beta"}));
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    let state = server_view(&home).state;
+    let moved = &state.workspaces[0].tabs[0];
+    let surface = moved.panes().next().expect("a pane").surface.id.0;
+    rig.act(|app, _, _| {
+        let mut agent = crate::ai_types::AgentSession::new(
+            crate::agent_launcher::TerminalAgent::ClaudeCode,
+            crate::ai_types::AgentState::Finished,
+        );
+        agent.surface_id = Some(surface);
+        app.workspaces[0].agent_sessions.insert(1, agent);
+    });
+    let op = json!({"op": "move_tab", "tab": moved.id, "workspace": state.workspaces[1].id});
+    call(&home, "layout.apply", json!({"ops": [op]}));
+    pump(&mut rig, "beta holding both tabs", |app| {
+        settled(app) && app.workspaces[1].tabs().len() == 2
+    });
+    let held = rig.act(|app, _, _| {
+        let agents = app.workspaces.iter().map(|ws| ws.agent_sessions.len());
+        agents.collect::<Vec<_>>()
+    });
+    assert_eq!(held, [0, 1]);
+    finish(&mut rig, server);
+}
+
+fn model_active_tab_of(rig: &mut Rig<'_>) -> Option<usize> {
+    rig.cx.update(|_, cx| model_active_tab(rig.app.read(cx)))
+}
+
+#[gpui::test]
+fn a_tab_leaves_a_floating_window_for_the_sidebar_and_joins_one_again(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_tab_leaves_a_floating_window_for_the_sidebar_and_joins_one_again,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach_with_the_keyboard(&mut rig, "a");
+    split(&mut rig);
+    pump(&mut rig, "the split", |app| shown_panes(app) == 2);
+    open_tabs_beside(&mut rig, "b", 2);
+    assert_converged(&mut rig, &home);
+    let floated = rig.pane("b");
+    rig.act(|app, _, cx| app.toggle_floating_pane(&floated, cx));
+    pump(&mut rig, "the pane floating", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| ws.active_tab().visible_layers().count() == 1)
+    });
+    assert_converged(&mut rig, &home);
+
+    drop_on_the_band(&mut rig, "pane-tab-2", "drop-band-2");
+    pump(&mut rig, "the tab of its own", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.tabs(0), ["=a", "*=d"]);
+    await_the_keyboard(&mut rig, "d");
+    let names = |rig: &mut Rig<'_>| {
+        let held = rig.act(|_, _, cx| floated.read(cx).surfaces().len());
+        (held, rig.pane("b") == floated, rig.pane("c") == floated)
+    };
+    assert_eq!(names(&mut rig), (2, true, true));
+
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    pump(&mut rig, "the first tab", |app| {
+        settled(app) && model_active_tab(app) == Some(0)
+    });
+    open_tabs_beside(&mut rig, "a", 3);
+    assert_converged(&mut rig, &home);
+    let_the_motion_end(&mut rig);
+    super::rearrange::hold_over(&mut rig, "pane-tab-3", "pane-tab-1");
+    super::rearrange::release_over(&mut rig, "pane-tab-1");
+    pump(&mut rig, "the tab joining the floating window", |app| {
+        settled(app)
+            && app.layout.model().state().workspaces[0].tabs[0].floating[0]
+                .root
+                .slots()
+                .iter()
+                .any(|slot| slot.surfaces().count() == 3)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.act(|_, _, cx| floated.read(cx).surfaces().len()), 3);
+    await_the_keyboard(&mut rig, "g");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn two_windows_agree_when_one_closes_the_tab_the_other_drags_onto(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(two_windows_agree_when_one_closes_the_tab_the_other_drags_onto) {
+        return;
+    }
+    use crate::app::bootstrap::Startup;
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach_with_the_keyboard(&mut rig, "a");
+    open_tabs_beside(&mut rig, "a", 3);
+    assert_converged(&mut rig, &home);
+    let other = rig
+        .cx
+        .new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
+    rig.cx.update(|_, cx| {
+        other.update(cx, |app, cx| app.start_layout_client(false, cx));
+    });
+    let both_agree = |rig: &mut Rig<'_>| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert_converged(rig, &home);
+            rig.cx
+                .update(|_, cx| other.update(cx, |app, cx| app.process_layout_client(cx)));
+            rig.cx.run_until_parked();
+            let (seen, idle) = rig.cx.read(|cx| {
+                let app = other.read(cx);
+                (app.layout.model().snapshot().state, settled(app))
+            });
+            if idle && seen.workspaces == window_snapshot(rig).state.workspaces {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the other window differs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    both_agree(&mut rig);
+
+    let_the_motion_end(&mut rig);
+    super::rearrange::hold_over(&mut rig, "pane-tab-0", "pane-tab-3");
+    assert!(rig.cx.debug_bounds("tab-landing-line").is_some());
+    let closing = rig.surface_id("d");
+    rig.cx.update(|_, cx| {
+        other.update(cx, |app, cx| {
+            let surface = paneflow_layout::SurfaceId(closing);
+            let op = paneflow_layout::Op::CloseSurface {
+                surface,
+                keep_last: true,
+                undoable_for_secs: 0,
+            };
+            app.apply_layout_op(op, cx).expect("the close is sent");
+        });
+    });
+    let at = rig.cx.update(|window, _| window.mouse_position());
+    let deadline = Instant::now() + PATIENCE;
+    while rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx))) != 3 {
+        rig.cx
+            .update(|_, cx| other.update(cx, |app, cx| app.process_layout_client(cx)));
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert!(Instant::now() < deadline, "the tab never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.act(|_, window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("tab-landing-line").is_none());
+    let none = gpui::Modifiers::none();
+    rig.cx.simulate_mouse_up(at, gpui::MouseButton::Left, none);
+    both_agree(&mut rig);
+    assert_eq!(rig.tabs(0), ["*=a+b+c*"]);
+
+    drop_on_the_band(&mut rig, "pane-tab-0", "drop-band-2");
+    pump(&mut rig, "the tab of its own", |app| shown_tabs(app) == 2);
+    both_agree(&mut rig);
+    assert_eq!(rig.tabs(0), ["=b+c*", "*=a"]);
+    await_the_keyboard(&mut rig, "a");
+    let shown = rig
+        .cx
+        .read(|cx| (shown_tabs(other.read(cx)), model_active_tab(other.read(cx))));
+    assert_eq!(shown, (2, Some(1)));
+    rig.cx.update(|_, cx| {
+        other.update(cx, |app, _| app.session_exit_pending = true);
+    });
+    finish(&mut rig, server);
+}
+
 #[gpui::test]
 fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
     cx: &mut TestAppContext,
@@ -2956,7 +3263,7 @@ fn pin_a_tab_added_to_a_floating_pane_keeps_the_focus_in_it(cx: &mut TestAppCont
     rig.act(|_, window, cx| b.read(cx).focus_handle(cx).focus(window, cx));
     rig.act(|_, window, _| window.refresh());
 
-    rig.act(|_, _, cx| b.update(cx, |_, cx| cx.emit(crate::pane::PaneEvent::NewTab)));
+    rig.act(|_, _, cx| b.update(cx, |_, cx| cx.emit(crate::pane_group::PaneEvent::NewTab)));
     let deadline = Instant::now() + PATIENCE;
     while rig.act(|_, _, cx| b.read(cx).terminals().count()) < 2 {
         assert!(Instant::now() < deadline, "the tab never opened");

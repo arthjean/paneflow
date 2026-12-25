@@ -58,7 +58,7 @@ impl PaneFlowApp {
     }
 
     pub(super) fn run_layout_rehomes(&mut self, applied: &Applied, cx: &mut Context<Self>) {
-        let mut moves: Vec<(Entity<crate::pane::Pane>, usize)> = Vec::new();
+        let mut moves: Vec<(Entity<crate::pane_group::PaneGroup>, usize)> = Vec::new();
         for effect in &applied.effects {
             let Effect::Rehome { session, workspace } = effect else {
                 continue;
@@ -82,7 +82,7 @@ impl PaneFlowApp {
         &self,
         session: &SessionId,
         cx: &gpui::App,
-    ) -> Option<Entity<crate::pane::Pane>> {
+    ) -> Option<Entity<crate::pane_group::PaneGroup>> {
         let terminal = self.terminal_with_session(session, cx)?;
         crate::workspace::panes_across(&self.workspaces)
             .into_iter()

@@ -156,7 +156,7 @@ pub(crate) struct PaneButtonsMenu {
 
 #[derive(Clone)]
 pub(crate) struct PaneContextMenu {
-    pub(crate) pane: gpui::WeakEntity<Pane>,
+    pub(crate) pane: gpui::WeakEntity<PaneGroup>,
     pub(crate) position: Point<Pixels>,
 }
 
@@ -208,10 +208,10 @@ impl PaneFlowApp {
         terminal: Entity<TerminalView>,
         workspace_id: u64,
         cx: &mut Context<Self>,
-    ) -> Entity<Pane> {
+    ) -> Entity<PaneGroup> {
         cx.subscribe(&terminal, Self::handle_terminal_event)
             .detach();
-        let pane = cx.new(|cx| Pane::new(terminal, workspace_id, cx));
+        let pane = cx.new(|cx| PaneGroup::new(terminal, workspace_id, cx));
         cx.subscribe(&pane, Self::handle_pane_event).detach();
         pane
     }
@@ -222,8 +222,8 @@ impl PaneFlowApp {
         active: usize,
         workspace_id: u64,
         cx: &mut Context<Self>,
-    ) -> Entity<Pane> {
-        let pane = cx.new(|cx| Pane::new_with_surfaces(surfaces, active, workspace_id, cx));
+    ) -> Entity<PaneGroup> {
+        let pane = cx.new(|cx| PaneGroup::holding(surfaces, active, workspace_id, cx));
         cx.subscribe(&pane, Self::handle_pane_event).detach();
         pane
     }
@@ -233,10 +233,8 @@ impl PaneFlowApp {
         surface: PaneSurface,
         workspace_id: u64,
         cx: &mut Context<Self>,
-    ) -> Entity<Pane> {
-        let pane = cx.new(|cx| Pane::new_with_surface(surface, workspace_id, cx));
-        cx.subscribe(&pane, Self::handle_pane_event).detach();
-        pane
+    ) -> Entity<PaneGroup> {
+        self.create_pane_with_surfaces(vec![surface], 0, workspace_id, cx)
     }
 
     pub(crate) fn record_update_failure(
@@ -404,11 +402,12 @@ mod tests {
         let cx = cx.add_empty_window();
         let pane = |cx: &mut gpui::VisualTestContext| {
             let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
-            cx.new(|cx| crate::pane::Pane::new(terminal, 1, cx))
+            cx.new(|cx| crate::pane_group::PaneGroup::new(terminal, 1, cx))
         };
         let (a, b, c) = (pane(cx), pane(cx), pane(cx));
         let dialog = cx.update(|_, cx| cx.focus_handle());
-        let handle = |pane: &gpui::Entity<crate::pane::Pane>, cx: &mut gpui::VisualTestContext| {
+        let handle = |pane: &gpui::Entity<crate::pane_group::PaneGroup>,
+                      cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| pane.read(cx).focus_handle(cx))
         };
         let (a_focus, b_focus, c_focus) = (handle(&a, cx), handle(&b, cx), handle(&c, cx));

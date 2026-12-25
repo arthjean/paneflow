@@ -4,7 +4,7 @@ use gpui::App;
 use paneflow_host::pane_facts::ProgramRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalState;
 use crate::workspace::{Tab, Workspace};
 
@@ -216,7 +216,7 @@ pub(crate) fn of_terminal(terminal: &TerminalState, cx: &App) -> PaneState {
     of_terminal_with(terminal, cx.try_global::<SeenRecords>())
 }
 
-pub(crate) fn of_pane(pane: &Pane, cx: &App) -> PaneState {
+pub(crate) fn of_pane(pane: &PaneGroup, cx: &App) -> PaneState {
     pane.terminals()
         .map(|terminal| of_terminal(&terminal.read(cx).terminal, cx))
         .max()

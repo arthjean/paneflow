@@ -14,7 +14,7 @@ pub(crate) fn find_first_terminal(
 
 pub(crate) struct SurfaceLocation {
     pub workspace_idx: usize,
-    pub pane: gpui::Entity<Pane>,
+    pub pane: gpui::Entity<PaneGroup>,
 }
 
 pub(crate) struct SurfaceMeta {
@@ -201,7 +201,7 @@ impl PaneFlowApp {
             .map(|(entry, name)| SurfaceMeta {
                 surface_id: entry.entity.read(cx).surface_id(),
                 name,
-                workspace_id: self.workspace_id_for_workspace_idx(entry.workspace_idx),
+                workspace_id: self.server_workspace_id_at(entry.workspace_idx),
             })
             .collect()
     }
@@ -215,8 +215,9 @@ impl PaneFlowApp {
             .map(|location| location.workspace_idx)
     }
 
-    pub(crate) fn workspace_id_for_workspace_idx(&self, idx: usize) -> Option<u64> {
-        self.workspaces.get(idx).map(|workspace| workspace.id)
+    pub(crate) fn server_workspace_id_at(&self, idx: usize) -> Option<u64> {
+        let shown = self.workspaces.get(idx)?;
+        self.layout.workspace_id(shown.id).map(|id| id.0)
     }
 
     fn resolve_surface_within(
@@ -276,8 +277,10 @@ impl PaneFlowApp {
         cx: &App,
     ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
         let caller = opt_str(params, "scope_session")?;
-        let own_workspace =
-            caller.and_then(|session| session_workspace_id(&self.workspaces, session.trim(), cx));
+        let own_workspace = caller
+            .and_then(|session| session_workspace_id(&self.workspaces, session.trim(), cx))
+            .and_then(|shown| self.layout.workspace_id(shown))
+            .map(|id| id.0);
         let terminal = self.resolve_surface_within(params, own_workspace, cx)?;
         if caller.is_none()
             && let Some(expected) = requested_workspace_id(params)?
@@ -285,7 +288,7 @@ impl PaneFlowApp {
             let surface_id = terminal.read(cx).surface_id();
             let actual = self
                 .surface_workspace_idx(surface_id)
-                .and_then(|idx| self.workspace_id_for_workspace_idx(idx));
+                .and_then(|idx| self.server_workspace_id_at(idx));
             if actual != Some(expected) {
                 return Err(JsonRpcError::invalid_params(format!(
                     "surface_id {surface_id} not found in workspace_id {expected}"
@@ -325,8 +328,8 @@ mod tests {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         terminal.update(cx, |view, _| view.terminal.session_id = session.clone());
         let other = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
-        let other_pane = cx.new(|cx| crate::pane::Pane::new(other, 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
+        let other_pane = cx.new(|cx| crate::pane_group::PaneGroup::new(other, 1, cx));
         let tab = |name: &str, pane| crate::workspace::Tab::new(name, Some(LayoutTree::Leaf(pane)));
 
         let before = vec![

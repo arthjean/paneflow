@@ -13,7 +13,7 @@ pub(crate) struct PaneText {
 }
 
 impl PaneText {
-    fn plain(text: &str) -> Self {
+    pub(crate) fn plain(text: &str) -> Self {
         Self {
             text: text.to_string(),
             directory_start: None,

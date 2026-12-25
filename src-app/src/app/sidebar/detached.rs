@@ -358,19 +358,19 @@ impl PaneFlowApp {
         };
         let content_width = sidebar_workspace_row_content_width(self.sidebar_width()) - row_inset;
         let group = SharedString::from(format!("detached-row-group-{id}"));
-        let logo =
-            self.cached_config
-                .sidebar_show
-                .agent_icons_enabled()
-                .then(|| {
-                    div().flex_none().opacity(DETACHED_BADGE_OPACITY).child(
-                        crate::pane::sized_badge(
-                            held.agent,
-                            ui.background.l > 0.5,
-                            gpui::size(px(pane_fan::FAN_TILE_WIDTH), px(pane_fan::FAN_TILE_HEIGHT)),
-                        ),
-                    )
-                });
+        let logo = self
+            .cached_config
+            .sidebar_show
+            .agent_icons_enabled()
+            .then(|| {
+                div().flex_none().opacity(DETACHED_BADGE_OPACITY).child(
+                    crate::pane_group::sized_badge(
+                        held.agent,
+                        ui.background.l > 0.5,
+                        gpui::size(px(pane_fan::FAN_TILE_WIDTH), px(pane_fan::FAN_TILE_HEIGHT)),
+                    ),
+                )
+            });
         let mark = held.mark();
         let title = div()
             .flex_initial()

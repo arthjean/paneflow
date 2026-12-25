@@ -724,7 +724,7 @@ impl PaneFlowApp {
 
     fn run_pane_menu_action(
         &mut self,
-        pane: &gpui::WeakEntity<crate::pane::Pane>,
+        pane: &gpui::WeakEntity<crate::pane_group::PaneGroup>,
         action: &PaneMenuAction,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -741,7 +741,7 @@ impl PaneFlowApp {
             PaneMenuAction::Fork => self.fork_conversation_in(source, window, cx),
             PaneMenuAction::Split(direction) => {
                 source.update(cx, |_, cx| {
-                    cx.emit(crate::pane::PaneEvent::Split(*direction));
+                    cx.emit(crate::pane_group::PaneEvent::Split(*direction));
                 });
             }
             PaneMenuAction::ToggleMaximized => self.toggle_pane_zoom(&source, cx),

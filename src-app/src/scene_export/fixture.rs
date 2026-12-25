@@ -5,7 +5,7 @@ use gpui::{AppContext as _, Context, Entity};
 use crate::PaneFlowApp;
 use crate::agent_launcher::TerminalAgent;
 use crate::layout::{LayoutTree, SplitDirection};
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::workspace::{Tab, Workspace};
 
@@ -41,7 +41,7 @@ pub(crate) struct WindowFixture {
 
 pub(crate) struct Mounted {
     pub terminals: Vec<(Entity<TerminalView>, Vec<u8>)>,
-    pub panes: Vec<Entity<Pane>>,
+    pub panes: Vec<Entity<PaneGroup>>,
     pub focused: usize,
 }
 
@@ -49,7 +49,7 @@ fn terminal(
     workspace_id: u64,
     spec: &PaneSpec,
     cx: &mut Context<PaneFlowApp>,
-) -> (Entity<Pane>, Entity<TerminalView>) {
+) -> (Entity<PaneGroup>, Entity<TerminalView>) {
     let agent = spec.agent.and_then(TerminalAgent::from_binary);
     let title = spec.title.to_string();
     let terminal = cx.new(|cx| {
@@ -58,7 +58,7 @@ fn terminal(
         view.terminal.title = title;
         view
     });
-    let pane = cx.new(|cx| Pane::new(terminal.clone(), workspace_id, cx));
+    let pane = cx.new(|cx| PaneGroup::new(terminal.clone(), workspace_id, cx));
     (pane, terminal)
 }
 

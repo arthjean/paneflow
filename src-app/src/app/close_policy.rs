@@ -4,7 +4,7 @@ use crate::PaneFlowApp;
 use crate::app::diff_dock::code::view::CodeView;
 use crate::app::hosted_sessions::{pane_terminals, tab_terminals};
 use crate::app::unsaved_dialog::UnsavedContinuation;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,11 +15,11 @@ pub(crate) enum CloseIntent {
 
 #[derive(Clone)]
 pub(crate) enum CloseTarget {
-    Pane(Entity<Pane>),
-    FocusedPane(Entity<Pane>),
+    Pane(Entity<PaneGroup>),
+    FocusedPane(Entity<PaneGroup>),
     FloatingWindow(paneflow_layout::LayerId),
     Surface {
-        pane: Entity<Pane>,
+        pane: Entity<PaneGroup>,
         terminal: Entity<TerminalView>,
     },
     Tab {
@@ -209,7 +209,7 @@ mod tests {
         let mut workspaces: Vec<Workspace> = (1..=2)
             .map(|id| {
                 let terminal = cx.new(|cx| TerminalView::display_only_for_test(id, cx));
-                let pane = cx.new(|cx| Pane::new(terminal, id, cx));
+                let pane = cx.new(|cx| PaneGroup::new(terminal, id, cx));
                 Workspace::with_id(id, format!("ws{id}"), pane)
             })
             .collect();

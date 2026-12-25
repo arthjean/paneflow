@@ -145,7 +145,7 @@ impl PaneFlowApp {
                     .delayed_tooltip(crate::ui_primitives::text_tooltip(
                         RESTRICTED_FOLDER_TOOLTIP,
                     ))
-                    .child(crate::pane::sandbox_tab_marker(ui.text_muted_color))
+                    .child(crate::pane_group::sandbox_tab_marker(ui.text_muted_color))
             }));
         let diffstat = self.render_workspace_diffstat(ws);
         let has_diffstat = diffstat.is_some();

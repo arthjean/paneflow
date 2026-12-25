@@ -198,7 +198,7 @@ impl PaneFlowApp {
             .and_then(|focused| focused.read(cx).active_terminal_opt().cloned())
             .is_none_or(|terminal| terminal.read(cx).surface_id() != surface_id);
         let (ws_idx, pane) = (loc.workspace_idx, loc.pane);
-        let surface_idx = pane.read(cx).surfaces().iter().position(|surface| {
+        let surface_idx = pane.read(cx).surfaces().position(|surface| {
             surface
                 .as_terminal()
                 .is_some_and(|terminal| terminal.read(cx).surface_id() == surface_id)

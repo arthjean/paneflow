@@ -546,16 +546,13 @@ impl PaneFlowApp {
         let Some(workspace) = self.active_workspace() else {
             return context;
         };
-        context.workspace_id = self.workspace_id_for_workspace_idx(self.active_idx);
+        context.workspace_id = self.server_workspace_id_at(self.active_idx);
         let tab = workspace.active_tab();
-        context.tab_id = Some(tab.id);
-        if let Some(pane) = tab.focused_pane(window, cx) {
-            let pane = pane.read(cx);
-            if let Some(crate::pane::PaneSurface::Terminal(view)) =
-                pane.surfaces().get(pane.active_surface_idx())
-            {
-                context.surface_id = Some(view.read(cx).surface_id());
-            }
+        context.tab_id = self.layout.tab_id(tab.id).map(|id| id.0);
+        if let Some(pane) = tab.focused_pane(window, cx)
+            && let Some(view) = pane.read(cx).active_terminal_opt()
+        {
+            context.surface_id = Some(view.read(cx).surface_id());
         }
         if origin == "key" && context.surface_id.is_none() && self.sidebar_focus.is_focused(window)
         {

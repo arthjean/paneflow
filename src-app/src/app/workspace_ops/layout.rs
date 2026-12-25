@@ -43,7 +43,7 @@ impl PaneFlowApp {
 
     pub(crate) fn toggle_pane_zoom(
         &mut self,
-        pane: &gpui::Entity<crate::pane::Pane>,
+        pane: &gpui::Entity<crate::pane_group::PaneGroup>,
         cx: &mut Context<Self>,
     ) {
         let Some(ws_idx) = self

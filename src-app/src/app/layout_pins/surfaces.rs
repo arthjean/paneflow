@@ -41,8 +41,8 @@ fn pin_a_surface_this_window_cannot_show_says_so_in_its_place(cx: &mut TestAppCo
     let shown = rig.act(|app, _, cx| {
         let pane = app.workspaces[0].tabs()[0].collect_panes()[0].clone();
         let pane = pane.read(cx);
-        assert_eq!(pane.surfaces().len(), 2);
-        let PaneSurface::Unsupported(view) = &pane.surfaces()[0] else {
+        assert_eq!(pane.panes().len(), 2);
+        let PaneSurface::Unsupported(view) = pane.panes()[0].surface() else {
             panic!("the window shows a view it does not have");
         };
         let view = view.read(cx);
@@ -94,7 +94,7 @@ fn pin_a_restored_surface_the_server_draws_is_shown_as_a_terminal(cx: &mut TestA
     let mut rig = Rig::mount_restored_rendered(cx, &saved_with(vec![roster.clone()]));
     let view = rig.act(|app, _, cx| {
         let pane = app.workspaces[0].tabs()[0].collect_panes()[0].clone();
-        let PaneSurface::Terminal(view) = &pane.read(cx).surfaces()[0] else {
+        let PaneSurface::Terminal(view) = pane.read(cx).panes()[0].surface() else {
             panic!("the window does not show the drawn surface as a terminal");
         };
         view.clone()

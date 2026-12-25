@@ -161,8 +161,8 @@ impl PaneFlowApp {
             return PaletteContext::default();
         };
         let pane = pane.read(cx);
-        match pane.surfaces().get(pane.active_surface_idx()) {
-            Some(PaneSurface::Terminal(view)) => {
+        match pane.surface() {
+            PaneSurface::Terminal(view) => {
                 let view = view.read(cx);
                 PaletteContext {
                     terminal: true,
@@ -171,12 +171,12 @@ impl PaneFlowApp {
                     ..PaletteContext::default()
                 }
             }
-            Some(PaneSurface::Markdown(view)) => PaletteContext {
+            PaneSurface::Markdown(view) => PaletteContext {
                 markdown: true,
                 markdown_search: view.read(cx).search_active(),
                 ..PaletteContext::default()
             },
-            Some(PaneSurface::Unsupported(_)) | None => PaletteContext::default(),
+            PaneSurface::Unsupported(_) => PaletteContext::default(),
         }
     }
 

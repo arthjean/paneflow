@@ -94,6 +94,21 @@ fn no_matching_surface() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "no matching terminal surface")
 }
 
+fn tell_where_it_moved(
+    refusal: ApiError,
+    lane: &Arc<dyn crate::worker_lane::WorkerLane>,
+    (workspace, surface): (u64, u64),
+    attachment: Option<&paneflow_api::methods::host::SurfaceAttachment>,
+) -> ApiError {
+    let place = attachment.and_then(|held| lane.terminal_address(&held.session));
+    match place {
+        Some((now, held)) if held == surface && now != workspace => refusal.with_data(Some(
+            serde_json::json!({ paneflow_api::client_key::MOVED_TO: now }),
+        )),
+        _ => refusal,
+    }
+}
+
 fn input_generation(
     host: &SessionHost,
     session: &SessionId,
@@ -1702,7 +1717,10 @@ impl HostApi {
         let session = desk
             .lane
             .surface_session(workspace, surface)
-            .ok_or_else(no_matching_surface)?;
+            .ok_or_else(|| {
+                let place = (workspace, surface);
+                tell_where_it_moved(no_matching_surface(), desk.lane, place, attachment.as_ref())
+            })?;
         let generation =
             input_generation(&self.host, &session, attachment).ok_or_else(no_matching_surface)?;
         Ok((session, generation))
@@ -2974,7 +2992,13 @@ impl HostApi {
             let session = host
                 .worker_lane()
                 .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
-                .ok_or_else(missing)?;
+                .ok_or_else(|| match host.worker_lane() {
+                    Some(lane) => {
+                        let place = (asked.workspace_id, asked.surface_id);
+                        tell_where_it_moved(missing(), lane, place, asked.attachment.as_ref())
+                    }
+                    None => missing(),
+                })?;
             let origin = crate::protocol::InputOrigin::of_principal(principal);
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;

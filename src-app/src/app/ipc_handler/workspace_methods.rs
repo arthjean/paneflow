@@ -177,7 +177,7 @@ pub(crate) fn dedupe_planned_pane_labels(planned: &mut [PlannedPane]) {
 
 pub(crate) fn build_up_layout(
     preset: &str,
-    panes: Vec<Entity<Pane>>,
+    panes: Vec<Entity<PaneGroup>>,
     focus_idx: usize,
 ) -> Option<LayoutTree> {
     match preset {
@@ -341,7 +341,7 @@ impl PaneFlowApp {
             .collect();
 
         let ws_id = next_workspace_id_in(space.as_ref());
-        let mut panes: Vec<Entity<Pane>> = Vec::with_capacity(planned.len());
+        let mut panes: Vec<Entity<PaneGroup>> = Vec::with_capacity(planned.len());
         let mut launches: Vec<(Entity<TerminalView>, Option<String>, Option<String>)> =
             Vec::with_capacity(planned.len());
         for pp in &planned {
@@ -376,7 +376,7 @@ impl PaneFlowApp {
             if pane_idxs.contains(&focus_idx) {
                 active_tab = tab_idx;
             }
-            let group_panes: Vec<Entity<Pane>> =
+            let group_panes: Vec<Entity<PaneGroup>> =
                 pane_idxs.iter().map(|i| panes[*i].clone()).collect();
             let local_focus = pane_idxs.iter().position(|i| *i == focus_idx).unwrap_or(0);
             let Some(tree) = build_up_layout(preset, group_panes, local_focus) else {

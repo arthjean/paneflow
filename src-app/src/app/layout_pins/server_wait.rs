@@ -48,7 +48,9 @@ fn open_a_pane(rig: &mut Rig<'_>, launch: bool) -> Entity<TerminalView> {
         let workspace = next_workspace_id_in(None);
         let terminal = cx.new(|cx| TerminalView::new(workspace, cx));
         if launch {
-            terminal.update(cx, |view, cx| view.launch_as_surface(1, cx));
+            terminal.update(cx, |view, cx| {
+                view.launch_as_surface(1, paneflow_layout::WorkspaceId(1), cx)
+            });
         }
         let pane = app.create_pane(terminal.clone(), workspace, cx);
         app.add_workspace_in(Workspace::with_id(workspace, "alpha", pane), None, cx);

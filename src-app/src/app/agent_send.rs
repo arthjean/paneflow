@@ -160,7 +160,7 @@ pub(crate) fn workspace_agent_targets(
 fn agent_logo(tool: TerminalAgent) -> MenuGlyph {
     MenuGlyph::Element(Rc::new(move || {
         let light = crate::theme::active_palette().background.l > 0.5;
-        crate::pane::agent_round_icon(tool, px(LOGO_SIZE), light)
+        crate::pane_group::agent_round_icon(tool, px(LOGO_SIZE), light)
     }))
 }
 

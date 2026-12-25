@@ -24,7 +24,8 @@ use paneflow_layout::{
 
 use crate::PaneFlowApp;
 use crate::layout::SplitCells;
-use crate::pane::{Pane, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::workspace::Workspace;
 
 pub(crate) use effects::HeldSurface;
@@ -35,7 +36,7 @@ pub(crate) type Spawner =
 
 pub(crate) struct LayoutBridge {
     model: Model,
-    panes: HashMap<SlotId, Entity<Pane>>,
+    panes: HashMap<SlotId, Entity<PaneGroup>>,
     pane_ids: HashMap<EntityId, SlotId>,
     surfaces: HashMap<SurfaceId, PaneSurface>,
     surface_ids: HashMap<EntityId, SurfaceId>,
@@ -283,15 +284,18 @@ impl LayoutBridge {
         self.staged_workspaces.insert(id, workspace);
     }
 
-    pub(crate) fn pane_id(&self, pane: &Entity<Pane>) -> Option<SlotId> {
+    pub(crate) fn pane_id(&self, pane: &Entity<PaneGroup>) -> Option<SlotId> {
         self.pane_ids.get(&pane.entity_id()).copied()
     }
 
-    pub(crate) fn pane(&self, id: SlotId) -> Option<Entity<Pane>> {
+    pub(crate) fn pane(&self, id: SlotId) -> Option<Entity<PaneGroup>> {
         self.panes.get(&id).cloned()
     }
 
-    pub(crate) fn focused_pane_of_tab_holding(&self, member: &Entity<Pane>) -> Option<EntityId> {
+    pub(crate) fn focused_pane_of_tab_holding(
+        &self,
+        member: &Entity<PaneGroup>,
+    ) -> Option<EntityId> {
         let state = self.model.state();
         let (ws, tab) = state.find_slot(self.pane_id(member)?)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
@@ -358,7 +362,7 @@ impl LayoutBridge {
         self.tabs.get(&id).copied()
     }
 
-    fn register_pane(&mut self, id: SlotId, pane: Entity<Pane>) {
+    fn register_pane(&mut self, id: SlotId, pane: Entity<PaneGroup>) {
         self.pane_ids.insert(pane.entity_id(), id);
         self.panes.insert(id, pane);
     }
@@ -567,7 +571,12 @@ impl PaneFlowApp {
     pub(crate) fn launch_surfaces_named(&mut self, ids: &[(u64, u64)], cx: &mut Context<Self>) {
         for (_, id) in ids {
             if let Some(PaneSurface::Terminal(view)) = self.layout.surface(SurfaceId(*id)) {
-                view.update(cx, |view, cx| view.launch_as_surface(*id, cx));
+                let app_ws = view.read(cx).launch_workspace_id();
+                let Some(workspace) = self.layout.workspace_id(app_ws) else {
+                    log::warn!("layout: surface {id} starts in no workspace of the server");
+                    continue;
+                };
+                view.update(cx, |view, cx| view.launch_as_surface(*id, workspace, cx));
             }
         }
     }
@@ -672,7 +681,7 @@ impl PaneFlowApp {
         });
     }
 
-    pub(crate) fn layout_pane_id(&self, pane: &Entity<Pane>) -> Option<SlotId> {
+    pub(crate) fn layout_pane_id(&self, pane: &Entity<PaneGroup>) -> Option<SlotId> {
         self.layout.pane_id(pane)
     }
 
@@ -706,7 +715,6 @@ impl PaneFlowApp {
             .map(|pane| {
                 pane.read(cx)
                     .surfaces()
-                    .iter()
                     .map(|surface| {
                         self.layout
                             .surface_id_of(surface_entity(surface))

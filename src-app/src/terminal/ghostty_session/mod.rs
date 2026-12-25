@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use paneflow_api::methods::host::ClientKeyParams;
 use paneflow_api::methods::surface::{EventParams, SurfaceEvent};
+use paneflow_layout::WorkspaceId;
 use paneflow_terminal_ghostty as ghostty;
 
 pub(super) fn key_input_bytes(params: &ClientKeyParams) -> usize {
@@ -306,6 +307,7 @@ struct SessionInner {
     promoted: AtomicBool,
     input_losses_shown: Mutex<Vec<(&'static str, Instant)>>,
     typing_gap: Mutex<TypingGap>,
+    server_workspace: Mutex<Option<WorkspaceId>>,
     shutdown_sent: AtomicBool,
     exit_published: AtomicBool,
     server_tells_announcements: AtomicBool,
@@ -383,6 +385,7 @@ impl GhosttySession {
                 promoted: AtomicBool::new(false),
                 input_losses_shown: Mutex::default(),
                 typing_gap: Mutex::default(),
+                server_workspace: Mutex::default(),
                 shutdown_sent: AtomicBool::new(false),
                 exit_published: AtomicBool::new(false),
                 server_tells_announcements: AtomicBool::new(false),
@@ -524,6 +527,14 @@ impl GhosttySession {
             InputOrigin::Typed => RuntimeMessage::Input(bytes),
             InputOrigin::Program => RuntimeMessage::ProgramInput(bytes),
         })
+    }
+
+    pub(super) fn is_in_the_server_workspace(&self, workspace: WorkspaceId) {
+        *self
+            .inner
+            .server_workspace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(workspace);
     }
 
     pub(super) fn type_key(&self, params: ClientKeyParams) -> TypedKey {
@@ -1258,7 +1269,7 @@ impl GhosttySession {
 
     pub(super) fn shutdown(&self) {
         if !self.inner.shutdown_sent.swap(true, Ordering::AcqRel) {
-            stop_session_input(&self.inner);
+            self.inner.mailbox.refuse_new_input();
             let _ = self
                 .inner
                 .mailbox

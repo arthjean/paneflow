@@ -7,7 +7,8 @@ use crate::PaneFlowApp;
 use crate::app::close_policy::CloseTarget;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::LayoutTree;
-use crate::pane::Pane;
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::{CloseTab, NewTab, NextTab, PreviousTab, TabDrag};
 
@@ -498,15 +499,10 @@ impl PaneFlowApp {
             self.show_toast("Tab limit reached for this workspace", cx);
             return;
         }
-        let Some(tab) = self
-            .workspaces
-            .get(source_ws_idx)
-            .and_then(|ws| ws.tabs().iter().find(|tab| tab.id == drag.tab_id))
-        else {
+        let source = &self.workspaces[source_ws_idx];
+        if source.tabs().iter().all(|tab| tab.id != drag.tab_id) {
             return;
-        };
-        let surfaces = tab.surface_ids(cx);
-        self.hand_surfaces_between(source_ws_idx, dest_ws_idx, &surfaces);
+        }
         self.adopt_layout(cx);
         let (Some(model_tab), Some(workspace)) = (
             self.layout_tab_id(drag.tab_id),
@@ -538,14 +534,12 @@ impl PaneFlowApp {
             return;
         };
         self.renaming_tab = None;
-        self.workspaces[dest_ws_idx].sidebar_expanded = true;
-        let dest_tab_idx = self.workspaces[dest_ws_idx].active_tab_idx();
-        self.focus_workspace_tab(dest_ws_idx, dest_tab_idx, window, cx);
+        self.show_the_moved_tab(dest_ws_idx, window, cx);
     }
 
     pub(crate) fn rehome_panes(
         &self,
-        panes: &[Entity<Pane>],
+        panes: &[Entity<PaneGroup>],
         dest_ws_idx: usize,
         cx: &mut Context<Self>,
     ) {
@@ -553,7 +547,7 @@ impl PaneFlowApp {
             return;
         };
         let durable = dest.durable_id.clone();
-        let sessions = move_panes_to_workspace(panes, dest.id, cx);
+        let sessions = sessions_of(panes, cx);
         if sessions.is_empty() {
             return;
         }
@@ -577,31 +571,57 @@ impl PaneFlowApp {
             .detach();
     }
 
-    fn hand_surfaces_between(
-        &mut self,
-        source_ws_idx: usize,
-        dest_ws_idx: usize,
-        surfaces: &std::collections::HashSet<u64>,
-    ) {
-        if source_ws_idx == dest_ws_idx
-            || source_ws_idx >= self.workspaces.len()
-            || dest_ws_idx >= self.workspaces.len()
-        {
+    fn show_the_moved_tab(&mut self, ws_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspaces[ws_idx].sidebar_expanded = true;
+        if self.layout.sync.is_live() {
             return;
         }
-        let (source, dest) = if source_ws_idx < dest_ws_idx {
-            let (head, tail) = self.workspaces.split_at_mut(dest_ws_idx);
-            (&mut head[source_ws_idx], &mut tail[0])
-        } else {
-            let (head, tail) = self.workspaces.split_at_mut(source_ws_idx);
-            (&mut tail[0], &mut head[dest_ws_idx])
+        let tab_idx = self.workspaces[ws_idx].active_tab_idx();
+        self.focus_workspace_tab(ws_idx, tab_idx, window, cx);
+    }
+
+    pub(crate) fn hand_surfaces_between(
+        &mut self,
+        left: u64,
+        joined: u64,
+        surfaces: &std::collections::HashSet<u64>,
+    ) {
+        let position = |id| self.workspaces.iter().position(|ws| ws.id == id);
+        let (Some(left), Some(joined)) = (position(left), position(joined)) else {
+            return;
         };
-        source.hand_surfaces_to(dest, surfaces);
+        if let Ok([source, dest]) = self.workspaces.get_disjoint_mut([left, joined]) {
+            source.hand_surfaces_to(dest, surfaces);
+        }
     }
 
     pub(crate) fn move_pane_to_new_tab(
         &mut self,
         pane_id: u64,
+        dest_ws_idx: usize,
+        insert_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to_new_tab(pane_id, None, dest_ws_idx, insert_idx, window, cx);
+    }
+
+    pub(crate) fn move_surface_to_new_tab(
+        &mut self,
+        drag: &crate::pane_drag::SurfaceDrag,
+        dest_ws_idx: usize,
+        insert_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let surface = Some(drag.surface_id);
+        self.move_to_new_tab(drag.pane_id, surface, dest_ws_idx, insert_idx, window, cx);
+    }
+
+    fn move_to_new_tab(
+        &mut self,
+        pane_id: u64,
+        only: Option<u64>,
         dest_ws_idx: usize,
         insert_idx: usize,
         window: &mut Window,
@@ -620,7 +640,19 @@ impl PaneFlowApp {
             return;
         };
 
-        if src_ws_idx == dest_ws_idx
+        let moved: Vec<PaneSurface> = pane
+            .read(cx)
+            .surfaces()
+            .filter(|surface| only.is_none_or(|only| surface.entity_id() == only))
+            .cloned()
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let whole = moved.len() == pane.read(cx).panes().len();
+
+        if whole
+            && src_ws_idx == dest_ws_idx
             && self.workspaces[src_ws_idx]
                 .tabs()
                 .get(src_tab_idx)
@@ -640,16 +672,14 @@ impl PaneFlowApp {
         let source_tab = self.workspaces[src_ws_idx]
             .tabs()
             .get(src_tab_idx)
-            .map(|tab| (tab.id, tab.pane_count() <= 1));
-        let surfaces: std::collections::HashSet<u64> = pane
-            .read(cx)
-            .terminals()
-            .map(|terminal| terminal.read(cx).surface_id())
-            .collect();
-        self.hand_surfaces_between(src_ws_idx, dest_ws_idx, &surfaces);
+            .map(|tab| (tab.id, whole && tab.pane_count() <= 1));
         self.adopt_layout(cx);
         let (Some(model_pane), Some(workspace)) = (
-            self.layout_pane_id(&pane),
+            if whole {
+                self.layout_pane_id(&pane)
+            } else {
+                self.layout_place_of_surface(&moved[0])
+            },
             self.layout_workspace_id(self.workspaces[dest_ws_idx].id),
         ) else {
             return;
@@ -679,32 +709,16 @@ impl PaneFlowApp {
         if let (Some((from, true)), Some(to)) = (source_tab, self.layout_app_tab_id(new_tab)) {
             self.transfer_diff_dock(from, to);
         }
-        self.workspaces[dest_ws_idx].sidebar_expanded = true;
-        let dest_tab_idx = self.workspaces[dest_ws_idx].active_tab_idx();
-        self.focus_workspace_tab(dest_ws_idx, dest_tab_idx, window, cx);
+        self.show_the_moved_tab(dest_ws_idx, window, cx);
     }
 }
 
-fn move_panes_to_workspace(
-    panes: &[Entity<Pane>],
-    workspace_id: u64,
-    cx: &mut App,
-) -> Vec<paneflow_config::schema::SessionId> {
-    let mut sessions = Vec::new();
-    for pane in panes {
-        let terminals: Vec<Entity<TerminalView>> = pane.read(cx).terminals().cloned().collect();
-        for terminal in terminals {
-            sessions.push(terminal.update(cx, |view, _| {
-                view.move_to_workspace(workspace_id);
-                view.terminal.session_id.clone()
-            }));
-        }
-        pane.update(cx, |pane, cx| {
-            pane.workspace_id = workspace_id;
-            cx.notify();
-        });
-    }
-    sessions
+fn sessions_of(panes: &[Entity<PaneGroup>], cx: &App) -> Vec<paneflow_config::schema::SessionId> {
+    panes
+        .iter()
+        .flat_map(|pane| pane.read(cx).terminals())
+        .map(|terminal| terminal.read(cx).terminal.session_id.clone())
+        .collect()
 }
 
 pub(crate) fn sync_terminal_visibility(
@@ -721,7 +735,7 @@ pub(crate) fn sync_terminal_visibility(
                 let pane = pane_entity.read(cx);
                 let pane_shown = tab_shown && tab.shows_pane(&pane_entity);
                 let active = pane.active_surface_idx();
-                for (idx, surface) in pane.surfaces().iter().enumerate() {
+                for (idx, surface) in pane.surfaces().enumerate() {
                     if let Some(terminal) = surface.as_terminal()
                         && terminal.read(cx).set_shown(pane_shown && idx == active)
                     {
@@ -751,18 +765,18 @@ mod tests {
         let (front, behind, other_tab, other_workspace) =
             (terminal(cx), terminal(cx), terminal(cx), terminal(cx));
         let stacked = cx.new(|cx| {
-            Pane::new_with_surfaces(
+            PaneGroup::holding(
                 vec![
-                    crate::pane::PaneSurface::Terminal(behind.clone()),
-                    crate::pane::PaneSurface::Terminal(front.clone()),
+                    PaneSurface::Terminal(behind.clone()),
+                    PaneSurface::Terminal(front.clone()),
                 ],
                 1,
                 1,
                 cx,
             )
         });
-        let second_tab_pane = cx.new(|cx| Pane::new(other_tab.clone(), 1, cx));
-        let second_workspace_pane = cx.new(|cx| Pane::new(other_workspace.clone(), 2, cx));
+        let second_tab_pane = cx.new(|cx| PaneGroup::new(other_tab.clone(), 1, cx));
+        let second_workspace_pane = cx.new(|cx| PaneGroup::new(other_workspace.clone(), 2, cx));
         let mut first = crate::workspace::Workspace::with_id(1, "first", stacked.clone());
         let mut tabs = first.take_tabs();
         tabs.push(crate::workspace::Tab::new(
@@ -793,28 +807,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn moved_panes_name_every_stacked_session_and_relaunch_in_the_new_workspace(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn moved_panes_name_every_stacked_session(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
         let front = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let behind = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let other = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
         let stacked = cx.new(|cx| {
-            Pane::new_with_surfaces(
+            PaneGroup::holding(
                 vec![
-                    crate::pane::PaneSurface::Terminal(behind.clone()),
-                    crate::pane::PaneSurface::Terminal(front.clone()),
+                    PaneSurface::Terminal(behind.clone()),
+                    PaneSurface::Terminal(front.clone()),
                 ],
                 1,
                 1,
                 cx,
             )
         });
-        let single = cx.new(|cx| Pane::new(other.clone(), 1, cx));
+        let single = cx.new(|cx| PaneGroup::new(other.clone(), 1, cx));
 
-        let sessions =
-            cx.update(|_, cx| move_panes_to_workspace(&[stacked.clone(), single.clone()], 7, cx));
+        let sessions = cx.update(|_, cx| sessions_of(&[stacked.clone(), single.clone()], cx));
 
         cx.update(|_, cx| {
             let mut expected: Vec<_> = [&behind, &front, &other]
@@ -825,11 +836,6 @@ mod tests {
             expected.sort_by_key(ToString::to_string);
             got.sort_by_key(ToString::to_string);
             assert_eq!(got, expected);
-            for terminal in [&behind, &front, &other] {
-                assert_eq!(terminal.read(cx).launch_workspace_id(), 7);
-            }
-            assert_eq!(stacked.read(cx).workspace_id, 7);
-            assert_eq!(single.read(cx).workspace_id, 7);
         });
     }
 

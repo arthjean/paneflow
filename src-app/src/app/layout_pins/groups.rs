@@ -3,7 +3,8 @@ use paneflow_config::schema::{LayoutNode, SessionId, SessionState};
 use paneflow_layout::Node;
 
 use super::Rig;
-use crate::pane::{PaneEvent, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneEvent;
 
 const SAVED_BY_0_20: &str =
     include_str!("../../../../crates/paneflow-serve/tests/fixtures/session_0_20.json");
@@ -64,7 +65,6 @@ fn shown_tab_bars(rig: &mut Rig<'_>) -> Vec<Vec<TabBar>> {
                         let pane = pane.read(cx);
                         let shown = pane
                             .surfaces()
-                            .iter()
                             .map(|surface| match surface {
                                 PaneSurface::Terminal(view) => {
                                     view.read(cx).terminal.session_id.to_string()

@@ -16,7 +16,8 @@ use crate::PaneFlowApp;
 use crate::app::constants::PANE_RADIUS;
 use crate::app::pane_rearrange::lerp_bounds;
 use crate::layout::{PaneDensity, SplitPreview};
-use crate::pane::{Pane, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::ui_primitives::AccessibleControlExt;
 use crate::workspace::{FloatingLayer, Tab};
 
@@ -131,7 +132,7 @@ fn clear_window_controls(
     });
 }
 
-fn window_panes(layer: &FloatingLayer) -> Vec<gpui::Entity<Pane>> {
+fn window_panes(layer: &FloatingLayer) -> Vec<gpui::Entity<PaneGroup>> {
     layer.tree.collect_leaves()
 }
 
@@ -153,7 +154,7 @@ fn window_icon(layer: &FloatingLayer, cx: &App) -> AnyElement {
     };
     match agent {
         Some(agent) => {
-            crate::pane::agent_round_icon(agent, px(CAPSULE_ICON), ui.background.l > 0.5)
+            crate::pane_group::agent_round_icon(agent, px(CAPSULE_ICON), ui.background.l > 0.5)
         }
         None => svg()
             .size(px(CAPSULE_ICON))
@@ -447,7 +448,7 @@ impl PaneFlowApp {
         let title = window_title(layer, cx);
         let count: usize = window_panes(layer)
             .iter()
-            .map(|pane| pane.read(cx).surfaces().len())
+            .map(|pane| pane.read(cx).panes().len())
             .sum();
         let label: SharedString = if count > 1 {
             format!("Show {title} and {} More", count - 1)

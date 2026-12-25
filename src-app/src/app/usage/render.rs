@@ -390,7 +390,7 @@ pub(super) fn runtime_logo(slug: &str, size: f32, ui: ColorPalette) -> AnyElemen
     else {
         return div().size(px(size)).flex_none().into_any_element();
     };
-    crate::pane::agent_round_icon(terminal, px(size), ui.background.l > 0.5)
+    crate::pane_group::agent_round_icon(terminal, px(size), ui.background.l > 0.5)
 }
 
 pub(crate) fn focus_ring(radius: gpui::Pixels, ui: ColorPalette) -> AnyElement {

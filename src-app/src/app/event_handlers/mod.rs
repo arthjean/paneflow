@@ -2,8 +2,9 @@ use gpui::{App, AppContext, Context, Entity};
 use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
-use crate::pane::{self, Pane};
+use crate::pane::PaneSurface;
 use crate::pane_drag::DropEdge;
+use crate::pane_group::{PaneEvent, PaneGroup};
 use crate::terminal::{self, TerminalView};
 use crate::window_chrome::title_bar;
 use crate::{PaneFlowApp, ai_types};
@@ -19,7 +20,7 @@ impl PaneFlowApp {
     pub(crate) fn open_pane_in_new_workspace_tab(
         &mut self,
         ws_idx: usize,
-        pane: Entity<Pane>,
+        pane: Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
         let opened = self
@@ -66,7 +67,7 @@ impl PaneFlowApp {
 
     pub(crate) fn new_surface_cwd(
         &self,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         ws_id: u64,
         cx: &Context<Self>,
     ) -> Option<std::path::PathBuf> {
@@ -92,11 +93,11 @@ impl PaneFlowApp {
 
     pub(crate) fn handle_pane_event(
         &mut self,
-        pane: Entity<Pane>,
-        event: &pane::PaneEvent,
+        pane: Entity<PaneGroup>,
+        event: &PaneEvent,
         cx: &mut Context<Self>,
     ) {
-        if let pane::PaneEvent::DropSurfaceMove {
+        if let PaneEvent::DropSurfaceMove {
             source_pane_id,
             surface_id,
             edge,
@@ -106,29 +107,40 @@ impl PaneFlowApp {
             return;
         }
         match event {
-            pane::PaneEvent::DropSurfaceMove { .. } => {}
-            pane::PaneEvent::ToggleFloating => self.toggle_floating_pane(&pane, cx),
-            pane::PaneEvent::MinimizeLayer => self.minimize_layer_of(&pane, cx),
-            pane::PaneEvent::GrabHeader { position } => {
+            PaneEvent::DropSurfaceMove { .. } => {}
+            PaneEvent::DropSurfaceOnTab {
+                source_pane_id,
+                surface_id,
+                index,
+            } => {
+                if pane.entity_id().as_u64() == *source_pane_id {
+                    self.reorder_surface_through_model(&pane, *surface_id, *index, cx);
+                } else {
+                    self.move_surface_to_pane(pane, *source_pane_id, *surface_id, None, cx);
+                }
+            }
+            PaneEvent::ToggleFloating => self.toggle_floating_pane(&pane, cx),
+            PaneEvent::MinimizeLayer => self.minimize_layer_of(&pane, cx),
+            PaneEvent::GrabHeader { position } => {
                 self.grab_floating_header(&pane, *position, cx);
             }
-            pane::PaneEvent::OpenButtonsMenu { position } => {
+            PaneEvent::OpenButtonsMenu { position } => {
                 self.open_pane_buttons_menu(*position, cx);
             }
-            pane::PaneEvent::SurfacesChanged => cx.notify(),
-            pane::PaneEvent::ActiveSurfaceChanged => {
+            PaneEvent::SurfacesChanged => cx.notify(),
+            PaneEvent::ActiveSurfaceChanged => {
                 self.select_surface_through_model(&pane, cx);
                 cx.notify();
             }
-            pane::PaneEvent::CloseViewRequested(surface) => {
+            PaneEvent::CloseViewRequested(surface) => {
                 let undoable_for_secs = self.undoable_at_the_server();
                 self.close_surface_entity_through_model(*surface, undoable_for_secs, cx);
             }
-            pane::PaneEvent::CloseRequested => {
+            PaneEvent::CloseRequested => {
                 self.request_close(CloseTarget::Pane(pane), None, cx);
             }
-            pane::PaneEvent::ToggleZoom => self.toggle_pane_zoom(&pane, cx),
-            pane::PaneEvent::CloseSurfaceRequested(terminal) => {
+            PaneEvent::ToggleZoom => self.toggle_pane_zoom(&pane, cx),
+            PaneEvent::CloseSurfaceRequested(terminal) => {
                 self.request_close(
                     CloseTarget::Surface {
                         pane: pane.clone(),
@@ -138,7 +150,7 @@ impl PaneFlowApp {
                     cx,
                 );
             }
-            pane::PaneEvent::NewTab => {
+            PaneEvent::NewTab => {
                 let ws_id = pane.read(cx).workspace_id;
                 if !pane.read(cx).can_add_surface() {
                     self.show_toast(
@@ -166,7 +178,7 @@ impl PaneFlowApp {
                     );
                 }
             }
-            pane::PaneEvent::OpenNewTabMenu => {
+            PaneEvent::OpenNewTabMenu => {
                 let ws_id = pane.read(cx).workspace_id;
                 let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
                     return;
@@ -174,7 +186,7 @@ impl PaneFlowApp {
                 let presets = self.new_tab_presets(ws_idx);
                 pane.update(cx, |pane, cx| pane.open_new_tab_menu(presets, cx));
             }
-            pane::PaneEvent::NewTabPreset(preset) => {
+            PaneEvent::NewTabPreset(preset) => {
                 if let Some(shell) = preset.admin_shell() {
                     let cwd = self.new_surface_cwd(&pane, pane.read(cx).workspace_id, cx);
                     self.open_admin_shell(shell.clone(), cwd, cx);
@@ -219,7 +231,7 @@ impl PaneFlowApp {
                     }),
                     cx,
                 );
-                let Some(pane::PaneSurface::Terminal(terminal)) = added else {
+                let Some(PaneSurface::Terminal(terminal)) = added else {
                     self.show_toast(
                         crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
@@ -231,14 +243,14 @@ impl PaneFlowApp {
                     terminal.update(cx, |view, _cx| view.declare_agent_from_command(command));
                 }
             }
-            pane::PaneEvent::ToggleAgentSessions => {
+            PaneEvent::ToggleAgentSessions => {
                 if self.agent_sessions.sessions_sidebar_open {
                     self.close_sessions_sidebar(cx);
                     return;
                 }
                 self.open_sessions_sidebar_for_pane(&pane, None, cx);
             }
-            pane::PaneEvent::OpenPaneMenu { position } => {
+            PaneEvent::OpenPaneMenu { position } => {
                 self.dismiss_transient_surfaces();
                 self.pane_menu_open = Some(crate::PaneContextMenu {
                     pane: pane.downgrade(),
@@ -246,7 +258,7 @@ impl PaneFlowApp {
                 });
                 cx.notify();
             }
-            pane::PaneEvent::DropSessionSplit {
+            PaneEvent::DropSessionSplit {
                 edge,
                 agent,
                 session_id,
@@ -323,7 +335,7 @@ impl PaneFlowApp {
                 }
                 cx.notify();
             }
-            pane::PaneEvent::Split(direction) => {
+            PaneEvent::Split(direction) => {
                 if let Err(message) = self.split_pane_through_model(
                     &pane,
                     *direction,
@@ -339,7 +351,7 @@ impl PaneFlowApp {
 
     fn move_surface_to_pane(
         &mut self,
-        target: Entity<Pane>,
+        target: Entity<PaneGroup>,
         source_id: u64,
         surface_id: u64,
         edge: Option<DropEdge>,
@@ -354,13 +366,12 @@ impl PaneFlowApp {
         let Some(surface) = source
             .read(cx)
             .surfaces()
-            .iter()
             .find(|s| s.entity_id() == surface_id)
             .cloned()
         else {
             return;
         };
-        let last = source.read(cx).surfaces().len() == 1;
+        let last = source.read(cx).panes().len() == 1;
         if source == target && (edge.is_none() || last) {
             return;
         }
@@ -514,11 +525,8 @@ impl PaneFlowApp {
         let markdown = cx.new(|cx: &mut Context<crate::markdown::MarkdownView>| {
             crate::markdown::MarkdownView::open(path, cx)
         });
-        let new_pane = self.create_pane_with_existing_surface(
-            crate::pane::PaneSurface::Markdown(markdown),
-            ws_id,
-            cx,
-        );
+        let new_pane =
+            self.create_pane_with_existing_surface(PaneSurface::Markdown(markdown), ws_id, cx);
         if !self.open_pane_in_new_workspace_tab(ws_idx, new_pane.clone(), cx) {
             return;
         }

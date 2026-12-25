@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_FAILED: &str = "action_failed";
+pub const MOVED_TO: &str = "moved_to";
 
 pub fn mark_action_failed(data: Option<serde_json::Value>) -> serde_json::Value {
     let mut fields = match data {

@@ -3,12 +3,15 @@ use std::rc::Rc;
 
 use gpui::Entity;
 
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 use super::tree::{LayoutChild, LayoutTree, SplitDirection};
 
 impl LayoutTree {
-    pub fn from_panes_equal(direction: SplitDirection, panes: Vec<Entity<Pane>>) -> Option<Self> {
+    pub fn from_panes_equal(
+        direction: SplitDirection,
+        panes: Vec<Entity<PaneGroup>>,
+    ) -> Option<Self> {
         match panes.len() {
             0 => None,
             1 => Some(LayoutTree::Leaf(panes.into_iter().next().unwrap())),
@@ -31,7 +34,10 @@ impl LayoutTree {
         }
     }
 
-    pub fn main_vertical(main_pane: Entity<Pane>, others: Vec<Entity<Pane>>) -> Option<Self> {
+    pub fn main_vertical(
+        main_pane: Entity<PaneGroup>,
+        others: Vec<Entity<PaneGroup>>,
+    ) -> Option<Self> {
         if others.is_empty() {
             return Some(LayoutTree::Leaf(main_pane));
         }
@@ -56,7 +62,7 @@ impl LayoutTree {
         })
     }
 
-    pub fn tiled(panes: Vec<Entity<Pane>>) -> Option<Self> {
+    pub fn tiled(panes: Vec<Entity<PaneGroup>>) -> Option<Self> {
         match panes.len() {
             0 => return None,
             1 => return Some(LayoutTree::Leaf(panes.into_iter().next().unwrap())),
@@ -89,7 +95,7 @@ impl LayoutTree {
                 n - cols * (rows - 1)
             };
 
-            let row_panes: Vec<Entity<Pane>> = pane_iter.by_ref().take(panes_in_row).collect();
+            let row_panes: Vec<Entity<PaneGroup>> = pane_iter.by_ref().take(panes_in_row).collect();
             let row_tree = LayoutTree::from_panes_equal(SplitDirection::Vertical, row_panes)
                 .expect("row is non-empty");
 
@@ -112,14 +118,14 @@ impl LayoutTree {
 mod tests {
     use gpui::{AppContext, Entity, TestAppContext};
 
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::TerminalView;
 
     use super::*;
 
-    fn test_pane(cx: &mut impl AppContext) -> Entity<Pane> {
+    fn test_pane(cx: &mut impl AppContext) -> Entity<PaneGroup> {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
-        cx.new(|cx| Pane::new(terminal, 1, cx))
+        cx.new(|cx| PaneGroup::new(terminal, 1, cx))
     }
 
     fn shape(tree: &LayoutTree) -> String {
@@ -167,10 +173,10 @@ mod tests {
             "H[V[L,L,L],V[L,L,L],V[L,L]]",
             "H[V[L,L,L],V[L,L,L],V[L,L,L]]",
         ];
-        let pool: Vec<Entity<Pane>> = (0..expected.len()).map(|_| test_pane(cx)).collect();
+        let pool: Vec<Entity<PaneGroup>> = (0..expected.len()).map(|_| test_pane(cx)).collect();
         for (index, expected) in expected.into_iter().enumerate() {
             let count = index + 1;
-            let panes: Vec<Entity<Pane>> = pool[..count].to_vec();
+            let panes: Vec<Entity<PaneGroup>> = pool[..count].to_vec();
             let ids: Vec<_> = panes.iter().map(Entity::entity_id).collect();
             let tree = LayoutTree::tiled(panes).expect("a non-empty grid");
             assert_eq!(shape(&tree), expected, "{count} panes");

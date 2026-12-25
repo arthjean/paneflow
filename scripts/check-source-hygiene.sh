@@ -436,7 +436,7 @@ click_only_handlers = {
     "app/diff_dock/mod.rs": (1, "the diff body hit-tests the pointer against the scrollbar, the revert gutter and the row under it"),
     "widgets/editor_scrollbar.rs": (1, "the scrollbar track only stops a click from reaching the editor below"),
     "app/diff_dock/file_chrome.rs": (1, "the breadcrumb chevron anchors its folder menu at the pointer"),
-    "pane.rs": (1, "a double-click on the pane header maximizes or restores the pane; the header is a drag surface, not a control"),
+    "pane_group.rs": (1, "a double-click on the pane header maximizes or restores the pane; the header is a drag surface, not a control"),
 }
 pty_writers = (
     "write_program_injected_text",

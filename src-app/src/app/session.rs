@@ -618,7 +618,7 @@ mod tests {
             view.launched_with_env_for_test(launched);
             view
         });
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal, 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal, 1, cx));
         let node = cx
             .update(|_, cx| crate::layout::LayoutTree::Leaf(pane).serialize_without_scrollback(cx));
 

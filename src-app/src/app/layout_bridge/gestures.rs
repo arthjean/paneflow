@@ -5,7 +5,8 @@ use paneflow_layout::{Direction, Edge, Op, OpError, TabId, WINDOW_UNDOABLE_SECS}
 use crate::PaneFlowApp;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::SplitDirection;
-use crate::pane::{Pane, PaneSurface};
+use crate::pane::PaneSurface;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 
 pub(crate) fn model_direction(direction: SplitDirection) -> Direction {
@@ -78,7 +79,7 @@ impl PaneFlowApp {
 
     pub(crate) fn split_pane_through_model(
         &mut self,
-        target: &Entity<Pane>,
+        target: &Entity<PaneGroup>,
         direction: SplitDirection,
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
@@ -116,7 +117,7 @@ impl PaneFlowApp {
 
     fn reserve_terminal_pane(
         &mut self,
-        source: Option<&Entity<Pane>>,
+        source: Option<&Entity<PaneGroup>>,
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
         cx: &mut Context<Self>,
@@ -162,7 +163,7 @@ impl PaneFlowApp {
 
     pub(crate) fn open_floating_through_model(
         &mut self,
-        source: Option<&Entity<Pane>>,
+        source: Option<&Entity<PaneGroup>>,
         bounds: paneflow_layout::Bounds,
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
@@ -196,7 +197,7 @@ impl PaneFlowApp {
 
     pub(crate) fn close_pane_through_model(
         &mut self,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         undoable_for_secs: i64,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -244,9 +245,9 @@ impl PaneFlowApp {
 
     pub(crate) fn split_with_pane_through_model(
         &mut self,
-        target: &Entity<Pane>,
+        target: &Entity<PaneGroup>,
         edge: crate::pane_drag::DropEdge,
-        new_pane: &Entity<Pane>,
+        new_pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
         self.adopt_layout(cx);
@@ -277,8 +278,8 @@ impl PaneFlowApp {
 
     fn pane_move_op(
         &self,
-        source: &Entity<Pane>,
-        target: &Entity<Pane>,
+        source: &Entity<PaneGroup>,
+        target: &Entity<PaneGroup>,
         edge: Option<crate::pane_drag::DropEdge>,
     ) -> Option<Op> {
         let source = self.layout.pane_id(source)?;
@@ -303,8 +304,8 @@ impl PaneFlowApp {
 
     pub(crate) fn move_pane_through_model(
         &mut self,
-        source: &Entity<Pane>,
-        target: &Entity<Pane>,
+        source: &Entity<PaneGroup>,
+        target: &Entity<PaneGroup>,
         edge: Option<crate::pane_drag::DropEdge>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -317,8 +318,8 @@ impl PaneFlowApp {
 
     pub(crate) fn preview_pane_move(
         &mut self,
-        source: &Entity<Pane>,
-        target: &Entity<Pane>,
+        source: &Entity<PaneGroup>,
+        target: &Entity<PaneGroup>,
         edge: Option<crate::pane_drag::DropEdge>,
         cx: &mut Context<Self>,
     ) -> Option<crate::layout::LayoutTree> {
@@ -373,7 +374,7 @@ impl PaneFlowApp {
     pub(crate) fn move_surface_through_model(
         &mut self,
         surface: &PaneSurface,
-        target: &Entity<Pane>,
+        target: &Entity<PaneGroup>,
         edge: Option<crate::pane_drag::DropEdge>,
         cx: &mut Context<Self>,
     ) {
@@ -416,9 +417,38 @@ impl PaneFlowApp {
         }
     }
 
+    pub(crate) fn layout_place_of_surface(
+        &self,
+        surface: &PaneSurface,
+    ) -> Option<paneflow_layout::SlotId> {
+        let id = self.layout.surface_id_of(super::surface_entity(surface))?;
+        let place = self.layout.model.state().find_surface(id)?;
+        Some(paneflow_layout::SlotId(place.pane.0))
+    }
+
+    pub(crate) fn reorder_surface_through_model(
+        &mut self,
+        group: &Entity<PaneGroup>,
+        surface: u64,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.adopt_layout(cx);
+        let held = group.read(cx);
+        let Some(from) = held.surfaces().position(|s| s.entity_id() == surface) else {
+            return;
+        };
+        let Some(pane) = self.layout_place_of_surface(held.panes()[from].surface()) else {
+            return;
+        };
+        if from != to {
+            let _ = self.apply_layout_op(Op::ReorderPane { pane, to }, cx);
+        }
+    }
+
     pub(crate) fn add_surface_through_model(
         &mut self,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         shell: Option<String>,
         spawner: super::Spawner,
         cx: &mut Context<Self>,
@@ -442,7 +472,7 @@ impl PaneFlowApp {
 
     pub(crate) fn close_surface_through_model(
         &mut self,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         terminal: &Entity<TerminalView>,
         undoable_for_secs: i64,
         cx: &mut Context<Self>,

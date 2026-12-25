@@ -55,9 +55,11 @@ impl Render for DragPreview {
                 .path(path.clone())
                 .text_color(ui.text_muted_color)
                 .into_any_element(),
-            DragIcon::Agent(agent) => {
-                crate::pane::agent_round_icon(*agent, px(DRAG_ICON_SIZE), ui.background.l > 0.5)
-            }
+            DragIcon::Agent(agent) => crate::pane_group::agent_round_icon(
+                *agent,
+                px(DRAG_ICON_SIZE),
+                ui.background.l > 0.5,
+            ),
         };
         div()
             .flex()

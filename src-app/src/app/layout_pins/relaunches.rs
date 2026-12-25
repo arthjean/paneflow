@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Entity, TestAppContext};
+use gpui::{AppContext as _, Context, Entity, Focusable as _, TestAppContext};
 use paneflow_config::schema::{SessionId, TerminalSurfaceProfile};
 use paneflow_layout::SurfaceId;
 use paneflow_wire::link::{Link, LinkHello};
@@ -11,9 +11,12 @@ use serde_json::json;
 use super::Rig;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
+use crate::app::drag::TabDrag;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::pane::PaneSurface;
+use crate::pane_drag::SurfaceDrag;
+use crate::pane_group::PaneEvent;
 use crate::terminal::TerminalView;
 use crate::terminal::host_link::{HELD_ATTACH_FOR_TEST, HostLinkState, REFUSED_ATTACHES_FOR_TEST};
 use crate::terminal::view::DisplayOnlyTerminals;
@@ -33,8 +36,11 @@ struct Bench<'a> {
 
 impl<'a> Bench<'a> {
     fn open(cx: &'a mut TestAppContext) -> Self {
+        Self::open_in(Rig::mount(cx))
+    }
+
+    fn open_in(rig: Rig<'a>) -> Self {
         let folder = tempfile::tempdir().expect("a pane folder");
-        let rig = Rig::mount(cx);
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         let config = json!({"default_shell": shell, "shell_integration": false});
         let home = paneflow_home::paneflow_home().expect("the isolated home");
@@ -366,6 +372,453 @@ impl<'a> Bench<'a> {
         self.server.take().expect("the server").stop();
         self.rig.cx.run_until_parked();
     }
+}
+
+#[derive(Clone, Copy)]
+enum Moved {
+    Tab,
+    Pane,
+    WholeTab,
+    WholeTabByTheApi,
+}
+
+fn workspace_of_the_surface(bench: &Bench<'_>) -> u64 {
+    let state = bench.layout_of_the_server().state;
+    let place = state.find_surface(bench.surface).expect("the surface");
+    state.workspaces[place.workspace_index].id.0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    ByTheApi,
+    FromTheWindow,
+}
+
+fn typed_text_reaches_the_program_after(moved: Moved, opened: Opened, cx: &mut TestAppContext) {
+    let mut bench = Bench::open_in(Rig::mount_rendered(cx));
+    let endpoint = bench.server().endpoint.clone();
+    let drawn = bench.first_window();
+    let other = bench.another_window();
+    let windows = vec![drawn.clone(), other.clone()];
+    let session = bench.attached(&windows);
+    let folder = tempfile::tempdir().expect("a folder");
+    match opened {
+        Opened::ByTheApi => {
+            let named = json!({"name": "beta"});
+            call(&endpoint, "workspace.create", named, PATIENCE);
+        }
+        Opened::FromTheWindow => bench.act(&drawn, |app, cx| {
+            app.open_workspace_folders(&[folder.path().to_path_buf()], cx);
+        }),
+    }
+    bench.until(&windows, "both workspaces are shown", |bench| {
+        bench.rig.cx.read(|cx| {
+            [&drawn, &other]
+                .iter()
+                .all(|window| window.read(cx).workspaces.len() == 2)
+        })
+    });
+    let state = bench.layout_of_the_server().state;
+    let (alpha, beta) = (state.workspaces[0].id, state.workspaces[1].id);
+    let placeholder = bench.rig.cx.read(|cx| drawn.read(cx).workspaces[1].id);
+    assert_eq!(placeholder != beta.0, opened == Opened::FromTheWindow);
+    let view = bench.view_in(&drawn).expect("the terminal");
+    let group = bench.rig.cx.read(|cx| {
+        crate::workspace::panes_across(&drawn.read(cx).workspaces)
+            .into_iter()
+            .find(|pane| pane.read(cx).contains_terminal(&view))
+            .expect("the group")
+    });
+    bench.act(&drawn, |_, cx| {
+        group.update(cx, |_, cx| {
+            cx.emit(match moved {
+                Moved::Tab => PaneEvent::NewTab,
+                _ => PaneEvent::Split(crate::layout::SplitDirection::Vertical),
+            });
+        });
+    });
+    bench.until(&windows, "a second terminal beside the first", |bench| {
+        bench.layout_of_the_server().state.workspaces[0]
+            .panes()
+            .count()
+            == 2
+            && bench
+                .rig
+                .cx
+                .read(|cx| drawn.read(cx).layout.sync.is_settled())
+    });
+    let pane_id = group.entity_id().as_u64();
+    let surface_id = view.entity_id().as_u64();
+    bench.rig.act(|app, window, cx| match moved {
+        Moved::Tab => {
+            let drag = SurfaceDrag {
+                pane_id,
+                surface_id,
+                title: "a".into(),
+                icon: "icons/terminal.svg".into(),
+            };
+            app.move_surface_to_new_tab(&drag, 1, 1, window, cx);
+        }
+        Moved::Pane => app.move_pane_to_new_tab(pane_id, 1, 1, window, cx),
+        Moved::WholeTab => {
+            let drag = TabDrag {
+                workspace_id: app.workspaces[0].id,
+                tab_id: app.workspaces[0].tabs()[0].id,
+            };
+            app.move_tab_to_workspace(&drag, 1, 1, window, cx);
+        }
+        Moved::WholeTabByTheApi => {
+            let tab = app.layout.model().state().workspaces[0].tabs[0].id;
+            let op = json!({"op": "move_tab", "tab": tab, "workspace": beta, "focus": true});
+            call(&endpoint, "layout.apply", json!({"ops": [op]}), PATIENCE);
+        }
+    });
+    bench.until(&windows, "every window shows the move", |bench| {
+        let surface = bench.surface;
+        bench.rig.cx.read(|cx| {
+            [&drawn, &other].iter().all(|window| {
+                let layout = &window.read(cx).layout;
+                let state = layout.model().state();
+                layout.sync.is_settled()
+                    && state
+                        .find_surface(surface)
+                        .is_some_and(|place| state.workspaces[place.workspace_index].id == beta)
+            })
+        })
+    });
+    assert_ne!(alpha, beta);
+    for window in &windows {
+        let held = bench
+            .view_in(window)
+            .expect("the window shows the terminal");
+        bench.rig.cx.read(|cx| {
+            let shown_in = window.read(cx).workspaces[1].id;
+            let group = window.read(cx).workspaces[1]
+                .collect_panes()
+                .into_iter()
+                .find(|pane| pane.read(cx).contains_terminal(&held))
+                .expect("the group of the terminal");
+            assert_eq!(held.read(cx).launch_workspace_id(), shown_in);
+            assert_eq!(group.read(cx).workspace_id, shown_in);
+        });
+    }
+    assert_eq!(workspace_of_the_surface(&bench), beta.0);
+
+    bench.rig.cx.update(|window, cx| {
+        window.activate_window();
+        view.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    bench.rig.act(|_, window, _| window.refresh());
+    bench.rig.cx.simulate_input("drawn");
+    let reads = |bench: &Bench<'_>, text: &str| {
+        let shown = bench.server().host().text(&session);
+        shown.is_ok_and(|shown| shown.text.contains(text))
+    };
+    bench.until(&windows, "the program reads the drawn window", |bench| {
+        reads(bench, "drawn")
+    });
+    let elsewhere = bench.view_in(&other).expect("the other window shows it");
+    bench.rig.cx.update(|_, cx| {
+        elsewhere.update(cx, |view, _| view.commit_text("other"));
+    });
+    bench.until(&windows, "the program reads the other window", |bench| {
+        reads(bench, "drawnother")
+    });
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_tab_moved_to_another_workspace_still_reads_what_is_typed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_tab_moved_to_another_workspace_still_reads_what_is_typed) {
+        return;
+    }
+    typed_text_reaches_the_program_after(Moved::Tab, Opened::ByTheApi, cx);
+}
+
+#[gpui::test]
+fn a_pane_moved_to_another_workspace_still_reads_what_is_typed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_pane_moved_to_another_workspace_still_reads_what_is_typed) {
+        return;
+    }
+    typed_text_reaches_the_program_after(Moved::Pane, Opened::ByTheApi, cx);
+}
+
+#[gpui::test]
+fn a_whole_tab_moved_to_another_workspace_still_reads_what_is_typed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_whole_tab_moved_to_another_workspace_still_reads_what_is_typed)
+    {
+        return;
+    }
+    typed_text_reaches_the_program_after(Moved::WholeTab, Opened::ByTheApi, cx);
+}
+
+#[gpui::test]
+fn a_tab_the_api_moves_to_another_workspace_still_reads_what_is_typed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_tab_the_api_moves_to_another_workspace_still_reads_what_is_typed,
+    ) {
+        return;
+    }
+    typed_text_reaches_the_program_after(Moved::WholeTabByTheApi, Opened::ByTheApi, cx);
+}
+
+#[gpui::test]
+fn a_tab_moved_to_a_folder_opened_in_the_window_still_reads_what_is_typed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_tab_moved_to_a_folder_opened_in_the_window_still_reads_what_is_typed,
+    ) {
+        return;
+    }
+    typed_text_reaches_the_program_after(Moved::Tab, Opened::FromTheWindow, cx);
+}
+
+#[gpui::test]
+fn a_folder_opened_in_the_window_reads_what_is_typed_under_the_id_of_the_server(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_folder_opened_in_the_window_reads_what_is_typed_under_the_id_of_the_server,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open_in(Rig::mount_rendered(cx));
+    let drawn = bench.first_window();
+    let windows = vec![drawn.clone()];
+    bench.attached(&windows);
+    let folder = tempfile::tempdir().expect("a folder");
+    bench.act(&drawn, |app, cx| {
+        app.open_workspace_folders(&[folder.path().to_path_buf()], cx);
+    });
+    bench.until(&windows, "the window shows the folder", |bench| {
+        let shown = bench.rig.cx.read(|cx| drawn.read(cx).workspaces.len());
+        shown == 2
+    });
+    bench
+        .rig
+        .act(|app, window, cx| app.handle_new_tab(&crate::NewTab, window, cx));
+    bench.until(
+        &windows,
+        "the server holds the folder's terminal",
+        |bench| {
+            let state = bench.layout_of_the_server().state;
+            state.workspaces.get(1).is_some_and(|opened| {
+                let bound = opened.panes().next().map(|pane| pane.surface.clone());
+                bound.is_some_and(|surface| surface.session().is_some())
+            })
+        },
+    );
+    let opened = bench.layout_of_the_server().state.workspaces[1].clone();
+    bench.surface = opened.panes().next().expect("a pane").surface.id;
+    bench.until(
+        &windows,
+        "the window shows the folder's terminal",
+        |bench| {
+            bench.view_in(&drawn).is_some()
+                && bench.shown_in(&drawn).1 == HostLinkState::Attached
+                && bench.rig.cx.read(|cx| drawn.read(cx).workspaces.len() == 2)
+        },
+    );
+    let surface = opened.panes().next().expect("a pane").surface.clone();
+    let session = surface.session().expect("a program").clone();
+    let view = bench.view_in(&drawn).expect("the terminal");
+    let reads = |bench: &Bench<'_>, text: &str| {
+        let shown = bench.server().host().text(&session);
+        shown.is_ok_and(|shown| shown.text.contains(text))
+    };
+
+    let (context, named) = bench.rig.act(|app, window, cx| {
+        assert_ne!(app.workspaces[1].id, opened.id.0);
+        let named: Vec<_> = app
+            .collect_surface_meta(cx)
+            .into_iter()
+            .filter(|shown| shown.surface_id == surface.id.0)
+            .map(|shown| shown.workspace_id)
+            .collect();
+        (app.focused_invoke_context("palette", window, cx), named)
+    });
+    assert_eq!(context.workspace_id, Some(opened.id.0));
+    assert_eq!(context.tab_id, Some(opened.tabs[0].id.0));
+    assert_eq!(named, [Some(opened.id.0)]);
+
+    bench.rig.cx.update(|window, cx| {
+        window.activate_window();
+        view.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    bench.rig.act(|_, window, _| window.refresh());
+    bench.rig.cx.simulate_input("typed");
+    bench.until(&windows, "the program reads the keys", |bench| {
+        reads(bench, "typed")
+    });
+    let asked = if cfg!(windows) {
+        "\recho in[%PANEFLOW_WORKSPACE_ID%]\r"
+    } else {
+        "\recho in[$PANEFLOW_WORKSPACE_ID]\r"
+    };
+    bench.rig.cx.update(|_, cx| {
+        view.read(cx).write_text(asked).expect("the line is sent");
+    });
+    let told = format!("in[{}]", opened.id.0);
+    bench.until(&windows, "the program knows its workspace", |bench| {
+        reads(bench, &told)
+    });
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn keys_typed_before_the_window_learns_of_a_move_reach_the_program_in_order(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        keys_typed_before_the_window_learns_of_a_move_reach_the_program_in_order,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let endpoint = bench.server().endpoint.clone();
+    let window = bench.first_window();
+    let windows = vec![window.clone()];
+    let session = bench.attached(&windows);
+    let named = json!({"name": "beta"});
+    call(&endpoint, "workspace.create", named, PATIENCE);
+    bench.until(&windows, "both workspaces are shown", |bench| {
+        let shown = bench.rig.cx.read(|cx| window.read(cx).workspaces.len());
+        shown == 2
+    });
+    let state = bench.layout_of_the_server().state;
+    let (alpha, beta) = (&state.workspaces[0], &state.workspaces[1]);
+    let view = bench.view_in(&window).expect("the terminal");
+
+    let op = json!({"op": "move_tab", "tab": alpha.tabs[0].id, "workspace": beta.id});
+    call(&endpoint, "layout.apply", json!({"ops": [op]}), PATIENCE);
+    assert_eq!(workspace_of_the_surface(&bench), beta.id.0);
+    for letter in ["b", "u", "r", "s", "t"] {
+        bench.rig.cx.update(|_, cx| {
+            view.update(cx, |view, _| view.commit_text(letter));
+        });
+        std::thread::sleep(PAUSE);
+    }
+    bench.rig.cx.update(|_, cx| {
+        view.update(cx, |view, _| view.paste_for_test("pasted"));
+    });
+    std::thread::sleep(PAUSE * 5);
+    bench.until(
+        &windows,
+        "the program reads every key and the paste",
+        |bench| {
+            let shown = bench.server().host().text(&session);
+            shown.is_ok_and(|shown| shown.text.contains("burstpasted"))
+        },
+    );
+    bench.close(windows);
+}
+
+fn a_detached_terminal_keeps_what_is_typed(cx: &mut TestAppContext, window_learns_late: bool) {
+    let mut bench = Bench::open(cx);
+    let endpoint = bench.server().endpoint.clone();
+    let window = bench.first_window();
+    let windows = vec![window.clone()];
+    let session = bench.attached(&windows);
+    let tab = json!({"variant": "terminal.shell"});
+    call(&endpoint, "surface.create", tab, PATIENCE);
+    call(
+        &endpoint,
+        "workspace.create",
+        json!({"name": "beta"}),
+        PATIENCE,
+    );
+    bench.until(&windows, "both workspaces are shown", |bench| {
+        let shown = bench.rig.cx.read(|cx| window.read(cx).workspaces.len());
+        shown == 2
+    });
+    let surface = bench.surface;
+    let beta = bench.layout_of_the_server().state.workspaces[1].id;
+    let type_marks = |bench: &mut Bench<'_>, count: usize| {
+        let view = bench.view_in(&window).expect("the terminal");
+        bench.rig.cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                for _ in 0..count {
+                    view.commit_text("#");
+                }
+            });
+        });
+    };
+    let program_reads = |bench: &mut Bench<'_>, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let shown = bench.server().host().text(&session).expect("the program");
+            let read = shown.text.matches('#').count();
+            if read == count {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{read} of {count} keys");
+            std::thread::sleep(PAUSE);
+        }
+    };
+    let detach = || {
+        let at = json!({"surface_id": surface.0});
+        call(&endpoint, "surface.detach", at, PATIENCE);
+    };
+    let place = || {
+        let at = json!({"surface_id": surface.0, "workspace_id": beta.0});
+        call(&endpoint, "surface.place", at, PATIENCE);
+    };
+
+    detach();
+    std::thread::sleep(PAUSE * 10);
+    let view = bench.view_in(&window).expect("the terminal");
+    let busy = (!window_learns_late).then(|| {
+        let terminal = bench
+            .rig
+            .cx
+            .read(|cx| view.read(cx).terminal.session_backend());
+        terminal.hold_runtime_for_test()
+    });
+    drop(view);
+    type_marks(&mut bench, 100);
+    if window_learns_late {
+        program_reads(&mut bench, 100);
+        place();
+        assert_eq!(workspace_of_the_surface(&bench), beta.0);
+        type_marks(&mut bench, 100);
+        program_reads(&mut bench, 200);
+    } else {
+        bench.until(&windows, "the terminal leaves the window", |bench| {
+            bench.view_in(&window).is_none()
+        });
+        busy.expect("a busy terminal").release();
+        program_reads(&mut bench, 100);
+        place();
+    }
+    bench.until(&windows, "the window shows the terminal in beta", |bench| {
+        bench.view_in(&window).is_some()
+            && bench.shown_in(&window).1 == HostLinkState::Attached
+            && bench.rig.cx.read(|cx| {
+                let state = window.read(cx).layout.model().state();
+                let place = state.find_surface(surface);
+                place.is_some_and(|place| state.workspaces[place.workspace_index].id == beta)
+            })
+    });
+    type_marks(&mut bench, 100);
+    program_reads(&mut bench, if window_learns_late { 300 } else { 200 });
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn keys_typed_as_a_terminal_leaves_its_tab_all_reach_the_program(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(keys_typed_as_a_terminal_leaves_its_tab_all_reach_the_program) {
+        return;
+    }
+    a_detached_terminal_keeps_what_is_typed(cx, false);
+}
+
+#[gpui::test]
+fn keys_typed_as_a_detached_terminal_joins_a_tab_all_reach_the_program(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        keys_typed_as_a_detached_terminal_joins_a_tab_all_reach_the_program,
+    ) {
+        return;
+    }
+    a_detached_terminal_keeps_what_is_typed(cx, true);
 }
 
 #[gpui::test]

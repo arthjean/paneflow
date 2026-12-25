@@ -10,7 +10,7 @@ use crate::PaneFlowApp;
 use crate::agent_launcher::AgentLaunch;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::SplitDirection;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::settings::components::{
     menu_divider_color, menu_row, select_item, select_menu, with_alpha,
 };
@@ -32,7 +32,7 @@ pub(crate) enum PalettePlacement {
         tab_id: u64,
     },
     Split {
-        target: WeakEntity<Pane>,
+        target: WeakEntity<PaneGroup>,
         direction: SplitDirection,
     },
 }
@@ -96,7 +96,7 @@ impl Preset {
             }
             PresetIcon::Agent(agent) => MenuGlyph::Element(std::rc::Rc::new(move || {
                 let light = crate::theme::active_palette().background.l > 0.5;
-                crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), light)
+                crate::pane_group::agent_round_icon(agent, px(PRESET_ICON_SIZE), light)
             })),
         }
     }
@@ -316,7 +316,7 @@ impl PaneFlowApp {
 
     pub(crate) fn open_split_palette(
         &mut self,
-        target: Entity<Pane>,
+        target: Entity<PaneGroup>,
         direction: SplitDirection,
         cx: &mut Context<Self>,
     ) {
@@ -363,7 +363,7 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn pending_split_palette(&self) -> Option<(Entity<Pane>, SplitDirection)> {
+    pub(crate) fn pending_split_palette(&self) -> Option<(Entity<PaneGroup>, SplitDirection)> {
         let palette = self.pane_palette.as_ref()?;
         let PalettePlacement::Split { target, direction } = &palette.placement else {
             return None;
@@ -1388,7 +1388,7 @@ fn palette_preset_row(
         ),
         PresetIcon::Shell(icon) => icon.render(PRESET_ICON_SIZE),
         PresetIcon::Agent(agent) => {
-            crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), ui.background.l > 0.5)
+            crate::pane_group::agent_round_icon(agent, px(PRESET_ICON_SIZE), ui.background.l > 0.5)
         }
     };
     select_item(

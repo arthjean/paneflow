@@ -8,7 +8,7 @@ use crate::app::close_policy::{CloseTarget, floating_window};
 use crate::app::window::PaneButtonsMenu;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::{LayoutTree, PaneDensity};
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::ui_primitives::action_menu::{ActionMenu, MenuItem};
 use crate::workspace::Tab;
 use crate::{
@@ -35,7 +35,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn tiled_frames(&self, tab: &Tab) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
+    fn tiled_frames(&self, tab: &Tab) -> Vec<(Entity<PaneGroup>, Bounds<Pixels>)> {
         let divider = if measured(self.pane_grid_bounds.get()).is_some() {
             PaneDensity::from_config(&self.cached_config).divider_px()
         } else {
@@ -56,7 +56,11 @@ impl PaneFlowApp {
             .find(|layer| layer.id == id)
     }
 
-    pub(crate) fn toggle_floating_pane(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_floating_pane(
+        &mut self,
+        pane: &Entity<PaneGroup>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ws_idx) = self
             .workspaces
             .iter()
@@ -99,7 +103,7 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    fn float_op(&self, tab: &Tab, pane: &Entity<Pane>) -> Option<Op> {
+    fn float_op(&self, tab: &Tab, pane: &Entity<PaneGroup>) -> Option<Op> {
         let (_, frame) = self
             .tiled_frames(tab)
             .into_iter()
@@ -115,7 +119,7 @@ impl PaneFlowApp {
         })
     }
 
-    fn dock_op(&self, tab: &Tab, pane: &Entity<Pane>) -> Option<Op> {
+    fn dock_op(&self, tab: &Tab, pane: &Entity<PaneGroup>) -> Option<Op> {
         let id = self.layout.pane_id(pane)?;
         let layer = tab.layer_of(pane)?;
         let window = frame_of(
@@ -186,7 +190,7 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn minimize_layer_of(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+    pub(crate) fn minimize_layer_of(&mut self, pane: &Entity<PaneGroup>, cx: &mut Context<Self>) {
         let layer = self
             .shown_tab()
             .and_then(|tab| tab.layer_of(pane))
@@ -279,7 +283,11 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    pub(crate) fn raise_floating_window_of(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+    pub(crate) fn raise_floating_window_of(
+        &mut self,
+        pane: &Entity<PaneGroup>,
+        cx: &mut Context<Self>,
+    ) {
         let layer = self
             .shown_tab()
             .and_then(|tab| tab.layer_of(pane))
@@ -302,7 +310,7 @@ impl PaneFlowApp {
     pub(crate) fn reveal_floating_window(
         &mut self,
         ws_idx: usize,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(tab) = self.workspaces.get(ws_idx).map(|ws| ws.active_tab()) else {

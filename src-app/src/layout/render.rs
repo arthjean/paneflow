@@ -14,7 +14,7 @@ use super::tree::{
 pub(crate) type ResizeEndCallback = Rc<dyn Fn(usize, &mut App)>;
 
 pub(crate) struct SplitPreview {
-    pub(crate) target: Entity<crate::pane::Pane>,
+    pub(crate) target: Entity<crate::pane_group::PaneGroup>,
     pub(crate) direction: SplitDirection,
     pub(crate) element: std::cell::RefCell<Option<AnyElement>>,
 }
@@ -163,7 +163,7 @@ impl LayoutTree {
                     .map(|child| child.node.min_main_axis_px(dir, density.divider_px()))
                     .collect();
                 let resize_end_for_move = on_resize_end.clone();
-                let child_leaves: Vec<Vec<Entity<crate::pane::Pane>>> = children
+                let child_leaves: Vec<Vec<Entity<crate::pane_group::PaneGroup>>> = children
                     .iter()
                     .map(|child| child.node.collect_leaves())
                     .collect();
@@ -364,7 +364,7 @@ mod tests {
 
     use super::super::tree::{DIVIDER_PX, LayoutChild};
     use crate::app::diff_dock::code::view::CodeView;
-    use crate::pane::Pane;
+    use crate::pane_group::PaneGroup;
     use crate::terminal::{
         TerminalView, start_render_content_timing_probe, take_render_content_lock_durations,
     };
@@ -373,9 +373,9 @@ mod tests {
 
     const TOLERANCE: f32 = 2.0;
 
-    fn test_pane(cx: &mut impl AppContext, workspace_id: u64) -> Entity<Pane> {
+    fn test_pane(cx: &mut impl AppContext, workspace_id: u64) -> Entity<PaneGroup> {
         let terminal = cx.new(|cx| TerminalView::display_only_for_test(workspace_id, cx));
-        cx.new(|cx| Pane::new(terminal, workspace_id, cx))
+        cx.new(|cx| PaneGroup::new(terminal, workspace_id, cx))
     }
 
     fn assert_px_eq(actual: gpui::Pixels, expected: f32, label: &str) {
@@ -736,7 +736,7 @@ mod tests {
         let (_view, cx) = cx.add_window_view(move |_window, cx| {
             let terminal = cx.new(|cx| TerminalView::display_only_for_test(1, cx));
             *terminal_for_window.borrow_mut() = Some(terminal.clone());
-            let pane = cx.new(|cx| Pane::new(terminal, 1, cx));
+            let pane = cx.new(|cx| PaneGroup::new(terminal, 1, cx));
             let code =
                 cx.new(|cx| CodeView::ready_for_test(PathBuf::from("cached-pane.rs"), &source, cx));
             *code_for_window.borrow_mut() = Some(code.clone());

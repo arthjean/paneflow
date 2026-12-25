@@ -851,7 +851,7 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    pub(crate) fn focused_layout_pane(&self) -> Option<gpui::Entity<crate::pane::Pane>> {
+    pub(crate) fn focused_layout_pane(&self) -> Option<gpui::Entity<crate::pane_group::PaneGroup>> {
         model_focus(self.layout.model.state()).and_then(|(_, pane)| self.layout.pane(pane))
     }
 
@@ -1069,16 +1069,12 @@ impl PaneFlowApp {
             })
             .collect();
         for pane in crate::workspace::panes_across(&self.workspaces) {
-            let of_the_pane: HashMap<u64, Availability> = pane
+            let told_here: Vec<Option<Availability>> = pane
                 .read(cx)
                 .surfaces()
-                .iter()
-                .filter_map(|surface| told.get_key_value(&surface.entity_id()))
-                .map(|(view, availability)| (*view, availability.clone()))
+                .map(|surface| told.get(&surface.entity_id()).cloned())
                 .collect();
-            if *pane.read(cx).availabilities() != of_the_pane {
-                pane.update(cx, |pane, cx| pane.set_availabilities(of_the_pane, cx));
-            }
+            pane.update(cx, |group, cx| group.show_availabilities(told_here, cx));
         }
     }
 

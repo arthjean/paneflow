@@ -4,7 +4,7 @@ use super::{Rig, assert_isolated_home, isolated_child};
 use crate::agent_launcher::TerminalAgent;
 use crate::app::pane_palette::Preset;
 use crate::layout::SplitDirection;
-use crate::pane::PaneEvent;
+use crate::pane_group::PaneEvent;
 use crate::tmux_compat::TEAM_ENV;
 use crate::tmux_compat::teams::LEADER;
 

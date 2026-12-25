@@ -13,7 +13,7 @@ use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
 use crate::layout::SplitDirection;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 use crate::terminal::TerminalView;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
 pub(crate) enum WorkspaceFocusTarget {
     FirstPane,
     Pane {
-        pane: gpui::Entity<crate::pane::Pane>,
+        pane: gpui::Entity<crate::pane_group::PaneGroup>,
     },
 }
 
@@ -125,7 +125,7 @@ impl PaneFlowApp {
         &self,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<Entity<Pane>> {
+    ) -> Option<Entity<PaneGroup>> {
         let tab = self.active_workspace()?.active_tab();
         tab.focused_pane(window, cx).or_else(|| tab.first_pane())
     }
@@ -421,7 +421,7 @@ impl PaneFlowApp {
 
     pub(crate) fn split_with_target(
         &mut self,
-        target: Entity<crate::pane::Pane>,
+        target: Entity<crate::pane_group::PaneGroup>,
         direction: SplitDirection,
         profile: TerminalSurfaceProfile,
         launch: SurfaceLaunch,
@@ -487,7 +487,7 @@ impl PaneFlowApp {
 
     pub(crate) fn remove_focused_pane(
         &mut self,
-        pane: Entity<Pane>,
+        pane: Entity<PaneGroup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

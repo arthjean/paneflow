@@ -16,7 +16,7 @@ const ROW_HEIGHT: Pixels = px(30.);
 impl PaneFlowApp {
     pub(crate) fn open_sessions_sidebar_for_pane(
         &mut self,
-        pane: &gpui::Entity<crate::pane::Pane>,
+        pane: &gpui::Entity<crate::pane_group::PaneGroup>,
         focus_window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
@@ -945,7 +945,7 @@ fn agent_icon_element(
     size: Pixels,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    crate::pane::agent_round_icon(agent.terminal_agent(), size, ui.background.l > 0.5)
+    crate::pane_group::agent_round_icon(agent.terminal_agent(), size, ui.background.l > 0.5)
 }
 
 pub(crate) fn resume_command(

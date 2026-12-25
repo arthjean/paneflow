@@ -6,6 +6,7 @@ use gpui::{
     IntoElement, KeyContext, MouseButton, Render, Styled, Window, div, prelude::*,
 };
 use paneflow_config::schema::{TerminalConfig, TerminalSurfaceProfile};
+use paneflow_layout::WorkspaceId;
 
 use super::TerminalState;
 use super::element::TerminalElement;
@@ -274,6 +275,7 @@ pub struct TerminalView {
     follows_the_layout: bool,
     recover_on_restore: bool,
     deferred_launch: Option<DeferredLaunch>,
+    server_workspace: WorkspaceId,
     conversation: conversation::Conversation,
     program_resume: crate::terminal::program_resume::ResumeState,
     pending_resume: Option<paneflow_host::host::ResumeRequest>,
@@ -614,7 +616,9 @@ impl TerminalView {
     pub(crate) fn run_what_it_types_for_test(&self) -> std::process::Output {
         use std::io::Write as _;
 
-        let (launch, _) = self.launch.spawn_params(1, &Default::default());
+        let (launch, _) = self
+            .launch
+            .spawn_params(self.server_workspace, 1, &Default::default());
         let mut shell = std::process::Command::new(&launch.shell)
             .args(&launch.extra_args)
             .env_remove("NoDefaultCurrentDirectoryInExePath")
@@ -754,7 +758,8 @@ impl TerminalView {
         let shows_an_earlier_session = session.is_some();
         let config = crate::config_snapshot::current(cx);
         launch.space_env = crate::space_env::workspace_env(&config, launch.workspace_id);
-        let (params, shell_notice) = launch.spawn_params(surface_id, &config);
+        let (params, shell_notice) =
+            launch.spawn_params(WorkspaceId(launch.workspace_id), surface_id, &config);
         let (mut terminal, pending) = TerminalState::new_pending_with_shell_quoting(
             params.cols,
             params.rows,
@@ -805,13 +810,18 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn launch_as_surface(&mut self, surface_id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn launch_as_surface(
+        &mut self,
+        surface_id: u64,
+        workspace: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
         let Some(deferred) = self.deferred_launch.take() else {
             return;
         };
         self.launch.surface_id = surface_id;
-        self.terminal
-            .retarget_pending_events(self.launch.workspace_id, surface_id);
+        self.server_workspace = workspace;
+        self.terminal.is_at(workspace, surface_id);
         crate::layout_ids::claim(surface_id);
         let Some(pending) = deferred.pending else {
             #[cfg(test)]
@@ -819,7 +829,9 @@ impl TerminalView {
             return;
         };
         let config = crate::config_snapshot::current(cx);
-        let (params, shell_notice) = self.launch.spawn_params(surface_id, &config);
+        let (params, shell_notice) =
+            self.launch
+                .spawn_params(self.server_workspace, surface_id, &config);
         self.terminal.pending_host_notices.extend(shell_notice);
         self.begin_hosted_attach(deferred.intent, params, pending, cx);
     }
@@ -830,6 +842,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         terminal.on_another_host = launch.on_another_host;
+        let server_workspace = WorkspaceId(launch.workspace_id);
+        terminal.is_at(server_workspace, launch.surface_id);
         let focus_handle = cx.focus_handle();
 
         let search_input = cx.new(|cx| {
@@ -1003,6 +1017,7 @@ impl TerminalView {
             follows_the_layout: false,
             recover_on_restore: false,
             deferred_launch: None,
+            server_workspace,
             conversation: conversation::Conversation::default(),
             program_resume: crate::terminal::program_resume::ResumeState::None,
             pending_resume: None,
@@ -1017,10 +1032,16 @@ impl TerminalView {
         self.launch.workspace_id
     }
 
-    pub(crate) fn move_to_workspace(&mut self, workspace_id: u64) {
+    pub(crate) fn move_to_workspace(&mut self, workspace_id: u64, on_the_server: WorkspaceId) {
         self.launch.workspace_id = workspace_id;
-        self.terminal
-            .retarget_pending_events(workspace_id, self.launch.surface_id);
+        if self.remote_link.is_none() && self.server_workspace != on_the_server {
+            self.server_workspace = on_the_server;
+            self.terminal.is_at(on_the_server, self.launch.surface_id);
+        }
+    }
+
+    pub(super) fn server_address(&self) -> (u64, u64) {
+        (self.server_workspace.0, self.launch.surface_id)
     }
 
     pub(crate) fn launch_env(&self) -> Option<std::collections::HashMap<String, String>> {
@@ -1202,6 +1223,7 @@ impl HostedLaunch {
 
     fn spawn_params(
         &self,
+        workspace: WorkspaceId,
         surface_id: u64,
         config: &paneflow_config::schema::PaneFlowConfig,
     ) -> (crate::terminal::pty_session::SpawnParams, Option<String>) {
@@ -1209,7 +1231,7 @@ impl HostedLaunch {
             config,
             self.shell.as_deref(),
             self.cwd.clone(),
-            self.workspace_id,
+            workspace.0,
             surface_id,
             self.initial_size,
             self.space_env.as_ref(),
@@ -1325,7 +1347,7 @@ impl TerminalView {
         reader: super::ghostty_session::KeyReader,
     ) -> super::pty_session::BackendInputResult {
         self.terminal.write_ghostty_key(
-            (self.launch.workspace_id, self.launch.surface_id),
+            self.server_address(),
             self.client_action_target(),
             input,
             self.option_as_meta,
@@ -3636,7 +3658,7 @@ mod tests {
             host.cached = true;
             cx.notify();
         });
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         let config = paneflow_config::schema::PaneFlowConfig::default();
         pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
         cx.run_until_parked();
@@ -3658,7 +3680,7 @@ mod tests {
     #[gpui::test]
     fn a_config_reload_pushes_option_as_meta_to_the_terminal(cx: &mut gpui::TestAppContext) {
         let (terminal, _host, cx) = hosted_terminal(cx);
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         for option_as_meta in [true, false, true] {
             let config = paneflow_config::schema::PaneFlowConfig {
                 option_as_meta: Some(option_as_meta),
@@ -5899,7 +5921,7 @@ mod tests {
     #[gpui::test]
     fn hiding_a_pane_during_a_glide_lands_it_and_requests_no_frame(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
-        let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
         let workspaces = vec![crate::workspace::Workspace::with_id(1, "only", pane)];
         for motion in ["glide", "fling"] {
             cx.update(|_, cx| {

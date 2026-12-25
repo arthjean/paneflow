@@ -111,7 +111,7 @@ impl LayoutBridge {
         Surface { id, definition }
     }
 
-    fn adopt_pane(&mut self, pane: &Entity<crate::pane::Pane>, cx: &App) -> Node {
+    fn adopt_pane(&mut self, pane: &Entity<crate::pane_group::PaneGroup>, cx: &App) -> Node {
         let slot = match self.pane_ids.get(&pane.entity_id()) {
             Some(id) => *id,
             None => {
@@ -121,7 +121,7 @@ impl LayoutBridge {
             }
         };
         let pane_ref = pane.read(cx);
-        let surfaces: Vec<PaneSurface> = pane_ref.surfaces().to_vec();
+        let surfaces: Vec<PaneSurface> = pane_ref.surfaces().cloned().collect();
         let active = pane_ref.active_surface_idx();
         let mut panes: Vec<Pane> = surfaces
             .iter()
@@ -330,7 +330,7 @@ impl LayoutBridge {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn hint_layout_focus(&mut self, pane: &Entity<crate::pane::Pane>) {
+    pub(crate) fn hint_layout_focus(&mut self, pane: &Entity<crate::pane_group::PaneGroup>) {
         let Some(id) = self.layout.pane_id(pane) else {
             return;
         };

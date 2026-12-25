@@ -661,7 +661,7 @@ pub enum WheelUnit {
 method! {
     Event {
         name: "surface.event",
-        summary: "Send mouse, wheel, paste, or focus input using the terminal's active modes.",
+        summary: "Send mouse, wheel, paste, or focus input using the terminal's active modes. API revision 33: when an attachment is given and its terminal is now in another workspace, the not_found refusal has moved_to in its data, the id of that workspace; nothing was written, so the same event can be sent there.",
         owner: crate::descriptor::Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

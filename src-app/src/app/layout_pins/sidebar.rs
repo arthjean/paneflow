@@ -332,7 +332,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     }
     let tab = cx.debug_bounds("pane-tab-0").expect("the tab is painted");
     let close_slot = cx
-        .debug_bounds(crate::pane::PANE_TAB_CLOSE_SLOT)
+        .debug_bounds(crate::pane_group::PANE_TAB_CLOSE_SLOT)
         .expect("the tab's close slot is painted");
     assert!(
         tab.size.width < px(208.),
@@ -349,8 +349,8 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     assert_eq!(
         (badge.size.width, badge.size.height),
         (
-            px(crate::pane::ROUND_TAB_BADGE_SIZE),
-            px(crate::pane::ROUND_TAB_BADGE_SIZE)
+            px(crate::pane_group::ROUND_TAB_BADGE_SIZE),
+            px(crate::pane_group::ROUND_TAB_BADGE_SIZE)
         ),
         "a Rounded tab wears the round badge"
     );
@@ -1349,11 +1349,11 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
             let icon = icon.unwrap_or_else(|| panic!("the {kind} tab wears its tile badge"));
             let badge = cx.update(|_, _| {
                 if crate::ui_primitives::interface_style::classic() {
-                    crate::pane::tab_badge_size()
+                    crate::pane_group::tab_badge_size()
                 } else {
                     gpui::size(
-                        px(crate::pane::ROUND_TAB_BADGE_SIZE),
-                        px(crate::pane::ROUND_TAB_BADGE_SIZE),
+                        px(crate::pane_group::ROUND_TAB_BADGE_SIZE),
+                        px(crate::pane_group::ROUND_TAB_BADGE_SIZE),
                     )
                 }
             });

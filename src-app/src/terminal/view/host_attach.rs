@@ -801,9 +801,11 @@ impl TerminalView {
             self.replaces_its_session = !self.outside_the_layout;
         }
         let surface_id = self.launch.surface_id;
-        let (params, shell_notice) = self
-            .launch
-            .spawn_params(surface_id, &crate::config_snapshot::current(cx));
+        let (params, shell_notice) = self.launch.spawn_params(
+            self.server_workspace,
+            surface_id,
+            &crate::config_snapshot::current(cx),
+        );
         let (mut fresh, pending) = TerminalState::new_pending_with_shell_quoting(
             params.cols,
             params.rows,
@@ -827,6 +829,7 @@ impl TerminalView {
         fresh.font_size_override = self.terminal.font_size_override;
         fresh.detected_agent = self.terminal.detected_agent;
         fresh.set_terminal_focused(self.was_focused);
+        fresh.is_at(self.server_workspace, self.launch.surface_id);
         let previous = std::mem::replace(&mut self.terminal, fresh);
         drop(previous);
         self.needs_initial_clear

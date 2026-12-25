@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::Rig;
 use crate::app::workspace_ops::SurfaceLaunch;
-use crate::pane::PaneEvent;
+use crate::pane_group::PaneEvent;
 use crate::{
     ClosePane, FocusLeft, FocusRight, JumpNextWaiting, NewTab, NextTab, PreviousTab,
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,

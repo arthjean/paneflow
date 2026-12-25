@@ -10,7 +10,7 @@ use super::drag::{Grip, WindowDrag};
 use super::geometry::frame_of;
 use super::measured;
 use crate::PaneFlowApp;
-use crate::pane::Pane;
+use crate::pane_group::PaneGroup;
 
 impl PaneFlowApp {
     pub(super) fn grab_floating_window(
@@ -48,7 +48,7 @@ impl PaneFlowApp {
 
     pub(crate) fn grab_floating_header(
         &mut self,
-        pane: &Entity<Pane>,
+        pane: &Entity<PaneGroup>,
         pressed: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {

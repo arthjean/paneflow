@@ -60,7 +60,11 @@ pub fn settings_page_color(
     backdrop: crate::window_chrome::veil::Backdrop,
 ) -> Hsla {
     if backdrop.is_blended() {
-        return crate::pane::pane_card_background(&crate::theme::active_palette(), backdrop, true);
+        return crate::pane_group::pane_card_background(
+            &crate::theme::active_palette(),
+            backdrop,
+            true,
+        );
     }
     if ui.surface_color.l > 0.5 {
         lerp_color(ui.card_color, ui.text_color, 0.05)
