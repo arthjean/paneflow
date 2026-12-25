@@ -5,10 +5,10 @@ use crate::sealed_file::tests::files_in;
 const PATIENCE: Duration = Duration::from_secs(60);
 const WITNESS: &[u8] = b"WITNESS";
 
-struct Sleeper {
+pub(super) struct Sleeper {
     session: Session,
     _messages: Receiver<Message>,
-    replies: Receiver<Vec<u8>>,
+    pub(super) replies: Receiver<Vec<u8>>,
     unread: Arc<Shared>,
     _program_input: Option<SyncSender<Vec<u8>>>,
 }
@@ -34,13 +34,13 @@ impl Drop for Sleeper {
     }
 }
 
-fn room() -> (tempfile::TempDir, Arc<SleepRoom>) {
+pub(super) fn room() -> (tempfile::TempDir, Arc<SleepRoom>) {
     let home = tempfile::tempdir().unwrap();
     let room = SleepRoom::reserve(home.path()).unwrap();
     (home, room)
 }
 
-fn sleeper(room: &Arc<SleepRoom>) -> Sleeper {
+pub(super) fn sleeper(room: &Arc<SleepRoom>) -> Sleeper {
     sleeper_as(room, |_| {})
 }
 
@@ -82,7 +82,7 @@ fn until(session: &mut Session, what: &str, done: impl Fn(&Session) -> bool) {
     }
 }
 
-fn try_to_sleep(session: &mut Session) -> bool {
+pub(super) fn try_to_sleep(session: &mut Session) -> bool {
     session.rest.wait_for_the_room();
     session.rest.sleep_now();
     session.advance();

@@ -18,7 +18,6 @@ use portable_pty::{CommandBuilder, PtySize};
 use crate::drawn::{self, DrawnProgram, ScreenSize};
 use crate::host::{CellSize, SessionAppearance};
 use crate::image_file::ImageSources;
-use crate::image_ledger::without_names_given_here;
 use crate::image_relay::ImageRelay;
 use crate::process::ProcessIdentity;
 use crate::process_listing::{LISTING_INTERVAL, ListingSlot};
@@ -1120,6 +1119,7 @@ struct Session {
     terminal: Option<ghostty::DisplayTerminal>,
     rest: Rest,
     images: ImageRelay,
+    unsent_replies: Vec<u8>,
     image_sources: Arc<ImageSources>,
     image_read: Option<ImageRead>,
     stuck_read: Option<Receiver<ReadImage>>,
@@ -1657,6 +1657,7 @@ impl Session {
             terminal: Some(terminal),
             rest: Rest::of(spec),
             images: ImageRelay::default(),
+            unsent_replies: Vec::new(),
             image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
             image_read: None,
             stuck_read: None,
@@ -2049,7 +2050,13 @@ impl Session {
                 self.read_wanted_image();
                 continue;
             }
-            let stop = match terminal.feed_to_application_command(rest, until_ground) {
+            let ends_an_image_command = self.images.awaits_an_outcome();
+            let next = if ends_an_image_command {
+                &rest[..1]
+            } else {
+                rest
+            };
+            let stop = match terminal.feed_to_application_command(next, until_ground) {
                 Ok(stop) => stop,
                 Err(error) => {
                     log::warn!("paneflow-host: terminal feed failed: {error}");
@@ -2062,10 +2069,12 @@ impl Session {
                 self.shared.stream.append(&rest[..stop.consumed]);
                 rest = &rest[stop.consumed..];
             }
+            if ends_an_image_command {
+                self.settle_image_command(next[0]);
+            }
             match stop.reached {
                 Some(ghostty::Reached::ApplicationCommand) => {
-                    let alternate = terminal.shows_alternate_screen().unwrap_or_default();
-                    self.images.command_started(alternate);
+                    self.start_application_command();
                     if self.images.has_worked_hard() {
                         break;
                     }
@@ -2079,6 +2088,25 @@ impl Session {
         }
         self.drain_engine_events();
         chunk.len() - rest.len()
+    }
+
+    fn settle_image_command(&mut self, end: u8) {
+        self.take_engine_events();
+        if let Some(terminal) = self.terminal.as_mut() {
+            let correction = self.images.command_ended(terminal, end);
+            self.feed_relayed(&correction);
+        }
+    }
+
+    fn start_application_command(&mut self) {
+        self.take_engine_events();
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let alternate = terminal.shows_alternate_screen().unwrap_or_default();
+        self.images.command_started(alternate);
+        let commands = self.images.count_again_when_due(terminal);
+        self.feed_relayed(&commands);
     }
 
     fn feed_held_output(&mut self) {
@@ -2225,6 +2253,32 @@ impl Session {
     }
 
     fn drain_engine_events(&mut self) {
+        if self.terminal.is_none() {
+            return;
+        }
+        self.take_engine_events();
+        self.send_replies();
+        let owner = self.stamp_record_owners();
+        self.publish_record_changes(owner.as_ref());
+        self.announce(Instant::now());
+        if self.exit.is_some() {
+            self.release_in_progress();
+        }
+    }
+
+    fn send_replies(&mut self) {
+        let replies = std::mem::take(&mut self.unsent_replies);
+        if replies.is_empty() {
+            return;
+        }
+        if let Some(line) = &self.drawn {
+            line.reply(replies);
+        } else if let Err(error) = write_pty(&mut self.writer, &self.shared, replies) {
+            log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
+        }
+    }
+
+    fn take_engine_events(&mut self) {
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
@@ -2233,12 +2287,8 @@ impl Session {
                 ghostty::BackendEvent::WritePty(_) if self.far.is_some() => {}
                 ghostty::BackendEvent::WorkingDirectory(_) if self.far.is_some() => {}
                 ghostty::BackendEvent::WritePty(bytes) => {
-                    let bytes = without_names_given_here(bytes);
-                    if let Some(line) = &self.drawn {
-                        line.reply(bytes);
-                    } else if let Err(error) = write_pty(&mut self.writer, &self.shared, bytes) {
-                        log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
-                    }
+                    let reply = self.images.reply(bytes);
+                    self.unsent_replies.extend_from_slice(&reply);
                 }
                 ghostty::BackendEvent::Title(title) => {
                     let mut title = crate::program_status::without_format_characters(&title);
@@ -2270,6 +2320,7 @@ impl Session {
                     }
                 }
                 ghostty::BackendEvent::Reset => {
+                    self.images.program_reset_the_terminal();
                     self.progress = None;
                     self.announcement_feed
                         .progress(ProgressState::Remove, None, Instant::now());
@@ -2320,12 +2371,6 @@ impl Session {
                     log::debug!("paneflow-host: terminal engine event ignored: {event:?}");
                 }
             }
-        }
-        let owner = self.stamp_record_owners();
-        self.publish_record_changes(owner.as_ref());
-        self.announce(Instant::now());
-        if self.exit.is_some() {
-            self.release_in_progress();
         }
     }
 
@@ -3469,6 +3514,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::image_relay::IMAGE_BYTES;
 
+    mod images;
     mod rest;
 
     #[test]

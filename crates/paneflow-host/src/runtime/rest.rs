@@ -386,6 +386,7 @@ impl Session {
     fn reason_to_stay_awake(&self) -> Option<&'static str> {
         let checksum = self.rest.setup.xt_checksum;
         let terminal_waits = self.images.is_inside_a_command()
+            || self.images.awaits_an_outcome()
             || self.images.waits_for_an_image()
             || self.image_read.is_some();
         if self.exit.is_some() || self.stop.is_some() || self.finishing.is_some() {
@@ -616,6 +617,10 @@ impl Session {
 
 #[cfg(test)]
 impl Rest {
+    pub(super) fn setup(&self) -> &EngineSetup {
+        &self.setup
+    }
+
     pub(super) fn use_room(&mut self, room: Arc<SleepRoom>, after: Duration) {
         self.room = Some(room);
         self.after = after;
