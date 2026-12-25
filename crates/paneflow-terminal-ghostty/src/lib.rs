@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod cell_offset;
 pub mod corpus;
 #[cfg(ghostty_native)]
 mod encode;
@@ -19,6 +20,7 @@ pub mod program_status;
 mod recent_requests;
 mod search;
 mod viewport;
+mod web_links;
 
 macro_rules! native_modules {
     ($($module:ident),+ $(,)?) => {
@@ -38,6 +40,7 @@ native_modules!(
     callback_ffi,
     callbacks,
     clipboard_watch,
+    client_pointer,
     color,
     constructor,
     engine,
@@ -73,6 +76,9 @@ native_modules!(
 
 #[cfg(ghostty_native)]
 pub use callback_ffi::{MAX_CLIPBOARD_BYTES, MAX_METADATA_BYTES};
+pub use cell_offset::CellOffset;
+#[cfg(ghostty_native)]
+pub use client_pointer::{ClientPointer, PointerOutcome, SelectedText};
 #[cfg(ghostty_native)]
 pub use color::{PALETTE_LEN, PaletteMask, default_palette, generate_palette};
 #[cfg(ghostty_native)]
@@ -135,6 +141,7 @@ pub use text_query::{RowMatches, RowSearch, RowWindow};
 #[cfg(ghostty_native)]
 pub use unicode::{Grapheme, first_grapheme};
 pub use viewport::{Aim, SeenCell, ViewportRows};
+pub use web_links::{WebLink, has_openable_scheme, web_links};
 
 #[cfg(ghostty_native)]
 pub const GHOSTTY_APP_VERSION: &str = paneflow_libghostty_sys::GHOSTTY_APP_VERSION;

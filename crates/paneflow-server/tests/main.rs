@@ -33,6 +33,7 @@ mod lifecycle;
 #[path = "../../paneflow-host/tests/linux_kernel_matrix.rs"]
 mod linux_kernel_matrix;
 mod machines;
+mod mouse_selection;
 mod msi_upgrade;
 mod one_server;
 mod other_account;

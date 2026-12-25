@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{Layouts, Revision, navigation, items_mut};
+use super::{Layouts, Revision, items_mut, navigation};
 
 pub(super) const REVISION: u32 = navigation::REVISION + 1;
 

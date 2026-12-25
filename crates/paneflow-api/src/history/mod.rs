@@ -19,6 +19,7 @@ mod program_records;
 mod remote_surfaces;
 mod retry_keys;
 mod saved_layout;
+mod server_selection;
 pub mod server_surfaces;
 mod sleeping_terminals;
 mod surface_types;
@@ -29,11 +30,12 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = sleeping_terminals::REVISION;
+pub const API_REVISION: u32 = server_selection::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
 pub const SURFACE_TYPES_REVISION: u32 = surface_types::REVISION;
+pub const SERVER_SELECTION_REVISION: u32 = server_selection::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -244,6 +246,7 @@ impl History {
                 grouped_input::revision(),
                 navigation::revision(),
                 sleeping_terminals::revision(),
+                server_selection::revision(),
             ],
         }
     }

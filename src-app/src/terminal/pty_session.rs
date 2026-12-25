@@ -1396,6 +1396,8 @@ mod tests {
                 x_px: 8.,
                 y_px: 16.,
                 mods: String::new(),
+                buttons: None,
+                click_count: None,
             },
         }
     }

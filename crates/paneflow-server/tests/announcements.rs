@@ -13,13 +13,14 @@ const NOTIFICATION: &str = "terminal.desktop_notification";
 const PROGRESS: &str = "terminal.progress_report";
 const BELL: &str = "terminal.bell";
 
-struct Client {
+pub(crate) struct Client {
     control: Box<Control>,
     heard: Vec<Value>,
+    everything: Vec<String>,
 }
 
 impl Client {
-    fn open(server: &Server) -> Self {
+    pub(crate) fn open(server: &Server) -> Self {
         let revision = paneflow_api::history::API_REVISION;
         let opened = Control::open(&server.endpoint(), &hello(revision, 1, None), PATIENCE);
         let Opened::Welcome(control) = opened.unwrap() else {
@@ -28,13 +29,18 @@ impl Client {
         let mut client = Self {
             control,
             heard: Vec::new(),
+            everything: Vec::new(),
         };
         client.call("workspace.attach_all", json!({"event_scope": "all"}));
         client
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let answer = self.control.call(method, params).unwrap();
+    pub(crate) fn try_call(&mut self, method: &str, params: Value) -> Value {
+        self.control.call(method, params).unwrap()
+    }
+
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.try_call(method, params);
         assert!(answer["error"].is_null(), "{method}: {answer}");
         answer["payload"].clone()
     }
@@ -54,6 +60,7 @@ impl Client {
         loop {
             assert!(Instant::now() < deadline, "no {what} in {:#?}", self.heard);
             let event = self.control.event().unwrap();
+            self.everything.push(event.to_string());
             if event["payload"]["type"] != "surface_event" {
                 continue;
             }
@@ -65,6 +72,16 @@ impl Client {
         }
     }
 
+    pub(crate) fn next(&mut self, kind: &str) -> Value {
+        let event = self.until(kind, |event| event["type"] == kind);
+        let at = self.heard.iter().position(|heard| *heard == event);
+        self.heard.remove(at.unwrap())
+    }
+
+    pub(crate) fn heard_of(&self, text: &str) -> bool {
+        self.everything.iter().any(|event| event.contains(text))
+    }
+
     fn told(&self, terminal: &Terminal, kind: &str) -> Vec<&Value> {
         self.heard
             .iter()
@@ -74,6 +91,16 @@ impl Client {
 
     fn open_terminal(&mut self, name: &str, cwd: &std::path::Path) -> Terminal {
         let command = format!("{} emit", env!("CARGO_BIN_EXE_paneflow-session-fixture"));
+        self.open_running(name, cwd, &command, "fixture emit pid")
+    }
+
+    pub(crate) fn open_running(
+        &mut self,
+        name: &str,
+        cwd: &std::path::Path,
+        command: &str,
+        ready: &str,
+    ) -> Terminal {
         self.call(
             "workspace.create",
             json!({"name": name, "cwd": cwd, "layout": {
@@ -102,11 +129,11 @@ impl Client {
             assert!(Instant::now() < deadline, "{view}");
             std::thread::sleep(Duration::from_millis(50));
         };
-        self.shows(&terminal, "fixture emit pid");
+        self.shows(&terminal, ready);
         terminal
     }
 
-    fn shows(&mut self, terminal: &Terminal, needle: &str) {
+    pub(crate) fn shows(&mut self, terminal: &Terminal, needle: &str) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let read = self.call("session.text", json!({"session": terminal.session}));
@@ -128,13 +155,13 @@ impl Client {
     }
 }
 
-struct Terminal {
-    workspace: u64,
-    surface: u64,
-    session: String,
+pub(crate) struct Terminal {
+    pub(crate) workspace: u64,
+    pub(crate) surface: u64,
+    pub(crate) session: String,
 }
 
-fn start() -> (tempfile::TempDir, Server) {
+pub(crate) fn start() -> (tempfile::TempDir, Server) {
     let home = tempfile::tempdir().unwrap();
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     std::fs::write(

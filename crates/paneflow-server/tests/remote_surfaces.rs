@@ -1209,3 +1209,46 @@ fn a_grouped_send_reaches_a_terminal_of_another_host_whole() {
             .then_some(())
     });
 }
+
+#[test]
+fn a_double_click_selects_a_word_of_a_terminal_that_runs_on_another_host() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let screen = near.home.path().join("screen.txt");
+    std::fs::write(&screen, "\x1b[2J\x1b[H\r\nfar words\r\n").unwrap();
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let session = created["session"].clone();
+    let mut stream = client.follow(&session);
+    client.type_in(
+        &session,
+        &format!("\"{}\" replay \"{}\"", fixture(), screen.display()),
+    );
+    shows(&mut stream, "fixture replay");
+    client.type_in(&session, "go");
+    shows(&mut stream, "fixture replay done");
+    let cell = client.call("terminal.size", json!({"session": session}))["cell"].clone();
+    let middle = |side: &str, index: f64| cell[side].as_f64().unwrap() * (index + 0.5);
+    for (action, held) in [("press", json!(["left"])), ("release", json!([]))] {
+        let mut payload = json!({"action": action, "button": "left", "buttons": held, "mods": "",
+            "x_px": middle("width", 5.0), "y_px": middle("height", 1.0)});
+        if action == "press" {
+            payload["click_count"] = json!(2);
+        }
+        let event = json!({"type": "mouse", "payload": payload});
+        client.call(
+            "surface.event",
+            json!({"workspace_id": workspace, "surface_id": created["surface_id"], "event": event}),
+        );
+    }
+    let copied = wait_for("the selection", || {
+        let event = client.control.event().unwrap()["payload"].take();
+        let told = event["payload"]["type"] == "terminal.selection_copied";
+        told.then(|| event["payload"].clone())
+    });
+    assert_eq!(copied["payload"], json!({"text": "words", "bytes": 5}));
+}

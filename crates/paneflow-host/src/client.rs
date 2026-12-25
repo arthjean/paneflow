@@ -378,6 +378,13 @@ impl HostClient {
         self.stopping.is_some()
     }
 
+    pub fn revision(&self) -> Option<u32> {
+        match &self.transport {
+            Transport::Control(link) => link.revision(),
+            _ => None,
+        }
+    }
+
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, HostClientError> {
         if let (Some(until), Transport::Control(link)) = (self.until, &self.transport) {
             return link

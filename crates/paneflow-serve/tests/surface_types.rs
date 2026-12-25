@@ -140,10 +140,12 @@ impl RunningSurface for Counting {
     }
 
     fn event(&self, event: &SurfaceEvent) -> Result<bool, ServeError> {
-        let SurfaceEvent::Paste { text, .. } = event else {
-            return Ok(false);
+        let by = match event {
+            SurfaceEvent::Paste { text, .. } => text.len() as u64,
+            SurfaceEvent::Wheel { delta_z, .. } => *delta_z as u64,
+            SurfaceEvent::Mouse { buttons, .. } => buttons.as_ref().map_or(0, Vec::len) as u64,
+            SurfaceEvent::Focus { .. } => return Ok(false),
         };
-        let by = text.len() as u64;
         self.call("add", Map::from_iter([("by".into(), json!(by))]))
             .map(|_| true)
     }
@@ -415,6 +417,26 @@ fn a_type_given_to_the_registry_is_created_called_heard_and_ended_like_the_built
         "event": {"type": "paste", "payload": {"text": "abc"}}});
     ok(&mut client, "surface.event", pasted);
     assert_eq!(count(&mut client, surface, 0), 9);
+    for (kind, fields, total) in [
+        (
+            "mouse",
+            json!({"action": "motion", "button": "none", "buttons": ["left", "right"]}),
+            11,
+        ),
+        (
+            "wheel",
+            json!({"delta_x": 0, "delta_y": 0, "delta_z": 4, "unit": "lines"}),
+            15,
+        ),
+    ] {
+        let mut payload = json!({"x_px": 1, "y_px": 1, "mods": ""});
+        let fields = fields.as_object().unwrap().clone();
+        payload.as_object_mut().unwrap().extend(fields);
+        let event = json!({"workspace_id": workspace, "surface_id": surface,
+            "event": {"type": kind, "payload": payload}});
+        ok(&mut client, "surface.event", event);
+        assert_eq!(count(&mut client, surface, 0), total, "{kind}");
+    }
 
     let shown = ok(
         &mut client,

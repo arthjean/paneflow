@@ -838,6 +838,11 @@ const EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT: &[&str] = &[
     "client_script_stopped",
 ];
 
+const EVENTS_THAT_ANSWER_A_MOUSE_GESTURE: &[&str] = &[
+    "surface_event/terminal.selection_copied",
+    "surface_event/terminal.url_clicked",
+];
+
 const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
     "events.follow/surface.availability_changed",
     "events.follow/surface.emitted",
@@ -1026,6 +1031,7 @@ fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
     let silent: BTreeSet<&str> = declared.difference(&heard).map(String::as_str).collect();
     let expected = [
         EVENTS_OF_A_LOST_STREAM,
+        EVENTS_THAT_ANSWER_A_MOUSE_GESTURE,
         EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP,
         EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT,
     ];

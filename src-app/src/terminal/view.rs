@@ -250,6 +250,7 @@ pub struct TerminalView {
     pub(super) open_url: fn(String) -> std::io::Result<()>,
     pub(super) mouse_down_link: Option<HyperlinkZone>,
     pub(super) mouse_down_cell: Option<Point>,
+    pub(super) held_buttons: Vec<paneflow_api::methods::surface::MouseButton>,
     pub(super) mouse_down_address: Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>>,
     ime_marked_text: String,
     pub(crate) ime_caret: crate::widgets::ime_caret::ImeCaretReport,
@@ -635,6 +636,20 @@ impl TerminalView {
     }
 
     #[cfg(test)]
+    pub(crate) fn first_cell_for_test(&self) -> (gpui::Point<gpui::Pixels>, f32, f32) {
+        let origin = *self.element_origin.lock().unwrap();
+        (origin, self.cell_width.as_f32(), self.line_height.as_f32())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_text_for_test(&self) -> Option<String> {
+        match self.terminal.session_backend().selection_for_copy() {
+            crate::terminal::pty_session::SelectionCopy::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn attaches_for_test(&self) -> u64 {
         self.attach_epoch
     }
@@ -964,6 +979,7 @@ impl TerminalView {
             open_url: |url| crate::external_open::open_url(&url),
             mouse_down_link: None,
             mouse_down_cell: None,
+            held_buttons: Vec::new(),
             mouse_down_address: None,
             ime_marked_text: String::new(),
             ime_caret: Default::default(),
@@ -3251,12 +3267,7 @@ mod tests {
         terminal: &Entity<TerminalView>,
         cx: &mut gpui::VisualTestContext,
     ) -> Option<String> {
-        terminal.read_with(cx, |view, _| {
-            match view.terminal.session_backend().selection_for_copy() {
-                crate::terminal::pty_session::SelectionCopy::Text(text) => Some(text),
-                _ => None,
-            }
-        })
+        terminal.read_with(cx, |view, _| view.selected_text_for_test())
     }
 
     fn drag_over(
@@ -6104,7 +6115,9 @@ mod tests {
             ..Default::default()
         };
         cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+        cx.simulate_mouse_down(at, MouseButton::Right, modifiers);
         cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(end, MouseButton::Right, modifiers);
         cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
         cx.write_to_clipboard(ClipboardItem::new_string("hello".to_owned()));
         cx.dispatch_action(crate::TerminalPaste);
@@ -6127,16 +6140,28 @@ mod tests {
                     SurfaceEvent::Focus { action: FocusAction::In },
                     SurfaceEvent::Mouse {
                         action: MouseAction::Press, button: Button::Left, x_px, y_px, mods,
+                        buttons: Some(pressed), ..
                     },
                     SurfaceEvent::Mouse {
-                        action: MouseAction::Motion, button: Button::Left, x_px: end_x, ..
+                        action: MouseAction::Press, button: Button::Right,
+                        buttons: Some(both), ..
                     },
                     SurfaceEvent::Mouse {
-                        action: MouseAction::Release, button: Button::Left, ..
+                        action: MouseAction::Motion, button: Button::Left, x_px: end_x,
+                        buttons: Some(dragged), ..
+                    },
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Release, button: Button::Right, ..
+                    },
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Release, button: Button::Left,
+                        buttons: Some(released), ..
                     },
                     SurfaceEvent::Paste { text, .. },
                     SurfaceEvent::Wheel { delta_x: -2.0, delta_y: 3.0, .. },
                 ] if *x_px > 0.0 && *y_px > 0.0 && end_x > x_px && mods == "alt" && text == "hello"
+                    && *pressed == [Button::Left] && *both == [Button::Left, Button::Right]
+                    && dragged == both && released.is_empty()
             ), "{events:?}");
         });
     }

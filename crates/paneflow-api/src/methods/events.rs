@@ -20,6 +20,7 @@ use super::program_records::{
     ProgramStatusRecord, RecordChangeReason, RecordRemovalReason, ResumeChangeReason, ResumeSource,
 };
 use super::prompt::{EndReason, EndedFrame, FrameKind, PromptKind, PromptSpec, RequestedFrame};
+use super::selection::{PointerNews, PrivateEvent, SelectionCopied, UrlClicked};
 use super::server::CallerIdentity;
 use super::terminal::CellPixels;
 use super::{NO_FALLBACK, config::Severity};
@@ -1034,6 +1035,20 @@ impl Variant {
             example: json!(AttachedEvent::from(event.example())),
         }
     }
+
+    fn private(private: &'static PrivateKind) -> Self {
+        let kind = (private.example)().kind();
+        Self {
+            kind: Some(kind),
+            schema: Box::new(move |generator| {
+                let mut schema = inline_schema::<PrivateEvent>(generator);
+                schema["properties"]["type"] = json!({"const": kind});
+                schema["properties"]["payload"] = (private.payload)(generator);
+                schema
+            }),
+            example: json!(private.event()),
+        }
+    }
 }
 
 fn inline_schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Value {
@@ -1092,6 +1107,61 @@ pub fn logged_descriptions() -> Vec<Value> {
                 "ids": event.subject.ids(),
                 "payload": rooted(data, generator),
                 "examples": [event.example()],
+            })
+        })
+        .collect()
+}
+
+struct PrivateKind {
+    summary: &'static str,
+    example: fn() -> PointerNews,
+    payload: fn(&mut SchemaGenerator) -> Value,
+}
+
+const PRIVATE_KINDS: &[PrivateKind] = &[
+    PrivateKind {
+        summary: "Your mouse selected text in a terminal. Only the client that selected it is told, and the event is never logged.",
+        example: || {
+            PointerNews::SelectionCopied(SelectionCopied {
+                text: Some("cargo test".into()),
+                id: None,
+                bytes: 10,
+            })
+        },
+        payload: inline_schema::<SelectionCopied>,
+    },
+    PrivateKind {
+        summary: "Your mouse clicked a link in a terminal. Only the client that clicked is told, and the event is never logged.",
+        example: || {
+            PointerNews::UrlClicked(UrlClicked {
+                url: "https://paneflow.dev/docs".into(),
+            })
+        },
+        payload: inline_schema::<UrlClicked>,
+    },
+];
+
+impl PrivateKind {
+    fn event(&self) -> PrivateEvent {
+        PrivateEvent::new(
+            EXAMPLE_TS,
+            (1, 7),
+            EXAMPLE_SESSION.into(),
+            &(self.example)(),
+        )
+    }
+}
+
+pub fn private_descriptions() -> Vec<Value> {
+    PRIVATE_KINDS
+        .iter()
+        .map(|private| {
+            let generator = &mut generator();
+            let payload = (private.payload)(generator);
+            json!({
+                "name": (private.example)().kind(),
+                "description": private.summary,
+                "payload": rooted(payload, generator),
             })
         })
         .collect()
@@ -1402,7 +1472,7 @@ fn attached_events() -> Vec<ClientEvent> {
     let grouped = [
         (
             SURFACE_EVENT,
-            "Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.",
+            "Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest. terminal.selection_copied and terminal.url_clicked answer the mouse of one client: they go to that client alone, attached or not, and have no seq.",
         ),
         (
             AGENT_CHANGED,
@@ -1411,12 +1481,14 @@ fn attached_events() -> Vec<ClientEvent> {
     ]
     .into_iter()
     .map(|(name, summary)| {
+        let private = PRIVATE_KINDS.iter().filter(|_| name == SURFACE_EVENT);
         let variants = LOGGED_EVENTS
             .iter()
             .filter(|event| {
                 attached_event_name(event.kind) == name && reaches_attached_clients(event.kind)
             })
             .map(Variant::attached)
+            .chain(private.map(Variant::private))
             .collect();
         ClientEvent::new(name, summary, variants)
     });

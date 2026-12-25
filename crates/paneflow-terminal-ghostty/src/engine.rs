@@ -55,6 +55,7 @@ pub struct DisplayTerminal {
     pub(crate) row_cells: OwnedHandle<sys::GhosttyRenderStateRowCells>,
     pub(crate) row_iterator: OwnedHandle<sys::GhosttyRenderStateRowIterator>,
     pub(crate) gesture: Option<crate::selection_gesture::GestureHandle>,
+    pub(crate) client_hands: crate::client_pointer::ClientHands,
     pub(crate) search: Option<crate::native_search::NativeSearch>,
     pub(crate) terminal: OwnedHandle<sys::GhosttyTerminal>,
     pub(crate) snapshot_cache: SnapshotCache,

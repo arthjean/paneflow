@@ -1675,7 +1675,7 @@ function paneflow.on(event, fn) end
 ---@field type "surface.renamed"
 ---@field workspace_id? integer
 
----The payload a connected client receives; a script does not hear it. Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.
+---The payload a connected client receives; a script does not hear it. Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest. terminal.selection_copied and terminal.url_clicked answer the mouse of one client: they go to that client alone, attached or not, and have no seq.
 ---Example: `{ payload = { cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.cwd_changed", workspace_id = 1 }`
 ---Example: `{ payload = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
 ---Example: `{ payload = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.size_changed", workspace_id = 1 }`
@@ -1690,13 +1690,15 @@ function paneflow.on(event, fn) end
 ---Example: `{ payload = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.ports_changed", workspace_id = 1 }`
 ---Example: `{ payload = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
 ---Example: `{ payload = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
+---Example: `{ payload = { bytes = 10, text = "cargo test" }, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.selection_copied", workspace_id = 1 }`
+---Example: `{ payload = { url = "https://paneflow.dev/docs" }, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.url_clicked", workspace_id = 1 }`
 ---@class paneflow.sent.surface_event
 ---@field payload table
----@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field seq? integer Position in the worker's log: consecutive from 1 for a worker start
 ---@field session? string The terminal session id the host assigned
 ---@field surface_id? integer
----@field ts integer Milliseconds since the Unix epoch when the worker appended it
----@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
+---@field ts integer
+---@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.selection_copied"|"terminal.url_clicked"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
@@ -3361,7 +3363,7 @@ paneflow.terminal = {}
 
 ---@class paneflow.terminal.blob_read.params
 ---@field generation? integer
----@field id? integer The id terminal.format gave; your newest output when absent
+---@field id? integer The id terminal.format or terminal.selection_copied gave; your newest output when absent
 ---@field max_bytes? integer Most bytes of data in the reply, counted as JSON writes them: 49152 when absent, 983040 at most
 ---@field offset? integer Byte to read from, 0 when absent. Add the UTF-8 length of what you read
 ---@field session? string
@@ -3374,7 +3376,7 @@ paneflow.terminal = {}
 ---@field id integer
 ---@field total integer
 
----Read the rest of an output terminal.format cut.
+---Read the rest of an output terminal.format cut, or a long selection.
 ---@param params paneflow.terminal.blob_read.params?
 ---@return paneflow.terminal.blob_read.result? result
 ---@return string? message

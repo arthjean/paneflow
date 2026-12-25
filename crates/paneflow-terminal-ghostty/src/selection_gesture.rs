@@ -3,6 +3,7 @@ use std::ffi::c_void;
 use paneflow_libghostty_sys as sys;
 
 use crate::batch::{Slot, get_multi};
+use crate::cell_offset::CellOffset;
 use crate::engine::DisplayTerminal;
 use crate::handles::check;
 use crate::selection::empty_selection;
@@ -18,6 +19,10 @@ pub enum GestureBehavior {
 }
 
 impl GestureBehavior {
+    pub fn copies(self, range: &SelectionRange) -> bool {
+        self != Self::Cell || range.start != range.end
+    }
+
     fn raw(self) -> sys::GhosttySelectionGestureBehavior {
         use sys as s;
         match self {
@@ -88,6 +93,27 @@ pub struct GestureGeometry {
 }
 
 impl GestureGeometry {
+    pub const CELL_WIDTH: u32 = 1_000;
+
+    pub fn laid_out(columns: usize, cell_width: f32, height: f32) -> Option<Self> {
+        let columns = u32::try_from(columns).ok()?;
+        let screen_height = height.max(0.0).round() as u32;
+        let shown = columns > 0 && cell_width > 0.0 && screen_height > 0;
+        shown.then_some(Self {
+            columns,
+            cell_width: Self::CELL_WIDTH,
+            padding_left: 0,
+            screen_height,
+        })
+    }
+
+    pub fn position(column: CellOffset, y: f32) -> (f64, f64) {
+        (
+            f64::from(column.in_cells_of(Self::CELL_WIDTH)),
+            f64::from(y),
+        )
+    }
+
     fn raw(self) -> sys::GhosttySelectionGestureGeometry {
         sys::GhosttySelectionGestureGeometry {
             columns: self.columns,
@@ -150,6 +176,29 @@ pub struct DragOptions {
     pub position: Option<(f64, f64)>,
     pub rectangle: bool,
     pub word_boundaries: Vec<char>,
+}
+
+impl PressOptions {
+    pub fn of(behavior: GestureBehavior, position: (f64, f64)) -> Self {
+        Self {
+            position: Some(position),
+            behaviors: Some(GestureBehaviors {
+                single_click: behavior,
+                ..GestureBehaviors::default()
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+impl DragOptions {
+    pub fn of(position: (f64, f64), rectangle: bool) -> Self {
+        Self {
+            position: Some(position),
+            rectangle,
+            word_boundaries: Vec::new(),
+        }
+    }
 }
 
 pub(crate) struct GestureHandle {
@@ -256,8 +305,11 @@ impl DisplayTerminal {
         Ok(gesture.raw())
     }
 
-    fn dispatch(&mut self, event: &GestureEvent) -> Result<Option<SelectionRange>> {
-        let gesture = self.gesture()?;
+    fn apply(
+        &self,
+        gesture: sys::GhosttySelectionGesture,
+        event: &GestureEvent,
+    ) -> Result<Option<sys::GhosttySelection>> {
         let mut selection = empty_selection();
         let result = unsafe {
             sys::ghostty_selection_gesture_event(
@@ -271,6 +323,14 @@ impl DisplayTerminal {
             return Ok(None);
         }
         check("selection_gesture_event", result)?;
+        Ok(Some(selection))
+    }
+
+    fn dispatch(&mut self, event: &GestureEvent) -> Result<Option<SelectionRange>> {
+        let gesture = self.gesture()?;
+        let Some(selection) = self.apply(gesture, event)? else {
+            return Ok(None);
+        };
         self.install_selection(&selection)?;
         self.snapshot_cache.invalidate();
         let range = self.selection_range_of(&selection)?;
@@ -304,6 +364,20 @@ impl DisplayTerminal {
         point: Point,
         options: &PressOptions,
     ) -> Result<Option<SelectionRange>> {
+        let event = self.press_event(point, options)?;
+        self.dispatch_replacing_the_selection(&event)
+    }
+
+    pub(crate) fn pressed_with(
+        &self,
+        gesture: &GestureHandle,
+        point: Point,
+        options: &PressOptions,
+    ) -> Result<Option<sys::GhosttySelection>> {
+        self.apply(gesture.raw(), &self.press_event(point, options)?)
+    }
+
+    fn press_event(&self, point: Point, options: &PressOptions) -> Result<GestureEvent> {
         let mut event = GestureEvent::new(
             sys::GhosttySelectionGestureEventType_GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS,
         )?;
@@ -343,7 +417,7 @@ impl DisplayTerminal {
                 )?;
             }
         }
-        self.dispatch_replacing_the_selection(&event)
+        Ok(event)
     }
 
     pub fn gesture_drag(
@@ -352,6 +426,26 @@ impl DisplayTerminal {
         geometry: GestureGeometry,
         options: &DragOptions,
     ) -> Result<Option<SelectionRange>> {
+        let event = self.drag_event(point, geometry, options)?;
+        self.dispatch_replacing_the_selection(&event)
+    }
+
+    pub(crate) fn dragged_with(
+        &self,
+        gesture: &GestureHandle,
+        point: Point,
+        geometry: GestureGeometry,
+        options: &DragOptions,
+    ) -> Result<Option<sys::GhosttySelection>> {
+        self.apply(gesture.raw(), &self.drag_event(point, geometry, options)?)
+    }
+
+    fn drag_event(
+        &self,
+        point: Point,
+        geometry: GestureGeometry,
+        options: &DragOptions,
+    ) -> Result<GestureEvent> {
         let mut event = GestureEvent::new(
             sys::GhosttySelectionGestureEventType_GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG,
         )?;
@@ -372,7 +466,7 @@ impl DisplayTerminal {
                 (&raw const rectangle).cast(),
             )?;
         }
-        self.dispatch_replacing_the_selection(&event)
+        Ok(event)
     }
 
     pub fn gesture_release(&mut self, point: Option<Point>) -> Result<()> {

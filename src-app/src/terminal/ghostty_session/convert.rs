@@ -34,15 +34,6 @@ pub(super) fn window_size(size: TerminalWindowSize) -> ghostty::Result<ghostty::
     )
 }
 
-pub(super) const GESTURE_CELL_WIDTH: u32 = 1_000;
-
-pub(super) fn gesture_position(pointer: &GridPointer) -> (f64, f64) {
-    (
-        f64::from(pointer.x_in_cells_of(GESTURE_CELL_WIDTH)),
-        f64::from(pointer.position.1),
-    )
-}
-
 pub(super) fn ghostty_point(point: Point) -> ghostty::Point {
     ghostty::Point::new(point.line.0, point.column.0)
 }
@@ -64,9 +55,14 @@ pub(super) fn filter_copyable_selection_text(
     range: Option<SelectionRange>,
     text: Option<String>,
 ) -> Option<String> {
-    let is_focus_click = matches!(kind, Some(SelectionKind::Simple))
-        && range.is_some_and(|range| range.start == range.end);
-    (!is_focus_click).then_some(text).flatten()
+    let copies = kind.zip(range).is_none_or(|(kind, range)| {
+        gesture_behavior(kind).copies(&ghostty::SelectionRange {
+            start: ghostty_point(range.start),
+            end: ghostty_point(range.end),
+            rectangle: range.is_block,
+        })
+    });
+    copies.then_some(text).flatten()
 }
 
 pub(in crate::terminal) fn modes_from_ghostty(modes: ghostty::Modes) -> Modes {

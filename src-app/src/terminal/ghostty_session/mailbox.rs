@@ -6,7 +6,7 @@ pub(super) enum RuntimeMessage {
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
     KeyInput(Box<TypedKey>),
-    Surface(EventParams, BottomReturn),
+    Surface(Box<EventParams>, BottomReturn),
     WriteOutput {
         bytes: Vec<u8>,
         reply: SyncSender<()>,

@@ -133,6 +133,7 @@ fn methods() -> BTreeMap<String, SurfaceMethod> {
 fn events() -> BTreeMap<String, Value> {
     paneflow_api::methods::events::logged_descriptions()
         .into_iter()
+        .chain(paneflow_api::methods::events::private_descriptions())
         .filter_map(|event| {
             let name = event["name"].as_str()?.to_string();
             name.starts_with("terminal.")

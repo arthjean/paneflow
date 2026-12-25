@@ -69,7 +69,7 @@ impl HostApi {
             "terminal.blob_read" => {
                 let asked: BlobReadParams = serde_json::from_value(params).map_err(invalid)?;
                 let reader = self.caller_key(call.principal);
-                answer(self.next_part(&reader, session, &asked)?)
+                answer(self.next_part(call.client_id, &reader, session, &asked)?)
             }
             "terminal.modes" => {
                 let read = host.screen_modes(session, generation).map_err(host_error)?;
@@ -143,19 +143,23 @@ impl HostApi {
 
     fn next_part(
         &self,
+        client: &str,
         reader: &str,
         session: &SessionId,
         asked: &BlobReadParams,
     ) -> Result<Blob, ApiError> {
         let max_bytes = chunk_limit(asked.max_bytes)?.unwrap_or(DEFAULT_CHUNK_BYTES);
-        let (id, content) = self
-            .shared
-            .kept_outputs
+        let kept = &self.shared.kept_outputs;
+        let (id, content) = kept
             .read(reader, session, asked.id)
+            .or_else(|| {
+                asked.id?;
+                kept.read(&selections::reader(client), session, asked.id)
+            })
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::NotFound,
-                    "the server no longer has this output, either because it expired or because newer ones replaced it: call terminal.format again",
+                    "the server no longer has this output, either because it expired or because newer ones replaced it: call terminal.format or select the text again",
                 )
             })?;
         let start = usize::try_from(asked.offset.unwrap_or(0))

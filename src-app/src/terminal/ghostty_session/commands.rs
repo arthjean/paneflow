@@ -94,14 +94,7 @@ pub(super) fn handle_terminal_command(
             behavior,
         } => {
             gate.catch_up(inner, terminal);
-            let options = ghostty::PressOptions {
-                position: Some(gesture_position(&pointer)),
-                behaviors: Some(ghostty::GestureBehaviors {
-                    single_click: behavior,
-                    ..ghostty::GestureBehaviors::default()
-                }),
-                ..ghostty::PressOptions::default()
-            };
+            let options = ghostty::PressOptions::of(behavior, pointer.in_gesture_cells());
             let aim = match behavior {
                 ghostty::GestureBehavior::Word => ghostty::Aim::Word,
                 ghostty::GestureBehavior::Line => ghostty::Aim::Line,
@@ -137,11 +130,8 @@ pub(super) fn handle_terminal_command(
                 }
             };
             if let Some(target) = target {
-                let options = ghostty::DragOptions {
-                    position: Some(gesture_position(&target.pointer)),
-                    rectangle: target.rectangle,
-                    word_boundaries: Vec::new(),
-                };
+                let options =
+                    ghostty::DragOptions::of(target.pointer.in_gesture_cells(), target.rectangle);
                 gate.catch_up(inner, terminal);
                 let reached = dragged_to(inner, &target);
                 let result = reached
@@ -438,11 +428,7 @@ pub(super) fn advance_selection_autoscroll(
         log::warn!(target: "paneflow::terminal::ghostty", "autoscroll could not move the viewport: {error}");
         return;
     }
-    let options = ghostty::DragOptions {
-        position: Some(gesture_position(&target.pointer)),
-        rectangle: target.rectangle,
-        word_boundaries: Vec::new(),
-    };
+    let options = ghostty::DragOptions::of(target.pointer.in_gesture_cells(), target.rectangle);
     let viewport = ghostty::Point::new(viewport_row, target.pointer.cell.column.0);
     match terminal.gesture_autoscroll_tick(viewport, target.geometry, &options) {
         Ok(_) => {
@@ -571,21 +557,6 @@ pub(super) fn gesture_behavior(kind: SelectionKind) -> ghostty::GestureBehavior 
         SelectionKind::Semantic => ghostty::GestureBehavior::Word,
         SelectionKind::Lines => ghostty::GestureBehavior::Line,
     }
-}
-
-pub(super) fn gesture_geometry(geometry: SelectionGeometry) -> Option<ghostty::GestureGeometry> {
-    let columns = u32::try_from(geometry.columns).ok()?;
-    let height = geometry.height().max(0.0).round() as u32;
-    let laid_out = geometry.cell_width > 0.0;
-    if columns == 0 || !laid_out || height == 0 {
-        return None;
-    }
-    Some(ghostty::GestureGeometry {
-        columns,
-        cell_width: GESTURE_CELL_WIDTH,
-        padding_left: 0,
-        screen_height: height,
-    })
 }
 
 #[cfg(test)]
@@ -996,24 +967,26 @@ mod tests {
     #[test]
     fn a_pane_with_no_layout_yet_has_no_drag_geometry() {
         assert!(
-            gesture_geometry(SelectionGeometry {
+            SelectionGeometry {
                 columns: 80,
                 screen_lines: 24,
                 display_offset: 0,
                 cell_width: 0.0,
                 line_height: 16.0,
-            })
+            }
+            .in_gesture_cells()
             .is_none()
         );
-        let geometry = gesture_geometry(SelectionGeometry {
+        let geometry = SelectionGeometry {
             columns: 80,
             screen_lines: 24,
             display_offset: 0,
             cell_width: 8.4,
             line_height: 15.98,
-        })
+        }
+        .in_gesture_cells()
         .expect("a laid-out pane has geometry");
-        assert_eq!(geometry.cell_width, GESTURE_CELL_WIDTH);
+        assert_eq!(geometry.cell_width, ghostty::GestureGeometry::CELL_WIDTH);
         assert_eq!(geometry.screen_height, 384);
         assert_eq!(geometry.padding_left, 0);
     }

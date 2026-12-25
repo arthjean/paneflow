@@ -545,7 +545,7 @@ impl GhosttySession {
         params: EventParams,
         bottom_return: BottomReturn,
     ) -> GhosttyInputSendResult {
-        self.enqueue_input(RuntimeMessage::Surface(params, bottom_return))
+        self.enqueue_input(RuntimeMessage::Surface(Box::new(params), bottom_return))
     }
 
     fn enqueue_input(&self, message: RuntimeMessage) -> GhosttyInputSendResult {
@@ -828,7 +828,7 @@ impl GhosttySession {
         rectangle: bool,
         seen: Option<ghostty::SeenCell>,
     ) {
-        let Some(geometry) = gesture_geometry(geometry) else {
+        let Some(geometry) = geometry.in_gesture_cells() else {
             return;
         };
         let target = DragTarget {

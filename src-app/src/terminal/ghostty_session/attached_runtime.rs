@@ -1620,6 +1620,7 @@ impl HostControl {
             self.lose_unsent(inner, link, "surface", queued, pasted, &PASTE_LOST);
             return;
         };
+        params.event = params.event.for_revision(client.revision());
         match client.call("surface.event", serde_json::json!(params)) {
             Ok(reply)
                 if reply["sent"] == false
@@ -2384,7 +2385,7 @@ pub(super) fn run_attached_runtime(
                 }
                 control.enqueue_input(
                     &inner,
-                    ControlRequest::Surface(params, bottom_return, Instant::now()),
+                    ControlRequest::Surface(*params, bottom_return, Instant::now()),
                 );
                 notify_command_capacity(&inner);
             }

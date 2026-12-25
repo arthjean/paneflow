@@ -3,92 +3,27 @@ use std::sync::OnceLock;
 
 pub use crate::terminal::types::{HyperlinkSource, HyperlinkZone};
 
-pub(super) const URL_REGEX_PATTERN: &str = r#"(mailto:|gemini://|gopher://|https://|http://|news:|git://|ssh:|ftp://|ipfs:|ipns:|magnet:)[^\x00-\x1f\x7f-\x9f<>"\s{}\^⟨⟩`']+"#;
-
-pub(super) fn url_regex() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(URL_REGEX_PATTERN).expect("URL regex compilation failed"))
-}
+pub use paneflow_terminal_ghostty::has_openable_scheme as is_url_scheme_openable;
 
 pub fn detect_urls_on_line_mapped(
     line_text: &str,
     line: crate::terminal::types::Line,
     char_to_col: &[usize],
 ) -> Vec<HyperlinkZone> {
-    let re = url_regex();
-    re.find_iter(line_text)
-        .filter_map(|m| {
-            let char_start = line_text[..m.start()].chars().count();
-            let trimmed = sanitize_url_punctuation(m.as_str());
-            let char_end = (char_start + trimmed.chars().count()).saturating_sub(1);
-            let col_start = char_to_col.get(char_start)?;
-            let col_end = char_to_col.get(char_end)?;
-            let uri = trimmed.to_string();
-            let is_openable = is_url_scheme_openable(&uri);
+    paneflow_terminal_ghostty::web_links(line_text)
+        .filter_map(|link| {
+            let column = |character: usize| char_to_col.get(character).copied();
             Some(HyperlinkZone {
-                uri,
-                start: crate::terminal::types::Point::new(line.0, *col_start),
-                end: crate::terminal::types::Point::new(line.0, *col_end),
-                is_openable,
+                uri: link.uri.to_owned(),
+                start: crate::terminal::types::Point::new(line.0, column(link.first_char)?),
+                end: crate::terminal::types::Point::new(line.0, column(link.last_char)?),
+                is_openable: is_url_scheme_openable(link.uri),
                 source: HyperlinkSource::Regex,
                 line: None,
                 col: None,
             })
         })
         .collect()
-}
-
-pub(super) fn sanitize_url_punctuation(url: &str) -> &str {
-    let (open_parens, mut close_parens, open_brackets, mut close_brackets) = url.chars().fold(
-        (0usize, 0usize, 0usize, 0usize),
-        |(op, cp, ob, cb), c| match c {
-            '(' => (op + 1, cp, ob, cb),
-            ')' => (op, cp + 1, ob, cb),
-            '[' => (op, cp, ob + 1, cb),
-            ']' => (op, cp, ob, cb + 1),
-            _ => (op, cp, ob, cb),
-        },
-    );
-
-    let mut end = url.len();
-    while let Some(last) = url[..end].chars().next_back() {
-        let strip = match last {
-            '.' | ',' | ':' | ';' | '!' | '?' | '(' | '[' => true,
-            ')' if close_parens > open_parens => {
-                close_parens -= 1;
-                true
-            }
-            ']' if close_brackets > open_brackets => {
-                close_brackets -= 1;
-                true
-            }
-            _ => false,
-        };
-        if !strip {
-            break;
-        }
-        end -= last.len_utf8();
-    }
-    &url[..end]
-}
-
-pub fn is_url_scheme_openable(uri: &str) -> bool {
-    [
-        "http://",
-        "https://",
-        "mailto:",
-        "gemini://",
-        "gopher://",
-        "news:",
-        "git://",
-        "ssh:",
-        "ftp://",
-        "ipfs:",
-        "ipns:",
-        "magnet:",
-    ]
-    .iter()
-    .any(|scheme| uri.starts_with(scheme))
 }
 
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown"];
@@ -656,66 +591,6 @@ mod tests {
 
     fn ascii_map(text: &str) -> Vec<usize> {
         (0..text.chars().count()).collect()
-    }
-
-    #[test]
-    fn sanitize_strips_trailing_dot_and_comma() {
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/path."),
-            "https://example.com/path"
-        );
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/path,"),
-            "https://example.com/path"
-        );
-    }
-
-    #[test]
-    fn sanitize_strips_unbalanced_paren_then_dot() {
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/path)."),
-            "https://example.com/path"
-        );
-    }
-
-    #[test]
-    fn sanitize_preserves_balanced_parens() {
-        let url = "https://en.wikipedia.org/wiki/Example_(disambiguation)";
-        assert_eq!(sanitize_url_punctuation(url), url);
-    }
-
-    #[test]
-    fn sanitize_trims_one_of_two_unbalanced_close_parens() {
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/a(b))"),
-            "https://example.com/a(b)"
-        );
-    }
-
-    #[test]
-    fn sanitize_bracket_balance() {
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/a[b]"),
-            "https://example.com/a[b]"
-        );
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/a]"),
-            "https://example.com/a"
-        );
-    }
-
-    #[test]
-    fn sanitize_strips_bang_question_semicolon_colon() {
-        assert_eq!(
-            sanitize_url_punctuation("https://example.com/p!?;:"),
-            "https://example.com/p"
-        );
-    }
-
-    #[test]
-    fn sanitize_preserves_query_and_fragment() {
-        let url = "https://example.com/path?q=1&r=2#anchor";
-        assert_eq!(sanitize_url_punctuation(url), url);
     }
 
     #[test]

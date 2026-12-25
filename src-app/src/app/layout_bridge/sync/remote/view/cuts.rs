@@ -175,6 +175,19 @@ impl<'a> Lab<'a> {
         })
     }
 
+    fn surface_of(&mut self, pane: u64) -> u64 {
+        self.read(|page, _, _| {
+            let ws = &page.workspace.as_ref().unwrap().1;
+            let root = ws.active_tab().unwrap().root.as_ref().unwrap();
+            root.slot(SlotId(pane))
+                .unwrap()
+                .active_surface()
+                .unwrap()
+                .id
+                .0
+        })
+    }
+
     fn terminal_of(&mut self, pane: u64) -> Entity<TerminalView> {
         self.read(|page, _, _| {
             let ws = &page.workspace.as_ref().unwrap().1;
@@ -1249,6 +1262,197 @@ fn a_pane_whose_stream_alone_went_silent_catches_up(cx: &mut TestAppContext) {
     );
     let text = lab.text_of(pane);
     assert_eq!(text.matches("meanwhile").count(), 2, "{text}");
+    lab.relay.tell_the_server_who_hung_up();
+    lab.leave();
+}
+
+const GESTURES: &str = "alpha beta delta\r\nabcdef\r\nghijkl\r\nmnopqr\r\n";
+
+struct Gesture {
+    from: (f32, f32),
+    to: (f32, f32),
+    clicks: usize,
+    alt: bool,
+}
+
+impl Lab<'_> {
+    fn cell_of(&mut self, pane: u64) -> (gpui::Point<gpui::Pixels>, f32, f32) {
+        let terminal = self.terminal_of(pane);
+        terminal.read_with(self.cx, |view, _| view.first_cell_for_test())
+    }
+
+    fn selected_in_the_window(&mut self, pane: u64, gesture: &Gesture) -> Option<String> {
+        let (origin, width, height) = self.cell_of(pane);
+        let at = |(column, row): (f32, f32)| {
+            origin + gpui::point(gpui::px(column * width), gpui::px((row + 0.5) * height))
+        };
+        let (from, to) = (at(gesture.from), at(gesture.to));
+        let modifiers = gpui::Modifiers {
+            alt: gesture.alt,
+            ..Default::default()
+        };
+        let button = gpui::MouseButton::Left;
+        self.cx.simulate_event(gpui::MouseDownEvent {
+            position: from,
+            modifiers,
+            button,
+            click_count: gesture.clicks,
+            first_mouse: false,
+        });
+        if from != to {
+            self.cx.simulate_mouse_move(to, Some(button), modifiers);
+        }
+        self.cx.simulate_event(gpui::MouseUpEvent {
+            position: to,
+            modifiers,
+            button,
+            click_count: gesture.clicks,
+        });
+        self.cx.run_until_parked();
+        let terminal = self.terminal_of(pane);
+        terminal.read_with(self.cx, |view, _| view.selected_text_for_test())
+    }
+}
+
+struct Pointing {
+    link: paneflow_wire::link::Link,
+    heard: std::sync::mpsc::Receiver<Value>,
+    address: Value,
+    cell: (f32, f32),
+}
+
+impl Pointing {
+    fn at(lab: &mut Lab, pane: u64) -> Self {
+        use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+
+        let session = lab.session_of(pane);
+        let (tell, heard) = std::sync::mpsc::channel();
+        let hello = LinkHello::new("app", "paneflow-test", "test");
+        let link = Link::open(
+            &*lab.server.as_ref().unwrap().endpoint,
+            hello,
+            move |_, event| {
+                if let LinkEvent::Event { payload, .. } = event {
+                    let _ = tell.send(payload);
+                }
+            },
+        )
+        .unwrap();
+        let ask = |method: &str, params: Value| link.call(method, params, PATIENCE).unwrap();
+        ask("workspace.attach", json!({"workspace_id": lab.workspace}));
+        let size = ask("terminal.size", json!({"session": session}));
+        let cell = |side: &str| size["cell"][side].as_f64().unwrap() as f32;
+        Self {
+            cell: (cell("width"), cell("height")),
+            address: json!({"workspace_id": lab.workspace, "surface_id": lab.surface_of(pane)}),
+            link,
+            heard,
+        }
+    }
+
+    fn selected(&self, gesture: &Gesture) -> String {
+        let steps = [
+            ("press", "left", gesture.from, json!(["left"])),
+            ("motion", "none", gesture.to, json!(["left"])),
+            ("release", "left", gesture.to, json!([])),
+        ];
+        for (action, button, (column, row), held) in steps {
+            let mut params = self.address.clone();
+            let mut payload = json!({
+                "action": action, "button": button, "buttons": held,
+                "mods": if gesture.alt { "alt" } else { "" },
+                "x_px": column * self.cell.0, "y_px": (row + 0.5) * self.cell.1,
+            });
+            if action == "press" {
+                payload["click_count"] = json!(gesture.clicks);
+            }
+            params["event"] = json!({"type": "mouse", "payload": payload});
+            self.link.call("surface.event", params, PATIENCE).unwrap();
+        }
+        loop {
+            let event = self.heard.recv_timeout(PATIENCE).unwrap();
+            if event["type"] == "terminal.selection_copied" {
+                return event["payload"]["text"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(
+        a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture,
+    ) {
+        return;
+    }
+    let mut lab = Lab::open_with(cx, quick_to_notice_silence());
+    let pane = lab.shown_panes()[0];
+    let session = lab.session_of(pane);
+    let terminal = lab.terminal_of(pane);
+    let columns = lab.grid_of(&terminal).0;
+    let long: String = ('a'..='z').cycle().take(columns + columns / 2).collect();
+    let file = lab.home.path().join("gestures.txt");
+    std::fs::write(&file, format!("{GESTURES}{long}\r\ngestures-end\r\n")).unwrap();
+    let (clear, show) = if cfg!(windows) {
+        ("cls", "type")
+    } else {
+        ("clear", "cat")
+    };
+    let line = format!("{clear} && {show} gestures.txt\r");
+    let host = lab.server.as_ref().unwrap().host();
+    host.input(&session, None, line.into()).unwrap();
+    lab.pump("the text of the gestures", |_, cx| {
+        let text = terminal.read(cx).all_text_for_test().unwrap_or_default();
+        text.contains("gestures-end")
+    });
+    let screen = lab.text_of(pane);
+    let lines: Vec<&str> = screen.lines().collect();
+    let first = lines
+        .iter()
+        .rposition(|line| line.starts_with("alpha beta delta"))
+        .unwrap() as f32;
+    let tail = (columns / 2) as f32;
+    let gestures = [
+        ((7.5, 0.0), (7.5, 0.0), 2, false, "beta".to_owned()),
+        (
+            (7.5, 0.0),
+            (7.5, 0.0),
+            3,
+            false,
+            "alpha beta delta".to_owned(),
+        ),
+        ((1.1, 1.0), (3.9, 3.0), 1, true, "bcd\nhij\nnop".to_owned()),
+        ((3.5, 4.0), (3.5, 4.0), 3, false, long.clone()),
+        ((0.1, 4.0), (tail - 0.1, 5.0), 1, false, long),
+    ]
+    .map(|(from, to, clicks, alt, expected)| {
+        let below = |(column, row): (f32, f32)| (column, row + first);
+        let gesture = Gesture {
+            from: below(from),
+            to: below(to),
+            clicks,
+            alt,
+        };
+        (gesture, expected)
+    });
+    let server = Pointing::at(&mut lab, pane);
+
+    lab.relay.mute.store(true, Ordering::Release);
+    lab.wait_for_a_reconnecting_pane(pane);
+    for (gesture, expected) in &gestures {
+        let shown = lab.selected_in_the_window(pane, gesture);
+        assert_eq!(shown.as_ref(), Some(expected), "in the window");
+        assert_eq!(server.selected(gesture), *expected, "at the server");
+    }
+    assert_eq!(
+        terminal.read_with(lab.cx, |view, _| view.terminal.host_link.clone()),
+        HostLinkState::Reconnecting
+    );
+
+    lab.relay.mute.store(false, Ordering::Release);
+    lab.come_back();
     lab.relay.tell_the_server_who_hung_up();
     lab.leave();
 }

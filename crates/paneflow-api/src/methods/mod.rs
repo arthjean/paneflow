@@ -101,6 +101,7 @@ pub mod navigation;
 pub mod ports;
 pub mod program_records;
 pub mod prompt;
+pub mod selection;
 pub mod server;
 pub mod session;
 pub mod surface;

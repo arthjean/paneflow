@@ -22,7 +22,7 @@ pub(crate) struct GridGeometry {
 }
 
 impl DisplayTerminal {
-    pub(crate) fn grid_ref(&self, point: Point) -> Result<sys::GhosttyGridRef> {
+    pub(crate) fn screen_row(&self, point: Point) -> Result<usize> {
         let scrollback = i64::try_from(self.scrollback_rows()?)
             .map_err(|_| GhosttyError::AbiMismatch("scrollback does not fit i64".into()))?;
         let screen_y = i64::from(point.line)
@@ -34,10 +34,14 @@ impl DisplayTerminal {
                 code: sys::GhosttyResult_GHOSTTY_INVALID_VALUE,
             });
         }
+        usize::try_from(screen_y)
+            .map_err(|_| GhosttyError::AbiMismatch("negative grid point".into()))
+    }
+
+    pub(crate) fn grid_ref(&self, point: Point) -> Result<sys::GhosttyGridRef> {
         let point = ghostty_point(
             sys::GhosttyPointTag_GHOSTTY_POINT_TAG_SCREEN,
-            usize::try_from(screen_y)
-                .map_err(|_| GhosttyError::AbiMismatch("negative grid point".into()))?,
+            self.screen_row(point)?,
             point.column,
         )?;
         let mut reference: sys::GhosttyGridRef = unsafe { std::mem::zeroed() };

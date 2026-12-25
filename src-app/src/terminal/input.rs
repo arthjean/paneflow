@@ -599,6 +599,11 @@ impl TerminalView {
         });
     }
 
+    fn hold_button(&mut self, button: Option<ReportedMouseButton>) {
+        self.held_buttons
+            .extend(button.filter(|button| !self.held_buttons.contains(button)));
+    }
+
     fn pointer_position(&self, position: gpui::Point<gpui::Pixels>) -> (f32, f32) {
         reported_pixels(
             &self.pointed_at(position).pointer,
@@ -615,6 +620,8 @@ impl TerminalView {
             x_px,
             y_px,
             mods: pointer_mods(report.modifiers),
+            buttons: Some(self.held_buttons.clone()),
+            click_count: None,
         });
     }
 
@@ -834,6 +841,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hold_button(reported_mouse_button(event.button));
         self.focus_handle(cx).focus(window, cx);
         self.terminal.claim_terminal();
         self.give_back_held_keys();
@@ -973,6 +981,10 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.pressed_button.is_none() {
+            self.held_buttons.clear();
+        }
+        self.hold_button(event.pressed_button.and_then(reported_mouse_button));
         let over_scrollbar = self.scrollbar_gutter_contains(event.position);
         if self.scrollbar_set_hovered(over_scrollbar) {
             cx.notify();
@@ -1200,6 +1212,8 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let released = reported_mouse_button(event.button);
+        self.held_buttons.retain(|held| Some(*held) != released);
         if self.scrollbar_paging.is_some() && event.button == MouseButton::Left {
             self.end_scrollbar_paging(event.position, cx);
             return;
@@ -1606,6 +1620,7 @@ impl TerminalView {
                     self.write_surface_event(SurfaceEvent::Wheel {
                         delta_x: x as f32,
                         delta_y: y as f32,
+                        delta_z: 0.0,
                         unit: WheelUnit::Lines,
                         x_px,
                         y_px,

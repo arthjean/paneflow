@@ -267,7 +267,7 @@ fn echoes(link: &Link, session: &str, marker: &str) {
 #[test]
 fn a_drawn_surface_answers_keys_the_mouse_and_its_methods_for_every_client() {
     let bench = Bench::open();
-    let (first, _events) = bench.client();
+    let (first, events) = bench.client();
     let shown = bench.show(&first, "roster");
     let second = bench.attached(&shown);
     let session = &shown.session;
@@ -301,6 +301,22 @@ fn a_drawn_surface_answers_keys_the_mouse_and_its_methods_for_every_client() {
         );
     }
     shows(&second, session, "> Linus");
+    for (action, held) in [("press", json!(["left"])), ("release", json!([]))] {
+        let selecting = json!({"action": action, "button": "left", "buttons": held,
+            "click_count": 2, "x_px": 25, "y_px": 90, "mods": "shift"});
+        let params = json!({"workspace_id": shown.workspace, "surface_id": shown.surface,
+            "event": {"type": "mouse", "payload": selecting}});
+        assert_eq!(call(&first, "surface.event", params)["sent"], false);
+    }
+    let copied = until("the selection of a drawn word", || {
+        match events.recv_timeout(WAIT).unwrap() {
+            LinkEvent::Event { payload, .. } if payload["type"] == "terminal.selection_copied" => {
+                Some(payload["payload"].clone())
+            }
+            _ => None,
+        }
+    });
+    assert_eq!(copied, json!({"text": "Linus", "bytes": 5}));
     send(
         &first,
         "wheel",

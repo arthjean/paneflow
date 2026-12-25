@@ -174,7 +174,9 @@ pub struct BlobReadParams {
     pub session: Option<String>,
     pub surface_id: Option<u64>,
     pub generation: Option<u64>,
-    #[schemars(description = "The id terminal.format gave; your newest output when absent")]
+    #[schemars(
+        description = "The id terminal.format or terminal.selection_copied gave; your newest output when absent"
+    )]
     pub id: Option<u64>,
     #[schemars(
         description = "Byte to read from, 0 when absent. Add the UTF-8 length of what you read"
@@ -200,14 +202,14 @@ pub struct Blob {
 method! {
     BlobRead {
         name: "terminal.blob_read",
-        summary: "Read the rest of an output terminal.format cut.",
+        summary: "Read the rest of an output terminal.format cut, or a long selection.",
         owner: HOST,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         notes: &[
             TARGET,
-            "Only the caller that asked for the output can read it. It fails with not_found once the server no longer has it: call terminal.format again.",
+            "Only the caller that asked for the output, or selected the text, can read it. It fails with not_found once the server no longer has it: call terminal.format again.",
         ],
         params: BlobReadParams,
         result: Blob,

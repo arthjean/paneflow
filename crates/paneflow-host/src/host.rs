@@ -3822,13 +3822,14 @@ impl SessionHost {
         target: WriteTarget<'_>,
         event: crate::surface_event::Event,
         origin: InputOrigin,
-    ) -> Result<usize, HostError> {
+    ) -> Result<(usize, Option<paneflow_terminal_ghostty::PointerOutcome>), HostError> {
         let paste = matches!(event, crate::surface_event::Event::Paste { .. });
-        let count = self.with_writable_runtime(target, |runtime| runtime.surface_event(event))?;
+        let (count, outcome) =
+            self.with_writable_runtime(target, |runtime| runtime.surface_event(event))?;
         if paste && count != 0 && origin == InputOrigin::Typed {
             self.settle_started_attempt(target.session);
         }
-        Ok(count)
+        Ok((count, outcome))
     }
 
     pub(crate) fn input_parts(

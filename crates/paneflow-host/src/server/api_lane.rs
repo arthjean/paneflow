@@ -4,6 +4,7 @@ mod data;
 mod hosts;
 mod ownership;
 mod roster;
+mod selections;
 mod terminal_input;
 mod terminal_reads;
 mod tmux;
@@ -2976,21 +2977,24 @@ impl HostApi {
             let origin = crate::protocol::InputOrigin::of_principal(principal);
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
-            if let crate::surface_event::Event::Pointer { grid, .. } = &mut event {
+            if let crate::surface_event::Event::Pointer { grid, hand, .. } = &mut event {
                 *grid = self.pointer_grid(call.client_id, &session, generation);
+                hand.client = Some(call.client_id.to_owned());
             }
             let target = WriteTarget {
                 session: &session,
                 generation: Some(generation),
             };
-            let count = host
-                .surface_event(target, event, origin)
-                .map_err(|error| match error {
-                    crate::HostError::SessionNotFound(_)
-                    | crate::HostError::SessionNotLive(_)
-                    | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => missing(),
-                    other => api_error(&error_to_envelope(&id, other.into())),
-                })?;
+            let (count, outcome) =
+                host.surface_event(target, event, origin)
+                    .map_err(|error| match error {
+                        crate::HostError::SessionNotFound(_)
+                        | crate::HostError::SessionNotLive(_)
+                        | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => {
+                            missing()
+                        }
+                        other => api_error(&error_to_envelope(&id, other.into())),
+                    })?;
             if origin == crate::protocol::InputOrigin::Program && count != 0 {
                 log::info!(
                     "paneflow-host: {}",
@@ -2999,6 +3003,16 @@ impl HostApi {
                         &session,
                         count as u64
                     )
+                );
+            }
+            if let Some(news) = outcome
+                .and_then(|outcome| self.shared.pointer_news(call.client_id, &session, outcome))
+            {
+                self.shared.tell_the_client(
+                    call.client_id,
+                    (asked.workspace_id, asked.surface_id),
+                    &session,
+                    &news,
                 );
             }
             return Ok(serde_json::json!({"sent": count != 0}));

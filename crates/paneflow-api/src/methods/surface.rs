@@ -566,15 +566,56 @@ pub enum SurfaceEvent {
         x_px: f32,
         y_px: f32,
         mods: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(
+            description = "The buttons still held after this event. Motion with left held drags. Without it, the server takes button as held, except on a release"
+        )]
+        buttons: Option<Vec<MouseButton>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(
+            description = "On a press: 1 for a single click, 2 for a double, 3 for a triple. Without it, the server counts presses less than half a second apart",
+            range(min = 1)
+        )]
+        click_count: Option<u32>,
     },
     Wheel {
         delta_x: f32,
         delta_y: f32,
+        #[serde(default, skip_serializing_if = "is_still")]
+        #[schemars(
+            description = "Movement on a third axis, for devices that have one. A terminal program has no way to hear it; other surfaces get it as it is"
+        )]
+        delta_z: f32,
         unit: WheelUnit,
         x_px: f32,
         y_px: f32,
         mods: String,
     },
+}
+
+fn is_still(delta: &f32) -> bool {
+    *delta == 0.0
+}
+
+impl SurfaceEvent {
+    pub fn for_revision(mut self, revision: Option<u32>) -> Self {
+        if revision.is_some_and(|revision| revision >= crate::history::SERVER_SELECTION_REVISION) {
+            return self;
+        }
+        match &mut self {
+            Self::Mouse {
+                buttons,
+                click_count,
+                ..
+            } => {
+                *buttons = None;
+                *click_count = None;
+            }
+            Self::Wheel { delta_z, .. } => *delta_z = 0.0,
+            Self::Paste { .. } | Self::Focus { .. } => {}
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -626,6 +667,11 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[
+            "The server keeps the selection of each client. A left press, motion with left held, then a release select text when the program does not listen to the mouse, or whenever shift is held. A double click selects a word, a triple click a line, and alt during the drag a rectangle.",
+            "The release sends terminal.selection_copied to this client alone, in a surface_event. A click that selects nothing on a link sends terminal.url_clicked instead. The server opens no link and touches no clipboard.",
+            "sent is false when nothing went to the program, as for a selection."
+        ],
         params: EventParams,
         result: Sent,
         examples: [({"workspace_id": 1, "surface_id": 7, "event": {"type": "paste", "payload": {"text": "hello"}}} => {"sent": true})],

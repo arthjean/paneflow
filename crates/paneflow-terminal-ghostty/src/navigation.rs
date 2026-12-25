@@ -1,13 +1,13 @@
 use paneflow_libghostty_sys as sys;
 
 use crate::engine::DisplayTerminal;
-use crate::formatter::FormatterOptions;
+use crate::formatter::{BoundedOutput, FormatterOptions};
 use crate::handles::check;
 use crate::snapshot_ffi::copy_buffer;
 use crate::{GhosttyError, Hyperlink, Point, Result, SelectionRange};
 
 const MAX_HYPERLINK_BYTES: usize = 8192;
-const MAX_SELECTION_BYTES: usize = 400_000;
+pub(crate) const MAX_SELECTION_BYTES: usize = 400_000;
 
 impl DisplayTerminal {
     pub fn set_selection(&mut self, range: SelectionRange) -> Result<()> {
@@ -25,12 +25,22 @@ impl DisplayTerminal {
         let Some(selection) = self.active_selection()? else {
             return Ok(None);
         };
-        let formatter = self.formatter(FormatterOptions::plain_text())?;
-        formatter.select(&selection)?;
-        let bytes = formatter.format_alloc(MAX_SELECTION_BYTES, "selection text")?;
-        String::from_utf8(bytes)
+        let output = self.text_of(&selection)?;
+        if output.total > MAX_SELECTION_BYTES {
+            return Err(GhosttyError::LimitExceeded {
+                resource: "selection text",
+                limit: MAX_SELECTION_BYTES,
+            });
+        }
+        String::from_utf8(output.bytes)
             .map(Some)
             .map_err(|_| GhosttyError::InvalidUtf8("selection text"))
+    }
+
+    pub(crate) fn text_of(&self, selection: &sys::GhosttySelection) -> Result<BoundedOutput> {
+        let formatter = self.formatter(FormatterOptions::plain_text())?;
+        formatter.select(selection)?;
+        formatter.format_bounded(MAX_SELECTION_BYTES)
     }
 
     fn active_selection(&self) -> Result<Option<sys::GhosttySelection>> {

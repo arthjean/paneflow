@@ -6,6 +6,46 @@ use paneflow_terminal_ghostty as ghostty;
 
 use crate::host::CellSize;
 
+#[derive(Debug, Default)]
+pub(crate) struct Applied {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) outcome: Option<ghostty::PointerOutcome>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Hand {
+    pub(crate) client: Option<String>,
+    left_held: bool,
+    click_count: Option<u32>,
+}
+
+impl Hand {
+    fn selects(
+        &self,
+        input: &ghostty::MouseInput,
+        terminal: &mut ghostty::DisplayTerminal,
+        cell: CellSize,
+    ) -> ghostty::Result<Option<ghostty::PointerOutcome>> {
+        let Some(client) = self.client.as_deref() else {
+            return Ok(None);
+        };
+        let outcome = terminal.client_pointer(&ghostty::ClientPointer {
+            client,
+            action: input.action,
+            button: input.button,
+            left_held: self.left_held,
+            modifiers: input.modifiers,
+            x: input.x,
+            y: input.y,
+            cell_width: cell.width,
+            cell_height: cell.height,
+            click_count: self.click_count,
+            at: std::time::Instant::now(),
+        })?;
+        Ok((outcome != ghostty::PointerOutcome::LeftToTheProgram).then_some(outcome))
+    }
+}
+
 pub(crate) enum Event {
     Paste {
         text: String,
@@ -16,7 +56,25 @@ pub(crate) enum Event {
         input: ghostty::MouseInput,
         wheel: Option<(f32, f32, WheelUnit)>,
         grid: Option<(u16, u16, CellSize)>,
+        hand: Hand,
     },
+}
+
+fn engine_button(button: MouseButton) -> Option<ghostty::MouseButton> {
+    Some(match button {
+        MouseButton::Left => ghostty::MouseButton::Left,
+        MouseButton::Middle => ghostty::MouseButton::Middle,
+        MouseButton::Right => ghostty::MouseButton::Right,
+        MouseButton::Four => ghostty::MouseButton::Four,
+        MouseButton::Five => ghostty::MouseButton::Five,
+        MouseButton::Six => ghostty::MouseButton::Six,
+        MouseButton::Seven => ghostty::MouseButton::Seven,
+        MouseButton::Eight => ghostty::MouseButton::Eight,
+        MouseButton::Nine => ghostty::MouseButton::Nine,
+        MouseButton::Ten => ghostty::MouseButton::Ten,
+        MouseButton::Eleven => ghostty::MouseButton::Eleven,
+        MouseButton::None => return None,
+    })
 }
 
 fn pointer(x: f32, y: f32, mods: &str) -> Result<ghostty::MouseInput, &'static str> {
@@ -76,6 +134,8 @@ impl TryFrom<SurfaceEvent> for Event {
                 x_px,
                 y_px,
                 mods,
+                buttons,
+                click_count,
             } => {
                 let mut input = pointer(x_px, y_px, &mods)?;
                 input.action = match action {
@@ -83,42 +143,51 @@ impl TryFrom<SurfaceEvent> for Event {
                     MouseAction::Release => ghostty::MouseAction::Release,
                     MouseAction::Motion => ghostty::MouseAction::Motion,
                 };
-                input.button = match button {
-                    MouseButton::Left => Some(ghostty::MouseButton::Left),
-                    MouseButton::Middle => Some(ghostty::MouseButton::Middle),
-                    MouseButton::Right => Some(ghostty::MouseButton::Right),
-                    MouseButton::Four => Some(ghostty::MouseButton::Four),
-                    MouseButton::Five => Some(ghostty::MouseButton::Five),
-                    MouseButton::Six => Some(ghostty::MouseButton::Six),
-                    MouseButton::Seven => Some(ghostty::MouseButton::Seven),
-                    MouseButton::Eight => Some(ghostty::MouseButton::Eight),
-                    MouseButton::Nine => Some(ghostty::MouseButton::Nine),
-                    MouseButton::Ten => Some(ghostty::MouseButton::Ten),
-                    MouseButton::Eleven => Some(ghostty::MouseButton::Eleven),
-                    MouseButton::None => None,
+                let held = match buttons {
+                    Some(buttons) => buttons
+                        .into_iter()
+                        .map(engine_button)
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or("none is not a held button")?,
+                    None if action == MouseAction::Release => Vec::new(),
+                    None => engine_button(button).into_iter().collect(),
                 };
-                input.any_button_pressed = input.button.is_some() && action != MouseAction::Release;
+                input.button = engine_button(button).or_else(|| {
+                    let dragging = action == MouseAction::Motion;
+                    held.first().copied().filter(|_| dragging)
+                });
+                input.any_button_pressed = !held.is_empty();
                 Self::Pointer {
                     input,
                     wheel: None,
                     grid: None,
+                    hand: Hand {
+                        client: None,
+                        left_held: held.contains(&ghostty::MouseButton::Left),
+                        click_count,
+                    },
                 }
             }
             SurfaceEvent::Wheel {
                 delta_x,
                 delta_y,
+                delta_z,
                 unit,
                 x_px,
                 y_px,
                 mods,
             } => {
-                if !delta_x.is_finite() || !delta_y.is_finite() {
+                if [delta_x, delta_y, delta_z]
+                    .iter()
+                    .any(|delta| !delta.is_finite())
+                {
                     return Err("invalid wheel delta");
                 }
                 Self::Pointer {
                     input: pointer(x_px, y_px, &mods)?,
                     wheel: Some((delta_x, delta_y, unit)),
                     grid: None,
+                    hand: Hand::default(),
                 }
             }
         })
@@ -126,7 +195,35 @@ impl TryFrom<SurfaceEvent> for Event {
 }
 
 impl Event {
-    pub(crate) fn encode(
+    pub(crate) fn apply(
+        self,
+        terminal: &mut ghostty::DisplayTerminal,
+        cols: u16,
+        rows: u16,
+        cell: CellSize,
+    ) -> ghostty::Result<Applied> {
+        if let Self::Pointer {
+            input,
+            wheel: None,
+            grid,
+            hand,
+        } = &self
+        {
+            let shown = grid.map_or(cell, |(_, _, cell)| cell);
+            if let Some(outcome) = hand.selects(input, terminal, shown)? {
+                return Ok(Applied {
+                    bytes: Vec::new(),
+                    outcome: Some(outcome),
+                });
+            }
+        }
+        Ok(Applied {
+            bytes: self.encode(terminal, cols, rows, cell)?,
+            outcome: None,
+        })
+    }
+
+    fn encode(
         self,
         terminal: &mut ghostty::DisplayTerminal,
         cols: u16,
@@ -150,6 +247,7 @@ impl Event {
                 mut input,
                 wheel,
                 grid,
+                ..
             } => {
                 let (cols, rows, cell) = grid.unwrap_or((cols, rows, cell));
                 let mut encode = |input| {

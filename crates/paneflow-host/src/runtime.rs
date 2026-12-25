@@ -225,7 +225,7 @@ pub struct SpawnError(pub String);
 enum Command {
     SurfaceEvent(
         crate::surface_event::Event,
-        SyncSender<Result<usize, RuntimeError>>,
+        SyncSender<Result<(usize, Option<ghostty::PointerOutcome>), RuntimeError>>,
     ),
     Checkpoint(SyncSender<Result<Checkpoint, RuntimeError>>),
     CheckpointSize(SyncSender<Result<usize, RuntimeError>>),
@@ -888,7 +888,7 @@ impl SessionRuntime {
     pub(crate) fn surface_event(
         &self,
         event: crate::surface_event::Event,
-    ) -> Result<usize, RuntimeError> {
+    ) -> Result<(usize, Option<ghostty::PointerOutcome>), RuntimeError> {
         self.ask(|reply| Command::SurfaceEvent(event, reply))
     }
 
@@ -2530,14 +2530,15 @@ impl Session {
             }
             Command::SurfaceEvent(event, reply) => {
                 let result = event
-                    .encode(terminal, self.cols, self.rows, self.cell)
+                    .apply(terminal, self.cols, self.rows, self.cell)
                     .map_err(|error| RuntimeError::Engine(error.to_string()))
-                    .and_then(|bytes| {
-                        if bytes.is_empty() {
-                            Ok(0)
+                    .and_then(|applied| {
+                        let count = if applied.bytes.is_empty() {
+                            0
                         } else {
-                            self.send_input(bytes, InputOrigin::Typed)
-                        }
+                            self.send_input(applied.bytes, InputOrigin::Typed)?
+                        };
+                        Ok((count, applied.outcome))
                     });
                 let _ = reply.send(result);
             }
@@ -3256,9 +3257,10 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::MemoryUsage(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::SurfaceEvent(_, reply)
-        | Command::Input(_, _, reply)
-        | Command::InputParts(_, reply) => {
+        Command::SurfaceEvent(_, reply) => {
+            let _ = reply.send(Err(error));
+        }
+        Command::Input(_, _, reply) | Command::InputParts(_, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::CheckpointSize(reply) => {

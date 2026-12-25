@@ -4831,7 +4831,7 @@
       "stream": false
     },
     {
-      "description": "Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest.",
+      "description": "Sent to attached clients when something about a terminal changes: its title, working directory, foreground process, program status, resume record or bell, or when its session starts, runs again or exits. type names the terminal.* event and payload is its newest value; several changes of one kind in one flush send only the newest. terminal.selection_copied and terminal.url_clicked answer the mouse of one client: they go to that client alone, attached or not, and have no seq.",
       "examples": [
         {
           "payload": {
@@ -5049,6 +5049,27 @@
           "surface_id": 7,
           "ts": 1763600000000,
           "type": "terminal.resume_record_changed",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
+            "bytes": 10,
+            "text": "cargo test"
+          },
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.selection_copied",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
+            "url": "https://paneflow.dev/docs"
+          },
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.url_clicked",
           "workspace_id": 1
         }
       ],
@@ -6390,6 +6411,120 @@
               "type",
               "payload",
               "surface_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "bytes": {
+                    "description": "The size of the whole text in bytes",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "description": "Reads a longer text with terminal.blob_read, for this client alone and for a few minutes. Absent when text holds it; when both are absent the selection is too large to keep",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "text": {
+                    "description": "What was selected. Absent when it is over 4096 bytes",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "bytes"
+                ],
+                "type": "object"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": "string"
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when it happened",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.selection_copied"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ts",
+              "type",
+              "workspace_id",
+              "surface_id",
+              "session",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "url": {
+                    "description": "The address, exactly as the program wrote it. It can hold anything: check it before you open it",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "type": "object"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": "string"
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when it happened",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.url_clicked"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ts",
+              "type",
+              "workspace_id",
+              "surface_id",
+              "session",
+              "payload"
             ],
             "type": "object"
           }
@@ -23128,6 +23263,25 @@
                       "button": {
                         "$ref": "#/$defs/MouseButton"
                       },
+                      "buttons": {
+                        "description": "The buttons still held after this event. Motion with left held drags. Without it, the server takes button as held, except on a release",
+                        "items": {
+                          "$ref": "#/$defs/MouseButton"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "click_count": {
+                        "description": "On a press: 1 for a single click, 2 for a double, 3 for a triple. Without it, the server counts presses less than half a second apart",
+                        "format": "uint32",
+                        "minimum": 1,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
                       "mods": {
                         "type": "string"
                       },
@@ -23171,6 +23325,11 @@
                         "type": "number"
                       },
                       "delta_y": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "delta_z": {
+                        "description": "Movement on a third axis, for devices that have one. A terminal program has no way to hear it; other surfaces get it as it is",
                         "format": "float",
                         "type": "number"
                       },
@@ -24072,7 +24231,7 @@
             ]
           },
           "id": {
-            "description": "The id terminal.format gave; your newest output when absent",
+            "description": "The id terminal.format or terminal.selection_copied gave; your newest output when absent",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -24160,7 +24319,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Read the rest of an output terminal.format cut."
+      "summary": "Read the rest of an output terminal.format cut, or a long selection."
     },
     {
       "audience": "anyone",
