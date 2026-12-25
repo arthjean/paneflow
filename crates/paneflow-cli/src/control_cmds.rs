@@ -1,6 +1,8 @@
 use paneflow_ipc_client::IpcTransport;
 use serde_json::json;
 
+use paneflow_api::methods::target::TargetKind;
+
 use super::selector::resolve_in_layout;
 use super::{CliError, EXIT_OK};
 
@@ -29,10 +31,18 @@ pub fn new_workspace(
     Ok(EXIT_OK)
 }
 
-pub fn select(client: &impl IpcTransport, index: u64) -> Result<i32, CliError> {
+pub fn select(client: &impl IpcTransport, workspace: &str) -> Result<i32, CliError> {
+    let params = match workspace.parse::<u64>() {
+        Ok(index) => json!({ "index": index }),
+        Err(_) => {
+            super::selector::check(workspace)?;
+            let found = super::resolve_cmd::one(client, TargetKind::Workspace, workspace)?;
+            json!({ "workspace_id": found.workspace_id })
+        }
+    };
     let result = super::reject_legacy_error(
         client
-            .call("workspace.select", json!({ "index": index }))
+            .call("workspace.select", params)
             .map_err(CliError::runtime)?,
     )?;
     super::print_json(&result)?;
@@ -95,6 +105,9 @@ mod tests {
     }
     impl IpcTransport for RoutedTransport {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            if method == "target.resolve" {
+                return crate::selector::testing::resolve(self, params);
+            }
             if method == "surface.list" {
                 return Ok(json!({ "surfaces": [
                     { "surface_id": 12, "name": "backend" },
@@ -162,14 +175,23 @@ mod tests {
     #[test]
     fn select_out_of_range_legacy_error_is_nonzero_exit() {
         let fake = FakeTransport(json!({ "error": "Index out of bounds" }));
-        let err = select(&fake, 999).expect_err("legacy error must be non-zero exit");
+        let err = select(&fake, "999").expect_err("legacy error must be non-zero exit");
         assert_eq!(err.code, crate::EXIT_RUNTIME);
     }
 
     #[test]
     fn select_success_returns_ok() {
         let fake = FakeTransport(json!({ "selected": 2 }));
-        assert_eq!(select(&fake, 2).expect("ok"), EXIT_OK);
+        assert_eq!(select(&fake, "2").expect("ok"), EXIT_OK);
+    }
+
+    #[test]
+    fn a_workspace_chosen_by_name_is_selected_by_its_id_wherever_it_moved() {
+        let fake = RoutedTransport::new(json!({ "selected": 0 }));
+        select(&fake, "workspace 2").expect("ok");
+        let calls = fake.calls.borrow();
+        assert_eq!(calls[0].0, "workspace.select");
+        assert_eq!(calls[0].1, json!({"workspace_id": 2}));
     }
 
     struct RefusingTransport(String);

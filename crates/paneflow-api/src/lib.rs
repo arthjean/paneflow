@@ -13,6 +13,7 @@ pub mod places;
 pub mod principal;
 pub mod retry;
 pub mod schema;
+pub mod targets;
 pub mod time;
 
 pub use authorize::{Decision, Refusal, Scope, authorize};

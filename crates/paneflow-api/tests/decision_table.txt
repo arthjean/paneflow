@@ -260,6 +260,14 @@ terminal.input host window allowed:instance allowed:instance none
 terminal.input host pane allowed:instance allowed:instance none
 terminal.input host external allowed:instance allowed:instance none
 terminal.input host unverified refused:unverified_caller refused:unverified_caller none
+target.resolve host window allowed:instance allowed:instance none
+target.resolve host pane allowed:instance allowed:instance none
+target.resolve host external allowed:instance allowed:instance none
+target.resolve host unverified refused:unverified_caller refused:unverified_caller none
+target.complete host window allowed:instance allowed:instance none
+target.complete host pane allowed:instance allowed:instance none
+target.complete host external allowed:instance allowed:instance none
+target.complete host unverified refused:unverified_caller refused:unverified_caller none
 server.pairing.confirm host window allowed:instance allowed:instance none
 server.pairing.confirm host pane refused:principal_refused refused:principal_refused none
 server.pairing.confirm host external allowed:instance allowed:instance none

@@ -69,8 +69,13 @@ pub struct Created {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexParams {
-    #[schemars(required, description = "Zero-based workspace index")]
+    #[schemars(description = "Zero-based workspace index, unless workspace_id is given")]
     pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The workspace, wherever it moved. Send either this or index, not both"
+    )]
+    pub workspace_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -233,7 +238,7 @@ method! {
 method! {
     Select {
         name: "workspace.select",
-        summary: "Show the workspace at an index.",
+        summary: "Show a workspace, given by its id or its index.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -242,7 +247,7 @@ method! {
         ordered: true,
         params: IndexParams,
         result: Selected,
-        examples: [({"index": 1} => {"selected": 1})],
+        examples: [({"workspace_id": 3} => {"selected": 1})],
     }
 }
 

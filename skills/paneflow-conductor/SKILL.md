@@ -40,7 +40,7 @@ paneflow ls            # the panes themselves (surface_id, name, cwd, cmd)
 `state` is one of `thinking`, `waiting_for_input`, `finished`, `errored`,
 `idle` (a bare shell with no agent), or `unknown_running` (an agent
 Paneflow detected but cannot hook). Target any pane by its `surface_id`, its
-name, `cmdline:<substr>`, or `cwd:<path>`.
+name, `position:<n>` in its tab, `cmdline:<substr>`, or `cwd:<path>`.
 
 Every agent row also carries `hooked`. `hooked:true` means Paneflow receives the
 agent's lifecycle hooks: you get its `ai.stop` / `ai.notification` events and

@@ -25,6 +25,7 @@ mod server_selection;
 pub mod server_surfaces;
 mod sleeping_terminals;
 mod surface_types;
+mod targets;
 mod terminal_reads;
 mod undo_closes;
 
@@ -32,7 +33,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = listed_detached::REVISION;
+pub const API_REVISION: u32 = targets::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -251,6 +252,7 @@ impl History {
                 server_selection::revision(),
                 repeated_takes::revision(),
                 listed_detached::revision(),
+                targets::revision(),
             ],
         }
     }

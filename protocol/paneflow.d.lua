@@ -3359,6 +3359,41 @@ paneflow.system.ping = function(params) end
 ---@return integer? code
 paneflow.system.whoami = function(params) end
 
+---@class paneflow.target
+paneflow.target = {}
+
+---@class paneflow.target.complete.params
+---@field context? table Where the caller is, as in target.resolve. Without a scope, only its workspace offers tabs and surfaces
+---@field kinds ("workspace"|"tab"|"surface"|"client")[] What to complete, with the rules of target.resolve. Completions come in this order
+---@field prefix? string The text typed so far, ignoring case for labels. Empty for everything
+---@field scope? table
+
+---@class paneflow.target.complete.result
+---@field completions table[]
+
+---List the labels, positions and ids that start with a text, to complete a name as someone types it.
+---@param params paneflow.target.complete.params
+---@return paneflow.target.complete.result? result
+---@return string? message
+---@return integer? code
+paneflow.target.complete = function(params) end
+
+---@class paneflow.target.resolve.params
+---@field context? table Where the caller is. When absent, the pane the server knows the caller runs in. An empty object means nowhere, so every workspace counts the same. Ids that no longer exist are ignored
+---@field kinds ("workspace"|"tab"|"surface"|"client")[] What a query may name. client is only allowed alone
+---@field queries string[] The names to look up. An empty one asks for the default: the surface of the caller, its tab or its workspace, or without a caller what is shown
+---@field scope? table
+
+---@class paneflow.target.resolve.result
+---@field results table[]
+
+---Look up workspaces, tabs, surfaces or clients by id, label or position; each query says whether it names one thing, nothing or several.
+---@param params paneflow.target.resolve.params
+---@return paneflow.target.resolve.result? result
+---@return string? message
+---@return integer? code
+paneflow.target.resolve = function(params) end
+
 ---@class paneflow.terminal
 paneflow.terminal = {}
 
@@ -3929,13 +3964,14 @@ paneflow.workspace.list_surfaces = function(params) end
 paneflow.workspace.restore_layout = function(params) end
 
 ---@class paneflow.workspace.select.params
----@field index integer Zero-based workspace index
+---@field index? integer Zero-based workspace index, unless workspace_id is given
+---@field workspace_id? integer The workspace, wherever it moved. Send either this or index, not both
 
 ---@class paneflow.workspace.select.result
 ---@field selected integer
 
----Show the workspace at an index.
----@param params paneflow.workspace.select.params
+---Show a workspace, given by its id or its index.
+---@param params paneflow.workspace.select.params?
 ---@return paneflow.workspace.select.result? result
 ---@return string? message
 ---@return integer? code

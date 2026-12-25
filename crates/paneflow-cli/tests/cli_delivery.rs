@@ -296,9 +296,10 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
     let settled = instance.await_state("agent-turn", "finished");
     assert!(settled["state_seq"].is_u64(), "{settled}");
 
+    let named = format!("session:{session}");
     let echo_only = instance
         .cli(
-            &["send", "1", "echo pf-echo-only", "--submit", "--force"],
+            &["send", &named, "echo pf-echo-only", "--submit", "--force"],
             None,
         )
         .env(SUBMIT_START_TIMEOUT_ENV, "200")
@@ -320,7 +321,10 @@ fn a_submit_reports_a_start_only_after_a_state_transition() {
     assert_eq!(swept["state_seq"], settled["state_seq"], "{swept} {errors}");
 
     let child = instance
-        .cli(&["send", "1", "pf-real-turn", "--submit", "--force"], None)
+        .cli(
+            &["send", &named, "pf-real-turn", "--submit", "--force"],
+            None,
+        )
         .env(SUBMIT_START_TIMEOUT_ENV, UNTIL_THE_TURN_STARTS)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

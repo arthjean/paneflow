@@ -14640,7 +14640,7 @@
       "examples": [
         {
           "params": {
-            "index": 1
+            "workspace_id": 3
           },
           "result": {
             "selected": 1
@@ -14656,15 +14656,24 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "index": {
-            "description": "Zero-based workspace index",
+            "description": "Zero-based workspace index, unless workspace_id is given",
             "format": "uint",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "description": "The workspace, wherever it moved. Send either this or index, not both",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
-        "required": [
-          "index"
-        ],
         "title": "IndexParams",
         "type": "object"
       },
@@ -14688,7 +14697,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Show the workspace at an index."
+      "summary": "Show a workspace, given by its id or its index."
     },
     {
       "audience": "anyone",
@@ -25307,6 +25316,611 @@
       "scope_note": null,
       "stream": false,
       "summary": "Send text, pastes and keys to a terminal as one write that no other input can split."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "kinds": [
+              "surface"
+            ],
+            "queries": [
+              "tests"
+            ]
+          },
+          "result": {
+            "results": [
+              {
+                "query": "tests",
+                "status": "resolved",
+                "target": {
+                  "kind": "surface",
+                  "label": "tests",
+                  "ordinal": 2,
+                  "session": "123e4567-e89b-42d3-a456-426614174000",
+                  "surface_id": 7,
+                  "tab_id": 4,
+                  "where": "tab 1 of api",
+                  "workspace_id": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "params": {
+            "kinds": [
+              "tab"
+            ],
+            "queries": [
+              "position:9"
+            ],
+            "scope": {
+              "workspace": "api"
+            }
+          },
+          "result": {
+            "results": [
+              {
+                "query": "position:9",
+                "reason": "no tab is at position 9",
+                "status": "not_found"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "target.resolve",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "TargetContext": {
+            "properties": {
+              "client_id": {
+                "description": "The client of the caller, which an empty client query selects",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "description": "The surface of the caller. Its workspace is the workspace of the caller",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_id": {
+                "description": "The workspace of the caller, used when surface_id is absent or names nothing",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "TargetKind": {
+            "enum": [
+              "workspace",
+              "tab",
+              "surface",
+              "client"
+            ],
+            "type": "string"
+          },
+          "TargetScope": {
+            "properties": {
+              "tab": {
+                "description": "The only tab to search, named like a query. Empty for the tab of the caller, or for the tab shown",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspace": {
+                "description": "The only workspace to search, named like a query. The full id of a surface or a session names the workspace that holds it. Empty for the workspace of the caller, or for every workspace when the caller has none. Clients are limited to those attached to it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TargetContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the caller is. When absent, the pane the server knows the caller runs in. An empty object means nowhere, so every workspace counts the same. Ids that no longer exist are ignored"
+          },
+          "kinds": {
+            "description": "What a query may name. client is only allowed alone",
+            "items": {
+              "$ref": "#/$defs/TargetKind"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "queries": {
+            "description": "The names to look up. An empty one asks for the default: the surface of the caller, its tab or its workspace, or without a caller what is shown",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TargetScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kinds",
+          "queries"
+        ],
+        "title": "ResolveParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "TargetCandidate": {
+            "properties": {
+              "client_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/TargetKind"
+              },
+              "label": {
+                "description": "Its label, empty when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the surface; absent in the tiled layout",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ordinal": {
+                "description": "Its position from 1 in what holds it; absent when it has none",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The session a surface shows; absent while it runs nothing",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "description": "The surface. Absent for a session outside the layout, which session names",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "description": "The tab, or the one that holds the surface. Absent for a detached surface",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "where": {
+                "description": "Where it is, to show to a person: tab 2 of api, or the program of a client. Not meant to be parsed, and may be empty",
+                "type": "string"
+              },
+              "workspace_id": {
+                "description": "The workspace, or the one that holds the tab or the surface. Absent for a client and for a session of no workspace",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "label",
+              "where"
+            ],
+            "type": "object"
+          },
+          "TargetKind": {
+            "enum": [
+              "workspace",
+              "tab",
+              "surface",
+              "client"
+            ],
+            "type": "string"
+          },
+          "TargetResult": {
+            "properties": {
+              "candidates": {
+                "description": "Every match, when status is ambiguous",
+                "items": {
+                  "$ref": "#/$defs/TargetCandidate"
+                },
+                "type": "array"
+              },
+              "query": {
+                "description": "The query exactly as it was sent",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why nothing was chosen, to show to a person",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/TargetStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TargetCandidate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the query names, only when status is resolved"
+              }
+            },
+            "required": [
+              "query",
+              "status"
+            ],
+            "type": "object"
+          },
+          "TargetStatus": {
+            "enum": [
+              "resolved",
+              "not_found",
+              "ambiguous"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "results": {
+            "description": "One result for each query, in the order of queries",
+            "items": {
+              "$ref": "#/$defs/TargetResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "ResolveResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Look up workspaces, tabs, surfaces or clients by id, label or position; each query says whether it names one thing, nothing or several."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "kinds": [
+              "workspace"
+            ],
+            "prefix": "a"
+          },
+          "result": {
+            "completions": [
+              {
+                "form": "label",
+                "target": {
+                  "kind": "workspace",
+                  "label": "api",
+                  "ordinal": 1,
+                  "where": "",
+                  "workspace_id": 3
+                },
+                "value": "api"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "target.complete",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "TargetContext": {
+            "properties": {
+              "client_id": {
+                "description": "The client of the caller, which an empty client query selects",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "description": "The surface of the caller. Its workspace is the workspace of the caller",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_id": {
+                "description": "The workspace of the caller, used when surface_id is absent or names nothing",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "TargetKind": {
+            "enum": [
+              "workspace",
+              "tab",
+              "surface",
+              "client"
+            ],
+            "type": "string"
+          },
+          "TargetScope": {
+            "properties": {
+              "tab": {
+                "description": "The only tab to search, named like a query. Empty for the tab of the caller, or for the tab shown",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspace": {
+                "description": "The only workspace to search, named like a query. The full id of a surface or a session names the workspace that holds it. Empty for the workspace of the caller, or for every workspace when the caller has none. Clients are limited to those attached to it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TargetContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the caller is, as in target.resolve. Without a scope, only its workspace offers tabs and surfaces"
+          },
+          "kinds": {
+            "description": "What to complete, with the rules of target.resolve. Completions come in this order",
+            "items": {
+              "$ref": "#/$defs/TargetKind"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "prefix": {
+            "default": "",
+            "description": "The text typed so far, ignoring case for labels. Empty for everything",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TargetScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kinds"
+        ],
+        "title": "CompleteParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "TargetCandidate": {
+            "properties": {
+              "client_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/TargetKind"
+              },
+              "label": {
+                "description": "Its label, empty when it has none",
+                "type": "string"
+              },
+              "layer_id": {
+                "description": "The floating window that holds the surface; absent in the tiled layout",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ordinal": {
+                "description": "Its position from 1 in what holds it; absent when it has none",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The session a surface shows; absent while it runs nothing",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "description": "The surface. Absent for a session outside the layout, which session names",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_id": {
+                "description": "The tab, or the one that holds the surface. Absent for a detached surface",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "where": {
+                "description": "Where it is, to show to a person: tab 2 of api, or the program of a client. Not meant to be parsed, and may be empty",
+                "type": "string"
+              },
+              "workspace_id": {
+                "description": "The workspace, or the one that holds the tab or the surface. Absent for a client and for a session of no workspace",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "label",
+              "where"
+            ],
+            "type": "object"
+          },
+          "TargetCompletion": {
+            "properties": {
+              "form": {
+                "$ref": "#/$defs/TargetForm"
+              },
+              "target": {
+                "$ref": "#/$defs/TargetCandidate"
+              },
+              "value": {
+                "description": "The text to offer, which target.resolve accepts",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "form",
+              "target"
+            ],
+            "type": "object"
+          },
+          "TargetForm": {
+            "enum": [
+              "label",
+              "position",
+              "id"
+            ],
+            "type": "string"
+          },
+          "TargetKind": {
+            "enum": [
+              "workspace",
+              "tab",
+              "surface",
+              "client"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "completions": {
+            "description": "Every match; empty when nothing matches or a scope names nothing",
+            "items": {
+              "$ref": "#/$defs/TargetCompletion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "completions"
+        ],
+        "title": "CompleteResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the labels, positions and ids that start with a text, to complete a name as someone types it."
     },
     {
       "audience": "not_pane",

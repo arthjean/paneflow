@@ -73,6 +73,12 @@ impl Known {
             .is_some_and(|actions| actions.iter().any(|known| known == action))
     }
 
+    pub fn is_app(&self) -> bool {
+        self.description
+            .as_ref()
+            .is_some_and(|info| info.kind.as_deref() == Some(super::APP_KIND))
+    }
+
     pub fn is_attached_to(&self, workspace: u64) -> bool {
         self.attached.contains_key(&Some(workspace))
             || (self.attached.contains_key(&None) && !self.left.contains(&workspace))
@@ -90,7 +96,7 @@ impl Known {
         }
     }
 
-    fn told_description(&self, named: bool) -> Option<ClientDescription> {
+    pub fn told_description(&self, named: bool) -> Option<ClientDescription> {
         self.description.clone().map(|mut info| {
             if !named {
                 info.name = None;
@@ -199,12 +205,7 @@ impl Roster {
         self.all()
             .into_iter()
             .filter(|known| !known.is_lost() && known.is_attached_to(workspace))
-            .filter(|known| {
-                known
-                    .description
-                    .as_ref()
-                    .is_some_and(|info| info.kind.as_deref() == Some(super::APP_KIND))
-            })
+            .filter(Known::is_app)
             .filter_map(|known| {
                 let (order, _) = known.in_workspace(workspace, false, false)?;
                 Some((order, known.client_id))

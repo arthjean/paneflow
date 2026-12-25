@@ -37,6 +37,7 @@ pub mod launch;
 mod poll_profile;
 mod read_cmds;
 mod remote_install;
+mod resolve_cmd;
 mod resume_cmd;
 pub(crate) mod router;
 mod selector;
@@ -61,6 +62,8 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_RUNTIME: i32 = 1;
 pub const EXIT_TARGET: i32 = 3;
 pub const EXIT_TIMEOUT: i32 = 4;
+
+const TARGET_HELP: &str = "Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout";
 
 const VERBS: &[&str] = &[
     "api",
@@ -88,6 +91,7 @@ const VERBS: &[&str] = &[
     "host",
     "client",
     "hosts",
+    "resolve",
     "resume",
     "serve",
     "server",
@@ -360,7 +364,7 @@ enum Commands {
     #[command(alias = "read_pane", about = "Print a pane's scrollback")]
     Read {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
         #[arg(long, help = "Number of trailing lines (server clamps to 1..4000)")]
@@ -394,7 +398,7 @@ enum Commands {
     )]
     Search {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
         #[arg(help = "Pattern to search for")]
@@ -433,7 +437,7 @@ enum Commands {
         after_help = "Examples:\n  paneflow ports backend\n  paneflow -S studio ports 7 --json"
     )]
     Ports {
-        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        #[arg(help = TARGET_HELP)]
         target: String,
         #[arg(
             long,
@@ -444,7 +448,7 @@ enum Commands {
     #[command(about = "Read one surface's agent state (thinking / waiting / idle / errored / …)")]
     Status {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
         #[arg(
@@ -465,18 +469,26 @@ enum Commands {
         )]
         space: Option<String>,
     },
-    #[command(about = "Select a workspace by index")]
+    #[command(about = "Select a workspace")]
     Select {
-        #[arg(help = "Zero-based workspace index")]
-        index: u64,
+        #[arg(
+            value_name = "WORKSPACE",
+            help = "Zero-based workspace index, name, `position:<n>` counted from 1, or `workspace:<id>`"
+        )]
+        workspace: String,
     },
+    #[command(
+        about = "Find workspaces, tabs, surfaces or clients by id, name or position and print their ids",
+        after_help = "An id wins over a name, and a name over the end of a long id. A number is an id or a whole name, never the start of a name. Exits with 3 when a target names nothing, or several things, which it then lists.\n\nExamples:\n  paneflow resolve api\n  paneflow resolve --kind tab --workspace api position:2\n  paneflow -S studio resolve --kind surface 'cmdline:claude' --json"
+    )]
+    Resolve(resolve_cmd::ResolveArgs),
     #[command(about = "Split the active pane horizontally or vertically")]
     Split {
         #[arg(help = "`h`/`horizontal` (panes stacked) or `v`/`vertical` (side by side)")]
         direction: SplitDir,
         #[arg(
             long,
-            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
         )]
         target: Option<String>,
     },
@@ -491,7 +503,7 @@ enum Commands {
     )]
     Send {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
         #[arg(help = "Text to inject (no trailing carriage return is added by default)")]
@@ -537,7 +549,7 @@ enum Commands {
     #[command(about = "Give a targeted surface the keyboard focus")]
     Focus {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
     },
@@ -547,7 +559,7 @@ enum Commands {
     )]
     Key {
         #[arg(
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
+            help = TARGET_HELP
         )]
         target: String,
         #[arg(help = "Dash-separated keystroke description (\"escape\", \"ctrl-c\", \"alt-f\")")]
@@ -583,7 +595,7 @@ enum Commands {
         #[arg(
             long = "match",
             value_name = "SELECTOR",
-            help = "Target: surface id, name, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
+            help = "Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
         )]
         selector: String,
         #[arg(
@@ -1019,7 +1031,8 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::New { name, cwd, space } => {
             control_cmds::new_workspace(client, name.as_deref(), cwd.as_deref(), space.as_deref())
         }
-        Commands::Select { index } => control_cmds::select(client, index),
+        Commands::Select { workspace } => control_cmds::select(client, &workspace),
+        Commands::Resolve(args) => resolve_cmd::run(client, args),
         Commands::Surface(command) => surface_cmd::run(client, command),
         Commands::Split { direction, target } => {
             control_cmds::split(client, direction.as_ipc(), target.as_deref())

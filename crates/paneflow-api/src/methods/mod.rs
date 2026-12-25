@@ -107,6 +107,7 @@ pub mod session;
 pub mod surface;
 pub mod surface_type;
 pub mod system;
+pub mod target;
 pub mod terminal;
 pub mod tmux;
 pub mod worker;
@@ -322,6 +323,8 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<terminal::GetCwd>(),
         Descriptor::of::<terminal::GetProcess>(),
         Descriptor::of::<terminal::SendInput>(),
+        Descriptor::of::<target::Resolve>(),
+        Descriptor::of::<target::Complete>(),
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingClose>(),

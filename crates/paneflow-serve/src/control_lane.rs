@@ -1,4 +1,5 @@
 mod builtin;
+mod targets;
 
 pub use builtin::{runs_on_server, server_actions, starts_at_the_focused_pane};
 
@@ -428,6 +429,13 @@ impl WorkerLane for ControlLane {
         self.worker
             .upgrade()
             .map(|worker| worker.layout.layouts().current())
+            .unwrap_or_default()
+    }
+
+    fn target_places(&self) -> paneflow_api::targets::LayoutPlaces {
+        self.worker
+            .upgrade()
+            .map(|worker| targets::places_of(&worker.layout.current_state()))
             .unwrap_or_default()
     }
 

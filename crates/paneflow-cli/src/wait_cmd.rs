@@ -403,8 +403,9 @@ mod tests {
         status_calls: std::cell::Cell<usize>,
     }
     impl IpcTransport for HookedAgent {
-        fn call(&self, method: &str, _params: Value) -> Result<Value, String> {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "target.resolve" => crate::selector::testing::resolve(self, params),
                 "surface.list" => Ok(json!({
                     "surfaces": [{ "surface_id": 1u64, "name": "agent", "cmd": "claude", "cwd": "/tmp" }]
                 })),
@@ -537,8 +538,9 @@ mod tests {
         }
     }
     impl IpcTransport for FakeWait {
-        fn call(&self, method: &str, _params: Value) -> Result<Value, String> {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "target.resolve" => crate::selector::testing::resolve(self, params),
                 "surface.list" => Ok(json!({
                     "surfaces": [{ "surface_id": 1u64, "name": "agent", "cmd": "claude", "cwd": "/tmp" }]
                 })),
@@ -627,6 +629,7 @@ mod tests {
     impl IpcTransport for MultiWait {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "target.resolve" => crate::selector::testing::resolve(self, params),
                 "surface.list" => Ok(json!({
                     "surfaces": [
                         { "surface_id": 1u64, "name": "agent-a", "cmd": "agent", "cwd": "/tmp/a" },
@@ -717,8 +720,11 @@ mod tests {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             self.try_call(method, params).map_err(|e| e.to_string())
         }
-        fn try_call(&self, method: &str, _params: Value) -> Result<Value, IpcCallError> {
+        fn try_call(&self, method: &str, params: Value) -> Result<Value, IpcCallError> {
             match method {
+                "target.resolve" => {
+                    crate::selector::testing::resolve(self, params).map_err(IpcCallError::Failed)
+                }
                 "surface.list" => Ok(json!({
                     "surfaces": [{ "surface_id": 1u64, "name": "agent", "cmd": "claude", "cwd": "/tmp" }]
                 })),
@@ -883,8 +889,9 @@ mod tests {
         }
     }
     impl IpcTransport for NotDrawnYet {
-        fn call(&self, method: &str, _params: Value) -> Result<Value, String> {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "target.resolve" => crate::selector::testing::resolve_with_undrawn(self, params),
                 "surface.list" => {
                     self.lists.set(self.lists.get() + 1);
                     let left = self.undrawn_lists.get();

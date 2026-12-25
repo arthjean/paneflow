@@ -1,10 +1,11 @@
 use clap::Subcommand;
+use paneflow_api::methods::target::TargetKind;
+use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
 use super::{CliError, EXIT_OK};
 
 pub(crate) const CLIENT_ENV: &str = "PANEFLOW_CLIENT";
-const APP_KIND: &str = "app";
 
 #[derive(Subcommand, Debug)]
 pub enum ClientCommand {
@@ -12,28 +13,28 @@ pub enum ClientCommand {
     List {
         #[arg(
             long,
-            value_name = "ID",
-            help = "List only the clients attached to this workspace"
+            value_name = "WORKSPACE",
+            help = "List only the clients attached to this workspace, given by its id, its name or `position:<n>`"
         )]
-        workspace: Option<u64>,
+        workspace: Option<String>,
         #[arg(long, help = "Print the clients as JSON")]
         json: bool,
     },
     #[command(
         about = "Show one client and the actions it declared, as JSON",
-        long_about = "Show one client and the actions it declared, as JSON.\n\nName the client with --client or PANEFLOW_CLIENT: its id, the end of its id, or its label. Without a name the only connected app is shown.\n\nExamples:\n  paneflow client inspect\n  paneflow client inspect --client laptop"
+        long_about = "Show one client and the actions it declared, as JSON.\n\nName the client with --client or PANEFLOW_CLIENT: its id, its label, or the last 4 to 32 hexadecimal digits of its id. Without a name the only connected app is shown.\n\nExamples:\n  paneflow client inspect\n  paneflow client inspect --client laptop"
     )]
     Inspect {
         #[arg(
             long,
             value_name = "CLIENT",
-            help = "The id of a client, the end of its id, or its label; PANEFLOW_CLIENT by default"
+            help = "The id of a client, its label, or the last 4 to 32 hexadecimal digits of its id; PANEFLOW_CLIENT by default"
         )]
         client: Option<String>,
     },
     #[command(
         about = "Ask one client to run an action and print what it answers, as JSON",
-        long_about = "Ask one client to run an action and print what it answers, as JSON.\n\nName the client with --client or PANEFLOW_CLIENT: its id, the end of its id, or its label. Without a name the only connected app runs the action.\n\nExamples:\n  paneflow client perform list_actions\n  paneflow client perform dispatch_action --args '{\"name\": \"toggle_zoom\"}' --client laptop"
+        long_about = "Ask one client to run an action and print what it answers, as JSON.\n\nName the client with --client or PANEFLOW_CLIENT: its id, its label, or the last 4 to 32 hexadecimal digits of its id. Without a name the only connected app runs the action.\n\nExamples:\n  paneflow client perform list_actions\n  paneflow client perform dispatch_action --args '{\"name\": \"toggle_zoom\"}' --client laptop"
     )]
     Perform {
         #[arg(help = "An action the client performs, such as list_actions")]
@@ -47,7 +48,7 @@ pub enum ClientCommand {
         #[arg(
             long,
             value_name = "CLIENT",
-            help = "The id of a client, the end of its id, or its label; PANEFLOW_CLIENT by default"
+            help = "The id of a client, its label, or the last 4 to 32 hexadecimal digits of its id; PANEFLOW_CLIENT by default"
         )]
         client: Option<String>,
     },
@@ -55,7 +56,7 @@ pub enum ClientCommand {
 
 pub fn run(command: ClientCommand) -> Result<i32, CliError> {
     match command {
-        ClientCommand::List { workspace, json } => list(workspace, json)?,
+        ClientCommand::List { workspace, json } => list(workspace.as_deref(), json)?,
         ClientCommand::Inspect { client } => {
             let client_id = chosen(client)?;
             let inspected = super::server::call("client.inspect", json!({"client_id": client_id}))?;
@@ -93,7 +94,14 @@ fn clients(params: Value) -> Result<Vec<Value>, CliError> {
     }
 }
 
-fn list(workspace: Option<u64>, as_json: bool) -> Result<(), CliError> {
+fn list(workspace: Option<&str>, as_json: bool) -> Result<(), CliError> {
+    let workspace = workspace
+        .map(|named| {
+            super::selector::check(named)?;
+            super::resolve_cmd::one(super::server::server()?, TargetKind::Workspace, named)
+        })
+        .transpose()?
+        .and_then(|found| found.workspace_id);
     let clients = clients(json!({"workspace_id": workspace}))?;
     if as_json {
         return super::print_json(&json!({"clients": clients}));
@@ -132,87 +140,77 @@ fn line(client: &Value) -> String {
 fn chosen(named: Option<String>) -> Result<String, CliError> {
     let named = named
         .or_else(|| std::env::var(CLIENT_ENV).ok())
-        .filter(|named| !named.is_empty());
-    select(&clients(json!({}))?, named.as_deref()).map_err(CliError::runtime)
+        .unwrap_or_default();
+    find(super::server::server()?, &named)
 }
 
-fn select(clients: &[Value], named: Option<&str>) -> Result<String, String> {
-    let connected: Vec<&Value> = clients
-        .iter()
-        .filter(|client| client["connection_state"] == "connected")
-        .collect();
-    let id = |client: &Value| client["client_id"].as_str().unwrap_or_default().to_owned();
-    let found: Vec<String> = match named {
-        None => connected
-            .iter()
-            .filter(|client| client["info"]["kind"] == APP_KIND)
-            .map(|client| id(client))
-            .collect(),
-        Some(named) => {
-            let tests: [&dyn Fn(&Value) -> bool; 3] = [
-                &|client| id(client) == named,
-                &|client| client["info"]["label"] == named,
-                &|client| id(client).ends_with(named),
-            ];
-            tests
-                .iter()
-                .map(|test| {
-                    connected
-                        .iter()
-                        .filter(|client| test(client))
-                        .map(|client| id(client))
-                        .collect::<Vec<_>>()
-                })
-                .find(|found| !found.is_empty())
-                .unwrap_or_default()
-        }
-    };
-    match (found.as_slice(), named) {
-        ([client], _) => Ok(client.clone()),
-        ([], Some(named)) => Err(format!(
-            "no connected client is '{named}'; see `paneflow client list`"
-        )),
-        ([], None) => Err("no app is connected to the server".to_owned()),
-        (several, _) => Err(format!(
-            "{} clients match; name one with --client: {}",
-            several.len(),
-            several.join(", ")
-        )),
-    }
+fn find(server: &impl IpcTransport, named: &str) -> Result<String, CliError> {
+    super::resolve_cmd::one(server, TargetKind::Client, named)
+        .map_err(|error| {
+            if named.trim().is_empty() {
+                CliError::target(format!("{}; name one with --client", error.message))
+            } else {
+                error
+            }
+        })?
+        .client_id
+        .ok_or_else(|| CliError::runtime("the server gave a client without an id"))
 }
 
 #[cfg(test)]
 mod tests {
+    use paneflow_api::targets::{ClientFacts, Directory, LayoutPlaces};
+
     use super::*;
 
-    fn client(id: &str, kind: &str, label: Option<&str>, state: &str) -> Value {
-        json!({"client_id": id, "connection_state": state, "info": {"kind": kind, "label": label}})
+    struct Clients(Vec<ClientFacts>);
+
+    impl IpcTransport for Clients {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            assert_eq!(method, "target.resolve");
+            let asked = serde_json::from_value(params).map_err(|error| error.to_string())?;
+            let directory = Directory::new(LayoutPlaces::default(), Vec::new(), self.0.clone());
+            directory
+                .resolve(&asked, &directory.caller_at(&Default::default()))
+                .map(|result| json!(result))
+        }
+    }
+
+    fn client(id: &str, is_app: bool, label: &str) -> ClientFacts {
+        ClientFacts {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            is_app,
+            ..ClientFacts::default()
+        }
     }
 
     #[test]
     fn a_client_is_named_by_its_id_its_label_or_the_end_of_its_id() {
-        let clients = [
-            client("client:aa11", "app", Some("desk"), "connected"),
-            client("client:bb11", "cli", Some("aa11"), "connected"),
-            client("client:cc22", "app", Some("old"), "lost"),
-        ];
-        let select = |named| select(&clients, named);
-        assert_eq!(select(None).as_deref(), Ok("client:aa11"));
-        assert_eq!(select(Some("client:bb11")).as_deref(), Ok("client:bb11"));
-        assert_eq!(select(Some("desk")).as_deref(), Ok("client:aa11"));
-        assert_eq!(select(Some("aa11")).as_deref(), Ok("client:bb11"));
-        assert_eq!(select(Some("b11")).as_deref(), Ok("client:bb11"));
-        assert!(select(Some("11")).unwrap_err().contains("2 clients match"));
-        assert!(select(Some("old")).unwrap_err().contains("no connected"));
+        let clients = Clients(vec![
+            client("client:aa11", true, "desk"),
+            client("client:bb11", false, "aa11"),
+        ]);
+        let select = |named| find(&clients, named).map_err(|error| error.message);
+        assert_eq!(select("").as_deref(), Ok("client:aa11"));
+        assert_eq!(select("client:bb11").as_deref(), Ok("client:bb11"));
+        assert_eq!(select("desk").as_deref(), Ok("client:aa11"));
+        assert_eq!(select("aa11").as_deref(), Ok("client:bb11"));
+        assert_eq!(select("bb11").as_deref(), Ok("client:bb11"));
+        let missed = find(&clients, "old").unwrap_err();
+        assert_eq!(missed.code, super::super::EXIT_TARGET);
+        assert!(missed.message.contains("no client"), "{}", missed.message);
     }
 
     #[test]
     fn without_a_name_exactly_one_connected_app_is_needed() {
-        assert!(select(&[], None).is_err());
-        let two = [
-            client("a", "app", None, "connected"),
-            client("b", "app", None, "connected"),
-        ];
-        assert!(select(&two, None).unwrap_err().contains("a, b"));
+        assert!(find(&Clients(Vec::new()), "").is_err());
+        let two = Clients(vec![
+            client("client:a", true, ""),
+            client("client:b", true, ""),
+        ]);
+        let several = find(&two, "").unwrap_err().message;
+        assert!(several.contains("client:a(?), client:b(?)"), "{several}");
+        assert!(several.contains("2 clients match"), "{several}");
     }
 }

@@ -5,6 +5,7 @@ mod hosts;
 mod ownership;
 mod roster;
 mod selections;
+mod targets;
 mod terminal_input;
 mod terminal_reads;
 mod tmux;
@@ -3228,6 +3229,9 @@ impl HostApi {
                     ))
                 }
             };
+        }
+        if targets::METHODS.contains(&method) {
+            return self.find_targets(&call, params);
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;

@@ -806,10 +806,15 @@ pub(crate) fn workspace_select(
     worker: &Arc<Worker>,
     call: Call<'_, workspace::IndexParams>,
 ) -> Result<Value, ServeError> {
-    let Some(index) = call.params.index else {
-        return Err(invalid("missing 'index' parameter"));
-    };
     let state = worker.layout.current_state();
+    let index = match (call.params.index, call.params.workspace_id) {
+        (Some(index), None) => index,
+        (None, Some(id)) => state
+            .workspace_index(WorkspaceId(id))
+            .ok_or_else(|| invalid(format!("workspace {id} not found")))?,
+        (None, None) => return Err(invalid("missing 'index' parameter")),
+        (Some(_), Some(_)) => return Err(invalid("send either index or workspace_id, not both")),
+    };
     let ws = state
         .workspaces
         .get(index)

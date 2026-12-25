@@ -148,6 +148,8 @@ pub trait WorkerLane: Send + Sync {
         session: &paneflow_config::schema::SessionId,
     ) -> Option<crate::drawn::DrawnProgram>;
 
+    fn target_places(&self) -> paneflow_api::targets::LayoutPlaces;
+
     fn surface_types(&self) -> SurfaceTypeList;
 
     fn surface_api_call(&self, params: &Value) -> Option<(&'static str, Value)>;

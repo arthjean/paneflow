@@ -24,6 +24,8 @@ mod replaced_session;
 mod round_trip;
 #[path = "workspace_view/set_aside.rs"]
 mod set_aside;
+#[path = "workspace_view/targets.rs"]
+mod targets;
 #[path = "workspace_view/terminal_reads.rs"]
 mod terminal_reads;
 #[path = "workspace_view/undo.rs"]

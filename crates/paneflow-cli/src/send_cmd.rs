@@ -285,6 +285,9 @@ mod tests {
     }
     impl IpcTransport for ScriptedTransport {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            if method == "target.resolve" {
+                return crate::selector::testing::resolve(self, params);
+            }
             if method == "surface.list" {
                 return Ok(json!({ "surfaces": [
                     { "surface_id": 12, "name": "shard-api" },

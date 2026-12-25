@@ -702,22 +702,19 @@ fn a_layout_command_never_takes_a_session_outside_the_layout_for_a_pane() {
         let refused = outsider.refusal(args);
         assert!(refused.contains(&by_session), "{args:?}: {refused}");
     }
-    for args in [
-        &["surface", "close", &number][..],
-        &["surface", "detach", &number],
-        &["read", &number],
-        &["send", &number, "x"],
-        &["focus", &number],
-    ] {
-        let refused = outsider.refusal(args);
-        assert!(refused.contains("ambiguous"), "{args:?}: {refused}");
-        assert!(refused.contains(&by_surface), "{args:?}: {refused}");
-        assert!(refused.contains(&by_session), "{args:?}: {refused}");
-    }
     let home = outsider.home.path();
-    let moved = ok(home, &["surface", "detach", &by_surface]);
+    ok(home, &["send", &number, "for-the-pane"]);
+    ok(home, &["focus", &number]);
+    let deadline = Instant::now() + SETTLE;
+    while !ok_text(home, &["read", &number]).contains("for-the-pane") {
+        assert!(Instant::now() < deadline, "the pane never got the text");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let alone = ok_text(home, &["read", &by_session]);
+    assert!(!alone.contains("for-the-pane"), "{alone}");
+    let moved = ok(home, &["surface", "detach", &number]);
     assert_eq!(moved["surface_id"], outsider.surface, "{moved}");
-    ok(home, &["surface", "close", &by_surface]);
+    ok(home, &["surface", "close", &number]);
     let deadline = Instant::now() + SETTLE;
     while outsider.live().contains(&outsider.placed) {
         assert!(Instant::now() < deadline, "the closed pane still runs");

@@ -64,17 +64,22 @@ impl From<HostError> for ControlError {
     }
 }
 
+pub(crate) fn numbered_sessions(host: &SessionHost) -> Vec<(u64, SessionSummary)> {
+    let mut sessions = host.list(None);
+    sessions.sort_by(|a, b| a.manifest.session.cmp(&b.manifest.session));
+    (1..).zip(sessions).collect()
+}
+
 #[derive(Debug, Default)]
 pub struct ConnectionAliases {
     aliases: Vec<(u64, SessionId)>,
 }
 
 impl ConnectionAliases {
-    pub fn refresh(&mut self, sessions: &[SessionSummary]) {
+    pub fn refresh(&mut self, sessions: &[(u64, SessionSummary)]) {
         self.aliases = sessions
             .iter()
-            .enumerate()
-            .map(|(index, summary)| (index as u64 + 1, summary.manifest.session.clone()))
+            .map(|(alias, summary)| (*alias, summary.manifest.session.clone()))
             .collect();
     }
 
@@ -208,7 +213,7 @@ fn current_observation(summary: &SessionSummary) -> Option<&RuntimeObservation> 
         .and_then(|runtime| runtime.current_observation.as_ref())
 }
 
-fn foreground_command(summary: &SessionSummary) -> Option<&str> {
+pub(crate) fn foreground_command(summary: &SessionSummary) -> Option<&str> {
     current_observation(summary)
         .map(|observation| observation.process_name.trim())
         .filter(|name| !name.is_empty())
@@ -414,16 +419,12 @@ fn answer(
         })),
         "surface.list" => {
             let scope = read_scope(host, params)?;
-            let mut sessions: Vec<SessionSummary> = host
-                .list(None)
-                .into_iter()
-                .filter(|summary| {
-                    scope.as_ref().is_none_or(|scope| {
-                        scope.admits(&summary.manifest.session, &summary.manifest.workspace)
-                    })
+            let mut sessions = numbered_sessions(host);
+            sessions.retain(|(_, summary)| {
+                scope.as_ref().is_none_or(|scope| {
+                    scope.admits(&summary.manifest.session, &summary.manifest.workspace)
                 })
-                .collect();
-            sessions.sort_by(|a, b| a.manifest.session.cmp(&b.manifest.session));
+            });
             aliases.refresh(&sessions);
             let detached = host
                 .worker_lane()
@@ -431,10 +432,9 @@ fn answer(
                 .unwrap_or_default();
             let surfaces: Vec<Value> = sessions
                 .iter()
-                .enumerate()
-                .map(|(index, summary)| {
+                .map(|(alias, summary)| {
                     let detached = detached.contains(&summary.manifest.session);
-                    surface_value(index as u64 + 1, summary, detached)
+                    surface_value(*alias, summary, detached)
                 })
                 .collect();
             let mut result = json!({
@@ -552,13 +552,11 @@ fn answer(
             Ok(json!(host.announcements(&session, take)?))
         }
         "fleet.list" => {
-            let mut sessions = host.list(None);
-            sessions.sort_by(|a, b| a.manifest.session.cmp(&b.manifest.session));
+            let sessions = numbered_sessions(host);
             aliases.refresh(&sessions);
             let agents: Vec<Value> = sessions
                 .iter()
-                .enumerate()
-                .filter_map(|(index, summary)| {
+                .filter_map(|(alias, summary)| {
                     current_hook(
                         summary.manifest.generation,
                         summary.manifest.last_hook.as_ref(),
@@ -568,7 +566,7 @@ fn answer(
                         summary.manifest.last_hook.as_ref(),
                         now_ms,
                     );
-                    agent.insert("surface_id".to_string(), json!(index as u64 + 1));
+                    agent.insert("surface_id".to_string(), json!(alias));
                     agent.insert("surface_name".to_string(), json!(surface_name(summary)));
                     agent.insert("session".to_string(), json!(summary.manifest.session));
                     agent.insert("generation".to_string(), json!(summary.manifest.generation));
@@ -760,8 +758,9 @@ mod tests {
             summary(second.clone(), None, "/b"),
         ];
         sessions.sort_by(|a, b| a.manifest.session.cmp(&b.manifest.session));
+        let sessions: Vec<_> = (1..).zip(sessions).collect();
         aliases.refresh(&sessions);
-        let expected = sessions[0].manifest.session.clone();
+        let expected = sessions[0].1.manifest.session.clone();
         assert_eq!(
             resolve_session(&aliases, &json!({"surface_id": 1})).unwrap(),
             expected
