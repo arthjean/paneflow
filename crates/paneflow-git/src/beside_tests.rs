@@ -1509,6 +1509,63 @@ fn a_commit_the_user_made_is_kept_when_git_cannot_read_it() {
 }
 
 #[test]
+fn a_commit_the_user_made_is_kept_when_the_git_directory_becomes_a_link() {
+    for (kind, create) in CREATIONS {
+        let bench = Bench::new();
+        let _root = scoped_root(bench.at("worktrees"));
+        let repo = bench.repo("repo");
+        let _pane = open_a_pane_in(&bench, &repo);
+        let (git_dir, aside) = (repo.join(".git"), repo.join("aside"));
+        let outside = bench.at("outside");
+        copy_folder(&git_dir, &outside);
+        let untouched = everything_in(&outside);
+        let place = Rc::new(RefCell::new(None));
+        let refused = {
+            let (git_dir, aside, outside) = (git_dir.clone(), aside.clone(), outside.clone());
+            let (checkouts, place) = (bench.at("worktrees"), Rc::clone(&place));
+            let slow = RefCell::new(None);
+            let _user = PaneAtWork::on(move |moment| {
+                if moment != Moment::BetweenSteps || slow.borrow().is_some() {
+                    return;
+                }
+                let Some(made) = checkouts_in(&checkouts).pop() else {
+                    return;
+                };
+                let pointer = std::fs::read_to_string(made.join(".git")).unwrap_or_default();
+                let entry = pointer.trim().trim_start_matches("gitdir: ");
+                if entry.is_empty() || !Path::new(entry).join("HEAD").exists() {
+                    return;
+                }
+                fixture::run(&made, &["checkout", "-q", "--detach"]);
+                std::fs::write(made.join("b.txt"), "b\n").unwrap();
+                fixture::commit_all(&made, "by the user");
+                if std::fs::rename(&git_dir, &aside).is_ok() {
+                    link_directory(&outside, &git_dir).unwrap();
+                }
+                *place.borrow_mut() = Some(made);
+                *slow.borrow_mut() = Some(crate::command::OutOfTime::once_after(0));
+            });
+            create(&repo, "feat/x").unwrap_err()
+        };
+        if aside.exists() {
+            unlink_directory(&git_dir).unwrap();
+            std::fs::rename(&aside, &git_dir).unwrap();
+        }
+        let place = place.take().unwrap();
+
+        assert_eq!(everything_in(&outside), untouched, "{kind}: {refused}");
+        let subject = fixture::run(&place, &["log", "-1", "--format=%s"]);
+        assert_eq!(subject.trim(), "by the user", "{kind}: {refused}");
+        assert_eq!(fixture::run(&place, &["status", "--porcelain"]), "");
+        let named = format!(
+            "The worktree at {} is left",
+            crate::work_tree::shown(&place)
+        );
+        assert!(refused.contains(&named), "{kind}: {refused}");
+    }
+}
+
+#[test]
 fn a_leftover_is_refused_with_how_to_clear_it_and_no_name_in_a_command() {
     let bench = Bench::new();
     let _root = scoped_root(bench.at("worktrees"));

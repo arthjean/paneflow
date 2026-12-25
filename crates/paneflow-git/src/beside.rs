@@ -253,12 +253,16 @@ fn add_undoing(
     a_step_is_done();
     make_it_usable(&registered, &entry, undo)?;
     let (used, commit) = (checkout.to_path_buf(), start.commit.clone());
-    let (of, its_entry) = (repo.to_path_buf(), registered.path().to_path_buf());
+    let of = repo.to_path_buf();
+    let made = MadeByPaneflow::of(&registered, &entry, branch.as_ref())?;
     let lock = branch
         .as_ref()
         .map(|branch| (Rc::clone(&branch.folder), Rc::clone(&branch.lock)));
     undo.unless(move || {
-        let why = match commit_registered_in(&of, &its_entry) {
+        if made.is_unchanged() {
+            return None;
+        }
+        let why = match commit_registered_in(&of, made.registered.path()) {
             Ok(now) if now == commit => return None,
             Ok(_) => "it is already on another commit".to_string(),
             Err(error) => format!("Paneflow cannot tell whether it has a new commit: {error}"),
@@ -284,6 +288,42 @@ fn add_undoing(
         );
     }
     Ok(start.commit)
+}
+
+struct MadeByPaneflow {
+    registered: Rc<Folder>,
+    files: Vec<(Rc<Folder>, OsString, Vec<u8>)>,
+}
+
+impl MadeByPaneflow {
+    fn of(
+        registered: &Rc<Folder>,
+        entry: &Path,
+        branch: Option<&LockedBranch>,
+    ) -> Result<Self, String> {
+        let head = std::fs::read(entry.join(HEAD)).map_err(|error| error.to_string())?;
+        let head = (Rc::clone(registered), HEAD.into(), head);
+        let branch = branch.map(|branch| {
+            (
+                Rc::clone(&branch.folder),
+                branch.last_name.clone(),
+                branch.contents.clone(),
+            )
+        });
+        Ok(Self {
+            registered: Rc::clone(registered),
+            files: std::iter::once(head).chain(branch).collect(),
+        })
+    }
+
+    fn is_unchanged(&self) -> bool {
+        self.files.iter().all(|(folder, name, contents)| {
+            let cap = u64::try_from(contents.len()).unwrap_or(u64::MAX);
+            folder
+                .read(name, cap)
+                .is_ok_and(|now| now.as_ref() == Some(contents))
+        })
+    }
 }
 
 fn commit_registered_in(repo: &Path, entry: &Path) -> Result<String, String> {
