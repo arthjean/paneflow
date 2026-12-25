@@ -367,7 +367,7 @@ fn carried_cell(pixels: u32, cells: u16, fallback: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::limits::MAX_RESTORED_SCREEN_BYTES;
     use crate::{Point, Rgb};
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(oldest_row(&mut restored), oldest);
     }
 
-    fn records(snapshot: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    pub(crate) fn records(snapshot: &[u8]) -> Vec<(u16, Vec<u8>)> {
         let mut rest = &snapshot[10..];
         let mut records = Vec::new();
         while !rest.is_empty() {
@@ -862,7 +862,7 @@ mod tests {
         records
     }
 
-    fn sealed(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn sealed(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
         let mut snapshot = b"GHOSTSNP\x01\x00".to_vec();
         for (tag, payload) in records {
             let mut covered = tag.to_le_bytes().to_vec();

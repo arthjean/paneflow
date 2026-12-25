@@ -5,9 +5,25 @@ use crate::{GhosttyError, Result};
 
 const MAGIC_AND_VERSION: [u8; 10] = *b"GHOSTSNP\x01\x00";
 const TERMINAL: u16 = 1;
+const SCREEN: u16 = 2;
 const PAGE: u16 = 3;
 const READY: u16 = 5;
 const FINISH: u16 = 6;
+const IMAGE_STORAGE: u16 = 8;
+const IMAGE_PIXELS: u16 = 9;
+const IMAGE_PAGE_PLACEMENTS: u16 = 10;
+
+const TERMINAL_HEADER_BYTES: usize = 103;
+const PALETTE_BYTES: u64 = 256 * 3;
+const SAVED_CURSOR_BYTES: u64 = 23;
+const IMPLICIT_LINK: u8 = 1;
+const EXPLICIT_LINK: u8 = 2;
+
+const SMALLEST_PLACEMENT_BYTES: u64 = 46;
+
+const RESTORED_IMAGE: u64 = 320;
+const RESTORED_PLACEMENT: u64 = 320;
+const RESTORED_FRAME: u64 = 64;
 
 const OS_PAGE: u64 = 16 * 1024;
 const ROW: u64 = 8;
@@ -95,10 +111,105 @@ fn chunks(bytes: u64, chunk: u64) -> u64 {
     words * (8 + 64 * chunk)
 }
 
-fn empty_screens(header: &[u8; 25]) -> u64 {
+fn empty_screens(header: &[u8; TERMINAL_HEADER_BYTES]) -> u64 {
     let short = |at: usize| u64::from(u16::from_le_bytes([header[at], header[at + 1]]));
     let grid = short(2) * (ROW + CELL * short(0));
     short(23).min(2) * (2 * grid + POOLED.bytes())
+}
+
+struct Payload<'a, R> {
+    snapshot: &'a mut R,
+    unread: u64,
+}
+
+impl<R: Read> Payload<'_, R> {
+    fn claim(&mut self, bytes: u64) -> Result<()> {
+        self.unread = self.unread.checked_sub(bytes).ok_or_else(|| {
+            GhosttyError::InvalidSnapshot("a record announces more than it holds".into())
+        })?;
+        Ok(())
+    }
+
+    fn array<const LEN: usize>(&mut self) -> Result<[u8; LEN]> {
+        self.claim(LEN as u64)?;
+        let mut bytes = [0; LEN];
+        fill(self.snapshot, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn long(&mut self) -> Result<u64> {
+        Ok(u64::from(u32::from_le_bytes(self.array()?)))
+    }
+
+    fn skip(&mut self, bytes: u64) -> Result<()> {
+        self.claim(bytes)?;
+        pass(self.snapshot, bytes)
+    }
+
+    fn text(&mut self) -> Result<u64> {
+        let length = self.long()?;
+        self.skip(length)?;
+        Ok(length)
+    }
+
+    fn terminal_state(&mut self, header: &[u8; TERMINAL_HEADER_BYTES]) -> Result<()> {
+        let columns = u64::from(u16::from_le_bytes([header[0], header[1]]));
+        self.skip(columns.div_ceil(8) + PALETTE_BYTES)?;
+        let overrides: u32 = self.array::<32>()?.iter().map(|byte| byte.count_ones()).sum();
+        self.skip(u64::from(overrides) * 3)?;
+        self.text()?;
+        self.text()?;
+        Ok(())
+    }
+
+    fn screen(&mut self) -> Result<()> {
+        let [.., has_saved_cursor] = self.array::<53>()?;
+        if has_saved_cursor != 0 {
+            self.skip(SAVED_CURSOR_BYTES)?;
+        }
+        match self.array()? {
+            [IMPLICIT_LINK] => self.skip(4)?,
+            [EXPLICIT_LINK] if self.text()? > 0 => {}
+            _ => return Ok(()),
+        }
+        self.text()?;
+        Ok(())
+    }
+
+    fn placements(&mut self, count: u64) -> Result<u64> {
+        self.skip(count * SMALLEST_PLACEMENT_BYTES)?;
+        Ok(count * RESTORED_PLACEMENT)
+    }
+
+    fn image_storage(&mut self) -> Result<u64> {
+        self.skip(10)?;
+        let images = self.long()?;
+        let placements = self.long()?;
+        self.skip(1)?;
+        let mut frames = 0;
+        for _ in 0..images {
+            let [.., animated] = self.array::<27>()?;
+            if animated != 0 {
+                self.skip(17)?;
+                let count = self.long()?;
+                self.skip(count * 12)?;
+                frames += count;
+            }
+        }
+        Ok(images * RESTORED_IMAGE + frames * RESTORED_FRAME + self.placements(placements)?)
+    }
+
+    fn image_pixels(&mut self) -> Result<()> {
+        self.skip(10)?;
+        let length = u64::from_le_bytes(self.array()?);
+        self.skip(length)
+    }
+
+    fn page_placements(&mut self) -> Result<u64> {
+        self.skip(2)?;
+        let count = self.long()?;
+        self.placements(count)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,25 +234,26 @@ pub(crate) fn measure(mut snapshot: impl Read) -> Result<SnapshotRoom> {
     };
     let mut kept_end = 0;
     let mut in_history = false;
+    let mut image_records = 0;
     loop {
         let mut record = [0; 10];
         fill(&mut snapshot, &mut record)?;
         let tag = u16::from_le_bytes([record[0], record[1]]);
-        let payload = u32::from_le_bytes([record[2], record[3], record[4], record[5]]);
-        let mut unread = u64::from(payload);
-        let record_end = room.length + record.len() + payload as usize;
+        let length = u32::from_le_bytes([record[2], record[3], record[4], record[5]]);
+        let record_end = room.length + record.len() + length as usize;
+        let mut payload = Payload {
+            snapshot: &mut snapshot,
+            unread: u64::from(length),
+        };
         match tag {
-            TERMINAL if payload >= 25 => {
-                let mut header = [0; 25];
-                fill(&mut snapshot, &mut header)?;
-                unread -= 25;
+            TERMINAL => {
+                let header = payload.array()?;
                 room.reserve(empty_screens(&header))?;
+                payload.terminal_state(&header)?;
             }
-            PAGE if payload >= 20 => {
-                let mut header = [0; 20];
-                fill(&mut snapshot, &mut header)?;
-                unread -= 20;
-                let page = PageCapacity::announced(&header).reserved();
+            SCREEN => payload.screen()?,
+            PAGE => {
+                let page = PageCapacity::announced(&payload.array()?).reserved();
                 if !in_history {
                     room.reserve(page)?;
                 } else if page > MAX_RESTORED_SCREEN_BYTES as u64 {
@@ -156,13 +268,16 @@ pub(crate) fn measure(mut snapshot: impl Read) -> Result<SnapshotRoom> {
                 }
             }
             READY => in_history = true,
+            IMAGE_STORAGE => image_records += payload.image_storage()?,
+            IMAGE_PIXELS => payload.image_pixels()?,
+            IMAGE_PAGE_PLACEMENTS => image_records += payload.page_placements()?,
             _ => {}
         }
-        let skipped = io::copy(&mut snapshot.by_ref().take(unread), &mut io::sink())
-            .map_err(|error| unreadable(&error))?;
-        if skipped < unread {
-            return Err(unreadable(&ErrorKind::UnexpectedEof.into()));
+        if image_records > MAX_RESTORED_SCREEN_BYTES as u64 {
+            return Err(too_large());
         }
+        let unread = payload.unread;
+        pass(&mut snapshot, unread)?;
         room.length = record_end;
         if tag == FINISH {
             return Ok(room);
@@ -197,6 +312,15 @@ fn fill(snapshot: &mut impl Read, bytes: &mut [u8]) -> Result<()> {
         .map_err(|error| unreadable(&error))
 }
 
+fn pass(snapshot: &mut impl Read, bytes: u64) -> Result<()> {
+    let passed = io::copy(&mut snapshot.take(bytes), &mut io::sink())
+        .map_err(|error| unreadable(&error))?;
+    if passed < bytes {
+        return Err(unreadable(&ErrorKind::UnexpectedEof.into()));
+    }
+    Ok(())
+}
+
 fn unreadable(error: &io::Error) -> GhosttyError {
     GhosttyError::InvalidSnapshot(if error.kind() == ErrorKind::UnexpectedEof {
         "it ends before its last record".into()
@@ -204,3 +328,7 @@ fn unreadable(error: &io::Error) -> GhosttyError {
         error.to_string()
     })
 }
+
+#[cfg(test)]
+#[path = "snapshot_room_tests.rs"]
+mod tests;
