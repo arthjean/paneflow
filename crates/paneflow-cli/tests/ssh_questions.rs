@@ -449,7 +449,7 @@ fn a_login_that_stopped_answering_is_replaced() {
     });
 }
 
-struct Terminal {
+pub(crate) struct Terminal {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     pty: Option<Box<dyn portable_pty::MasterPty + Send>>,
     input: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
@@ -458,6 +458,10 @@ struct Terminal {
 
 impl Terminal {
     fn running(home: &Path, args: &[&str]) -> Self {
+        Self::with_path(home, args, &std::env::var_os("PATH").unwrap())
+    }
+
+    pub(crate) fn with_path(home: &Path, args: &[&str], path: &std::ffi::OsStr) -> Self {
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows: 40,
@@ -469,7 +473,7 @@ impl Terminal {
         program.args(args);
         program.env(paneflow_home::HOME_ENV, home);
         program.env("RUST_LOG", "trace");
-        program.env("PATH", std::env::var_os("PATH").unwrap());
+        program.env("PATH", path);
         for key in paneflow_host::env::PANE_CONTEXT_ENV {
             program.env_remove(key);
         }
@@ -503,7 +507,7 @@ impl Terminal {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
     }
 
-    fn wait_for(&self, text: &str) {
+    pub(crate) fn wait_for(&self, text: &str) {
         let until = Instant::now() + SETTLE;
         while !self.text().contains(text) {
             assert!(Instant::now() < until, "no {text:?} in {}", self.text());
@@ -511,13 +515,13 @@ impl Terminal {
         }
     }
 
-    fn press(&self, keys: &str) {
+    pub(crate) fn press(&self, keys: &str) {
         let mut input = self.input.lock().unwrap();
         input.write_all(keys.as_bytes()).unwrap();
         input.flush().unwrap();
     }
 
-    fn finish(mut self) -> (bool, String) {
+    pub(crate) fn finish(mut self) -> (bool, String) {
         let status = self.child.wait().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         drop(self.pty.take());

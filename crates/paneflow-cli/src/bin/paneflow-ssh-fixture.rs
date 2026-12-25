@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../tests/support/machine.rs"]
+mod machine;
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio, exit};
@@ -70,8 +73,12 @@ fn main() {
     assert_eq!(args[0], "-T");
     assert!(!args.iter().any(|arg| arg.contains("BatchMode")));
     assert_eq!(std::env::var("SSH_ASKPASS_REQUIRE").unwrap(), "force");
-    assert_eq!(args.last().unwrap(), "paneflow __internal dial-stdio");
+    let wanted = args.last().unwrap();
     let login = count("logins");
+    if wanted == machine::SHELL {
+        machine::serve(beside("machine"));
+    }
+    assert_eq!(wanted, paneflow_host::ssh::REMOTE_COMMAND);
     std::fs::write(beside("pid"), std::process::id().to_string()).unwrap();
     let host = args[args.len() - 2].as_str();
     match host {

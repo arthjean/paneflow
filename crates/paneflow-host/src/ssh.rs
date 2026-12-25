@@ -1,8 +1,9 @@
 mod askpass;
 mod questions;
+mod shell;
 
 use std::io;
-use std::process::{Command, ExitStatus};
+use std::process::{ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,11 +18,14 @@ pub use questions::{
     UNATTENDED,
 };
 
+pub use shell::{RemoteShell, in_a_terminal, quoted};
+
 use askpass::AskpassServer;
 use questions::{LoginQuestions, lock};
 
-const REMOTE_COMMAND: &str = "paneflow __internal dial-stdio";
+pub const REMOTE_COMMAND: &str = r#"paneflow __internal dial-stdio ; sh -c 'if test -n "$(command -v paneflow)"; then exit 1; fi; exec "$HOME/.local/bin/paneflow" __internal dial-stdio'"#;
 const NOT_INSTALLED: i32 = 127;
+const SSH_FAILED: i32 = 255;
 const PROGRESS_SLICE: Duration = Duration::from_millis(50);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 const DIAGNOSTIC_LINES: usize = 12;
@@ -74,46 +78,47 @@ impl RemoteStream for SessionStream {
     }
 }
 
+trait Greets {
+    fn progress(&self, wait: Duration) -> Progress;
+}
+
+impl Greets for Mux {
+    fn progress(&self, wait: Duration) -> Progress {
+        Self::progress(self, wait)
+    }
+}
+
+type Greet<'a, T> = &'a dyn Fn(ChildStdout, ChildStdin, &StderrTail) -> io::Result<T>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wants {
+    Paneflow,
+    Shell,
+}
+
 struct Login {
     args: Vec<String>,
+    wants: Wants,
+    address: String,
     destination: String,
+    port: Option<String>,
     hint: String,
     questions: Questions,
     session: Mutex<Option<Arc<Session>>>,
     needs_an_answer: Mutex<Option<String>>,
 }
 
-enum Attempt {
-    Ready(Session),
+enum Attempt<T> {
+    Ready(T, StdioSession),
     TooOld,
     Dropped(io::Error),
     Failed(io::Error),
 }
 
 pub fn endpoint(address: &str, questions: Questions) -> io::Result<Endpoint> {
-    let target = paneflow_api::methods::hosts::ssh_address(address)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid SSH server address"))?;
-    let mut args = vec!["-T".to_owned()];
-    let mut hint = "ssh".to_owned();
-    if let Some(port) = target.port {
-        args.extend(["-p".into(), port.into()]);
-        hint.push_str(&format!(" -p {port}"));
-    }
-    hint.push_str(&format!(" {}", target.destination));
-    args.extend([
-        "--".into(),
-        target.destination.clone(),
-        REMOTE_COMMAND.into(),
-    ]);
-    let destination = format!("ssh://{}:{}", target.destination, target.port.unwrap_or(""));
-    let login = Login {
-        args,
-        destination: target.destination,
-        hint,
-        questions,
-        session: Mutex::default(),
-        needs_an_answer: Mutex::default(),
-    };
+    let login = Login::to(address, questions, Wants::Paneflow)?;
+    let port = login.port.as_deref().unwrap_or_default();
+    let destination = format!("ssh://{}:{port}", login.destination);
     Endpoint::remote_at(&destination, "paneflow", move |timeout| {
         login.stream(timeout)
     })
@@ -124,6 +129,38 @@ fn timed_out() -> io::Error {
 }
 
 impl Login {
+    fn to(address: &str, questions: Questions, wants: Wants) -> io::Result<Self> {
+        let target = paneflow_api::methods::hosts::ssh_address(address).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid SSH server address")
+        })?;
+        let mut args = vec!["-T".to_owned()];
+        let mut hint = "ssh".to_owned();
+        if let Some(port) = target.port {
+            args.extend(["-p".into(), port.into()]);
+            hint.push_str(&format!(" -p {port}"));
+        }
+        hint.push_str(&format!(" {}", target.destination));
+        let command = match wants {
+            Wants::Paneflow => REMOTE_COMMAND,
+            Wants::Shell => {
+                args.extend(shell::NOTICES_A_CUT.map(String::from));
+                "sh"
+            }
+        };
+        args.extend(["--".into(), target.destination.clone(), command.into()]);
+        Ok(Self {
+            args,
+            wants,
+            address: address.to_owned(),
+            port: target.port.map(str::to_owned),
+            destination: target.destination,
+            hint,
+            questions,
+            session: Mutex::default(),
+            needs_an_answer: Mutex::default(),
+        })
+    }
+
     fn stream(&self, timeout: Duration) -> io::Result<SessionStream> {
         let mut current = lock(&self.session);
         if let Some(session) = current.clone() {
@@ -145,13 +182,21 @@ impl Login {
         if let Some(session) = current.as_ref() {
             return open(session, timeout);
         }
-        let session = Arc::new(self.log_in(timeout)?);
+        let (mux, process) = self.log_in(timeout, &dial_mux)?;
+        let session = Arc::new(Session {
+            mux,
+            _process: Mutex::new(process),
+        });
         *current = Some(Arc::clone(&session));
         drop(current);
         open(&session, timeout)
     }
 
-    fn log_in(&self, timeout: Duration) -> io::Result<Session> {
+    fn log_in<T: Greets>(
+        &self,
+        timeout: Duration,
+        greet: Greet<'_, T>,
+    ) -> io::Result<(T, StdioSession)> {
         if let Some(reason) = lock(&self.needs_an_answer).clone() {
             return Err(io::Error::other(reason));
         }
@@ -162,8 +207,8 @@ impl Login {
         let mut first_drop = None;
         let mut pause = FIRST_RETRY;
         loop {
-            let error = match self.attempt(&questions, timeout) {
-                Attempt::Ready(session) => return Ok(session),
+            let error = match self.attempt(&questions, timeout, greet) {
+                Attempt::Ready(greeted, process) => return Ok((greeted, process)),
                 Attempt::TooOld => continue,
                 Attempt::Dropped(error) => error,
                 Attempt::Failed(error) => {
@@ -205,12 +250,17 @@ impl Login {
         Ok(command)
     }
 
-    fn attempt(&self, questions: &Arc<LoginQuestions>, timeout: Duration) -> Attempt {
+    fn attempt<T: Greets>(
+        &self,
+        questions: &Arc<LoginQuestions>,
+        timeout: Duration,
+        greet: Greet<'_, T>,
+    ) -> Attempt<T> {
         questions.begin_attempt();
         if let Some(reason) = questions.failure() {
             return Attempt::Failed(io::Error::other(reason));
         }
-        match self.dial(questions, timeout) {
+        match self.dial(questions, timeout, greet) {
             Ok(attempt) => attempt,
             Err(error) => Attempt::Failed(io::Error::new(
                 error.kind(),
@@ -219,7 +269,12 @@ impl Login {
         }
     }
 
-    fn dial(&self, questions: &Arc<LoginQuestions>, timeout: Duration) -> io::Result<Attempt> {
+    fn dial<T: Greets>(
+        &self,
+        questions: &Arc<LoginQuestions>,
+        timeout: Duration,
+        greet: Greet<'_, T>,
+    ) -> io::Result<Attempt<T>> {
         let askpass = AskpassServer::start(Arc::clone(questions))?;
         let mut process = spawn_stdio_session(self.command(&askpass)?).map_err(io::Error::other)?;
         let missing = || io::Error::other("its pipes are missing");
@@ -228,24 +283,12 @@ impl Login {
         let stdout = process.take_stdout().ok_or_else(missing)?;
         let _ = askpass.trust(pid);
         let diagnostics = process.stderr_tail();
-        let last_words = diagnostics.clone();
-        let mux = Mux::dial(stdout, stdin, move || {
-            last_words.wait_closed(EXIT_WAIT);
-            let detail = printed(&last_words).join(" ");
-            if detail.is_empty() {
-                "ssh: the connection ended".into()
-            } else {
-                format!("ssh: {detail}")
-            }
-        })?;
+        let greeted = greet(stdout, stdin, &diagnostics)?;
         let started = Instant::now();
         loop {
-            let progress = mux.progress(PROGRESS_SLICE);
+            let progress = greeted.progress(PROGRESS_SLICE);
             if progress == Progress::Ready {
-                return Ok(Attempt::Ready(Session {
-                    mux,
-                    _process: Mutex::new(process),
-                }));
+                return Ok(Attempt::Ready(greeted, process));
             }
             if let Some(reason) = questions.failure() {
                 process.kill();
@@ -278,16 +321,40 @@ impl Login {
     }
 
     fn failure(&self, status: Option<ExitStatus>, detail: &str) -> io::Error {
-        if status.and_then(|status| status.code()) == Some(NOT_INSTALLED) {
+        let code = status.and_then(|status| status.code());
+        if self.wants == Wants::Paneflow && code == Some(NOT_INSTALLED) {
+            self.questions.note_missing(&self.address);
             return io::Error::other(format!(
-                "ssh: Paneflow is not installed on the host. {detail}"
+                "ssh: Paneflow is not installed on the host. Install it with `paneflow server install {}`. {detail}",
+                self.address
             ));
+        }
+        if self.wants == Wants::Shell && code.is_some_and(|code| code != SSH_FAILED) {
+            return io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("this account has no Unix shell there. {detail}"),
+            );
         }
         let status = status.map_or_else(String::new, |status| format!(" ({status})"));
         io::Error::other(format!(
             "ssh: {detail}{status}. Run `{}` once in a terminal.",
             self.hint
         ))
+    }
+}
+
+fn dial_mux(stdout: ChildStdout, stdin: ChildStdin, diagnostics: &StderrTail) -> io::Result<Mux> {
+    let diagnostics = diagnostics.clone();
+    Mux::dial(stdout, stdin, move || last_words(&diagnostics))
+}
+
+fn last_words(diagnostics: &StderrTail) -> String {
+    diagnostics.wait_closed(EXIT_WAIT);
+    let detail = printed(diagnostics).join(" ");
+    if detail.is_empty() {
+        "ssh: the connection ended".into()
+    } else {
+        format!("ssh: {detail}")
     }
 }
 

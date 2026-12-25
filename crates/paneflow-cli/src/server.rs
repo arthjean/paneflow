@@ -60,7 +60,7 @@ fn confirm_discard(mut input: impl BufRead, mut output: impl Write) -> io::Resul
     Ok(accepts(&answer))
 }
 
-fn accepts(answer: &str) -> bool {
+pub(super) fn accepts(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -412,7 +412,7 @@ pub(super) fn find_host(list: HostList, label: &str) -> Result<Host, CliError> {
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
 
-fn asking_here() -> Questions {
+pub(super) fn asking_here() -> Questions {
     Questions::to(super::terminal_questions::AtTheTerminal)
 }
 

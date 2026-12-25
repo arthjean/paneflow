@@ -1188,11 +1188,23 @@ server_install_cases() {
   expect "a signature with a changed comment is refused" 1 "its comment was changed" "${run[@]}" "$key"
   "$ROOT/scripts/minisign-with-openssl.sh" sign "$keys" "$file" paneflow-server-1.2.2-linux-amd64.tar.gz
   expect "a signature made for another file is refused" 1 "it was made for 'paneflow release artifact paneflow-server-1\.2\.2" "${run[@]}" "$key"
-  expect "every refusal leaves the account as it was" 0 "^$" find "$home" -mindepth 1
   cp "$WORK/genuine.minisig" "$file.minisig"
+  expect "a check says what would be installed" 0 "^owner=account program=$home/\.local/bin/paneflow installed= version=1\.2\.3 action=install $" sh -c '"$@" | tr "\n" " "' sh "${run[@]}" "$key" --check
+  expect "a check refuses a machine without the Internet" 1 "cannot download .*Nothing was changed" "${bare[@]}" --user --check --base-url "file://$WORK/nowhere" --public-key "$key"
+  expect "every refusal and every check leaves the account as it was" 0 "^$" find "$home" -mindepth 1
 
   expect "the server is installed for the account" 0 "Paneflow server 1\.2\.3 is installed\." "${run[@]}" "$key"
   expect "the installed command answers" 0 "^paneflow 1\.2\.3$" "$home/.local/bin/paneflow" --version
+  expect "a check of an installed server has nothing to do" 0 "^installed=1\.2\.3 version=1\.2\.3 action=none $" sh -c '"$@" | tail -n +3 | tr "\n" " "' sh "${run[@]}" "$key" --check
+  exec 8<"$home"
+  flock 8
+  "${run[@]}" "$key" > "$WORK/second-run" 2>&1 8<&- &
+  sleep 2
+  expect "a run waits for another one of the same account" 0 "^$" cat "$WORK/second-run"
+  flock -u 8
+  exec 8<&-
+  wait $!
+  expect "the waiting run then finishes" 0 "already installed" cat "$WORK/second-run"
   local stale="$home/.local/paneflow-server.new.late" marker=.paneflow-server-install
   cp -R "$home/.local/paneflow-server" "$stale"
   sed -i '2s/.*/paneflow-server.new.late/' "$stale/$marker"
@@ -1238,6 +1250,7 @@ server_install_cases() {
   rm -r "$stale"
   ln -s "$outside/part" "$live/$marker.part"
   echo mine > "$live/notes.txt"
+  expect "a server updated in the meantime is not replaced" 1 "1\.3\.0 was installed in the meantime.*Nothing was changed" "${run[@]}" "$key" --version 1.2.3 --replaces 1.1.0
   expect "a named older version is installed" 0 "1\.2\.3 is installed, instead of 1\.3\.0" "${run[@]}" "$key" --version 1.2.3
 
   expect "an update writes nothing through a planted link" 0 "^mine$" cat "$outside/part"
@@ -1246,7 +1259,10 @@ server_install_cases() {
   ln -sfn "$home/.local/paneflow.app/bin/paneflow" "$home/.local/bin/paneflow"
   expect "the full archive of the account is not replaced" 1 "belongs to another installation" "${run[@]}" "$key"
   rm "$home/.local/bin/paneflow"
-  mkdir "$home/.local/paneflow.app"
+  mkdir -p "$home/.local/paneflow.app/bin"
+  printf '#!/bin/sh\necho paneflow 1.1.0\n' > "$home/.local/paneflow.app/bin/paneflow"
+  chmod +x "$home/.local/paneflow.app/bin/paneflow"
+  expect "a check names the application that already holds the server" 0 "^owner=application program=$home/\.local/paneflow\.app/bin/paneflow installed=1\.1\.0 " sh -c '"$@" | tr "\n" " "' sh "${run[@]}" "$key" --check
   expect "the server is not installed beside the full archive" 1 "the Paneflow application is installed in" "${run[@]}" "$key"
 }
 

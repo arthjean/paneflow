@@ -625,14 +625,25 @@ impl PaneFlowApp {
                     .cursor_pointer()
             };
             let host = id.clone();
-            let new_terminal = button(
-                format!("remote-terminal-{id}"),
-                format!("New Terminal on {label}"),
-            )
-            .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_terminal_on(&host, cx);
-            }))
-            .child("New Terminal");
+            let open = match item.install_address() {
+                Some(address) => button(
+                    format!("remote-install-{id}"),
+                    format!("Install Paneflow on {label}"),
+                )
+                .debug_selector(|| "remote-install".into())
+                .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.install_on_a_remote_host(&address, window, cx);
+                }))
+                .child("Install"),
+                None => button(
+                    format!("remote-terminal-{id}"),
+                    format!("New Terminal on {label}"),
+                )
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_terminal_on(&host, cx);
+                }))
+                .child("New Terminal"),
+            };
             let toggle = button(format!("remote-{id}"), format!("{action} {label}"))
                 .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remote_hosts.toggle(&id, this.app_wake.clone());
@@ -661,7 +672,7 @@ impl PaneFlowApp {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(label.clone()),
                         )
-                        .child(div().flex().flex_none().child(new_terminal).child(toggle)),
+                        .child(div().flex().flex_none().child(open).child(toggle)),
                 )
                 .when(item.reconnecting(), |list| {
                     list.child(

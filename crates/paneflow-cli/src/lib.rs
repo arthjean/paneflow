@@ -36,6 +36,7 @@ mod hosts_cmd;
 pub mod launch;
 mod poll_profile;
 mod read_cmds;
+mod remote_install;
 mod resume_cmd;
 pub(crate) mod router;
 mod selector;
@@ -265,7 +266,7 @@ enum ServerCommand {
     Restart(Confirmation),
     #[command(
         about = "Keep the local server running: start it with the machine, and again when it fails",
-        long_about = "Set the local server up as a service of your account, without administrator rights. It starts with the machine, even when nobody is logged in, and starts again when it fails, up to 5 times in 5 minutes. The app and every paneflow command then use this server. Running the command again changes nothing.\n\nAvailable on Linux with systemd. Starting with the machine needs lingering, a systemd setting of your account. Some systems let only an administrator turn it on: the command then prints what to run.\n\nExamples:\n  paneflow server install\n  paneflow server install --user\n  paneflow server install -- --log-level debug"
+        long_about = "Set the local server up as a service of your account, without administrator rights. It starts with the machine, even when nobody is logged in, and starts again when it fails, up to 5 times in 5 minutes. The app and every paneflow command then use this server. Running the command again changes nothing.\n\nWith the address of a Linux machine you reach over ssh, install the Paneflow server there, set it up as a service of that account, and save it in your list of servers. Every step asks first, unless you pass --yes. Run the same command again to finish an installation that was cut off, or to update the server. Passwords go to ssh and sudo, and are never kept.\n\nAvailable on Linux with systemd. Starting with the machine needs lingering, a systemd setting of your account. Some systems let only an administrator turn it on: the command then prints what to run.\n\nExamples:\n  paneflow server install\n  paneflow server install --user\n  paneflow server install -- --log-level debug\n  paneflow server install ssh://dev@studio\n  paneflow server install ssh://dev@studio --label Studio --yes"
     )]
     Install(service_cmd::InstallArgs),
     #[command(

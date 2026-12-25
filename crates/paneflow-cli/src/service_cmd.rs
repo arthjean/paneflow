@@ -8,6 +8,7 @@ use paneflow_host::service::{
 };
 use serde_json::{Value, json};
 
+use super::remote_install::{self, Asked};
 use super::server::{
     announcing_a_wait, ask_first, confirm, home_named, no_server_runs, only_the_local_server,
     stop_idle,
@@ -17,10 +18,17 @@ use super::{CLIENT_NAME, CliError, EXIT_OK, EXIT_RUNTIME};
 #[derive(clap::Args, Debug)]
 pub struct InstallArgs {
     #[arg(
+        value_name = "ADDRESS",
+        help = "Install on this Linux machine instead, such as ssh://user@machine"
+    )]
+    address: Option<String>,
+    #[arg(
         long,
         help = "Start the server when you log in instead of with the machine, and stop it when you log out"
     )]
     user: bool,
+    #[command(flatten)]
+    remote: RemoteArgs,
     #[arg(long, help = "Print what the command did as JSON")]
     json: bool,
     #[arg(
@@ -29,6 +37,51 @@ pub struct InstallArgs {
         help = "Options for the server, as `paneflow-server serve --help` lists them. Without any, the options of an earlier install are dropped"
     )]
     serve: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+#[command(next_help_heading = "Options for another machine")]
+struct RemoteArgs {
+    #[arg(
+        long,
+        requires = "address",
+        help = "Install the deb or rpm package with sudo, for every account there"
+    )]
+    package: bool,
+    #[arg(
+        long,
+        requires = "address",
+        value_name = "NAME",
+        help = "Save the machine under this name instead of its host name"
+    )]
+    label: Option<String>,
+    #[arg(
+        long,
+        requires = "address",
+        help = "Take every step without asking. Running programs are never ended"
+    )]
+    yes: bool,
+    #[arg(
+        long,
+        requires = "address",
+        value_name = "X.Y.Z",
+        help = "Install this version instead of the latest one"
+    )]
+    version: Option<String>,
+    #[arg(
+        long,
+        requires = "address",
+        value_name = "URL",
+        help = "Download from a copy of the releases page"
+    )]
+    base_url: Option<String>,
+    #[arg(
+        long = "public-key",
+        requires = "address",
+        value_name = "KEY",
+        help = "Trust this minisign public key instead of Paneflow's (repeatable)"
+    )]
+    public_keys: Vec<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -124,6 +177,24 @@ fn hand_over(home: &Path, installed: &Installed) -> Result<Outcome, CliError> {
 }
 
 pub fn install(asked: InstallArgs) -> Result<i32, CliError> {
+    if let Some(address) = asked.address {
+        if asked.user || !asked.serve.is_empty() {
+            return Err(CliError::runtime(
+                "--user and options after -- are for the server of this machine. To use them on another one, run `paneflow server install` there. Nothing was changed.",
+            ));
+        }
+        let remote = asked.remote;
+        return remote_install::install(&Asked {
+            address,
+            package: remote.package,
+            label: remote.label,
+            yes: remote.yes,
+            version: remote.version,
+            base_url: remote.base_url,
+            public_keys: remote.public_keys,
+            json: asked.json,
+        });
+    }
     let (home, _) = only_the_local_server()?;
     let manager = service::manager().map_err(failed)?;
     manager.available().map_err(failed)?;

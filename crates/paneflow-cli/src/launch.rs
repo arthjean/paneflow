@@ -52,6 +52,7 @@ impl Invocation {
     pub fn of(args: &[String]) -> Option<Self> {
         let verb = args.get(1).map(String::as_str);
         let given = |flags: [&str; 2]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+        let dial = ["__internal", "dial-stdio"].map(String::from);
         match verb {
             Some("mcp") => Some(Self::Mcp),
             Some("hooks") => Some(Self::Hooks),
@@ -59,9 +60,9 @@ impl Invocation {
             _ if crate::is_cli_verb(verb) => Some(Self::Verb),
             _ if given(["--help", "-h"]) || crate::is_help_verb(verb) => Some(Self::Help),
             _ if given(["--version", "-v"]) => Some(Self::Version),
-            _ if args
-                .get(1..)
-                .is_some_and(|rest| rest == ["__internal", "dial-stdio"]) =>
+            _ if args.get(1..).is_some_and(|rest| {
+                rest.starts_with(&dial) && rest.get(2).is_none_or(|next| next == ";")
+            }) =>
             {
                 Some(Self::DialStdio)
             }

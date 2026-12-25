@@ -4,7 +4,9 @@ set -eu
 BASE_URL=https://github.com/arthjean/paneflow/releases
 PUBLIC_KEYS='@PANEFLOW_PUBLIC_KEYS@'
 MODE=
+CHECK=
 VERSION=
+REPLACES=any
 WORK=
 NEW=
 APP=
@@ -15,7 +17,8 @@ WRITTEN='bin/paneflow bin/paneflow-server launch LICENSE THIRD_PARTY_NOTICES.md 
 
 usage() {
     cat <<'USAGE'
-usage: paneflow-server-install.sh [--user | --package] [--version X.Y.Z]
+usage: paneflow-server-install.sh [--user | --package] [--check]
+                                  [--version X.Y.Z] [--replaces X.Y.Z]
                                   [--base-url URL] [--public-key KEY]
 
 Installs or updates the Paneflow server and the paneflow command line on a
@@ -25,7 +28,10 @@ Linux machine without a screen (x86_64 or arm64, glibc 2.35 or later).
                     The default without administrator rights.
   --package         Install the deb or rpm package, for every account. Needs
                     root. The default for root when apt, dnf or zypper is there.
+  --check           Say what would be installed, and change nothing.
   --version X.Y.Z   Install this version instead of the latest one.
+  --replaces X.Y.Z  Stop when another version than this one is installed. An
+                    empty value stands for no version.
   --base-url URL    Download from a copy of the releases page. It must serve
                     latest/download/<file> and download/vX.Y.Z/<file>.
   --public-key KEY  Trust this minisign public key instead of Paneflow's.
@@ -48,7 +54,9 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 cleanup() {
     status=$?
+    set +e
     trap - EXIT
+    trap '' PIPE
     [ -z "$NEW" ] || [ ! -e "$NEW" ] || discard "$NEW"
     [ -z "$APP_OLD" ] || recover_old
     [ -z "$WORK" ] || rm -rf "$WORK"
@@ -64,7 +72,9 @@ read_arguments() {
         case "$1" in
         --user) MODE=user ;;
         --package) MODE=package ;;
+        --check) CHECK=yes ;;
         --version) value_of "$1" "$#"; VERSION=${2#v}; shift ;;
+        --replaces) value_of "$1" "$#"; REPLACES=$2; shift ;;
         --base-url) value_of "$1" "$#"; BASE_URL=${2%/}; shift ;;
         --public-key) value_of "$1" "$#"; PUBLIC_KEYS=$2; shift ;;
         -h | --help) usage; exit 0 ;;
@@ -115,7 +125,7 @@ read_mode() {
     fi
     if [ "$MODE" = package ]; then
         [ -n "$MANAGER" ] || fail "--package needs apt, dnf or zypper. Use --user on this system."
-        [ "$(id -u)" = 0 ] || fail "--package needs root: run this script with sudo, or use --user."
+        [ -n "$CHECK" ] || [ "$(id -u)" = 0 ] || fail "--package needs root: run this script with sudo, or use --user."
         case "$MANAGER" in apt) FORMAT=deb ;; *) FORMAT=rpm ;; esac
     else
         FORMAT=tar.gz
@@ -154,19 +164,34 @@ package_version() {
     fi | sed -e 's/-[0-9]*$//' -e 's/~/-/'
 }
 
+report() {
+    printf 'owner=%s\nprogram=%s\ninstalled=%s\nversion=%s\naction=%s\n' "$@"
+    exit 0
+}
+
+report_other_owner() {
+    [ -n "$CHECK" ] || return 0
+    report "$1" "$2" "$("$2" --version 2>/dev/null | sed -n '1s/^paneflow //p')" "" none
+}
+
 refuse_beside_the_application() {
     application=
+    program=/usr/bin/paneflow
     if [ -e /usr/share/applications/paneflow.desktop ] && [ -x /usr/bin/paneflow ]; then
         application=/usr/bin/paneflow
     elif [ -e "${HOME:-}/.local/paneflow.app" ]; then
         application="$HOME/.local/paneflow.app"
+        program="$application/bin/paneflow"
     fi
+    [ -z "$application" ] || report_other_owner application "$program"
     [ -z "$application" ] ||
         fail "the Paneflow application is installed in $application. It already holds the server. Nothing was changed." \
             "To update it, update the application."
-    [ -z "$(package_version paneflow-server)" ] ||
+    [ -z "$(package_version paneflow-server)" ] || {
+        report_other_owner package /usr/bin/paneflow
         fail "the paneflow-server package is installed for every account. Nothing was changed." \
             "To update it, run this script as root, or use $MANAGER."
+    }
 }
 
 source_is_missing() {
@@ -224,6 +249,10 @@ read_installed() {
         [ -z "$(package_version paneflow)" ] ||
             fail "the paneflow package is installed. It already holds the server, and the two cannot be installed together. Nothing was changed." \
                 "To update it, use $MANAGER."
+        if [ -n "$CHECK" ] && [ -e "${HOME:-}/.local/paneflow-server" ]; then
+            fail "the Paneflow server is already installed for this account alone, in $HOME/.local/paneflow-server. Nothing was changed." \
+                "To update it, leave out --package."
+        fi
         INSTALLED=$(package_version paneflow-server)
         return
     fi
@@ -322,6 +351,7 @@ choose_version() {
     if [ -n "$INSTALLED" ] && [ "$INSTALLED" != "$VERSION" ] &&
         [ "$(newest "$INSTALLED" "$VERSION")" = "$INSTALLED" ]; then
         if [ -z "$ASKED" ]; then
+            [ -z "$CHECK" ] || report_this "$INSTALLED" none
             say "Paneflow server $INSTALLED is installed, and the latest release is $VERSION. Nothing was changed."
             exit 0
         fi
@@ -329,11 +359,30 @@ choose_version() {
     fi
 }
 
+report_this() {
+    if [ "$MODE" = package ]; then report package /usr/bin/paneflow "$INSTALLED" "$1" "$2"; fi
+    report account "$BIN/paneflow" "$INSTALLED" "$1" "$2"
+}
+
+only_one_at_a_time() {
+    has flock || return 0
+    if [ "$MODE" = user ]; then exec 9<"${HOME:-/}"; else exec 9</root; fi
+    flock -w 120 9 || fail "another installation of the Paneflow server is still running. Nothing was changed."
+}
+
 install_package() {
     chmod 755 "$WORK"
+    say "installing the package with $MANAGER."
+    trap '' HUP INT PIPE
+    run_the_manager "$1" > "$WORK/log" 2>&1 </dev/null 9<&- || { cat "$WORK/log" >&2; exit 1; }
+    [ "$(package_version paneflow-server)" = "$VERSION" ] ||
+        fail "$MANAGER did not install Paneflow server $VERSION."
+}
+
+run_the_manager() {
     case "$MANAGER" in
     apt)
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Use-Pty=0 install -y --no-install-recommends \
             ${OLDER:+--allow-downgrades} ${REPAIR:+--reinstall} "$1"
         ;;
     dnf)
@@ -347,8 +396,6 @@ install_package() {
             ${OLDER:+--oldpackage} ${REPAIR:+--force} "$1"
         ;;
     esac
-    [ "$(package_version paneflow-server)" = "$VERSION" ] ||
-        fail "$MANAGER did not install Paneflow server $VERSION."
 }
 
 install_for_user() {
@@ -414,17 +461,24 @@ main() {
     read_machine
     read_mode
     require_tools
+    [ -n "$CHECK" ] || only_one_at_a_time
     read_installed
     WORK=$(mktemp -d)
     trap cleanup EXIT
     trap 'exit 130' INT
-    trap 'exit 143' TERM HUP
+    trap 'exit 143' TERM HUP PIPE
     choose_version
+    case "$REPLACES" in
+    any | "$INSTALLED") ;;
+    *) [ -z "$INSTALLED" ] || [ "$INSTALLED" = "$VERSION" ] ||
+        fail "Paneflow server $INSTALLED was installed in the meantime. Nothing was changed." ;;
+    esac
     REPAIR=
     if [ "$INSTALLED" = "$VERSION" ] && [ "$MODE" = package ] && source_is_missing; then
         REPAIR=yes
-        say "the package source of Paneflow is missing, so the package is installed again to restore it."
+        [ -n "$CHECK" ] || say "the package source of Paneflow is missing, so the package is installed again to restore it."
     elif [ "$INSTALLED" = "$VERSION" ] && { [ "$MODE" = package ] || [ -e "$APP" ]; }; then
+        [ -z "$CHECK" ] || report_this "$VERSION" none
         if [ "$MODE" = user ]; then
             remove_leftovers
             link_commands
@@ -433,6 +487,10 @@ main() {
         exit 0
     fi
     file="paneflow-server-$VERSION-linux-$ARCH.$FORMAT"
+    if [ -n "$CHECK" ]; then
+        fetch "$BASE_URL/download/v$VERSION/$file.minisig" "$WORK/$file.minisig"
+        report_this "$VERSION" install
+    fi
     download "download/v$VERSION" "$file"
     say "the signature of $file is valid."
     if [ "$MODE" = package ]; then

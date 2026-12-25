@@ -1,7 +1,7 @@
 mod focus;
 mod git_watch;
 mod layout;
-mod tab;
+pub(crate) mod tab;
 mod template_launch;
 pub(crate) mod templates;
 

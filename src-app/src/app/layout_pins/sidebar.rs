@@ -1617,3 +1617,77 @@ fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row
     let sidebar_focused = cx.update(|window, cx| app.read(cx).sidebar_focus.is_focused(window));
     assert!(sidebar_focused, "Escape returns focus to the sidebar");
 }
+
+#[gpui::test]
+fn pin_a_remote_host_without_paneflow_offers_an_install_that_runs_in_a_new_tab(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_remote_host_without_paneflow_offers_an_install_that_runs_in_a_new_tab,
+    ) {
+        return;
+    }
+    let mut rig = super::Rig::mount_rendered(cx);
+    open_a_sidebar_wide_enough_for_every_title_action();
+    let alpha = rig.workspace("alpha");
+    let folder = tempfile::tempdir().unwrap();
+    let cloned = folder.path().join("cloned");
+    paneflow_that_says("planted", &cloned);
+    crate::app::workspace_ops::tab::use_this_paneflow_for_test(paneflow_that_says(
+        "genuine",
+        &folder.path().join("this app"),
+    ));
+    rig.act(|app, _, _| app.workspaces[alpha].cwd = cloned.display().to_string());
+    rig.cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("remote-install").is_none());
+    rig.act(|app, _, cx| {
+        app.remote_hosts.without_paneflow_for_test("ssh://dev@lab");
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    rig.requests();
+    let button = rig
+        .cx
+        .debug_bounds("remote-install")
+        .expect("an Install button");
+    rig.cx
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(rig.requests(), ["create b"]);
+    assert_eq!(rig.tabs(0).len(), 2);
+    assert!(rig.cx.debug_bounds("remote-install").is_none());
+
+    let ran = rig.act(|app, window, cx| {
+        let pane = app.workspaces[alpha]
+            .active_tab()
+            .focused_pane(window, cx)
+            .unwrap();
+        let terminal = pane.read(cx).active_terminal_opt().unwrap().clone();
+        terminal.read(cx).run_what_it_types_for_test()
+    });
+    let shown = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        shown.contains("genuine server install") && shown.contains("ssh://dev@lab"),
+        "{shown}\n{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(!shown.contains("planted server"), "{shown}");
+}
+
+fn paneflow_that_says(word: &str, folder: &std::path::Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    if cfg!(windows) {
+        let program = folder.join("paneflow.cmd");
+        std::fs::write(&program, format!("@echo {word} %*\r\n")).unwrap();
+        return program;
+    }
+    let program = folder.join("paneflow");
+    std::fs::write(&program, format!("#!/bin/sh\necho {word} \"$@\"\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    program
+}

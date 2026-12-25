@@ -33,6 +33,7 @@ pub(crate) struct RemoteHost {
     dial: Option<Arc<Dial>>,
     questions: Option<Questions>,
     needs_an_answer: Arc<AtomicBool>,
+    missing_at: Arc<Mutex<Option<String>>>,
     delay: Duration,
     pub(crate) host: Host,
     sync: LayoutSync,
@@ -43,6 +44,12 @@ pub(crate) struct RemoteHost {
     control: Option<Link>,
     shortcuts: ShortcutTable,
     pub(crate) error: Option<String>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl RemoteHost {
@@ -62,6 +69,7 @@ impl RemoteHost {
         let questions = self.questions.take().unwrap_or_else(Questions::unattended);
         self.questions = Some(questions.clone());
         let needs_an_answer = self.needs_an_answer.clone();
+        let missing_at = self.missing_at.clone();
         self.generation += 1;
         self.shortcuts = ShortcutTable::default();
         match LayoutLink::remote(
@@ -74,6 +82,10 @@ impl RemoteHost {
                 let dialed = dial(host, &questions, open);
                 let unanswered = dialed.is_err() && questions.went_unanswered();
                 needs_an_answer.store(unanswered, Ordering::Release);
+                *lock(&missing_at) = dialed
+                    .is_err()
+                    .then(|| questions.paneflow_is_missing_at())
+                    .flatten();
                 dialed
             },
         ) {
@@ -94,6 +106,10 @@ impl RemoteHost {
         }
     }
 
+    pub(crate) fn install_address(&self) -> Option<String> {
+        self.error.as_ref().and(lock(&self.missing_at).clone())
+    }
+
     pub(crate) fn rows(&self) -> &[WorkspaceRow] {
         &self.sync.rows
     }
@@ -109,6 +125,7 @@ impl RemoteHost {
             questions.cancel();
         }
         self.needs_an_answer = Arc::default();
+        self.missing_at = Arc::default();
     }
 
     fn reset(&mut self) {
@@ -124,9 +141,16 @@ impl RemoteHost {
     }
 
     fn lost(&mut self, message: String) {
+        let missing_at = self.missing_at.clone();
         if self.sync.phase == Phase::Connecting {
             self.reset();
+            self.missing_at = missing_at;
             self.error = Some(message);
+            return;
+        }
+        if lock(&missing_at).is_some() {
+            self.stop_dialing(&message);
+            self.missing_at = missing_at;
             return;
         }
         self.questions = None;
@@ -299,11 +323,18 @@ impl RemoteHosts {
                     dial: None,
                     questions: None,
                     needs_an_answer: Arc::default(),
+                    missing_at: Arc::default(),
                     delay: Duration::ZERO,
                     error: None,
                 }
             })
             .collect();
+    }
+
+    pub(crate) fn install_started(&mut self, address: &str) {
+        for host in &mut self.hosts {
+            lock(&host.missing_at).take_if(|missing| missing == address);
+        }
     }
 
     pub(crate) fn toggle(&mut self, id: &str, wake: AppWake) {
@@ -474,6 +505,20 @@ impl RemoteHosts {
                 }
             });
         }
+    }
+
+    pub(crate) fn without_paneflow_for_test(&mut self, address: &str) {
+        self.replace(HostList {
+            hosts: vec![Host {
+                id: "lab".into(),
+                label: "Lab".into(),
+                endpoints: vec![address.into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        self.hosts[0].error = Some("missing".into());
+        *lock(&self.hosts[0].missing_at) = Some(address.into());
     }
 
     pub(crate) fn label_for_test(&self, id: &str, action: &str) -> Option<String> {
@@ -764,6 +809,49 @@ mod tests {
         click(&mut hosts);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
         assert_eq!(hosts.hosts[0].action(), "Disconnect");
+    }
+
+    #[test]
+    fn a_host_without_paneflow_offers_the_install_until_it_answers() {
+        let home = tempfile::tempdir().unwrap();
+        let server = TestServer::start(home.path());
+        let mut hosts = RemoteHosts::default();
+        hosts.replace(HostList {
+            hosts: vec![Host {
+                id: "lab".into(),
+                label: "Lab".into(),
+                endpoints: vec!["ssh://lab".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let (wake, _rx) = AppWake::channel();
+        let installed = Arc::new(AtomicBool::new(false));
+        let click = |hosts: &mut RemoteHosts| {
+            let (installed, endpoint) = (installed.clone(), server.endpoint.clone());
+            let asker = crate::app::prompts::ssh::InTheWindow::new();
+            hosts.toggle_asking("lab", wake.clone(), asker, move |host, questions, open| {
+                if installed.load(Ordering::Acquire) {
+                    return open((&endpoint).into());
+                }
+                questions.note_missing(&host.endpoints[0]);
+                Err("missing".into())
+            });
+        };
+        assert_eq!(hosts.hosts[0].install_address(), None);
+        click(&mut hosts);
+        wait_for(&mut hosts, &wake, |items| items[0].error.is_some());
+        let offered = Some("ssh://lab".to_owned());
+        assert_eq!(hosts.hosts[0].install_address(), offered);
+        installed.store(true, Ordering::Release);
+        click(&mut hosts);
+        assert_eq!(hosts.hosts[0].install_address(), None);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        installed.store(false, Ordering::Release);
+        hosts.drop_link_for_test("lab");
+        wait_for(&mut hosts, &wake, |items| items[0].error.is_some());
+        assert_eq!(hosts.hosts[0].install_address(), offered);
+        assert_eq!(hosts.hosts[0].action(), "Retry");
     }
 
     #[test]

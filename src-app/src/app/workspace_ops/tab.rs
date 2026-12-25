@@ -1,5 +1,7 @@
+use std::path::{Path, PathBuf};
+
 use gpui::{App, AppContext, Context, Entity, Window};
-use paneflow_config::schema::TerminalSurfaceProfile;
+use paneflow_config::schema::{PaneFlowConfig, TerminalSurfaceProfile};
 
 use crate::PaneFlowApp;
 use crate::app::close_policy::CloseTarget;
@@ -8,6 +10,61 @@ use crate::layout::LayoutTree;
 use crate::pane::Pane;
 use crate::terminal::TerminalView;
 use crate::{CloseTab, NewTab, NextTab, PreviousTab, TabDrag};
+
+const INSTALL_SHELL: Option<&str> = if cfg!(windows) { Some("cmd") } else { None };
+
+#[cfg(test)]
+thread_local! {
+    static THIS_PANEFLOW: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_this_paneflow_for_test(program: PathBuf) {
+    THIS_PANEFLOW.set(Some(program));
+}
+
+fn this_paneflow() -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(program) = THIS_PANEFLOW.with_borrow(Clone::clone) {
+        return Ok(program);
+    }
+    std::env::current_exe()
+}
+
+fn install_command(shell: &str, program: &Path, address: &str) -> String {
+    let program = program.display().to_string();
+    let shell = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
+    let shell = shell.to_ascii_lowercase();
+    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    match shell.strip_suffix(".exe").unwrap_or(&shell) {
+        "cmd" => format!("\"{program}\" server install \"{address}\""),
+        "pwsh" | "powershell" => {
+            format!(
+                "& {} server install {}",
+                literal(&program),
+                literal(address)
+            )
+        }
+        "nu" => format!("^\"{program}\" server install \"{address}\""),
+        _ => format!(
+            "{} server install {}",
+            paneflow_host::ssh::quoted(&program),
+            paneflow_host::ssh::quoted(address)
+        ),
+    }
+}
+
+fn install_on(address: &str, config: &PaneFlowConfig) -> std::io::Result<SurfaceLaunch> {
+    let program = this_paneflow()?;
+    let shell = paneflow_launch::shell::resolve_shell(config, INSTALL_SHELL).program;
+    Ok(SurfaceLaunch {
+        command: Some(install_command(&shell, &program, address)),
+        env: None,
+        cwd: dirs::home_dir(),
+        shell: INSTALL_SHELL.map(str::to_owned),
+    })
+}
 
 impl PaneFlowApp {
     pub(crate) fn toggle_workspace_expanded(&mut self, ws_idx: usize, cx: &mut Context<Self>) {
@@ -133,6 +190,31 @@ impl PaneFlowApp {
         self.focus_workspace_tab(ws_idx, tab_idx, window, cx);
         cx.notify();
         true
+    }
+
+    pub(crate) fn install_on_a_remote_host(
+        &mut self,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_idx) = self.shown_workspace_idx() else {
+            self.show_toast(
+                "Open a workspace first: the install runs in one of its terminals",
+                cx,
+            );
+            return;
+        };
+        let launch = match install_on(address, &self.cached_config) {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.show_toast(format!("Could not find this Paneflow: {error}"), cx);
+                return;
+            }
+        };
+        self.remote_hosts.install_started(address);
+        self.remote_hosts.local();
+        self.open_tab_with_surface(ws_idx, TerminalSurfaceProfile::Normal, launch, window, cx);
     }
 
     pub(crate) fn handle_new_tab(
@@ -747,5 +829,21 @@ mod tests {
             assert_eq!(stacked.read(cx).workspace_id, 7);
             assert_eq!(single.read(cx).workspace_id, 7);
         });
+    }
+
+    #[test]
+    fn the_install_command_names_the_program_in_the_words_of_each_shell() {
+        for (shell, command) in [
+            (
+                r"C:\Windows\System32\cmd.exe",
+                r#""/a b/it's" server install "ssh://lab""#,
+            ),
+            ("pwsh", r"& '/a b/it''s' server install 'ssh://lab'"),
+            ("/usr/bin/nu", r#"^"/a b/it's" server install "ssh://lab""#),
+            ("/bin/zsh", r"'/a b/it'\''s' server install 'ssh://lab'"),
+        ] {
+            let typed = super::install_command(shell, "/a b/it's".as_ref(), "ssh://lab");
+            assert_eq!(typed, command, "{shell}");
+        }
     }
 }

@@ -610,6 +610,31 @@ impl TerminalView {
     }
 
     #[cfg(test)]
+    pub(crate) fn run_what_it_types_for_test(&self) -> std::process::Output {
+        use std::io::Write as _;
+
+        let (launch, _) = self.launch.spawn_params(1, &Default::default());
+        let mut shell = std::process::Command::new(&launch.shell)
+            .args(&launch.extra_args)
+            .env_remove("NoDefaultCurrentDirectoryInExePath")
+            .envs(&launch.env)
+            .current_dir(&launch.cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line_end = if cfg!(windows) { "\r\n" } else { "\n" };
+        let typed = self.terminal.queued_text_for_test() + "exit\r";
+        let mut input = shell.stdin.take().unwrap();
+        input
+            .write_all(typed.replace('\r', line_end).as_bytes())
+            .unwrap();
+        drop(input);
+        shell.wait_with_output().unwrap()
+    }
+
+    #[cfg(test)]
     pub(crate) fn attaches_for_test(&self) -> u64 {
         self.attach_epoch
     }

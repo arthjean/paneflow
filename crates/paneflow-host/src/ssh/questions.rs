@@ -88,6 +88,7 @@ struct Inner {
     settled: AtomicBool,
     unanswered: AtomicBool,
     stop: Mutex<Option<Stop>>,
+    missing_at: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -101,6 +102,7 @@ impl Questions {
             settled: AtomicBool::new(false),
             unanswered: AtomicBool::new(false),
             stop: Mutex::new(None),
+            missing_at: Mutex::new(None),
         }))
     }
 
@@ -137,6 +139,14 @@ impl Questions {
 
     pub fn went_unanswered(&self) -> bool {
         self.0.unanswered.load(Ordering::Acquire)
+    }
+
+    pub fn note_missing(&self, address: &str) {
+        *lock(&self.0.missing_at) = Some(address.to_owned());
+    }
+
+    pub fn paneflow_is_missing_at(&self) -> Option<String> {
+        lock(&self.0.missing_at).clone()
     }
 
     pub fn put(&self, question: &Question, abandoned: &dyn Fn() -> bool) -> Answer {
