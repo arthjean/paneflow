@@ -24,18 +24,18 @@ pub(super) const METHODS: &[&str] = &[
 ];
 
 impl HostApi {
-    pub(super) fn read_terminal(
+    pub(super) fn terminal_named_by(
         &self,
         call: &Call<'_, Caller>,
-        mut params: Value,
-    ) -> Result<Value, ApiError> {
-        let (requested, session) = self.named_terminal(call.client_id, call.method, &mut params);
+        params: &mut Value,
+    ) -> Result<(SessionId, Option<SessionGeneration>), ApiError> {
+        let (requested, session) = self.named_terminal(call.client_id, call.method, params);
         authorize_request(
             &self.host,
             &call.principal.principal,
             &Value::Null,
             call.method,
-            &mut params,
+            params,
         )
         .map_err(|envelope| api_error(&envelope))?;
         let requested = requested?;
@@ -43,8 +43,17 @@ impl HostApi {
         if requested.is_some() && requested != ownership::terminal_address(&self.host, &session) {
             return Err(ownership::no_such_terminal());
         }
-        let generation = super::super::param_generation(&params)
+        let generation = super::super::param_generation(params)
             .map_err(|error| api_error(&error_to_envelope(&Value::Null, error)))?;
+        Ok((session, generation))
+    }
+
+    pub(super) fn read_terminal(
+        &self,
+        call: &Call<'_, Caller>,
+        mut params: Value,
+    ) -> Result<Value, ApiError> {
+        let (session, generation) = self.terminal_named_by(call, &mut params)?;
         let host = &self.host;
         let session = &session;
         match call.method {

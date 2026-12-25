@@ -4,6 +4,7 @@ mod data;
 mod hosts;
 mod ownership;
 mod roster;
+mod terminal_input;
 mod terminal_reads;
 mod tmux;
 
@@ -2935,6 +2936,9 @@ impl HostApi {
         }
         if terminal_reads::METHODS.contains(&method) {
             return self.read_terminal(&call, params);
+        }
+        if method == terminal_input::METHOD {
+            return self.input_to_terminal(&call, params);
         }
         if method == "session.appearance" {
             return self.look_control(&call, params);

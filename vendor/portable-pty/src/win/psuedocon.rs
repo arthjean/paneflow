@@ -12,7 +12,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::sync::Mutex;
 use std::{mem, ptr};
-use winapi::shared::minwindef::DWORD;
+use winapi::shared::minwindef::{BOOL, DWORD, TRUE};
 use winapi::shared::winerror::{HRESULT, S_OK};
 use winapi::um::handleapi::*;
 use winapi::um::processthreadsapi::*;
@@ -41,6 +41,10 @@ shared_library!(ConPtyFuncs,
     pub fn ClosePseudoConsole(hpc: HPCON),
 );
 
+shared_library!(ConPtyClearFuncs,
+    pub fn ClearPseudoConsole(hpc: HPCON, keep_cursor_row: BOOL) -> HRESULT,
+);
+
 fn load_conpty() -> ConPtyFuncs {
     // If the kernel doesn't export these functions then their system is
     // too old and we cannot run.
@@ -60,6 +64,8 @@ fn load_conpty() -> ConPtyFuncs {
 
 lazy_static! {
     static ref CONPTY: ConPtyFuncs = load_conpty();
+    static ref CONPTY_CLEAR: Option<ConPtyClearFuncs> =
+        ConPtyClearFuncs::open(Path::new("conpty.dll")).ok();
 }
 
 pub struct PsuedoCon {
@@ -102,6 +108,19 @@ impl PsuedoCon {
             "failed to resize console to {}x{}: HRESULT: {}",
             size.X,
             size.Y,
+            result
+        );
+        Ok(())
+    }
+
+    pub fn clear_except_cursor_row(&self) -> Result<(), Error> {
+        let Some(conpty) = CONPTY_CLEAR.as_ref() else {
+            return Ok(());
+        };
+        let result = unsafe { (conpty.ClearPseudoConsole)(self.con, TRUE) };
+        ensure!(
+            result == S_OK,
+            "failed to clear the pseudo console: HRESULT {}",
             result
         );
         Ok(())

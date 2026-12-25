@@ -7,6 +7,9 @@
 
 use crate::child;
 
+#[path = "data_streams/writes.rs"]
+mod writes;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -573,7 +576,9 @@ fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpu
         .clear_history(&session, generation)
         .expect("clear");
     for reader in [&mut first, &mut second] {
-        reader.pump_until_message(&StreamMessage::Clear);
+        reader.pump_until_message(&StreamMessage::Clear {
+            rows_above_cursor: 0,
+        });
     }
     matches_server(&mut harness, &session, &mut first);
     matches_server(&mut harness, &session, &mut second);
@@ -592,6 +597,7 @@ fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpu
                 cols: 100,
                 rows: 30,
                 cell: CELL,
+                owner: None,
             }),
             "{messages:?}"
         );
@@ -599,7 +605,12 @@ fn a_stream_opens_with_a_ticket_and_its_replicas_match_the_server_over_the_corpu
             messages.contains(&StreamMessage::Theme(tinted())),
             "{messages:?}"
         );
-        assert!(messages.contains(&StreamMessage::Clear), "{messages:?}");
+        assert!(
+            messages.contains(&StreamMessage::Clear {
+                rows_above_cursor: 0
+            }),
+            "{messages:?}"
+        );
     }
     assert_eq!(
         first.replica_screen(),

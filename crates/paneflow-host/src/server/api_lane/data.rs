@@ -696,7 +696,12 @@ impl Source {
         let mut bytes = checkpoint.snapshot;
         bytes.extend(encode(
             nonce,
-            &resize_message(checkpoint.cols, checkpoint.rows, checkpoint.cell),
+            &resize_message(
+                checkpoint.cols,
+                checkpoint.rows,
+                checkpoint.cell,
+                checkpoint.size_owner.as_deref(),
+            ),
         ));
         if let Some(appearance) = checkpoint.appearance.as_ref() {
             bytes.extend(encode(nonce, &theme_message(appearance)));

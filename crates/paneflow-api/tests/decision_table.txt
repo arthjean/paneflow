@@ -256,6 +256,10 @@ terminal.process host window allowed:instance allowed:instance none
 terminal.process host pane allowed:instance allowed:instance none
 terminal.process host external allowed:instance allowed:instance none
 terminal.process host unverified refused:unverified_caller refused:unverified_caller none
+terminal.input host window allowed:instance allowed:instance none
+terminal.input host pane allowed:instance allowed:instance none
+terminal.input host external allowed:instance allowed:instance none
+terminal.input host unverified refused:unverified_caller refused:unverified_caller none
 server.pairing.confirm host window allowed:instance allowed:instance none
 server.pairing.confirm host pane refused:principal_refused refused:principal_refused none
 server.pairing.confirm host external allowed:instance allowed:instance none

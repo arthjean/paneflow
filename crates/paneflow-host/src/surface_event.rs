@@ -230,6 +230,37 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_loses_only_its_escapes_and_c1_controls() {
+        let mut term = ghostty::DisplayTerminal::new(
+            ghostty::WindowSize::new(80, 24, 11, 21).unwrap(),
+            1_000,
+            ghostty::TerminalAppearance::default(),
+        )
+        .unwrap();
+        let controls: String = ('\0'..='\u{9f}').filter(|c| c.is_control()).collect();
+        let text = json!({"text": format!("a{controls}\r\n\u{e9}")});
+        let before_the_escape = "\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a";
+        let after_it = "\x1c\x1d\x1e\x1f\x7f";
+        let sent = |end: &str| {
+            format!(
+                "a\0\x01\x02\x03\x04\x05\x06\x07\x08\t{end}\x0b\x0c{end}{before_the_escape}{after_it}{end}\u{e9}"
+            )
+        };
+        let pasted = |term: &mut ghostty::DisplayTerminal, payload: &Value| {
+            String::from_utf8(send(term, "paste", payload.clone())).unwrap()
+        };
+        assert_eq!(pasted(&mut term, &text), sent("\r"));
+        assert_eq!(pasted(&mut term, &json!({"text": ""})), "");
+        term.feed(b"\x1b[?2004h").unwrap();
+        let framed = format!("\x1b[200~{}\x1b[201~", sent("\n"));
+        assert_eq!(pasted(&mut term, &text), framed);
+        assert_eq!(
+            pasted(&mut term, &json!({"text": ""})),
+            "\x1b[200~\x1b[201~"
+        );
+    }
+
+    #[test]
     fn surface_event_uses_the_owner_geometry_and_live_modes() {
         let mut term = ghostty::DisplayTerminal::new(
             ghostty::WindowSize::new(80, 24, 11, 21).unwrap(),

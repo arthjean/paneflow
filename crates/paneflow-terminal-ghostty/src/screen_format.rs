@@ -818,6 +818,22 @@ fn edge(reference: &sys::GhosttyGridRef) -> Result<Edge> {
     })
 }
 
+pub(crate) fn starts_a_prompt(reference: &sys::GhosttyGridRef) -> Result<bool> {
+    let mut row = 0;
+    check("grid_ref_row", unsafe {
+        sys::ghostty_grid_ref_row(reference, &mut row)
+    })?;
+    let mut prompt = sys::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_NONE;
+    check("row_get_semantic_prompt", unsafe {
+        sys::ghostty_row_get(
+            row,
+            sys::GhosttyRowData_GHOSTTY_ROW_DATA_SEMANTIC_PROMPT,
+            (&raw mut prompt).cast(),
+        )
+    })?;
+    Ok(prompt == sys::GhosttyRowSemanticPrompt_GHOSTTY_ROW_SEMANTIC_PROMPT)
+}
+
 fn row_flag(reference: &sys::GhosttyGridRef, data: sys::GhosttyRowData) -> Result<bool> {
     let mut row = 0;
     check("grid_ref_row", unsafe {

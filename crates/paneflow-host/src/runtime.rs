@@ -127,6 +127,7 @@ pub struct Checkpoint {
     pub rows: u16,
     pub snapshot: Vec<u8>,
     pub cell: CellSize,
+    pub size_owner: Option<String>,
     pub appearance: Option<SessionAppearance>,
     pub runtime_id: u64,
     pub requests: ghostty::RecentRequests,
@@ -207,6 +208,8 @@ pub enum RuntimeError {
     Engine(String),
     #[error("pty error: {0}")]
     Pty(String),
+    #[error("pty error: {0}")]
+    InputFull(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -231,6 +234,10 @@ enum Command {
         SyncSender<Result<Vec<u8>, RuntimeError>>,
     ),
     MemoryUsage(SyncSender<Result<SessionMemory, RuntimeError>>),
+    InputParts(
+        Vec<crate::input_parts::Part>,
+        SyncSender<Result<usize, RuntimeError>>,
+    ),
     Input(
         Vec<u8>,
         InputOrigin,
@@ -240,6 +247,7 @@ enum Command {
         cols: u16,
         rows: u16,
         cell: Option<CellSize>,
+        owner: Option<String>,
         reply: SyncSender<Result<(), RuntimeError>>,
     },
     Appearance(SessionAppearance, SyncSender<Result<(), RuntimeError>>),
@@ -922,11 +930,32 @@ impl SessionRuntime {
         self.ask(|reply| Command::Input(bytes, origin, reply))
     }
 
+    pub(crate) fn input_parts(
+        &self,
+        parts: Vec<crate::input_parts::Part>,
+    ) -> Result<usize, RuntimeError> {
+        if !self.is_live() {
+            return Err(RuntimeError::NotLive);
+        }
+        self.ask(|reply| Command::InputParts(parts, reply))
+    }
+
     pub fn resize(&self, cols: u16, rows: u16, cell: Option<CellSize>) -> Result<(), RuntimeError> {
+        self.resize_for(cols, rows, cell, None)
+    }
+
+    pub(crate) fn resize_for(
+        &self,
+        cols: u16,
+        rows: u16,
+        cell: Option<CellSize>,
+        owner: Option<String>,
+    ) -> Result<(), RuntimeError> {
         self.ask(|reply| Command::Resize {
             cols,
             rows,
             cell,
+            owner,
             reply,
         })
     }
@@ -1063,6 +1092,7 @@ enum GroundOp {
         cols: u16,
         rows: u16,
         cell: CellSize,
+        owner: Option<String>,
     },
     Appearance(SessionAppearance),
     Clear,
@@ -1090,6 +1120,7 @@ struct Session {
     cols: u16,
     rows: u16,
     cell: CellSize,
+    size_owner: Option<String>,
     title: Option<String>,
     title_owner: Option<crate::pane_facts::ProcessRef>,
     owner_reader: crate::pane_facts::OwnerReader,
@@ -1673,6 +1704,7 @@ impl Session {
             cols: spec.cols,
             rows: spec.rows,
             cell: spec.cell.unwrap_or(DEFAULT_CELL),
+            size_owner: None,
             title: None,
             title_owner: None,
             owner_reader: crate::pane_facts::OwnerReader::default(),
@@ -2115,10 +2147,32 @@ impl Session {
         }
     }
 
+    #[cfg(unix)]
+    fn its_shell_has_the_terminal(&self) -> bool {
+        self.drawn.is_none()
+            && self
+                .process_tree
+                .root()
+                .and_then(|shell| i32::try_from(shell.pid).ok())
+                .is_some_and(|shell| self.foreground_process_group() == Some(shell))
+    }
+
+    #[cfg(not(unix))]
+    fn its_shell_has_the_terminal(&self) -> bool {
+        false
+    }
+
     fn apply_ground(&mut self, op: GroundOp) -> Result<(), RuntimeError> {
+        let edits_at_its_prompt =
+            matches!(op, GroundOp::Clear) && self.its_shell_has_the_terminal();
         let terminal = self.terminal.as_mut().ok_or(RuntimeError::NotLive)?;
         let message = match op {
-            GroundOp::Resize { cols, rows, cell } => {
+            GroundOp::Resize {
+                cols,
+                rows,
+                cell,
+                owner,
+            } => {
                 terminal
                     .resize(window_size(cols, rows, cell)?)
                     .map_err(|e| RuntimeError::Engine(e.to_string()))?;
@@ -2128,7 +2182,8 @@ impl Session {
                 if let Some(line) = &self.drawn {
                     line.resize(ScreenSize { cols, rows, cell });
                 }
-                crate::data_stream::resize_message(cols, rows, cell)
+                self.size_owner = owner;
+                crate::data_stream::resize_message(cols, rows, cell, self.size_owner.as_deref())
             }
             GroundOp::Appearance(appearance) => {
                 apply_appearance(terminal, &appearance)?;
@@ -2143,16 +2198,21 @@ impl Session {
                 message
             }
             GroundOp::Clear => {
-                terminal
-                    .clear_history()
+                let rows_above_cursor = if edits_at_its_prompt {
+                    terminal
+                        .prompt_rows_above_cursor()
+                        .map_err(|e| RuntimeError::Engine(e.to_string()))?
+                } else {
+                    0
+                };
+                let cleared = terminal
+                    .clear_history_keeping(rows_above_cursor)
                     .map_err(|e| RuntimeError::Engine(e.to_string()))?;
-                if let Some(line) = &self.drawn {
-                    line.ask_redraw();
-                }
                 if let Some(far) = &self.far {
                     far.clear();
                 }
-                serde_json::json!({"type": "clear"})
+                self.follow_history_clear(cleared);
+                serde_json::json!({"type": "clear", "rows_above_cursor": rows_above_cursor})
             }
             GroundOp::Reset => {
                 terminal.reset();
@@ -2170,6 +2230,21 @@ impl Session {
         self.drain_engine_events();
         self.shared.stream.append_inband(&message);
         Ok(())
+    }
+
+    fn follow_history_clear(&mut self, cleared: ghostty::HistoryClear) {
+        if let Some(line) = &self.drawn {
+            line.ask_redraw();
+            return;
+        }
+        if cleared != ghostty::HistoryClear::CursorRowKept {
+            return;
+        }
+        if let Some(master) = self.master.as_deref()
+            && let Err(error) = crate::pty::keep_only_the_cursor_row(master)
+        {
+            log::debug!("paneflow-host: ConPTY kept the lines of a cleared terminal: {error}");
+        }
     }
 
     fn drain_engine_events(&mut self) {
@@ -2508,6 +2583,19 @@ impl Session {
                     });
                 let _ = reply.send(result);
             }
+            Command::InputParts(parts, reply) => {
+                let behind_conpty = cfg!(windows) && self.drawn.is_none();
+                let result = crate::input_parts::encode(&parts, terminal, behind_conpty)
+                    .map_err(|error| RuntimeError::Engine(error.to_string()))
+                    .and_then(|bytes| {
+                        if bytes.is_empty() {
+                            Ok(0)
+                        } else {
+                            self.send_input(bytes, InputOrigin::Program)
+                        }
+                    });
+                let _ = reply.send(result);
+            }
             Command::Input(bytes, origin, reply) => {
                 let _ = reply.send(self.send_input(bytes, origin));
             }
@@ -2515,9 +2603,10 @@ impl Session {
                 cols,
                 rows,
                 cell,
+                owner,
                 reply,
             } => {
-                let _ = reply.send(self.resize(cols, rows, cell));
+                let _ = reply.send(self.resize(cols, rows, cell, owner));
             }
             Command::Appearance(appearance, reply) => {
                 let checked = engine_appearance(&appearance).map(|_| ());
@@ -2550,6 +2639,7 @@ impl Session {
         )
         .map(|checkpoint| Checkpoint {
             cell: self.cell,
+            size_owner: self.size_owner.clone(),
             appearance: self.appearance.clone(),
             runtime_id: self.shared.runtime_id,
             ..checkpoint
@@ -2646,7 +2736,10 @@ impl Session {
             Some(line) => line.input(bytes, origin == InputOrigin::Typed),
             None => write_pty(&mut self.writer, &self.shared, bytes),
         }
-        .map_err(|e| RuntimeError::Pty(e.to_string()))?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::WouldBlock => RuntimeError::InputFull(error.to_string()),
+            _ => RuntimeError::Pty(error.to_string()),
+        })?;
         if typed {
             self.shared
                 .input_at_ms
@@ -2655,7 +2748,13 @@ impl Session {
         Ok(count)
     }
 
-    fn resize(&mut self, cols: u16, rows: u16, cell: Option<CellSize>) -> Result<(), RuntimeError> {
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        cell: Option<CellSize>,
+        owner: Option<String>,
+    ) -> Result<(), RuntimeError> {
         if cols == 0 || rows == 0 {
             return Err(RuntimeError::Engine(
                 "terminal size must be non-zero".to_string(),
@@ -2671,7 +2770,12 @@ impl Session {
                 .resize(pty_size(cols, rows, cell))
                 .map_err(|e| RuntimeError::Pty(e.to_string()))?;
         }
-        self.ground_op(GroundOp::Resize { cols, rows, cell })
+        self.ground_op(GroundOp::Resize {
+            cols,
+            rows,
+            cell,
+            owner,
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3118,7 +3222,7 @@ impl Session {
     }
 }
 
-fn encode_client_key(
+pub(crate) fn encode_client_key(
     terminal: &mut ghostty::DisplayTerminal,
     input: &ghostty::KeyInput,
     meta: bool,
@@ -3187,7 +3291,9 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::MemoryUsage(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::SurfaceEvent(_, reply) | Command::Input(_, _, reply) => {
+        Command::SurfaceEvent(_, reply)
+        | Command::Input(_, _, reply)
+        | Command::InputParts(_, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::CheckpointSize(reply) => {
@@ -3282,6 +3388,7 @@ fn checkpoint(
         rows,
         snapshot,
         cell: DEFAULT_CELL,
+        size_owner: None,
         appearance: None,
         runtime_id: 0,
         requests: terminal.recent_requests(),
@@ -3825,7 +3932,7 @@ pub(crate) mod tests {
             let started = Instant::now();
             match runtime.input(chunk.clone()) {
                 Ok(_) => {}
-                Err(RuntimeError::Pty(reason)) => {
+                Err(RuntimeError::InputFull(reason)) => {
                     assert!(
                         reason.contains("input queue is full") || reason.contains("byte budget"),
                         "{reason}"
@@ -5859,12 +5966,14 @@ pub(crate) mod tests {
             cols: 100,
             rows: 30,
             cell: Some(cell),
+            owner: Some("dropped".into()),
             reply,
         });
         ask_ok(&mut session, |reply| Command::Resize {
             cols: 90,
             rows: 20,
             cell: Some(cell),
+            owner: Some("latest".into()),
             reply,
         });
         assert_eq!(streamed_since(&session, start), b"\x1b[3");
@@ -5878,7 +5987,7 @@ pub(crate) mod tests {
 
         let message = crate::data_stream::encode(
             paneflow_wire::data::UNSEALED_NONCE,
-            &crate::data_stream::resize_message(90, 20, cell),
+            &crate::data_stream::resize_message(90, 20, cell, Some("latest")),
         );
         assert_eq!(
             streamed_since(&session, start),
@@ -5919,6 +6028,7 @@ pub(crate) mod tests {
                     cols: 60 + u16::from(step % 40),
                     rows: 15 + u16::from(step % 20),
                     cell: Some(cell),
+                    owner: None,
                     reply,
                 }),
                 2 => ask_ok(&mut session, |reply| {
@@ -5962,7 +6072,7 @@ pub(crate) mod tests {
                         (kind, message),
                         ("resize", crate::data_stream::StreamMessage::Resize { .. })
                             | ("theme", crate::data_stream::StreamMessage::Theme(_))
-                            | ("clear", crate::data_stream::StreamMessage::Clear)
+                            | ("clear", crate::data_stream::StreamMessage::Clear { .. })
                             | ("reset", crate::data_stream::StreamMessage::Reset)
                     )
                 }),
@@ -6049,6 +6159,7 @@ pub(crate) mod tests {
             cols: 70,
             rows: 20,
             cell: Some(cell),
+            owner: None,
             reply,
         });
         ask_ok(&mut session, Command::Reset);

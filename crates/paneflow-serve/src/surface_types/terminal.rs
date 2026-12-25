@@ -23,6 +23,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("announcements", "surface.announcements"),
     ("send_text", "surface.send_text"),
     ("send_keystroke", "surface.send_keystroke"),
+    ("input", "terminal.input"),
     ("clear", "session.clear_history"),
     ("reset", "session.reset"),
     ("format", "terminal.format"),
@@ -89,7 +90,7 @@ fn actions(method: &str) -> Vec<SurfaceAction> {
     let (title, description, keywords) = match method {
         "clear" => (
             "Clear Scrollback",
-            "Drop the lines above the screen.",
+            "Drop every line above the one the cursor is on.",
             "clear screen scrollback history erase",
         ),
         "reset" => (

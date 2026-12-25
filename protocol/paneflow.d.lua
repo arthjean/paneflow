@@ -3394,6 +3394,23 @@ paneflow.terminal.cwd = function(params) end
 ---@return integer? code
 paneflow.terminal.format = function(params) end
 
+---@class paneflow.terminal.input.params
+---@field generation? integer
+---@field parts table[] What to send, in order
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.input.result
+---@field bytes_written integer
+
+---Send text, pastes and keys to a terminal as one write that no other input can split.
+---@param params paneflow.terminal.input.params
+---@return paneflow.terminal.input.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.input = function(params) end
+
 ---@class paneflow.terminal.input_mode.params
 ---@field generation? integer
 ---@field session? string

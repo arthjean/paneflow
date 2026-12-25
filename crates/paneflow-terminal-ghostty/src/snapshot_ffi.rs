@@ -53,6 +53,7 @@ terminal_fields! {
     TerminalKittyKeyboardFlags: u8 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
     TerminalCols: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLS,
     TerminalRows: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ROWS,
+    TerminalCursorAtPrompt: bool = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT,
     TerminalCursorX: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X,
     TerminalCursorY: u16 = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_Y,
     TerminalCursorPendingWrap: bool = sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP,

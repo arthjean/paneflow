@@ -3793,6 +3793,24 @@ impl SessionHost {
         Ok(count)
     }
 
+    pub(crate) fn input_parts(
+        &self,
+        target: WriteTarget<'_>,
+        parts: Vec<crate::input_parts::Part>,
+        origin: InputOrigin,
+    ) -> Result<usize, HostError> {
+        let count = self
+            .with_writable_runtime(target, |runtime| runtime.input_parts(parts))
+            .map_err(|error| match error {
+                HostError::Runtime(RuntimeError::InputFull(reason)) => HostError::Busy(reason),
+                other => other,
+            })?;
+        if count != 0 && origin == InputOrigin::Typed {
+            self.settle_started_attempt(target.session);
+        }
+        Ok(count)
+    }
+
     pub fn input(
         &self,
         session: &SessionId,
@@ -3932,8 +3950,9 @@ impl SessionHost {
             cell.validate()?;
         }
         let expected = target.as_ref().map(|(_, _, current)| *current);
+        let owner = cause.owner.clone();
         self.with_live_runtime(session, generation.or(expected), |runtime| {
-            runtime.resize(cols, rows, cell)
+            runtime.resize_for(cols, rows, cell, owner)
         })?;
         let mut announced = true;
         if let Some(record) = self.lock_sessions().get_mut(session) {

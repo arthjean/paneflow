@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         "ask-password" => ask_password(),
         "echo-enter" => echo_enter(),
         "pointer-reports" => pointer_reports(),
+        "record-input" => record_input(&args[1..]),
         #[cfg(unix)]
         "input-reports" => input_reports(),
         "replay" => replay(args.get(1).map(String::as_str).unwrap_or("")),
@@ -321,6 +322,24 @@ fn raw_input() -> Result<(), u8> {
         }
     }
     Ok(())
+}
+
+fn record_input(args: &[String]) -> Result<(), u8> {
+    let path = args.first().ok_or(2_u8)?;
+    let shown = args.get(1).map_or("recording", String::as_str);
+    raw_input()?;
+    let mut log = std::fs::File::create(path).map_err(|_| 2_u8)?;
+    print!("\x1b[?2004h{shown}");
+    std::io::stdout().flush().map_err(|_| 2_u8)?;
+    let mut input = std::io::stdin().lock();
+    let mut chunk = [0; 4096];
+    loop {
+        let count = input.read(&mut chunk).map_err(|_| 3_u8)?;
+        if count == 0 {
+            return Ok(());
+        }
+        log.write_all(&chunk[..count]).map_err(|_| 4_u8)?;
+    }
 }
 
 fn pointer_reports() -> Result<(), u8> {

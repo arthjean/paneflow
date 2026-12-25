@@ -5,6 +5,7 @@ mod client_scripts;
 mod data_streams;
 mod detached_surfaces;
 mod event_schemas;
+mod grouped_input;
 mod groups;
 mod key_modes;
 mod layout_limits;
@@ -30,7 +31,7 @@ pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
 pub const SURFACE_TYPES_REVISION: u32 = surface_types::REVISION;
-pub const API_REVISION: u32 = announcements::REVISION;
+pub const API_REVISION: u32 = grouped_input::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -238,6 +239,7 @@ impl History {
                 pointer_input::revision(),
                 remote_surfaces::revision(),
                 announcements::revision(),
+                grouped_input::revision(),
             ],
         }
     }

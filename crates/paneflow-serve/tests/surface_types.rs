@@ -659,6 +659,13 @@ fn a_terminal_method_answers_through_its_surface_as_it_does_alone() {
             json!({"surface_id": terminal, "method": method}),
         );
     }
+    let typed = ok(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": terminal, "method": "input",
+            "args": {"parts": [{"text": "a"}, {"key": "enter"}]}}),
+    );
+    assert_eq!(typed["bytes_written"], 2, "{typed}");
 }
 
 fn stuck_surface(bench: &Bench, client: &mut Client, deadline: Duration) -> (Stuck, u64, u64) {

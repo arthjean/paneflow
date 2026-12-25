@@ -370,10 +370,42 @@ fn a_drawn_surface_is_read_and_cleared_like_a_terminal_and_draws_itself_again() 
 
     press(&client, session, "down");
     shows(&client, session, "> Grace");
-    told("session.reset");
-    press(&client, session, "x");
-    shows(&client, session, "said x");
-    shows(&client, session, "> Grace");
+    for (method, typed) in [("session.reset", "x"), ("session.clear_history", "y")] {
+        told(method);
+        press(&client, session, typed);
+        shows(&client, session, &format!("said {typed}"));
+        shows(&client, session, "> Grace");
+    }
+}
+
+#[test]
+fn a_grouped_send_reaches_a_drawn_surface_whole_and_starts_a_stopped_one_again() {
+    let bench = Bench::open();
+    let (client, _events) = bench.client();
+    let shown = bench.show(&client, "roster");
+    let session = &shown.session;
+    shows(&client, session, "> Ada");
+    let send = |parts: Value| {
+        client.call(
+            "terminal.input",
+            json!({"workspace_id": shown.workspace, "surface_id": shown.surface, "parts": parts}),
+            WAIT,
+        )
+    };
+    send(json!([{"key": "down"}, {"paste": "two\nlines"}, {"key": "down"}])).unwrap();
+    shows(&client, session, "> Linus");
+    shows(&client, session, "said two");
+    let refused = send(json!([{"key": "up"}, {"key": "nothing"}])).unwrap_err();
+    assert!(refused.to_string().contains("parts[1]"), "{refused}");
+    send(json!([{"text": "z"}])).unwrap();
+    let after = shows(&client, session, "said z");
+    assert!(after.contains("> Linus"), "{after}");
+
+    send(json!([{"text": "!"}])).unwrap();
+    shows(&client, session, "Press a key to start again.");
+    send(json!([{"key": "down"}, {"text": "k"}])).unwrap();
+    let again = shows(&client, session, "said k");
+    assert!(again.contains("> Grace"), "{again}");
 }
 
 #[test]

@@ -24980,6 +24980,130 @@
       "summary": "Tell which process has a terminal now, and its parents up to the shell, without their arguments."
     },
     {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "parts": [
+              {
+                "paste": "cargo test"
+              },
+              {
+                "key": "enter"
+              }
+            ],
+            "session": "123e4567-e89b-42d3-a456-426614174000"
+          },
+          "result": {
+            "bytes_written": 11
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "terminal.input",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "InputPart": {
+            "description": "Exactly one of text, paste and key",
+            "properties": {
+              "key": {
+                "description": "A key pressed and released, such as enter, ctrl+c or shift-tab. It never triggers a shortcut",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "paste": {
+                "description": "Text sent the way a paste is: between paste markers when the program asked for them, otherwise with each line break as a carriage return. Control characters become spaces",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "description": "Text sent as it is, control characters included",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parts": {
+            "description": "What to send, in order",
+            "items": {
+              "$ref": "#/$defs/InputPart"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "InputParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "bytes_written": {
+            "description": "Bytes the program receives for the whole list",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes_written"
+        ],
+        "title": "InputResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Send text, pastes and keys to a terminal as one write that no other input can split."
+    },
+    {
       "audience": "not_pane",
       "examples": [
         {

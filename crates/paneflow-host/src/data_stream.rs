@@ -19,9 +19,12 @@ pub enum StreamMessage {
         cols: u16,
         rows: u16,
         cell: CellSize,
+        owner: Option<String>,
     },
     Theme(SessionAppearance),
-    Clear,
+    Clear {
+        rows_above_cursor: u16,
+    },
     Reset,
     ChildExited {
         exit_code: Option<i64>,
@@ -161,14 +164,14 @@ pub fn missed_message(missed: &MissedRequests) -> Value {
     })
 }
 
-pub fn resize_message(cols: u16, rows: u16, cell: CellSize) -> Value {
+pub fn resize_message(cols: u16, rows: u16, cell: CellSize, owner: Option<&str>) -> Value {
     json!({
         "type": "resize",
         "cols": cols,
         "rows": rows,
         "cell_width_px": cell.width,
         "cell_height_px": cell.height,
-        "owner": Value::Null,
+        "owner": owner,
     })
 }
 
@@ -270,11 +273,14 @@ pub fn parse_message(message: &Value) -> StreamMessage {
                     width: dimension(&message["cell_width_px"]).unwrap_or(0),
                     height: dimension(&message["cell_height_px"]).unwrap_or(0),
                 },
+                owner: message["owner"].as_str().map(str::to_owned),
             },
             _ => StreamMessage::Unknown,
         },
         Some("theme") => StreamMessage::Theme(theme_of(message)),
-        Some("clear") => StreamMessage::Clear,
+        Some("clear") => StreamMessage::Clear {
+            rows_above_cursor: dimension(&message["rows_above_cursor"]).unwrap_or(0),
+        },
         Some("reset") => StreamMessage::Reset,
         Some("child_exited") => StreamMessage::ChildExited {
             exit_code: message["exit_code"].as_i64(),
@@ -297,7 +303,9 @@ pub fn apply_message(
     fallback_cell: CellSize,
 ) -> Result<(), String> {
     match message {
-        StreamMessage::Resize { cols, rows, cell } => {
+        StreamMessage::Resize {
+            cols, rows, cell, ..
+        } => {
             let width = if cell.width == 0 {
                 fallback_cell.width
             } else {
@@ -325,7 +333,10 @@ pub fn apply_message(
                 .and_then(|()| terminal.set_appearance(colors))
                 .map_err(|error| error.to_string())
         }
-        StreamMessage::Clear => terminal.clear_history().map_err(|error| error.to_string()),
+        StreamMessage::Clear { rows_above_cursor } => terminal
+            .clear_history_keeping(*rows_above_cursor)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         StreamMessage::Reset => {
             terminal.reset();
             Ok(())

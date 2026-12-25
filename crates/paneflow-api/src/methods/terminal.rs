@@ -385,6 +385,59 @@ method! {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Exactly one of text, paste and key")]
+pub struct InputPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Text sent as it is, control characters included")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Text sent the way a paste is: between paste markers when the program asked for them, otherwise with each line break as a carriage return. Control characters become spaces"
+    )]
+    pub paste: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "A key pressed and released, such as enter, ctrl+c or shift-tab. It never triggers a shortcut"
+    )]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputParams {
+    pub workspace_id: Option<u64>,
+    pub session: Option<String>,
+    pub surface_id: Option<u64>,
+    pub generation: Option<u64>,
+    #[schemars(description = "What to send, in order", length(min = 1))]
+    pub parts: Vec<InputPart>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputResult {
+    #[schemars(description = "Bytes the program receives for the whole list")]
+    pub bytes_written: u64,
+}
+
+method! {
+    SendInput {
+        name: "terminal.input",
+        summary: "Send text, pastes and keys to a terminal as one write that no other input can split.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        ordered: true,
+        notes: &[
+            TARGET,
+            "One part that is wrong refuses the whole list with bad_request, and nothing is sent.",
+        ],
+        params: InputParams,
+        result: InputResult,
+        examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "parts": [{"paste": "cargo test"}, {"key": "enter"}]} => {"bytes_written": 11})],
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub name: String,

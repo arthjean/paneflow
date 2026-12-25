@@ -319,6 +319,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<terminal::GetTitle>(),
         Descriptor::of::<terminal::GetCwd>(),
         Descriptor::of::<terminal::GetProcess>(),
+        Descriptor::of::<terminal::SendInput>(),
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingClose>(),

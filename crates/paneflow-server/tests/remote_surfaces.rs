@@ -1175,3 +1175,37 @@ fn what_a_program_announces_on_another_host_is_told_and_taken_once_here() {
     let left = Client::of(&near).call("surface.announcements", take);
     assert_eq!(left["notifications"], json!([]), "{left}");
 }
+
+#[test]
+fn a_grouped_send_reaches_a_terminal_of_another_host_whole() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let session = &created["session"];
+    let mut stream = client.follow(session);
+    let log = far.home.path().join("typed.bin");
+    client.type_in(
+        session,
+        &format!("\"{}\" record-input \"{}\"", fixture(), log.display()),
+    );
+    shows(&mut stream, "recording");
+    let parts =
+        json!([{"text": "<"}, {"key": "x"}, {"paste": "two words"}, {"key": "tab"}, {"text": ">"}]);
+    let whole = "<x\x1b[200~two words\x1b[201~\t>";
+    let sent = client.call(
+        "terminal.input",
+        json!({"session": session, "parts": parts}),
+    );
+    assert_eq!(sent, json!({"bytes_written": whole.len()}));
+    wait_for("the whole send on the other host", || {
+        let typed = std::fs::read(&log).unwrap_or_default();
+        String::from_utf8_lossy(&typed)
+            .ends_with(whole)
+            .then_some(())
+    });
+}

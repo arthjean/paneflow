@@ -2452,7 +2452,9 @@ fn apply_host_stream_message(
     message: &data_stream::StreamMessage,
 ) {
     let applied = match message {
-        data_stream::StreamMessage::Resize { cols, rows, cell } => {
+        data_stream::StreamMessage::Resize {
+            cols, rows, cell, ..
+        } => {
             let current = terminal
                 .snapshot()
                 .map(|content| (content.cols, content.rows))
@@ -2472,9 +2474,12 @@ fn apply_host_stream_message(
                     .map_err(|error| error.to_string())
             }
         }
-        data_stream::StreamMessage::Clear => {
+        data_stream::StreamMessage::Clear { rows_above_cursor } => {
             forget_command_marks(inner);
-            terminal.clear_history().map_err(|error| error.to_string())
+            terminal
+                .clear_history_keeping(*rows_above_cursor)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
         }
         data_stream::StreamMessage::Reset => {
             forget_command_marks(inner);

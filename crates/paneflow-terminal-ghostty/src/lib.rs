@@ -49,6 +49,7 @@ native_modules!(
     navigation,
     native_search,
     options,
+    paste,
     persistence,
     screen_format,
     png_image,
@@ -72,7 +73,7 @@ pub use callback_ffi::{MAX_CLIPBOARD_BYTES, MAX_METADATA_BYTES};
 #[cfg(ghostty_native)]
 pub use color::{PALETTE_LEN, PaletteMask, default_palette, generate_palette};
 #[cfg(ghostty_native)]
-pub use engine::{FeedStop, Reached};
+pub use engine::{FeedStop, HistoryClear, Reached};
 pub use error::{GhosttyError, Result};
 #[cfg(ghostty_native)]
 pub use formatter::{FormatterFormat, FormatterOptions, ScreenExtra, TerminalExtra};
@@ -96,6 +97,8 @@ pub use model::{
     TerminalAppearance, TerminalMemoryUsage, UnderlineStyle, UnknownSequenceKind, WideCell,
     WindowSize,
 };
+#[cfg(ghostty_native)]
+pub use paste::encode_paste;
 #[cfg(ghostty_native)]
 pub use png_image::{decode_png, install_png_decoder};
 pub use program_facts::{ProgramFacts, ProgramProgress, is_executable_path_title};

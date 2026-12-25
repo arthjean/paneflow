@@ -4,13 +4,17 @@ use std::rc::Rc;
 use paneflow_libghostty_sys as sys;
 
 use crate::callbacks::CallbackState;
+use crate::formatter::{FormatterFormat, FormatterOptions, TerminalExtra};
 use crate::handles::{OwnedHandle, check};
 use crate::snapshot::SnapshotCache;
-use crate::snapshot_ffi::{TerminalCursorY, TerminalKittyKeyboardFlags, terminal_get};
+use crate::snapshot_ffi::{
+    TerminalCursorAtPrompt, TerminalCursorY, TerminalKittyKeyboardFlags, terminal_get,
+};
 use crate::{BackendEvent, Modes, RenderHold, Result, Scroll, TerminalMemoryUsage, WindowSize};
 
 const CLEAR_SCREEN_AND_SCROLLBACK: &[u8] = b"\x1b[3J\x1b[2J\x1b[H";
 const CLEAR_SCROLLBACK: &[u8] = b"\x1b[3J";
+const MAX_REGION_BYTES: usize = 4096;
 const RESET_PROGRAM_OVERRIDES: &[u8] =
     b"\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;\x1b\\";
 const SYNCHRONIZED_OUTPUT_MODE: u16 = 2026;
@@ -63,6 +67,13 @@ pub struct DisplayTerminal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryClear {
+    Deferred,
+    ScreenKept,
+    CursorRowKept,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reached {
     Ground,
     ApplicationCommand,
@@ -83,7 +94,7 @@ impl DisplayTerminal {
                 sys::GhosttyResult_GHOSTTY_SUCCESS => {
                     rest = rest.get(consumed..).unwrap_or_default();
                     self.history_clear_pending = false;
-                    self.write_history_clear()?;
+                    self.write_history_clear(0)?;
                 }
                 sys::GhosttyResult_GHOSTTY_NO_VALUE => rest = &[],
                 other => check("terminal_vt_write_until", other)?,
@@ -110,7 +121,7 @@ impl DisplayTerminal {
         }
         let reached = if stop.reached & GROUND != 0 {
             if std::mem::take(&mut self.history_clear_pending) {
-                self.write_history_clear()?;
+                self.write_history_clear(0)?;
             }
             or_ground.then_some(Reached::Ground)
         } else if stop.reached & APPLICATION_COMMAND != 0
@@ -136,7 +147,7 @@ impl DisplayTerminal {
             sys::GhosttyResult_GHOSTTY_SUCCESS => {
                 if self.history_clear_pending {
                     self.history_clear_pending = false;
-                    self.write_history_clear()?;
+                    self.write_history_clear(0)?;
                 }
                 Ok(Some(consumed))
             }
@@ -148,13 +159,82 @@ impl DisplayTerminal {
         }
     }
 
-    pub fn clear_history(&mut self) -> Result<()> {
+    pub fn clear_history(&mut self) -> Result<HistoryClear> {
+        self.clear_history_keeping(0)
+    }
+
+    pub fn clear_history_keeping(&mut self, rows_above_cursor: u16) -> Result<HistoryClear> {
         if self.at_ground()? {
-            self.write_history_clear()
+            self.write_history_clear(rows_above_cursor)
         } else {
             self.history_clear_pending = true;
-            Ok(())
+            Ok(HistoryClear::Deferred)
         }
+    }
+
+    fn scrolls_only_a_region(&self) -> Result<bool> {
+        let with_region = FormatterOptions {
+            emit: FormatterFormat::Vt,
+            extra: TerminalExtra {
+                scrolling_region: true,
+                ..TerminalExtra::default()
+            },
+            ..FormatterOptions::default()
+        };
+        let corner = self.grid_ref(crate::Point::new(0, 0))?;
+        let selection = sys::GhosttySelection {
+            start: corner,
+            end: corner,
+            ..crate::selection::empty_selection()
+        };
+        let mut lengths = [0; 2];
+        for (length, extra) in lengths
+            .iter_mut()
+            .zip([with_region.extra, TerminalExtra::default()])
+        {
+            let formatter = self.formatter(FormatterOptions {
+                extra,
+                ..with_region
+            })?;
+            formatter.select(&selection)?;
+            *length = formatter
+                .format_alloc(MAX_REGION_BYTES, "scroll region")?
+                .len();
+        }
+        Ok(lengths[0] != lengths[1])
+    }
+
+    fn background_sequence(&self) -> Result<String> {
+        let mut style: sys::GhosttyStyle = unsafe { std::mem::zeroed() };
+        check("terminal_get_cursor_style", unsafe {
+            sys::ghostty_terminal_get(
+                self.terminal.raw(),
+                sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_SGR_STYLE,
+                (&raw mut style).cast(),
+            )
+        })?;
+        Ok(match crate::style::style_color(style.bg_color)? {
+            crate::Color::Palette(index) => format!("\x1b[48;5;{index}m"),
+            crate::Color::Rgb(color) => {
+                format!("\x1b[48;2;{};{};{}m", color.r, color.g, color.b)
+            }
+            crate::Color::Default => String::new(),
+        })
+    }
+
+    pub fn prompt_rows_above_cursor(&self) -> Result<u16> {
+        let raw = self.terminal.raw();
+        if !terminal_get::<TerminalCursorAtPrompt>(raw)? {
+            return Ok(0);
+        }
+        let cursor = terminal_get::<TerminalCursorY>(raw)?;
+        for above in 0..=cursor {
+            let row = self.grid_ref(crate::Point::new(i32::from(cursor - above), 0))?;
+            if crate::screen_format::starts_a_prompt(&row)? {
+                return Ok(above);
+            }
+        }
+        Ok(0)
     }
 
     pub fn cursor_row_from_top(&self) -> Result<i64> {
@@ -201,18 +281,28 @@ impl DisplayTerminal {
         Ok(true)
     }
 
-    fn write_history_clear(&mut self) -> Result<()> {
-        let sequence = if self.modes()?.alternate_screen {
-            CLEAR_SCROLLBACK
+    fn write_history_clear(&mut self, rows_above_cursor: u16) -> Result<HistoryClear> {
+        if self.shows_alternate_screen()? {
+            return Ok(HistoryClear::ScreenKept);
+        }
+        let lines_above = terminal_get::<TerminalCursorY>(self.terminal.raw())?
+            .saturating_sub(rows_above_cursor);
+        let (cleared, sequence) = if self.scrolls_only_a_region()? {
+            (HistoryClear::ScreenKept, CLEAR_SCROLLBACK.to_vec())
+        } else if lines_above == 0 {
+            (HistoryClear::CursorRowKept, CLEAR_SCROLLBACK.to_vec())
         } else {
-            CLEAR_SCREEN_AND_SCROLLBACK
+            let background = self.background_sequence()?;
+            let sequence =
+                format!("\x1b[49m\x1b[{lines_above}S\x1b[{lines_above}A\x1b[3J{background}");
+            (HistoryClear::CursorRowKept, sequence.into_bytes())
         };
         unsafe {
             sys::ghostty_terminal_vt_write(self.terminal.raw(), sequence.as_ptr(), sequence.len())
         };
         self.invalidate_search_rail();
         self.snapshot_cache.invalidate();
-        Ok(())
+        Ok(cleared)
     }
 
     pub fn resize(&mut self, size: WindowSize) -> Result<()> {
@@ -583,6 +673,123 @@ mod tests {
     }
 
     #[test]
+    fn a_history_clear_keeps_the_cursor_row_and_the_position_a_program_saved() {
+        let size = WindowSize::new(20, 6, 8, 16).expect("valid terminal size");
+        let mut terminal = DisplayTerminal::new(size, 100, crate::TerminalAppearance::default())
+            .expect("terminal must initialize");
+        terminal
+            .feed(b"\x1b[2;3H\x1b7\x1b[Ha\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nkept row\x1b[3D\x1b[31m")
+            .expect("output");
+        assert_eq!(
+            terminal.clear_history().expect("clear request"),
+            HistoryClear::CursorRowKept
+        );
+        let content = terminal.snapshot().expect("snapshot");
+        assert_eq!(content.history_size, 0);
+        assert_eq!(content.cursor.point, crate::Point::new(0, 5));
+        assert_eq!(screen_text(&terminal).trim_end(), "kept row");
+        terminal.clear_history().expect("a second clear");
+        assert_eq!(screen_text(&terminal).trim_end(), "kept row");
+        terminal.feed(b"\x1b8*").expect("the saved position");
+        assert_eq!(screen_text(&terminal).trim_end(), "kept row\n  *");
+    }
+
+    #[test]
+    fn a_history_clear_at_a_prompt_keeps_the_row_of_the_cursor() {
+        let size = WindowSize::new(20, 5, 8, 16).expect("valid terminal size");
+        for output in ["old\r\n", "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n"] {
+            let mut terminal =
+                DisplayTerminal::new(size, 100, crate::TerminalAppearance::default())
+                    .expect("terminal must initialize");
+            let prompt = "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\half";
+            terminal
+                .feed(format!("{output}{prompt}").as_bytes())
+                .expect("a prompt");
+            terminal.clear_history().expect("clear request");
+            assert_eq!(terminal.snapshot().expect("snapshot").history_size, 0);
+            assert_eq!(screen_text(&terminal).trim_end(), "$ half", "{output:?}");
+        }
+    }
+
+    #[test]
+    fn a_history_clear_can_keep_a_prompt_from_the_row_its_mark_is_on() {
+        let size = WindowSize::new(12, 8, 8, 16).expect("valid terminal size");
+        let mark = "\x1b]133;A;redraw=last\x07";
+        let two_lines = format!("{mark}~/work\r\n$ ");
+        for (output, kept) in [
+            (format!("old\r\n{two_lines}ls"), "~/work\n$ ls"),
+            (format!("{two_lines}ls\r\n{two_lines}"), "~/work\n$"),
+            (
+                format!("old\r\n{mark}$ for i in 1\r\n> do"),
+                "$ for i in 1\n> do",
+            ),
+            (
+                format!("old\r\n{mark}$ a line that wraps"),
+                "$ a line that wraps",
+            ),
+            (
+                format!("{two_lines}run\r\n\x1b]133;C\x07one\r\ntwo"),
+                "two",
+            ),
+            ("old\r\n~/work\r\n$ ls".into(), "$ ls"),
+        ] {
+            let mut terminal =
+                DisplayTerminal::new(size, 100, crate::TerminalAppearance::default())
+                    .expect("terminal must initialize");
+            terminal
+                .feed(format!("{}{output}", "history\r\n".repeat(9)).as_bytes())
+                .expect("output");
+            let rows = terminal.prompt_rows_above_cursor().expect("the prompt");
+            terminal.clear_history_keeping(rows).expect("clear request");
+            assert_eq!(terminal.snapshot().expect("snapshot").history_size, 0);
+            assert_eq!(screen_text(&terminal).trim_end(), kept, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn a_history_clear_loses_nothing_of_a_scroll_region_and_paints_nothing() {
+        let size = WindowSize::new(20, 6, 8, 16).expect("valid terminal size");
+        let fresh = || {
+            DisplayTerminal::new(size, 100, crate::TerminalAppearance::default())
+                .expect("terminal must initialize")
+        };
+        for region in ["\x1b[1;3r", "\x1b[2;5r", "\x1b[?69h\x1b[3;9s"] {
+            let mut terminal = fresh();
+            terminal
+                .feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\nlast")
+                .expect("output");
+            terminal
+                .feed(format!("{region}\x1b[2;4Hhere").as_bytes())
+                .expect("a region");
+            let before = screen_text(&terminal);
+            assert_eq!(
+                terminal.clear_history().expect("clear request"),
+                HistoryClear::ScreenKept,
+                "{region:?}"
+            );
+            let after = screen_text(&terminal);
+            assert_eq!(after.lines().count(), 6, "{region:?}: {after:?}");
+            assert!(before.ends_with(&after), "{region:?}: {after:?}");
+            assert_eq!(terminal.snapshot().expect("snapshot").history_size, 0);
+        }
+        for pen in ["\x1b[44m", "\x1b[48;5;200m", "\x1b[48;2;1;2;3m"] {
+            let mut terminal = fresh();
+            terminal
+                .feed(format!("a\r\nb\r\nc{pen}").as_bytes())
+                .expect("output");
+            terminal.clear_history().expect("clear request");
+            terminal.feed(b"X").expect("more output");
+            let cells = terminal.snapshot().expect("snapshot").cells.to_vec();
+            let painted = cells
+                .iter()
+                .filter(|cell| cell.background != cells[0].background)
+                .map(|cell| cell.character)
+                .collect::<String>();
+            assert_eq!(painted, "X", "{pen:?}");
+        }
+    }
+
+    #[test]
     fn a_history_clear_on_the_alternate_screen_keeps_the_program_screen() {
         let size = WindowSize::new(20, 3, 8, 16).expect("valid terminal size");
         let mut terminal = DisplayTerminal::new(size, 100, crate::TerminalAppearance::default())
@@ -594,7 +801,10 @@ mod tests {
             .feed(b"\x1b[?1049h\x1b[HTUI SCREEN")
             .expect("alternate screen");
 
-        terminal.clear_history().expect("clear request");
+        assert_eq!(
+            terminal.clear_history().expect("clear request"),
+            HistoryClear::ScreenKept
+        );
 
         assert!(screen_text(&terminal).contains("TUI SCREEN"));
         terminal.feed(b"\x1b[?1049l").expect("leave the alternate screen");

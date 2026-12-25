@@ -99,6 +99,19 @@ pub fn parse(source: &str) -> Result<KeyInput, String> {
     })
 }
 
+pub(crate) fn parse_either(source: &str) -> Result<KeyInput, String> {
+    parse(source).or_else(|refusal| {
+        let (modifiers, name) = match source.strip_suffix("++") {
+            Some(modifiers) => (modifiers, "+"),
+            None => source.rsplit_once('+').ok_or_else(|| refusal.clone())?,
+        };
+        if name.is_empty() || modifiers.split('+').any(str::is_empty) {
+            return Err(refusal);
+        }
+        parse(&format!("{}-{name}", modifiers.replace('+', "-"))).map_err(|_| refusal)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +128,23 @@ mod tests {
         assert_eq!(parse("A").unwrap().text, "A");
         assert!(parse("hyper-x").is_err());
         assert!(parse("ctrl-nothing").is_err());
+    }
+
+    #[test]
+    fn a_chord_can_be_joined_with_plus_signs() {
+        for (joined, dashed) in [
+            ("ctrl+shift+up", "ctrl-shift-up"),
+            ("ctrl++", "ctrl-+"),
+            ("ctrl+-", "ctrl--"),
+            ("ctrl-c", "ctrl-c"),
+            ("+", "+"),
+            ("enter", "enter"),
+        ] {
+            assert_eq!(parse_either(joined), parse(dashed), "{joined}");
+            assert!(parse(dashed).is_ok(), "{dashed}");
+        }
+        for refused in ["", "ctrl+", "+c", "++", "ctrl++c", "hyper+c"] {
+            assert!(parse_either(refused).is_err(), "{refused:?}");
+        }
     }
 }

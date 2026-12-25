@@ -81,6 +81,12 @@ pub struct ConPtySlavePty {
     inner: Arc<Mutex<Inner>>,
 }
 
+impl ConPtyMasterPty {
+    pub fn clear_except_cursor_row(&self) -> anyhow::Result<()> {
+        self.inner.lock().unwrap().con.clear_except_cursor_row()
+    }
+}
+
 impl MasterPty for ConPtyMasterPty {
     fn resize(&self, size: PtySize) -> anyhow::Result<()> {
         let mut inner = self.inner.lock().unwrap();

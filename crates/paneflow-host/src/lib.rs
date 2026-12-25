@@ -27,6 +27,7 @@ mod image_file;
 mod image_ledger;
 mod image_relay;
 pub mod input_mode;
+mod input_parts;
 mod kept_output;
 pub mod keystroke;
 pub mod machine;

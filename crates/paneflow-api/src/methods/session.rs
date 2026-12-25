@@ -357,7 +357,7 @@ session_method!(
 session_method!(
     SessionClearHistory,
     "session.clear_history",
-    "Drop a session's scrollback.",
+    "Drop every line above the one the cursor is on, the scrollback included. On Linux and macOS, a prompt of several lines that the shell marks stays whole. Nothing is sent to the program. While it uses the alternate screen or scrolls only part of the screen, the screen stays as it is.",
     GenerationParams,
     Audience::Anyone,
     {}
@@ -365,7 +365,7 @@ session_method!(
 session_method!(
     SessionReset,
     "session.reset",
-    "Reset a session's terminal state.",
+    "Return a session's terminal to its starting state, in every window that shows it. The program is not told.",
     GenerationParams,
     Audience::Anyone,
     {}

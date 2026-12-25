@@ -392,6 +392,7 @@ mod tests {
                     width: 8,
                     height: 16,
                 },
+                size_owner: None,
                 appearance: None,
                 runtime_id: 7,
                 requests: paneflow_terminal_ghostty::RecentRequests::default(),
