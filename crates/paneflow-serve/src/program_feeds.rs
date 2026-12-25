@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use paneflow_api::methods::events::EventData;
 use paneflow_api::methods::program_records::RecordNews;
 use paneflow_config::schema::SessionId;
-use paneflow_host::host::{ProgramFeed, ProgramNews};
+use paneflow_host::host::{Announced, ProgramFeed, ProgramNews};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -69,6 +69,14 @@ fn events_of(session: &SessionId, news: ProgramNews) -> Vec<StateEvent> {
             .map(|news| match news {
                 RecordNews::Changed(changed) => EventData::TerminalProgramRecordChanged(changed),
                 RecordNews::Removed(removed) => EventData::TerminalProgramRecordRemoved(removed),
+            })
+            .collect(),
+        ProgramNews::Announced(all) => all
+            .into_iter()
+            .map(|announced| match announced {
+                Announced::Notification(asked) => EventData::TerminalDesktopNotification(asked),
+                Announced::Clipboard(written) => EventData::TerminalClipboardWritten(written),
+                Announced::Progress(report) => EventData::TerminalProgressReport(report),
             })
             .collect(),
     }

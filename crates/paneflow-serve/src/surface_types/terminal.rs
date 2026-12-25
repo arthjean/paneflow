@@ -20,6 +20,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("search", "surface.search"),
     ("status", "surface.status"),
     ("ports", "surface.ports"),
+    ("announcements", "surface.announcements"),
     ("send_text", "surface.send_text"),
     ("send_keystroke", "surface.send_keystroke"),
     ("clear", "session.clear_history"),

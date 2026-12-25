@@ -305,7 +305,29 @@ mod tests {
     fn clipboard_reads_are_always_denied() {
         let mut terminal = terminal(20, 4);
         terminal.feed(b"\x1b]52;c;?\x07").expect("OSC 52 read");
-        assert_eq!(replies(&mut terminal), b"\x1b]52;c;\x07");
+        let events = terminal.drain_events();
+        assert!(
+            matches!(events.as_slice(), [BackendEvent::WritePty(answer)] if answer == b"\x1b]52;c;\x07"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_burst_of_copies_past_the_cap_still_hands_over_the_last_one() {
+        let mut terminal = terminal(20, 4);
+        let mut burst = b"\x1b]52;c;Zmlyc3Q=\x07".repeat(1_000);
+        burst.extend(b"\x1b]52;c;bGFzdA==\x07");
+        terminal.feed(&burst).expect("the burst parses");
+        let copies: Vec<String> = terminal
+            .drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                BackendEvent::ClipboardStore(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies.len(), 32);
+        assert_eq!(copies.last().map(String::as_str), Some("last"));
     }
 
     #[test]

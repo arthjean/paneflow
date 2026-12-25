@@ -8,6 +8,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::announcement_book::{Announced, AnnouncedSoFar};
 use super::{HostError, SessionHost, SessionManifest};
 
 pub const PROGRAM_NEWS_FRAME: &str = "program_news";
@@ -18,6 +19,7 @@ const REMEMBERED_REMOVALS: usize = 512;
 pub enum ProgramNews {
     Status(Vec<RecordNews>),
     Resume(ProgramResumeChanged),
+    Announced(Vec<Announced>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,8 @@ pub struct ProgramFeed {
     pub records: BTreeMap<String, ProgramStatusRecord>,
     pub removals: VecDeque<(String, RecordRemovalReason)>,
     pub resume: Option<ProgramResumeChanged>,
+    #[serde(default)]
+    pub announced: AnnouncedSoFar,
 }
 
 impl ProgramFeed {
@@ -34,6 +38,10 @@ impl ProgramFeed {
         match news {
             ProgramNews::Resume(changed) => self.resume = Some(changed.clone()),
             ProgramNews::Status(all) => all.iter().for_each(|news| self.apply_record(news)),
+            ProgramNews::Announced(all) => {
+                all.iter()
+                    .for_each(|announced| self.announced.apply(announced));
+            }
         }
     }
 
@@ -108,6 +116,10 @@ impl ProgramFeed {
         {
             news.push(ProgramNews::Resume(resume.clone()));
         }
+        let announced = self.announced.since(&known.announced);
+        if !announced.is_empty() {
+            news.push(ProgramNews::Announced(announced));
+        }
         news
     }
 }
@@ -145,6 +157,15 @@ impl SessionHost {
         applies: impl FnOnce(&SessionManifest) -> bool,
         news: ProgramNews,
     ) {
+        self.publish_news_with(session, applies, || news);
+    }
+
+    pub(super) fn publish_news_with(
+        &self,
+        session: &SessionId,
+        applies: impl FnOnce(&SessionManifest) -> bool,
+        news: impl FnOnce() -> ProgramNews,
+    ) {
         let sessions = self.lock_sessions();
         let current = sessions.get(session).is_some_and(|record| {
             applies(
@@ -155,7 +176,7 @@ impl SessionHost {
             )
         });
         if current {
-            self.relay_program_news(session, &news);
+            self.relay_program_news(session, &news());
         }
     }
 
@@ -187,6 +208,9 @@ impl SessionHost {
                 })]),
             );
         }
+        if let Some(ended) = self.end_announced_progress(session) {
+            self.relay_program_news(session, &ended);
+        }
     }
 
     pub(super) fn program_feed(&self, session: &SessionId) -> Option<ProgramFeed> {
@@ -195,6 +219,7 @@ impl SessionHost {
 
     pub(super) fn forget_program_feed(&self, session: &SessionId) {
         self.lock_program_feeds().remove(session);
+        self.forget_announcements(session);
     }
 
     pub fn program_records(

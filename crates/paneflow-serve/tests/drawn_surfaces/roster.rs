@@ -17,6 +17,9 @@ use ratatui_widgets::list::{List, ListItem, ListState};
 use serde_json::{Map, Value, json};
 
 const HEAD: u16 = 2;
+const ANNOUNCED: &[u8] =
+    b"\x1b]52;c;QWRh\x07\x1b]777;notify;Roster;Ada is here\x07\x1b]9;4;1;40\x07";
+const BELL: &[u8] = b"\x07";
 
 #[derive(Default)]
 pub struct Gate {
@@ -178,8 +181,15 @@ impl RunningSurface for Names {
             said: "nothing".into(),
             draw: Arc::clone(&self.gates.draw),
             fails: false,
+            announces: None,
         };
         canvas::run(&screen, &mut view)?;
+        while let Some(announced) = view.announces.take() {
+            if screen.write(announced).is_err() {
+                return Ok(());
+            }
+            canvas::run(&screen, &mut view)?;
+        }
         if view.fails {
             return Err("the names\u{1b}[31m are gone".into());
         }
@@ -200,6 +210,7 @@ struct View {
     said: String,
     draw: Arc<Gate>,
     fails: bool,
+    announces: Option<&'static [u8]>,
 }
 
 impl View {
@@ -217,6 +228,15 @@ impl View {
             Key::Down => self.choose(self.chosen + 1),
             Key::Up => self.choose(self.chosen.saturating_sub(1)),
             Key::Character('q') => Flow::End,
+            Key::Character('*') => {
+                self.announces = Some(ANNOUNCED);
+                self.said = "the news".into();
+                Flow::End
+            }
+            Key::Character('&') => {
+                self.announces = Some(BELL);
+                Flow::End
+            }
             Key::Character('!') => {
                 self.fails = true;
                 Flow::End

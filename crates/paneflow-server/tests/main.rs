@@ -5,6 +5,7 @@ mod child;
 #[path = "../../test_support/resumed.rs"]
 mod resumed;
 
+mod announcements;
 #[path = "../../paneflow-host/tests/caller_identity.rs"]
 mod caller_identity;
 #[path = "../../paneflow-host/tests/claude_hook_real.rs"]

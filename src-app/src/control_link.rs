@@ -239,13 +239,28 @@ pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
 }
 
 #[cfg(test)]
+pub(crate) fn adopt_history_for_test(endpoint: &Path, history: paneflow_api::history::History) {
+    adopt_as_for_test(endpoint, endpoint.into(), history);
+}
+
+#[cfg(test)]
 pub(crate) fn adopt_for_test(endpoint: &Path, through: paneflow_wire::Endpoint) -> Link {
-    let hello = LinkHello::new(
+    adopt_as_for_test(endpoint, through, paneflow_api::history::History::shipped())
+}
+
+#[cfg(test)]
+fn adopt_as_for_test(
+    endpoint: &Path,
+    through: paneflow_wire::Endpoint,
+    history: paneflow_api::history::History,
+) -> Link {
+    let mut hello = LinkHello::new(
         APP_KIND,
         crate::terminal::host_link::CLIENT_NAME,
         env!("CARGO_PKG_VERSION"),
     )
     .performing(PERFORM_ACTIONS.iter().map(|(action, _)| *action));
+    hello.history = history;
     let path = endpoint.to_path_buf();
     let link = Link::open(through, hello, move |link, event| {
         answer_event_at(&path, link, event)

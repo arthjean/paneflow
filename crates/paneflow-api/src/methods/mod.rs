@@ -85,6 +85,7 @@ macro_rules! method {
     };
 }
 
+pub mod announcements;
 pub mod availability;
 pub mod clients;
 pub mod closing;
@@ -289,6 +290,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PaneWrite>(),
         Descriptor::of::<host::PeerClassify>(),
         Descriptor::of::<ports::Ports>(),
+        Descriptor::of::<announcements::Announcements>(),
         Descriptor::of::<host::ClientListing>(),
         Descriptor::of::<clients::ClientInspect>(),
         Descriptor::of::<clients::ClientSetLabel>(),

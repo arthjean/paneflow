@@ -5,6 +5,7 @@ use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::announcements::{ClipboardWritten, DesktopNotification, ProgressReport, ProgressState};
 use super::availability::Availability;
 use super::clients::ConnectionState;
 use super::config::{ConfigProblem, ConfigReloaded, ShortcutProblem};
@@ -251,6 +252,15 @@ logged_events! {
     TerminalBell(TerminalBellRung) = "terminal.bell", Terminal, Session,
         "The program in a terminal rang the bell.",
         TerminalBellRung { bell_at_ms: EXAMPLE_TS };
+    TerminalClipboardWritten(ClipboardWritten) = "terminal.clipboard_written", Terminal, Session,
+        "A program in a terminal copied text with OSC 52. The server writes no clipboard: each client decides. When a program copies many times in quick succession some copies send no event, but the last one always does.",
+        ClipboardWritten::of(EXAMPLE_TS, "copied");
+    TerminalDesktopNotification(DesktopNotification) = "terminal.desktop_notification", Terminal, Session,
+        "A program in a terminal asked to notify the user, with OSC 9 or 777. A terminal sends at most three a minute, and the same text once. Every client gets the event: take the notification with surface.announcements before showing it.",
+        DesktopNotification { id: EXAMPLE_TS, title: "cargo".into(), body: "Build finished".into() };
+    TerminalProgressReport(ProgressReport) = "terminal.progress_report", Terminal, Session,
+        "A program in a terminal reported its progress with OSC 9;4. Quick reports arrive as one event with the last of them, and one that repeats itself is sent every five seconds.",
+        ProgressReport { state: ProgressState::Set, progress: Some(40), id: EXAMPLE_TS };
     TerminalExited(TerminalEnd) = "terminal.exited", Terminal, Session,
         "The program in a terminal ended, or the server lost it.",
         TerminalEnd { lifecycle: LifecycleStage::Exited, exit_code: Some(0), signal: None };

@@ -278,6 +278,7 @@ pub fn newest_of_each_kind(events: Vec<StateEvent>) -> Vec<StateEvent> {
             event.data,
             EventData::TerminalExited(_)
                 | EventData::TerminalBell(_)
+                | EventData::TerminalDesktopNotification(_)
                 | EventData::TerminalProgramRecordChanged(_)
                 | EventData::TerminalProgramRecordRemoved(_)
                 | EventData::TerminalProgramResumeChanged(_)

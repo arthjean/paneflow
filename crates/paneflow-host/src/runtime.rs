@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::announcement_feed::{AnnouncementFeed, ProgramAnnouncement};
 use crate::wrapped_command::Foreground;
+use paneflow_api::methods::announcements::ProgressState;
 use paneflow_api::methods::program_records::RecordNews;
 use paneflow_config::schema::SessionGeneration;
 use paneflow_terminal_ghostty as ghostty;
@@ -112,6 +114,7 @@ pub enum RuntimeNotice {
     Completed(CompletedRecord),
     ProgramResume(crate::program_resume::ReportSequence),
     ProgramRecords(Vec<RecordNews>),
+    Announced(Vec<ProgramAnnouncement>),
 }
 
 pub type RuntimeObserver = Arc<dyn Fn(RuntimeNotice) + Send + Sync>;
@@ -1093,6 +1096,7 @@ struct Session {
     expired_for_foreground: Option<u32>,
     shown_foreground: crate::wrapped_command::ShownForeground,
     record_feed: crate::record_feed::RecordFeed,
+    announcement_feed: AnnouncementFeed,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
     resume_token: Option<crate::program_resume::PaneToken>,
@@ -1675,6 +1679,7 @@ impl Session {
             expired_for_foreground: None,
             shown_foreground: Default::default(),
             record_feed: crate::record_feed::RecordFeed::new(Instant::now()),
+            announcement_feed: AnnouncementFeed::default(),
             progress: None,
             resume_origin: None,
             resume_token: None,
@@ -1897,6 +1902,7 @@ impl Session {
         earliest([
             output,
             self.record_feed.due_at(),
+            self.announcement_feed.due_at(),
             self.listing_check_at,
             self.reconcile_at,
             self.drain_deadline,
@@ -2184,11 +2190,7 @@ impl Session {
                 }
                 ghostty::BackendEvent::Title(title) => {
                     let mut title = crate::program_status::without_format_characters(&title);
-                    if let Some(token) = &self.resume_token
-                        && title.contains(token.expose())
-                    {
-                        title = title.replace(token.expose(), "[redacted]");
-                    }
+                    self.redact(&mut title);
                     let owner = self.arrival_owner();
                     self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = Some(title.clone());
@@ -2204,6 +2206,11 @@ impl Session {
                 }
                 ghostty::BackendEvent::Progress(report) => {
                     self.progress = progress_wire(report.state);
+                    self.announcement_feed.progress(
+                        announced_state(report.state),
+                        report.percent,
+                        Instant::now(),
+                    );
                 }
                 ghostty::BackendEvent::SemanticPrompt { kind, .. } => {
                     if kind == ghostty::SemanticPromptKind::PromptStart {
@@ -2212,13 +2219,25 @@ impl Session {
                 }
                 ghostty::BackendEvent::Reset => {
                     self.progress = None;
+                    self.announcement_feed
+                        .progress(ProgressState::Remove, None, Instant::now());
                     self.shared.title_sequence.fetch_add(1, Ordering::AcqRel);
                     self.title = None;
                     self.title_owner = None;
                     (self.observer)(RuntimeNotice::Title(String::new(), None));
                 }
-                ghostty::BackendEvent::ClipboardStore(_)
-                | ghostty::BackendEvent::DesktopNotification { .. } => {}
+                ghostty::BackendEvent::ClipboardStore(mut text) => {
+                    self.redact(&mut text);
+                    self.announcement_feed.copy(&text, Instant::now());
+                }
+                ghostty::BackendEvent::DesktopNotification {
+                    mut title,
+                    mut body,
+                } => {
+                    self.redact(&mut title);
+                    self.redact(&mut body);
+                    self.announcement_feed.notify(&title, &body, Instant::now());
+                }
                 ghostty::BackendEvent::UnknownSequence {
                     kind: ghostty::UnknownSequenceKind::Osc(_),
                     raw,
@@ -2252,8 +2271,28 @@ impl Session {
         }
         let owner = self.stamp_record_owners();
         self.publish_record_changes(owner.as_ref());
+        self.announce(Instant::now());
         if self.exit.is_some() {
             self.release_in_progress();
+        }
+    }
+
+    fn redact(&self, text: &mut String) {
+        if let Some(token) = &self.resume_token
+            && text.contains(token.expose())
+        {
+            *text = text.replace(token.expose(), "[redacted]");
+        }
+    }
+
+    fn announce(&mut self, now: Instant) {
+        let released = if self.exit.is_some() {
+            self.announcement_feed.finish(now)
+        } else {
+            self.announcement_feed.release(now)
+        };
+        if !released.is_empty() {
+            (self.observer)(RuntimeNotice::Announced(released));
         }
     }
 
@@ -2701,6 +2740,7 @@ impl Session {
         self.apply_shared_listing(now);
         let released = self.record_feed.release(now);
         self.announce_records(released);
+        self.announce(now);
         if self.reconcile_at.is_some_and(|at| now >= at) {
             self.reconcile_at = None;
             self.reconcile_descendants();
@@ -3294,6 +3334,16 @@ fn progress_wire(state: ghostty::ProgressState) -> Option<&'static str> {
         ghostty::ProgressState::Error => Some("error"),
         ghostty::ProgressState::Indeterminate => Some("indeterminate"),
         ghostty::ProgressState::Pause => Some("pause"),
+    }
+}
+
+fn announced_state(state: ghostty::ProgressState) -> ProgressState {
+    match state {
+        ghostty::ProgressState::Remove => ProgressState::Remove,
+        ghostty::ProgressState::Set => ProgressState::Set,
+        ghostty::ProgressState::Error => ProgressState::Error,
+        ghostty::ProgressState::Indeterminate => ProgressState::Indeterminate,
+        ghostty::ProgressState::Pause => ProgressState::Pause,
     }
 }
 

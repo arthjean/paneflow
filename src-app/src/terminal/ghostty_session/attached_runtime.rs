@@ -330,6 +330,7 @@ static OWNERSHIP_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 pub(crate) fn note_ownership_scope_change() {
     OWNERSHIP_SCOPE.fetch_add(1, Ordering::AcqRel);
+    super::announcements::ask_for_every_terminal();
 }
 
 fn ownership_scope() -> u64 {
@@ -2110,6 +2111,7 @@ pub(super) fn run_attached_runtime(
     }
     record_host_size(&inner, &mut terminal);
 
+    let announcements = follow_announcements(&inner, &attachment);
     let link = Arc::new(HostLinkShared::default());
     link.attached.store(true, Ordering::Release);
     let control = match ControlLink::spawn(&attachment, link.clone(), inner.clone(), &timings) {
@@ -2284,6 +2286,9 @@ pub(super) fn run_attached_runtime(
                 }
                 let _ = publish_gate.publish_now(&inner, &mut terminal);
                 if let Some(end) = link.ended() {
+                    if let Some(announcements) = &announcements {
+                        announcements.end();
+                    }
                     stop_session_input(&inner);
                     control.release();
                     if let Some((code, signal)) = end.exit() {
@@ -7543,6 +7548,25 @@ paneflow.bind('y','broken')
     }
 
     impl HostedShell {
+        fn of_a_server_without_announcements(self) -> Self {
+            use paneflow_api::history::{API_REVISION, History, Revision};
+
+            let newer_client = History::new(
+                1,
+                API_REVISION,
+                vec![Revision {
+                    added_methods: &["surface.announcements"],
+                    ..Revision::new(API_REVISION + 1)
+                }],
+            )
+            .expect("a client newer than its server");
+            crate::control_link::adopt_history_for_test(
+                self.server.as_ref().expect("the server runs").endpoint(),
+                newer_client,
+            );
+            self
+        }
+
         fn open(timings: paneflow_host::HostTimings) -> Self {
             Self::open_with_cols(timings, 80)
         }
@@ -8205,6 +8229,7 @@ paneflow.bind('y','broken')
             checkpoint_admission_deadline: Duration::from_millis(50),
             ..paneflow_host::HostTimings::default()
         })
+        .of_a_server_without_announcements()
     }
 
     struct CutOff {
@@ -8458,7 +8483,8 @@ paneflow.bind('y','broken')
             output_tail_bytes: FLOOD_BYTES / 4,
             checkpoint_admission_deadline: Duration::from_millis(50),
             ..paneflow_host::HostTimings::default()
-        });
+        })
+        .of_a_server_without_announcements();
         let mut slow = WatchedPane::of(&mut shell, true);
         let mut prompt = WatchedPane::of(&mut shell, true);
         shell.types(&[&notifies("read"), &copies(&READ_COPY), "READ_IN_TIME"]);

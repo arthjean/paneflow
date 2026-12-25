@@ -362,6 +362,15 @@ struct Watcher {
     value: Value,
     latest: Arc<Mutex<Option<Value>>>,
     heard: Arc<AtomicU64>,
+    told: Option<Told>,
+}
+
+type Told = Box<dyn Fn(News<'_>) + Send + Sync>;
+
+pub enum News<'a> {
+    Event(&'a Value),
+    Connected,
+    Lost,
 }
 
 pub struct Watch {
@@ -556,6 +565,29 @@ impl Link {
     }
 
     pub fn watch(&self, event_type: &str, key: &str, value: Value) -> Watch {
+        self.add_watcher(event_type, key, value, None)
+    }
+
+    pub fn watch_with(
+        &self,
+        event_type: &str,
+        key: &str,
+        value: Value,
+        told: impl Fn(News<'_>) + Send + Sync + 'static,
+    ) -> Watch {
+        self.add_watcher(event_type, key, value, Some(Box::new(told)))
+    }
+
+    fn tell_every_watcher(&self, news: &dyn Fn() -> News<'static>) {
+        for told in lock(&self.inner.watchers)
+            .iter()
+            .filter_map(|watcher| watcher.told.as_ref())
+        {
+            told(news());
+        }
+    }
+
+    fn add_watcher(&self, event_type: &str, key: &str, value: Value, told: Option<Told>) -> Watch {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let latest = Arc::new(Mutex::new(None));
         let heard = Arc::new(AtomicU64::new(0));
@@ -566,6 +598,7 @@ impl Link {
             value,
             latest: Arc::clone(&latest),
             heard: Arc::clone(&heard),
+            told,
         });
         Watch {
             id,
@@ -629,6 +662,8 @@ impl Link {
             .spawn(move || link.read(reader, outgoing, heard, generation));
         if spawned.is_err() || writes.is_err() {
             self.connection_lost(generation);
+        } else {
+            self.tell_every_watcher(&|| News::Connected);
         }
         resumed
     }
@@ -753,7 +788,11 @@ impl Link {
                     watcher.event_type == event_type
                         && payload[watcher.key.as_str()] == watcher.value
                 }) {
-                    *lock(&watcher.latest) = Some(payload.clone());
+                    if let Some(told) = &watcher.told {
+                        told(News::Event(&payload));
+                    } else {
+                        *lock(&watcher.latest) = Some(payload.clone());
+                    }
                     watcher.heard.fetch_add(1, Ordering::AcqRel);
                 }
                 self.emit(LinkEvent::Event {
@@ -792,6 +831,7 @@ impl Link {
         }
         self.inner.changed.notify_all();
         drop(state);
+        self.tell_every_watcher(&|| News::Lost);
         if !closed {
             self.emit(LinkEvent::Disconnected);
         }
@@ -1205,6 +1245,8 @@ impl Link {
             )));
         }
         self.inner.changed.notify_all();
+        drop(state);
+        self.tell_every_watcher(&|| News::Lost);
     }
 
     pub fn requests_sent(&self) -> u64 {
@@ -1413,6 +1455,30 @@ mod tests {
         }
         assert!(third.successor().is_none(), "a link never follows itself");
         third.close();
+    }
+
+    #[test]
+    fn a_listening_watcher_hears_every_event_of_its_key_and_the_loss_of_the_link() {
+        let server = crate::common::serve_api(crate::ControlLimits::default(), History::shipped());
+        let (link, _events) =
+            Link::open_with_channel(server.path(), LinkHello::new("app", "listen", "1"))
+                .expect("initial connection");
+        let (heard, news) = channel();
+        let _watch = link.watch_with("surface_event", "session", json!("mine"), move |news| {
+            let _ = heard.send(match news {
+                News::Event(event) => event["type"].to_string(),
+                News::Connected => "connected".to_string(),
+                News::Lost => "lost".to_string(),
+            });
+        });
+        let event = |session: &str, kind: &str| json!({"type":"event","payload":{"type":"surface_event","payload":{"session":session,"type":kind}}});
+        link.deliver(event("mine", "bell"));
+        link.deliver(event("other", "bell"));
+        link.deliver(event("mine", "copy"));
+        link.close();
+        let next = || news.recv_timeout(OPEN_DEADLINE).expect("news of the link");
+        assert_eq!([next(), next()], ["\"bell\"", "\"copy\""]);
+        assert_eq!(next(), "lost");
     }
 
     #[test]

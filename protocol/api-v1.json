@@ -4894,6 +4894,45 @@
         },
         {
           "payload": {
+            "bytes": 6,
+            "id": 1763600000000,
+            "text": "copied"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.clipboard_written",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
+            "body": "Build finished",
+            "id": 1763600000000,
+            "title": "cargo"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.desktop_notification",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
+            "id": 1763600000000,
+            "progress": 40,
+            "state": "set"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.progress_report",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
             "exit_code": 0,
             "lifecycle": "exited"
           },
@@ -5035,6 +5074,34 @@
             ],
             "type": "object"
           },
+          "ClipboardWritten": {
+            "properties": {
+              "bytes": {
+                "description": "The size of the text in bytes",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Which copy this is; a later copy of the terminal has a higher id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "What was copied. Absent when it is empty, over 4096 bytes, or told after a cut: read surface.announcements for it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "bytes"
+            ],
+            "type": "object"
+          },
           "DeclaredStatus": {
             "properties": {
               "app": {
@@ -5089,6 +5156,29 @@
             },
             "required": [
               "state"
+            ],
+            "type": "object"
+          },
+          "DesktopNotification": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "id": {
+                "description": "Which notification this is; a later one of the terminal has a higher id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "description": "Empty when the program gave none. The title and the body come from the program: show them as plain text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "body"
             ],
             "type": "object"
           },
@@ -5235,6 +5325,45 @@
               "name"
             ],
             "type": "object"
+          },
+          "ProgressReport": {
+            "properties": {
+              "id": {
+                "description": "Which report this is; a later one of the terminal has a higher id. Of two reports, the later one holds",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "progress": {
+                "description": "From 0 to 100; absent when the program gave none",
+                "format": "uint8",
+                "maximum": 100,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProgressState",
+                "description": "remove: the terminal shows no progress any more"
+              }
+            },
+            "required": [
+              "state",
+              "id"
+            ],
+            "type": "object"
+          },
+          "ProgressState": {
+            "enum": [
+              "set",
+              "indeterminate",
+              "pause",
+              "error",
+              "remove"
+            ],
+            "type": "string"
           },
           "ResumeRecord": {
             "properties": {
@@ -5715,6 +5844,165 @@
               },
               "type": {
                 "const": "terminal.bell"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "payload",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ClipboardWritten"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.clipboard_written"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "payload",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/DesktopNotification"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.desktop_notification"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "payload",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ProgressReport"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.progress_report"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -7093,6 +7381,45 @@
         },
         {
           "data": {
+            "bytes": 6,
+            "id": 1763600000000,
+            "text": "copied"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.clipboard_written",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "body": "Build finished",
+            "id": 1763600000000,
+            "title": "cargo"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.desktop_notification",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "id": 1763600000000,
+            "progress": 40,
+            "state": "set"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.progress_report",
+          "workspace_id": 1
+        },
+        {
+          "data": {
             "exit_code": 0,
             "lifecycle": "exited"
           },
@@ -7680,6 +8007,34 @@
             ],
             "type": "object"
           },
+          "ClipboardWritten": {
+            "properties": {
+              "bytes": {
+                "description": "The size of the text in bytes",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Which copy this is; a later copy of the terminal has a higher id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "What was copied. Absent when it is empty, over 4096 bytes, or told after a cut: read surface.announcements for it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "bytes"
+            ],
+            "type": "object"
+          },
           "CloseReason": {
             "oneOf": [
               {
@@ -7980,6 +8335,29 @@
             },
             "required": [
               "state"
+            ],
+            "type": "object"
+          },
+          "DesktopNotification": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "id": {
+                "description": "Which notification this is; a later one of the terminal has a higher id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "description": "Empty when the program gave none. The title and the body come from the program: show them as plain text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "body"
             ],
             "type": "object"
           },
@@ -8615,6 +8993,45 @@
               "generation"
             ],
             "type": "object"
+          },
+          "ProgressReport": {
+            "properties": {
+              "id": {
+                "description": "Which report this is; a later one of the terminal has a higher id. Of two reports, the later one holds",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "progress": {
+                "description": "From 0 to 100; absent when the program gave none",
+                "format": "uint8",
+                "maximum": 100,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProgressState",
+                "description": "remove: the terminal shows no progress any more"
+              }
+            },
+            "required": [
+              "state",
+              "id"
+            ],
+            "type": "object"
+          },
+          "ProgressState": {
+            "enum": [
+              "set",
+              "indeterminate",
+              "pause",
+              "error",
+              "remove"
+            ],
+            "type": "string"
           },
           "ProjectionFrame": {
             "properties": {
@@ -10596,6 +11013,165 @@
               },
               "type": {
                 "const": "terminal.bell"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ClipboardWritten"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.clipboard_written"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/DesktopNotification"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.desktop_notification"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ProgressReport"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.progress_report"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -19347,6 +19923,231 @@
       "scope_note": null,
       "stream": false,
       "summary": "List the TCP ports the programs of a terminal listen on, on the machine the terminal runs on."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "surface_id": 7,
+            "take": true
+          },
+          "result": {
+            "copy": {
+              "age_ms": 120,
+              "bytes": 6,
+              "id": 1763600000001,
+              "text": "copied"
+            },
+            "notifications": [
+              {
+                "body": "Build finished",
+                "id": 1763600000000,
+                "title": "cargo"
+              }
+            ],
+            "owner": "client:1",
+            "progress": {
+              "age_ms": 300,
+              "id": 1763600000000,
+              "progress": 40,
+              "state": "set"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": true,
+      "name": "surface.announcements",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Name the session instead of the surface that shows it",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "take": {
+            "description": "true: you show the notifications of the reply to the user, and nobody else gets them from this method again",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "title": "AnnouncementsParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "DesktopNotification": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "id": {
+                "description": "Which notification this is; a later one of the terminal has a higher id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "description": "Empty when the program gave none. The title and the body come from the program: show them as plain text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
+          "HeldCopy": {
+            "properties": {
+              "age_ms": {
+                "description": "How long ago the program copied it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "bytes": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "text",
+              "bytes",
+              "age_ms"
+            ],
+            "type": "object"
+          },
+          "HeldProgress": {
+            "properties": {
+              "age_ms": {
+                "description": "How long ago the program reported it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Which report this is; a later one of the terminal has a higher id. Of two reports, the later one holds",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "progress": {
+                "description": "From 0 to 100; absent when the program gave none",
+                "format": "uint8",
+                "maximum": 100,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/ProgressState",
+                "description": "remove: the terminal shows no progress any more"
+              }
+            },
+            "required": [
+              "state",
+              "id",
+              "age_ms"
+            ],
+            "type": "object"
+          },
+          "ProgressState": {
+            "enum": [
+              "set",
+              "indeterminate",
+              "pause",
+              "error",
+              "remove"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "copy": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HeldCopy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last text a program copied, for a minute"
+          },
+          "notifications": {
+            "description": "The newest notifications nobody took yet, at most three, the oldest first",
+            "items": {
+              "$ref": "#/$defs/DesktopNotification"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "description": "The client whose size the terminal has. Its user is likely to be at the terminal: let it take the notifications first",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HeldProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The progress the program shows; absent when it shows none"
+          }
+        },
+        "required": [
+          "notifications"
+        ],
+        "title": "TerminalAnnouncements",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read what the programs of a terminal asked to show or to copy: notifications, the last copy and the progress."
     },
     {
       "audience": "anyone",

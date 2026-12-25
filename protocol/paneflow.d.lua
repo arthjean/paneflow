@@ -1060,12 +1060,28 @@ function buffer.unpack(b, offset, format) end
 ---@field bell_at_ms integer
 ---@field type "terminal.bell"
 
+---A program in a terminal copied text with OSC 52. The server writes no clipboard: each client decides. When a program copies many times in quick succession some copies send no event, but the last one always does.
+---Example: `{ bytes = 6, id = 1763600000000, payload = { bytes = 6, id = 1763600000000, text = "copied" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, text = "copied", type = "terminal.clipboard_written", workspace_id = 1 }`
+---@class paneflow.event.terminal.clipboard_written: paneflow.event
+---@field bytes integer The size of the text in bytes
+---@field id integer Which copy this is; a later copy of the terminal has a higher id
+---@field text? string What was copied. Absent when it is empty, over 4096 bytes, or told after a cut: read surface.announcements for it
+---@field type "terminal.clipboard_written"
+
 ---The program in a terminal works in another directory.
 ---Example: `{ cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 }, payload = { cwd = "/home/me/project", owner = { name = "zsh", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.cwd_changed", workspace_id = 1 }`
 ---@class paneflow.event.terminal.cwd_changed: paneflow.event
 ---@field cwd string
 ---@field owner? table The process in the foreground when the folder was reported
 ---@field type "terminal.cwd_changed"
+
+---A program in a terminal asked to notify the user, with OSC 9 or 777. A terminal sends at most three a minute, and the same text once. Every client gets the event: take the notification with surface.announcements before showing it.
+---Example: `{ body = "Build finished", id = 1763600000000, payload = { body = "Build finished", id = 1763600000000, title = "cargo" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, title = "cargo", type = "terminal.desktop_notification", workspace_id = 1 }`
+---@class paneflow.event.terminal.desktop_notification: paneflow.event
+---@field body string
+---@field id integer Which notification this is; a later one of the terminal has a higher id
+---@field title string Empty when the program gave none. The title and the body come from the program: show them as plain text
+---@field type "terminal.desktop_notification"
 
 ---The program in a terminal ended, or the server lost it.
 ---Example: `{ exit_code = 0, lifecycle = "exited", payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.exited", workspace_id = 1 }`
@@ -1122,6 +1138,14 @@ function buffer.unpack(b, offset, format) end
 ---@field program_status_capable boolean Whether the program can declare a status
 ---@field program_status_reported boolean Whether it declared one since it started
 ---@field type "terminal.program_status_changed"
+
+---A program in a terminal reported its progress with OSC 9;4. Quick reports arrive as one event with the last of them, and one that repeats itself is sent every five seconds.
+---Example: `{ id = 1763600000000, payload = { id = 1763600000000, progress = 40, state = "set" }, progress = 40, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", state = "set", surface_id = 7, type = "terminal.progress_report", workspace_id = 1 }`
+---@class paneflow.event.terminal.progress_report: paneflow.event
+---@field id integer Which report this is; a later one of the terminal has a higher id. Of two reports, the later one holds
+---@field progress? integer From 0 to 100; absent when the program gave none
+---@field state "set"|"indeterminate"|"pause"|"error"|"remove" remove: the terminal shows no progress any more
+---@field type "terminal.progress_report"
 
 ---A session runs again under the same id.
 ---Example: `{ generation = 2, lifecycle = "running", payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.restarted", workspace_id = 1 }`
@@ -1232,7 +1256,9 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "tab.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.renamed)): boolean
 ---@overload fun(event: "tab.selected", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.selected)): boolean
 ---@overload fun(event: "terminal.bell", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.bell)): boolean
+---@overload fun(event: "terminal.clipboard_written", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.clipboard_written)): boolean
 ---@overload fun(event: "terminal.cwd_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.cwd_changed)): boolean
+---@overload fun(event: "terminal.desktop_notification", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.desktop_notification)): boolean
 ---@overload fun(event: "terminal.exited", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.exited)): boolean
 ---@overload fun(event: "terminal.foreground_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.foreground_changed)): boolean
 ---@overload fun(event: "terminal.ports_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.ports_changed)): boolean
@@ -1240,6 +1266,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "terminal.program_record_removed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_record_removed)): boolean
 ---@overload fun(event: "terminal.program_resume_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_resume_changed)): boolean
 ---@overload fun(event: "terminal.program_status_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_status_changed)): boolean
+---@overload fun(event: "terminal.progress_report", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.progress_report)): boolean
 ---@overload fun(event: "terminal.restarted", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.restarted)): boolean
 ---@overload fun(event: "terminal.resume_record_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.resume_record_changed)): boolean
 ---@overload fun(event: "terminal.size_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.size_changed)): boolean
@@ -1449,6 +1476,9 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
 ---Example: `{ data = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.size_changed", workspace_id = 1 }`
 ---Example: `{ data = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
+---Example: `{ data = { bytes = 6, id = 1763600000000, text = "copied" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.clipboard_written", workspace_id = 1 }`
+---Example: `{ data = { body = "Build finished", id = 1763600000000, title = "cargo" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.desktop_notification", workspace_id = 1 }`
+---Example: `{ data = { id = 1763600000000, progress = 40, state = "set" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.progress_report", workspace_id = 1 }`
 ---Example: `{ data = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
 ---Example: `{ data = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ data = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
@@ -1477,7 +1507,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1650,6 +1680,9 @@ function paneflow.on(event, fn) end
 ---Example: `{ payload = { owner = { name = "cargo", pid = 4242 }, title = "cargo build" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.title_changed", workspace_id = 1 }`
 ---Example: `{ payload = { cell = { height = 18, width = 9 }, client_id = "client:1", cols = 120, owner = "client:1", rows = 40 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.size_changed", workspace_id = 1 }`
 ---Example: `{ payload = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.bell", workspace_id = 1 }`
+---Example: `{ payload = { bytes = 6, id = 1763600000000, text = "copied" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.clipboard_written", workspace_id = 1 }`
+---Example: `{ payload = { body = "Build finished", id = 1763600000000, title = "cargo" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.desktop_notification", workspace_id = 1 }`
+---Example: `{ payload = { id = 1763600000000, progress = 40, state = "set" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.progress_report", workspace_id = 1 }`
 ---Example: `{ payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.exited", workspace_id = 1 }`
 ---Example: `{ payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
@@ -1663,7 +1696,7 @@ function paneflow.on(event, fn) end
 ---@field session? string The terminal session id the host assigned
 ---@field surface_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
----@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
+---@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
@@ -2781,6 +2814,25 @@ paneflow.server.version = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.actions = function(params) end
+
+---@class paneflow.surface.announcements.params
+---@field name? string
+---@field session? string Name the session instead of the surface that shows it
+---@field surface_id? integer
+---@field take? boolean true: you show the notifications of the reply to the user, and nobody else gets them from this method again
+
+---@class paneflow.surface.announcements.result
+---@field copy? table
+---@field notifications table[]
+---@field owner? string
+---@field progress? table
+
+---Read what the programs of a terminal asked to show or to copy: notifications, the last copy and the progress.
+---@param params paneflow.surface.announcements.params?
+---@return paneflow.surface.announcements.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.announcements = function(params) end
 
 ---@class paneflow.surface.call.params
 ---@field args? table Checked against the input_schema of the method

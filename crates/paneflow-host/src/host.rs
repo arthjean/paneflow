@@ -29,6 +29,7 @@ use crate::runtime::{
 use crate::timings::HostTimings;
 use paneflow_api::methods::events::TerminalSizeChange;
 
+mod announcement_book;
 mod program_feed;
 mod resume;
 mod resume_notices;
@@ -37,6 +38,7 @@ mod staging;
 mod terminal_reads;
 mod types;
 
+pub use announcement_book::Announced;
 pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
 pub use spawn_env::*;
@@ -357,6 +359,7 @@ pub struct SessionHost {
     network_streams: Arc<AtomicUsize>,
     sessions: Mutex<BTreeMap<SessionId, SessionRecord>>,
     program_feeds: Mutex<BTreeMap<SessionId, ProgramFeed>>,
+    announcements: Mutex<announcement_book::AnnouncementBooks>,
     launch_slots: std::sync::Condvar,
     machines: crate::far::Machines,
     completed_records: std::sync::Condvar,
@@ -549,6 +552,7 @@ impl SessionHost {
             network_streams: Arc::default(),
             sessions: Mutex::new(BTreeMap::new()),
             program_feeds: Mutex::new(BTreeMap::new()),
+            announcements: Mutex::default(),
             resume_notices: resume_notices::ResumeNotices::default(),
             launch_slots: std::sync::Condvar::new(),
             machines: crate::far::Machines::default(),
@@ -4749,6 +4753,10 @@ impl SessionHost {
                     host.publish_record_news(&session, generation, news);
                     return;
                 }
+                RuntimeNotice::Announced(announcements) => {
+                    host.publish_announcements(&session, generation, announcements);
+                    return;
+                }
                 other => other,
             };
             let lifecycle_settled = matches!(notice, RuntimeNotice::Exited(_));
@@ -4797,7 +4805,8 @@ impl SessionHost {
                     | RuntimeNotice::ChildStarted(_)
                     | RuntimeNotice::Completed(_)
                     | RuntimeNotice::ProgramResume(_)
-                    | RuntimeNotice::ProgramRecords(_) => {}
+                    | RuntimeNotice::ProgramRecords(_)
+                    | RuntimeNotice::Announced(_) => {}
                 },
             );
             if lifecycle_settled {

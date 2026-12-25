@@ -1122,3 +1122,56 @@ fn a_terminal_of_another_host_takes_the_colors_of_each_owner() {
     first.call("surface.own", own);
     shows(&mut far_stream, "\"background\":\"a10102\"");
 }
+
+#[test]
+fn what_a_program_announces_on_another_host_is_told_and_taken_once_here() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    let (_followed, events) = following(&near, "events.follow");
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let (session, surface) = (created["session"].clone(), created["surface_id"].clone());
+    let mut stream = client.follow(&session);
+    client.type_in(
+        &session,
+        &format!(
+            "\"{}\" emit \"52;c;ZmFy\" \"777;notify;Lab;far note\" \"9;4;1;40\"",
+            fixture()
+        ),
+    );
+    shows(&mut stream, "fixture emit pid");
+    let kinds = [
+        "terminal.clipboard_written",
+        "terminal.desktop_notification",
+        "terminal.progress_report",
+    ];
+    let mut told = Vec::new();
+    let mut patience = PATIENCE;
+    while let Ok(event) = events.recv_timeout(patience) {
+        if event["surface_id"] == surface && kinds.iter().any(|kind| event["type"] == *kind) {
+            told.push(event);
+        }
+        if kinds
+            .iter()
+            .all(|kind| told.iter().any(|event| event["type"] == *kind))
+        {
+            patience = Duration::from_secs(2);
+        }
+    }
+    assert_eq!(told.len(), kinds.len(), "{told:#?}");
+    assert!(told.iter().all(|event| event["session"] == session));
+
+    let take = json!({"session": session, "take": true});
+    let taken = client.call("surface.announcements", take.clone());
+    assert_eq!(taken["copy"]["text"], "far", "{taken}");
+    let notes = taken["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{taken}");
+    assert_eq!(notes[0]["body"], "far note", "{taken}");
+    assert_eq!(taken["progress"]["progress"], 40, "{taken}");
+    let left = Client::of(&near).call("surface.announcements", take);
+    assert_eq!(left["notifications"], json!([]), "{left}");
+}

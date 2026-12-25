@@ -1,0 +1,270 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::{Duration, Instant};
+
+use paneflow_wire::client::{Control, Opened, hello};
+use serde_json::{Value, json};
+
+use crate::public_api::{Server, start_server_with};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+const COPY: &str = "terminal.clipboard_written";
+const NOTIFICATION: &str = "terminal.desktop_notification";
+const PROGRESS: &str = "terminal.progress_report";
+const BELL: &str = "terminal.bell";
+
+struct Client {
+    control: Box<Control>,
+    heard: Vec<Value>,
+}
+
+impl Client {
+    fn open(server: &Server) -> Self {
+        let revision = paneflow_api::history::API_REVISION;
+        let opened = Control::open(&server.endpoint(), &hello(revision, 1, None), PATIENCE);
+        let Opened::Welcome(control) = opened.unwrap() else {
+            panic!("the server did not welcome the client");
+        };
+        let mut client = Self {
+            control,
+            heard: Vec::new(),
+        };
+        client.call("workspace.attach_all", json!({"event_scope": "all"}));
+        client
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.control.call(method, params).unwrap();
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+        answer["payload"].clone()
+    }
+
+    fn announcements(&mut self, terminal: &Terminal, take: bool) -> Value {
+        self.call(
+            "surface.announcements",
+            json!({"session": terminal.session, "take": take}),
+        )
+    }
+
+    fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        if let Some(event) = self.heard.iter().find(|event| wanted(event)) {
+            return event.clone();
+        }
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(Instant::now() < deadline, "no {what} in {:#?}", self.heard);
+            let event = self.control.event().unwrap();
+            if event["payload"]["type"] != "surface_event" {
+                continue;
+            }
+            let event = event["payload"]["payload"].clone();
+            self.heard.push(event.clone());
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    fn told(&self, terminal: &Terminal, kind: &str) -> Vec<&Value> {
+        self.heard
+            .iter()
+            .filter(|event| event["session"] == terminal.session.as_str() && event["type"] == kind)
+            .collect()
+    }
+
+    fn open_terminal(&mut self, name: &str, cwd: &std::path::Path) -> Terminal {
+        let command = format!("{} emit", env!("CARGO_BIN_EXE_paneflow-session-fixture"));
+        self.call(
+            "workspace.create",
+            json!({"name": name, "cwd": cwd, "layout": {
+                "type": "pane", "surfaces": [{"cwd": cwd, "command": command}],
+            }}),
+        );
+        let rows = self.call("workspace.list", json!({}));
+        let workspace = rows["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == name)
+            .and_then(|row| row["workspace_id"].as_u64())
+            .unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        let terminal = loop {
+            let view = self.call("workspace.view", json!({"workspace_id": workspace}));
+            let surface = &view["tabs"][0]["panes"][0]["surface"];
+            if let Some(session) = surface["session"].as_str() {
+                break Terminal {
+                    workspace,
+                    surface: surface["surface_id"].as_u64().unwrap(),
+                    session: session.to_string(),
+                };
+            }
+            assert!(Instant::now() < deadline, "{view}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        self.shows(&terminal, "fixture emit pid");
+        terminal
+    }
+
+    fn shows(&mut self, terminal: &Terminal, needle: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let read = self.call("session.text", json!({"session": terminal.session}));
+            let text = read["text"].as_str().unwrap();
+            if text.contains(needle) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no {needle:?} in {text}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn order(&mut self, terminal: &Terminal, order: &str) {
+        self.call(
+            "surface.send_text",
+            json!({"session": terminal.session, "text": order, "submit": true}),
+        );
+        self.shows(terminal, &format!("fixture emit did {order}"));
+    }
+}
+
+struct Terminal {
+    workspace: u64,
+    surface: u64,
+    session: String,
+}
+
+fn start() -> (tempfile::TempDir, Server) {
+    let home = tempfile::tempdir().unwrap();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        json!({"default_shell": shell, "shell_integration": false}).to_string(),
+    )
+    .unwrap();
+    let server = start_server_with(home.path(), &[]);
+    (home, server)
+}
+
+#[test]
+fn a_copy_a_notification_a_progress_and_a_bell_are_one_event_each_of_their_own_surface() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut client = Client::open(&server);
+    let quiet = client.open_terminal("quiet", work.path());
+    let telling = client.open_terminal("telling", work.path());
+    client.order(&telling, "52;c;Y29waWVkGzE=");
+    client.order(&telling, "777;notify;cargo;Build finished");
+    client.order(&telling, "9;4;1;40");
+    client.order(&telling, "bell");
+    client.until("bell", |event| event["type"] == BELL);
+    client.order(&telling, "9;4;0");
+    client.until("end of the progress", |event| {
+        event["type"] == PROGRESS && event["payload"]["state"] == "remove"
+    });
+
+    let expected = [
+        (COPY, json!({"text": "copied1", "bytes": 7}), 1),
+        (
+            NOTIFICATION,
+            json!({"title": "cargo", "body": "Build finished"}),
+            1,
+        ),
+        (PROGRESS, json!({"state": "set", "progress": 40}), 2),
+        (BELL, json!({}), 1),
+    ];
+    for (kind, fields, count) in expected {
+        assert!(client.told(&quiet, kind).is_empty(), "{kind}");
+        let told = client.told(&telling, kind);
+        assert_eq!(told.len(), count, "{kind}: {told:?}");
+        assert_eq!(told[0]["surface_id"], telling.surface, "{told:?}");
+        assert_eq!(told[0]["workspace_id"], telling.workspace, "{told:?}");
+        for (field, value) in fields.as_object().unwrap() {
+            assert_eq!(told[0]["payload"][field], *value, "{told:?}");
+        }
+    }
+    assert_ne!(quiet.surface, telling.surface);
+}
+
+#[test]
+fn two_clients_hear_a_notification_one_takes_it_and_the_next_client_catches_up_once() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut first = Client::open(&server);
+    let mut second = Client::open(&server);
+    let terminal = first.open_terminal("telling", work.path());
+    first.order(&terminal, "9;while both listen");
+    let mut ids = [&mut first, &mut second].map(|client| {
+        client.until("notification", |event| event["type"] == NOTIFICATION)["payload"]["id"].clone()
+    });
+    assert_eq!(ids[0], ids[1]);
+    let seen = first.announcements(&terminal, false);
+    assert_eq!(seen["notifications"][0]["id"], ids[0].take());
+    let mut taken = [
+        second.announcements(&terminal, true),
+        first.announcements(&terminal, true),
+    ]
+    .map(|read| read["notifications"].as_array().unwrap().len());
+    taken.sort_unstable();
+    assert_eq!(taken, [0, 1]);
+
+    drop(second);
+    first.order(&terminal, "9;while nobody takes");
+    first.order(&terminal, "52;c;bWlzc2Vk");
+    first.order(&terminal, "9;4;1;70");
+    first.until("progress", |event| event["type"] == PROGRESS);
+    let mut reopened = Client::open(&server);
+    let missed = reopened.announcements(&terminal, true);
+    assert_eq!(missed["notifications"].as_array().unwrap().len(), 1);
+    assert_eq!(missed["notifications"][0]["body"], "while nobody takes");
+    assert_eq!(missed["copy"]["text"], "missed");
+    assert_eq!(missed["progress"]["progress"], 70);
+    let again = reopened.announcements(&terminal, true);
+    assert_eq!(again["notifications"], json!([]));
+    assert_eq!(again["copy"]["id"], missed["copy"]["id"]);
+}
+
+#[test]
+fn a_program_that_floods_its_terminal_sends_few_events_and_always_its_last_copy() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut client = Client::open(&server);
+    let terminal = client.open_terminal("flooding", work.path());
+    client.order(&terminal, "announce 5000");
+    client.until("last copy", |event| {
+        event["type"] == COPY && event["payload"]["text"] == "last"
+    });
+    client.until("last progress", |event| {
+        event["type"] == PROGRESS && event["payload"]["state"] == "error"
+    });
+    assert_eq!(client.told(&terminal, NOTIFICATION).len(), 3);
+    assert_eq!(
+        client.announcements(&terminal, false)["copy"]["text"],
+        "last"
+    );
+}
+
+#[test]
+fn a_program_that_asks_for_the_clipboard_gets_no_answer_and_nobody_is_told() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut client = Client::open(&server);
+    let terminal = client.open_terminal("asking", work.path());
+    client.order(&terminal, "52;c;c2VjcmV0");
+    client.until("copy", |event| event["type"] == COPY);
+    let shown = |client: &mut Client| {
+        let read = client.call("session.text", json!({"session": terminal.session}));
+        read["text"].as_str().unwrap().matches("c2VjcmV0").count()
+    };
+    let before = shown(&mut client);
+    client.order(&terminal, "52;c;?");
+    client.call(
+        "surface.send_text",
+        json!({"session": terminal.session, "text": "", "submit": true}),
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    client.order(&terminal, "9;asked");
+    client.until("notification", |event| event["type"] == NOTIFICATION);
+    assert_eq!(client.told(&terminal, COPY).len(), 1, "{:#?}", client.heard);
+    assert_eq!(shown(&mut client), before);
+}

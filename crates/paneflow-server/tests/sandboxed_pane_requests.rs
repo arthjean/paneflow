@@ -1976,6 +1976,31 @@ fn a_sandboxed_pane_reads_the_ports_of_a_pane_outside_its_sandbox() {
 }
 
 #[test]
+fn a_sandboxed_pane_reads_what_a_pane_outside_its_sandbox_announced() {
+    let bench = Bench::open();
+    bench.needs_sandboxed_panes();
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell("a shell", bench.outside.path(), None);
+    let announce = format!(
+        "{} emit \"9;built\"",
+        env!("CARGO_BIN_EXE_paneflow-session-fixture")
+    );
+    pane.acts(
+        "surface.send_text",
+        json!({"session": target.session, "text": announce, "submit": true}),
+    );
+    let of_the_target = json!({"session": target.session});
+    let told = wait_for("the notification of the other pane", || {
+        let answer = pane.call("surface.announcements", of_the_target.clone());
+        let notifications = answer["result"]["notifications"].as_array()?;
+        (notifications.len() == 1).then(|| answer["result"]["notifications"].clone())
+    });
+    assert_eq!(told[0]["body"], "built");
+    let here = bench.as_window("surface.announcements", of_the_target);
+    assert_eq!(told, here["notifications"]);
+}
+
+#[test]
 fn a_sandboxed_pane_types_by_every_way_into_panes_outside_its_sandbox() {
     let bench = Bench::open();
     bench.needs_sandboxed_panes();

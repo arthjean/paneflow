@@ -140,6 +140,10 @@ surface.ports host window allowed:instance allowed:instance none
 surface.ports host pane allowed:instance allowed:instance none
 surface.ports host external allowed:instance allowed:instance none
 surface.ports host unverified refused:unverified_caller refused:unverified_caller none
+surface.announcements host window allowed:instance allowed:instance none
+surface.announcements host pane allowed:instance allowed:instance none
+surface.announcements host external allowed:instance allowed:instance none
+surface.announcements host unverified refused:unverified_caller refused:unverified_caller none
 client.list host window allowed:instance allowed:instance none
 client.list host pane allowed:instance allowed:instance none
 client.list host external allowed:instance allowed:instance none

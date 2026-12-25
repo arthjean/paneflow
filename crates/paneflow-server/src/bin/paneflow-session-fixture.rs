@@ -245,8 +245,9 @@ fn emit_sequences(args: &[String]) -> Result<(), u8> {
         let line = line.trim();
         let mut stdout = std::io::stdout().lock();
         match line.split_once(' ') {
-            _ if line.is_empty() => continue,
+            _ if line.is_empty() || line.contains(char::is_control) => continue,
             _ if line == "exit" => return Ok(()),
+            _ if line == "bell" => stdout.write_all(b"\x07").map_err(|_| 3)?,
             _ if line == "ris" => stdout.write_all(b"\x1bc").map_err(|_| 3)?,
             Some(("cd", directory)) => {
                 std::env::set_current_dir(directory).map_err(|_| 3)?;
@@ -255,6 +256,15 @@ fn emit_sequences(args: &[String]) -> Result<(), u8> {
                 for index in 0..count.parse::<u32>().map_err(|_| 2_u8)? {
                     write_osc(&mut stdout, &format!("7501;state=working:id=job{index}"))?;
                 }
+            }
+            Some(("announce", count)) => {
+                for turn in 0..count.parse::<u32>().map_err(|_| 2_u8)? {
+                    write_osc(&mut stdout, "52;c;Zmlyc3Q=")?;
+                    write_osc(&mut stdout, &format!("9;note {turn}"))?;
+                    write_osc(&mut stdout, &format!("9;4;1;{}", turn % 100))?;
+                }
+                write_osc(&mut stdout, "52;c;bGFzdA==")?;
+                write_osc(&mut stdout, "9;4;2;100")?;
             }
             Some(("storm", count)) => {
                 for turn in 0..count.parse::<u32>().map_err(|_| 2_u8)? {

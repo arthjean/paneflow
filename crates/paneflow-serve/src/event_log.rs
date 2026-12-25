@@ -30,6 +30,8 @@ fn session_told_about_records(event: &PublishedEvent) -> Option<String> {
         "terminal.program_record_changed"
             | "terminal.program_record_removed"
             | "terminal.program_resume_changed"
+            | "terminal.clipboard_written"
+            | "terminal.progress_report"
     )
     .then(|| event.ids.session.clone())
     .flatten()
@@ -361,7 +363,7 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
     inner.last_seq += 1;
     let seq = inner.last_seq;
     let workspace_id = ids.workspace_id;
-    let event = Event {
+    let mut event = Event {
         seq,
         ts: crate::state::now_ms(),
         kind: kind.clone(),
@@ -375,6 +377,10 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
             event.ts
         )
     });
+    let line_without_its_copy = (event.kind == "terminal.clipboard_written"
+        && event.data.remove("text").is_some())
+    .then(|| serde_json::to_string(&event).ok())
+    .flatten();
     let logged = Arc::new(Logged {
         seq,
         kind,
@@ -387,7 +393,13 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
     if let Some(session) = &logged.records_of {
         *inner.record_events.entry(session.clone()).or_default() += 1;
     }
-    inner.ring.push_back(Arc::clone(&logged));
+    inner.ring.push_back(match line_without_its_copy {
+        Some(line) => Arc::new(Logged {
+            line,
+            ..Logged::clone(&logged)
+        }),
+        None => Arc::clone(&logged),
+    });
     let size = logged.line.len();
     inner.followers.retain(|follower| {
         if !follower.filter.matches(&logged) {
@@ -461,6 +473,25 @@ mod tests {
         assert_eq!(event["tab_id"], 2);
         assert!(event.get("pane_id").is_none());
         assert_eq!(event["data"], json!({"revision": 9}));
+    }
+
+    #[test]
+    fn a_copy_is_told_live_with_its_text_and_replayed_without_it() {
+        use paneflow_api::methods::announcements::ClipboardWritten;
+        let log = EventLog::new("e", SharedLayouts::default());
+        let live = log.follow(None, None, Filter::default()).unwrap();
+        let written = ClipboardWritten::of(3, "secret");
+        log.append(session("s"), &EventData::TerminalClipboardWritten(written));
+        let Delivery::Event(told) = live.next(Duration::ZERO) else {
+            panic!("the follower hears the copy");
+        };
+        let replayed = log.follow(Some(0), Some("e"), Filter::default()).unwrap();
+        let data = |line: &str| serde_json::from_str::<Value>(line).unwrap()["data"].clone();
+        assert_eq!(
+            data(&told.line),
+            json!({"id": 3, "text": "secret", "bytes": 6})
+        );
+        assert_eq!(data(&replayed.replay[0].line), json!({"id": 3, "bytes": 6}));
     }
 
     #[test]

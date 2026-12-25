@@ -36,6 +36,7 @@ use super::types::{
     TerminalQueryError, TerminalWindowSize,
 };
 
+mod announcements;
 mod attached_runtime;
 mod commands;
 mod convert;
@@ -47,6 +48,7 @@ mod publish;
 mod recompression;
 mod typing_gap;
 
+use announcements::*;
 #[cfg(test)]
 pub(crate) use attached_runtime::keep_owner_change_on_its_way;
 pub(crate) use attached_runtime::note_ownership_scope_change;
@@ -306,6 +308,7 @@ struct SessionInner {
     typing_gap: Mutex<TypingGap>,
     shutdown_sent: AtomicBool,
     exit_published: AtomicBool,
+    server_tells_announcements: AtomicBool,
     option_as_alt: AtomicBool,
     smooth_scroll_overscan: AtomicBool,
     visible: AtomicBool,
@@ -382,6 +385,7 @@ impl GhosttySession {
                 typing_gap: Mutex::default(),
                 shutdown_sent: AtomicBool::new(false),
                 exit_published: AtomicBool::new(false),
+                server_tells_announcements: AtomicBool::new(false),
                 option_as_alt: AtomicBool::new(false),
                 smooth_scroll_overscan: AtomicBool::new(false),
                 visible: AtomicBool::new(true),

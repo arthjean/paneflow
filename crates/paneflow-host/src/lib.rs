@@ -9,6 +9,7 @@
 )]
 
 pub mod agent;
+mod announcement_feed;
 pub mod bootstrap;
 pub mod client;
 pub mod client_key;

@@ -251,12 +251,16 @@ fn queue_working_directory(inner: &SessionInner, folder: ProgramFolder) {
     }
 }
 
-const NO_PROGRESS: ghostty::ProgressReport = ghostty::ProgressReport {
+pub(super) const NO_PROGRESS: ghostty::ProgressReport = ghostty::ProgressReport {
     state: ghostty::ProgressState::Remove,
     percent: None,
 };
 
-fn queue_progress(inner: &SessionInner, report: ghostty::ProgressReport, reported_at: Instant) {
+pub(super) fn queue_progress(
+    inner: &SessionInner,
+    report: ghostty::ProgressReport,
+    reported_at: Instant,
+) {
     let progress = ghostty::ProgramProgress {
         report,
         reported_at,
@@ -268,14 +272,14 @@ fn queue_progress(inner: &SessionInner, report: ghostty::ProgressReport, reporte
     }
 }
 
-fn sanitized_notification(title: String, body: String) -> ProgramNotification {
+pub(super) fn sanitized_notification(title: String, body: String) -> ProgramNotification {
     ProgramNotification {
         title: crate::agents::notifications::sanitize_notification_message(&title),
         body: crate::agents::notifications::sanitize_notification_message(&body),
     }
 }
 
-fn queue_notification(inner: &SessionInner, notification: ProgramNotification) {
+pub(super) fn queue_notification(inner: &SessionInner, notification: ProgramNotification) {
     let mut slot = inner
         .ui_events
         .notifications
@@ -298,7 +302,7 @@ fn queue_notification(inner: &SessionInner, notification: ProgramNotification) {
         .unbounded_send(GhosttyUiEvent::Notification(inner.ui_events.clone()));
 }
 
-fn queue_clipboard(inner: &SessionInner, text: String, skipped_since: Option<Instant>) {
+pub(super) fn queue_clipboard(inner: &SessionInner, text: String, skipped_since: Option<Instant>) {
     if !inner.clipboard_gate.allows_store() {
         return;
     }
@@ -328,6 +332,9 @@ pub(super) fn deliver_missed_requests(
     missed: paneflow_host::data_stream::MissedRequests,
     asked_for_at: Instant,
 ) {
+    if inner.server_tells_announcements.load(Ordering::Acquire) {
+        return;
+    }
     let mut notifications = missed.notifications;
     notifications.retain(|asked| asked.number > already_seen);
     let newest = notifications
@@ -359,6 +366,9 @@ pub(super) fn show_program_facts(
                 reported_in_skipped_text: true,
             },
         );
+    }
+    if inner.server_tells_announcements.load(Ordering::Acquire) {
+        return;
     }
     let (report, reported_at) = facts
         .progress
@@ -449,12 +459,19 @@ pub(super) fn handle_engine_events_to(
     reply_sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<EngineDrain, String> {
     let mut drain = EngineDrain::default();
+    let told_by_the_server = inner.server_tells_announcements.load(Ordering::Acquire);
     for event in terminal.drain_events() {
         match event {
+            ghostty::BackendEvent::ClipboardStore(_)
+            | ghostty::BackendEvent::DesktopNotification { .. }
+            | ghostty::BackendEvent::Progress(_)
+                if told_by_the_server => {}
             ghostty::BackendEvent::Reset => {
                 drain.program_reset = true;
                 queue_title(inner, String::new());
-                queue_progress(inner, NO_PROGRESS, Instant::now());
+                if !told_by_the_server {
+                    queue_progress(inner, NO_PROGRESS, Instant::now());
+                }
             }
             ghostty::BackendEvent::SemanticPrompt { .. } => {}
             ghostty::BackendEvent::WritePty(bytes) => reply_sink(&bytes)?,

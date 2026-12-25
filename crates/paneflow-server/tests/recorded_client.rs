@@ -934,6 +934,26 @@ fn report_a_resume_reorder_workspaces_and_overflow_an_event(
             event_until(&mut control, &mut heard, stream);
         }
     }
+    let announcing = format!("{fixture} emit \"52;c;Y29weQ==\" \"9;built\" \"9;4;1;40\"");
+    call(
+        &mut control,
+        "workspace.create",
+        json!({"name": "announcing", "cwd": project, "layout": {
+            "type": "pane", "surfaces": [{"cwd": project, "command": announcing}],
+        }}),
+    );
+    for kind in [
+        "terminal.clipboard_written",
+        "terminal.desktop_notification",
+        "terminal.progress_report",
+    ] {
+        for stream in ["surface_event", "events.follow"] {
+            let told = |event: &Value| event["type"] == stream && event["payload"]["type"] == kind;
+            while !heard.iter().any(told) {
+                event_until(&mut control, &mut heard, stream);
+            }
+        }
+    }
     let added = call_filling_a_message(&mut control, "layout.apply", |drawn_by| {
         let page = json!({"surface_type": "document", "path": "a", "ui": [drawn_by]});
         json!({"ops": [{"op": "create_detached", "workspace": last,

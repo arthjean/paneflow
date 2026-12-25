@@ -1,0 +1,751 @@
+use std::sync::{MutexGuard, PoisonError, Weak};
+
+use paneflow_api::methods::announcements::{ProgressReport, ProgressState, TerminalAnnouncements};
+use paneflow_api::methods::events::SURFACE_EVENT;
+use paneflow_wire::link::{Link, LinkError, News, Watch};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::terminal::host_link::HostRoute;
+
+const ANNOUNCEMENTS: &str = "surface.announcements";
+const CLIPBOARD_WRITTEN: &str = "terminal.clipboard_written";
+const DESKTOP_NOTIFICATION: &str = "terminal.desktop_notification";
+const PROGRESS_REPORT: &str = "terminal.progress_report";
+const ASK_DEADLINE: Duration = Duration::from_secs(10);
+const LINK_RETRY: Duration = Duration::from_millis(500);
+const LAST_WORDS: Duration = Duration::from_secs(2);
+const OWNER_GOES_FIRST: Duration = Duration::from_millis(750);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+static FOLLOWED: Mutex<Vec<Weak<Signal>>> = Mutex::new(Vec::new());
+
+pub(super) fn ask_for_every_terminal() {
+    lock(&FOLLOWED).retain(|signal| {
+        signal
+            .upgrade()
+            .inspect(|signal| signal.raise(|due| due.ask = true))
+            .is_some()
+    });
+}
+
+#[derive(Default)]
+struct Due {
+    ask: bool,
+    link_changed: bool,
+    ended_at: Option<Instant>,
+    closed: bool,
+}
+
+struct Asked {
+    ask: bool,
+    ended_for: Option<Duration>,
+}
+
+#[derive(Default)]
+struct Signal {
+    due: Mutex<Due>,
+    changed: Condvar,
+}
+
+impl Signal {
+    fn lock(&self) -> MutexGuard<'_, Due> {
+        lock(&self.due)
+    }
+
+    fn raise(&self, change: impl FnOnce(&mut Due)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    fn next(&self, patience: Option<Duration>) -> Option<Asked> {
+        let idle = |due: &mut Due| !due.closed && !due.ask && !due.link_changed;
+        let due = self.lock();
+        let last_words = due
+            .ended_at
+            .map(|ended_at| LAST_WORDS.saturating_sub(ended_at.elapsed()));
+        let mut due = match last_words.or(patience) {
+            Some(patience) => {
+                self.changed
+                    .wait_timeout_while(due, patience, idle)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => self
+                .changed
+                .wait_while(due, idle)
+                .unwrap_or_else(PoisonError::into_inner),
+        };
+        due.link_changed = false;
+        let ended_for = due.ended_at.map(|ended_at| ended_at.elapsed());
+        let is_over =
+            due.closed || (!due.ask && ended_for.is_some_and(|elapsed| elapsed >= LAST_WORDS));
+        (!is_over).then(|| Asked {
+            ask: std::mem::take(&mut due.ask),
+            ended_for,
+        })
+    }
+
+    fn pause(&self, delay: Duration) -> bool {
+        let (due, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), delay, |due| !due.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        !due.closed
+    }
+}
+
+pub(super) struct FollowedAnnouncements(Arc<Signal>);
+
+impl FollowedAnnouncements {
+    pub(super) fn end(&self) {
+        self.0.raise(|due| {
+            due.ended_at.get_or_insert_with(Instant::now);
+            due.ask = true;
+        });
+    }
+}
+
+impl Drop for FollowedAnnouncements {
+    fn drop(&mut self) {
+        self.0.raise(|due| due.closed = true);
+    }
+}
+
+struct Follower {
+    inner: Weak<SessionInner>,
+    route: HostRoute,
+    session: String,
+    signal: Arc<Signal>,
+    newest_progress: Arc<Mutex<u64>>,
+    last_copy: u64,
+}
+
+pub(super) fn follow_announcements(
+    inner: &Arc<SessionInner>,
+    attachment: &HostAttachment,
+) -> Option<FollowedAnnouncements> {
+    let link = attachment.route.link().ok()?;
+    if !link.supports(ANNOUNCEMENTS, &json!({})) {
+        return None;
+    }
+    let signal = Arc::new(Signal::default());
+    signal.lock().ask = true;
+    let follower = Follower {
+        inner: Arc::downgrade(inner),
+        route: attachment.route.clone(),
+        session: attachment.session.to_string(),
+        signal: Arc::clone(&signal),
+        newest_progress: Arc::default(),
+        last_copy: 0,
+    };
+    let watch = follower.watch(&link);
+    std::thread::Builder::new()
+        .name("paneflow-announcements".into())
+        .spawn(move || follower.run(link, watch))
+        .inspect_err(|error| {
+            log::warn!(
+                target: "paneflow::terminal::ghostty",
+                "could not follow what programs announce: {error}"
+            );
+        })
+        .ok()?;
+    inner
+        .server_tells_announcements
+        .store(true, Ordering::Release);
+    lock(&FOLLOWED).push(Arc::downgrade(&signal));
+    Some(FollowedAnnouncements(signal))
+}
+
+fn show_progress(
+    inner: &SessionInner,
+    newest: &Mutex<u64>,
+    report: ProgressReport,
+    reported_at: Instant,
+) {
+    let mut newest = lock(newest);
+    if report.id < *newest {
+        return;
+    }
+    *newest = report.id;
+    let state = match report.state {
+        ProgressState::Set => ghostty::ProgressState::Set,
+        ProgressState::Indeterminate => ghostty::ProgressState::Indeterminate,
+        ProgressState::Pause => ghostty::ProgressState::Pause,
+        ProgressState::Error => ghostty::ProgressState::Error,
+        ProgressState::Remove => ghostty::ProgressState::Remove,
+    };
+    queue_progress(
+        inner,
+        ghostty::ProgressReport {
+            state,
+            percent: report.progress,
+        },
+        reported_at,
+    );
+}
+
+impl Follower {
+    fn watch(&self, link: &Link) -> Watch {
+        let inner = Weak::clone(&self.inner);
+        let signal = Arc::clone(&self.signal);
+        let newest = Arc::clone(&self.newest_progress);
+        link.watch_with(
+            SURFACE_EVENT,
+            "session",
+            json!(self.session),
+            move |news| match news {
+                News::Event(event) => match event["type"].as_str() {
+                    Some(CLIPBOARD_WRITTEN | DESKTOP_NOTIFICATION) => {
+                        signal.raise(|due| due.ask = true);
+                    }
+                    Some(PROGRESS_REPORT) => {
+                        if let Some(inner) = inner.upgrade()
+                            && let Ok(report) = ProgressReport::deserialize(&event["payload"])
+                        {
+                            show_progress(&inner, &newest, report, Instant::now());
+                        }
+                    }
+                    _ => {}
+                },
+                News::Connected => signal.raise(|due| due.ask = true),
+                News::Lost => signal.raise(|due| due.link_changed = true),
+            },
+        )
+    }
+
+    fn run(mut self, mut link: Link, mut watch: Watch) {
+        let mut unanswered = false;
+        loop {
+            let waits_for_a_link = unanswered || link.is_closed();
+            let Some(asked) = self.signal.next(waits_for_a_link.then_some(LINK_RETRY)) else {
+                drop(watch);
+                return;
+            };
+            unanswered |= asked.ask;
+            if link.is_closed() {
+                if asked.ended_for.is_some() {
+                    return;
+                }
+                match self.route.link() {
+                    Ok(next) if !next.is_closed() => {
+                        watch = self.watch(&next);
+                        link = next;
+                        unanswered = true;
+                    }
+                    _ => continue,
+                }
+            }
+            if unanswered && link.is_connected() {
+                unanswered = match self.catch_up(&link) {
+                    Err(error) if error.is_transport() => true,
+                    Err(error) => {
+                        log::debug!(
+                            target: "paneflow::terminal::ghostty",
+                            "{ANNOUNCEMENTS} was refused: {error}"
+                        );
+                        false
+                    }
+                    Ok(()) => false,
+                };
+            }
+        }
+    }
+
+    fn read(&self, link: &Link, take: bool) -> Result<TerminalAnnouncements, LinkError> {
+        let answer = link.call(
+            ANNOUNCEMENTS,
+            json!({"session": self.session, "take": take}),
+            ASK_DEADLINE,
+        )?;
+        serde_json::from_value(answer).map_err(|error| {
+            LinkError::of_response(&Value::from_iter([("message", error.to_string())]))
+        })
+    }
+
+    fn catch_up(&mut self, link: &Link) -> Result<(), LinkError> {
+        let newest_before = *lock(&self.newest_progress);
+        let asked_at = Instant::now();
+        let told = self.read(link, false)?;
+        let Some(inner) = self.inner.upgrade() else {
+            return Ok(());
+        };
+        let since = |age_ms: u64| asked_at.checked_sub(Duration::from_millis(age_ms));
+        if let Some(progress) = told.progress
+            && let Some(reported_at) = since(progress.age_ms)
+        {
+            show_progress(&inner, &self.newest_progress, progress.report, reported_at);
+        }
+        if told.progress.is_none() {
+            let newest = lock(&self.newest_progress);
+            if *newest == newest_before {
+                queue_progress(&inner, NO_PROGRESS, asked_at);
+            }
+        }
+        if let Some(copy) = told.copy
+            && copy.id > self.last_copy
+        {
+            self.last_copy = copy.id;
+            if let Some(copied_at) = since(copy.age_ms) {
+                queue_clipboard(&inner, copy.text, Some(copied_at));
+            }
+        }
+        if told.notifications.is_empty() {
+            return Ok(());
+        }
+        let owned_elsewhere = told.owner.is_some_and(|owner| owner != link.client_id());
+        if owned_elsewhere && !self.signal.pause(OWNER_GOES_FIRST) {
+            return Ok(());
+        }
+        for asked in self.read(link, true)?.notifications {
+            queue_notification(&inner, sanitized_notification(asked.title, asked.body));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use paneflow_config::schema::{Osc52ClipboardConfig, SessionId};
+    use paneflow_wire::link::LinkHello;
+    use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::terminal::{TerminalEvent, TerminalView};
+    use crate::test_server::TestServer;
+
+    const PATIENCE: Duration = Duration::from_secs(30);
+    const LONGER_THAN_BETWEEN_TWO_COPIES: Duration = Duration::from_secs(1);
+    const LONGER_THAN_THE_OWNER_WAIT: Duration = Duration::from_secs(3);
+
+    struct Announcer {
+        home: tempfile::TempDir,
+        server: TestServer,
+        workspace: u64,
+        surface: u64,
+        session: SessionId,
+        link: Link,
+    }
+
+    impl Announcer {
+        fn start() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            std::fs::write(
+                home.path().join("paneflow.json"),
+                json!({"default_shell": shell, "shell_integration": false}).to_string(),
+            )
+            .unwrap();
+            let server = TestServer::start(home.path());
+            let link = window_link(&server);
+            let call = |method, params| link.call(method, params, PATIENCE).unwrap();
+            call(
+                "workspace.create",
+                json!({"name": "announcer", "cwd": home.path()}),
+            );
+            let workspace = call("workspace.list", json!({}))["workspaces"][0]["workspace_id"]
+                .as_u64()
+                .unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            let surface = loop {
+                let view = call("workspace.view", json!({"workspace_id": workspace}));
+                let surface = &view["tabs"][0]["panes"][0]["surface"];
+                if surface["session"].is_string() {
+                    break surface.clone();
+                }
+                assert!(Instant::now() < deadline, "{view}");
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            Self {
+                workspace,
+                surface: surface["surface_id"].as_u64().unwrap(),
+                session: serde_json::from_value(surface["session"].clone()).unwrap(),
+                home,
+                server,
+                link,
+            }
+        }
+
+        fn announces(&self, name: &str, output: &str) {
+            let marker = format!("{name}_PRINTED");
+            std::fs::write(self.home.path().join(name), format!("{output}{marker}\r\n")).unwrap();
+            let print = if cfg!(windows) { "type" } else { "cat" };
+            self.server
+                .host()
+                .input(
+                    &self.session,
+                    None,
+                    format!("{print} {name}\r").into_bytes(),
+                )
+                .unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            while !self
+                .server
+                .host()
+                .text(&self.session)
+                .unwrap()
+                .text
+                .contains(&marker)
+            {
+                assert!(Instant::now() < deadline, "{name} was never printed");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+
+        fn window<'a>(
+            &self,
+            cx: &'a mut TestAppContext,
+        ) -> (
+            Entity<TerminalView>,
+            Rc<RefCell<Vec<String>>>,
+            &'a mut VisualTestContext,
+        ) {
+            self.window_over(window_link(&self.server), cx)
+        }
+
+        fn window_over<'a>(
+            &self,
+            link: Link,
+            cx: &'a mut TestAppContext,
+        ) -> (
+            Entity<TerminalView>,
+            Rc<RefCell<Vec<String>>>,
+            &'a mut VisualTestContext,
+        ) {
+            let (workspace, surface, session) =
+                (self.workspace, self.surface, self.session.clone());
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                TerminalView::attach_existing(
+                    workspace,
+                    None,
+                    None,
+                    session,
+                    Some((surface, link)),
+                    cx,
+                )
+            });
+            let notified = Rc::new(RefCell::new(Vec::new()));
+            let heard = Rc::clone(&notified);
+            cx.update(|_, cx| {
+                cx.subscribe(&view, move |_, event: &TerminalEvent, _| {
+                    if let TerminalEvent::ProgramNotification { body, .. } = event {
+                        heard.borrow_mut().push(body.clone());
+                    }
+                })
+                .detach();
+            });
+            until("the window never attached", cx, |cx| {
+                view.read_with(cx, |view, _| {
+                    view.terminal.host_link == HostLinkState::Attached
+                })
+            });
+            (view, notified, cx)
+        }
+    }
+
+    struct Tunnel {
+        peer: paneflow_wire::Peer,
+        reader: Mutex<RecvHalf>,
+        writer: Mutex<SendHalf>,
+    }
+
+    impl RemoteStream for Tunnel {
+        fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+            lock(&self.reader).recv(buffer, Instant::now() + timeout)
+        }
+
+        fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+            lock(&self.writer).send_all(payload, timeout)
+        }
+
+        fn break_off(&self) {
+            self.peer.break_off();
+        }
+    }
+
+    fn cuttable_endpoint(server: &TestServer, cut: &Arc<AtomicBool>) -> paneflow_wire::Endpoint {
+        let (path, cut) = (server.endpoint.clone(), Arc::clone(cut));
+        paneflow_wire::Endpoint::remote("lab", move |timeout| {
+            if cut.load(Ordering::Acquire) {
+                return Err(std::io::ErrorKind::ConnectionRefused.into());
+            }
+            let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            Ok(Tunnel {
+                peer,
+                reader: Mutex::new(reader),
+                writer: Mutex::new(writer),
+            })
+        })
+        .unwrap()
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> String {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    }
+
+    fn focus(view: &Entity<TerminalView>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn window_link(server: &TestServer) -> Link {
+        window_link_through(server.endpoint.as_path().into())
+    }
+
+    fn window_link_through(endpoint: paneflow_wire::Endpoint) -> Link {
+        let hello = LinkHello::new(
+            "app",
+            crate::terminal::host_link::CLIENT_NAME,
+            env!("CARGO_PKG_VERSION"),
+        );
+        let link = Link::open(endpoint, hello, |_, _| {}).unwrap();
+        link.call(
+            "workspace.attach_all",
+            json!({"event_scope": "all"}),
+            PATIENCE,
+        )
+        .unwrap();
+        link
+    }
+
+    fn until(
+        what: &str,
+        cx: &mut VisualTestContext,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn keep_running(cx: &mut VisualTestContext, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn percent(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> Option<u8> {
+        view.read_with(cx, |view, _| {
+            view.terminal.progress.and_then(|report| report.percent)
+        })
+    }
+
+    #[gpui::test]
+    fn two_windows_show_one_notification_and_a_reopened_one_catches_up_once(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut second_cx = cx.clone();
+        let mut third_cx = cx.clone();
+        let mut last_cx = cx.clone();
+        let (first, first_heard, cx) = announcer.window(cx);
+        let (second, second_heard, second_cx) = announcer.window(&mut second_cx);
+
+        announcer.announces("both", "\x1b]9;built\x07\x1b]9;4;1;40\x07");
+        until("both windows show the progress", cx, |cx| {
+            percent(&first, cx) == Some(40) && percent(&second, second_cx) == Some(40)
+        });
+        until("no window notified", cx, |_| {
+            !first_heard.borrow().is_empty() || !second_heard.borrow().is_empty()
+        });
+        keep_running(cx, LONGER_THAN_THE_OWNER_WAIT);
+        let heard = [first_heard.borrow().clone(), second_heard.borrow().clone()].concat();
+        assert_eq!(heard, ["built"]);
+
+        for view in [&first, &second] {
+            view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        }
+        announcer.announces("alone", "\x1b]9;missed\x07\x1b]9;4;1;70\x07");
+        let (reopened, reopened_heard, third_cx) = announcer.window(&mut third_cx);
+        until("the reopened window never caught up", third_cx, |cx| {
+            !reopened_heard.borrow().is_empty() && percent(&reopened, cx) == Some(70)
+        });
+        let (again, again_heard, last_cx) = announcer.window(&mut last_cx);
+        keep_running(last_cx, LONGER_THAN_THE_OWNER_WAIT);
+        assert_eq!(*reopened_heard.borrow(), ["missed"]);
+        assert!(again_heard.borrow().is_empty());
+        for view in [&reopened, &again] {
+            view.read_with(last_cx, |view, _| {
+                view.terminal.ghostty_session().shutdown()
+            });
+        }
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_copy_the_server_tells_reaches_the_clipboard_only_with_the_focus_and_the_policy(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let (view, notified, cx) = announcer.window(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".into()));
+        let copy = "\x1b]52;c;Y29waWVk\x07";
+        let copies = |name: &str, cx: &mut VisualTestContext| {
+            announcer.announces(name, &format!("{copy}\x1b]9;{name}\x07"));
+            until(name, cx, |_| {
+                notified.borrow().last().is_some_and(|body| body == name)
+            });
+            keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+        };
+
+        copies("unfocused", cx);
+        assert_eq!(clipboard(cx), "mine");
+
+        focus(&view, cx);
+        view.update(cx, |view, _| {
+            view.terminal.osc52_policy = Osc52ClipboardConfig::Off;
+            view.terminal.promote();
+        });
+        copies("forbidden", cx);
+        assert_eq!(clipboard(cx), "mine");
+
+        view.update(cx, |view, _| {
+            view.terminal.osc52_policy = Osc52ClipboardConfig::Copy;
+            view.terminal.promote();
+        });
+        copies("allowed", cx);
+        until("the copy never came", cx, |cx| clipboard(cx) == "copied");
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_copy_read_after_a_cut_never_replaces_a_later_copy_of_the_user(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let cut = Arc::new(AtomicBool::new(false));
+        let link = window_link_through(cuttable_endpoint(&announcer.server, &cut));
+        let (view, notified, cx) = announcer.window_over(link.clone(), cx);
+        focus(&view, cx);
+        let missed = |name: &str, copy: &str, user: Option<&str>, cx: &mut VisualTestContext| {
+            cut.store(true, Ordering::Release);
+            link.drop_connection_for_test();
+            until("the link was never cut", cx, |_| !link.is_connected());
+            announcer.announces(name, &format!("\x1b]52;c;{copy}\x07\x1b]9;{name}\x07"));
+            keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+            if let Some(user) = user {
+                let item = gpui::ClipboardItem::new_string(user.into());
+                cx.update(|_, cx| crate::user_clipboard::copy(cx, item));
+            }
+            cut.store(false, Ordering::Release);
+            until(name, cx, |_| {
+                notified.borrow().last().is_some_and(|body| body == name)
+            });
+            keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+        };
+
+        missed("alone", "Zmlyc3Q=", None, cx);
+        assert_eq!(clipboard(cx), "first");
+        missed("overtaken", "c2Vjb25k", Some("mine"), cx);
+        assert_eq!(clipboard(cx), "mine");
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_copy_already_shown_is_not_written_again_at_the_next_notification(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let (view, notified, cx) = announcer.window(cx);
+        focus(&view, cx);
+        announcer.announces("copy", "\x1b]52;c;Y29waWVk\x07");
+        until("the copy never came", cx, |cx| clipboard(cx) == "copied");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("another app".into()));
+        announcer.announces("later", "\x1b]9;later\x07");
+        until("the notification never came", cx, |_| {
+            !notified.borrow().is_empty()
+        });
+        keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+        assert_eq!(clipboard(cx), "another app");
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_window_leaves_the_notification_to_the_client_that_has_the_terminal(
+        cx: &mut TestAppContext,
+    ) {
+        const TRIES: usize = 3;
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let (view, notified, cx) = announcer.window(cx);
+        let owner = &announcer.link;
+        let route = HostRoute::Remote(owner.clone());
+        let _stream = route.open_stream(&announcer.session).unwrap();
+        let mut client = route
+            .client(&paneflow_host::ClientHello::local("paneflow-desktop-test"))
+            .unwrap();
+        let generation = client
+            .inspect(&announcer.session)
+            .unwrap()
+            .manifest
+            .generation;
+        assert!(
+            client
+                .take_ownership(&announcer.session, generation, 90, 27, None)
+                .unwrap()
+        );
+        let read = |take: bool| {
+            let params = json!({"session": announcer.session, "take": take});
+            owner.call(ANNOUNCEMENTS, params, PATIENCE).unwrap()
+        };
+        assert_eq!(read(false)["owner"], owner.client_id());
+        let left_to_the_owner = (0..TRIES).any(|turn| {
+            let name = format!("turn{turn}");
+            announcer.announces(&name, &format!("\x1b]9;{name}\x07"));
+            keep_running(cx, OWNER_GOES_FIRST / 3);
+            read(true)["notifications"][0]["body"] == name
+        });
+        assert!(left_to_the_owner, "the window took {:?}", notified.borrow());
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn the_last_words_of_a_program_that_ends_at_once_are_still_notified(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let (view, notified, cx) = announcer.window(cx);
+        std::fs::write(announcer.home.path().join("last"), "\x1b]9;goodbye\x07").unwrap();
+        let print = if cfg!(windows) {
+            "type last& exit\r"
+        } else {
+            "cat last; exit\r"
+        };
+        announcer
+            .server
+            .host()
+            .input(&announcer.session, None, print.as_bytes().to_vec())
+            .unwrap();
+        until("the last words were lost", cx, |_| {
+            !notified.borrow().is_empty()
+        });
+        assert_eq!(*notified.borrow(), ["goodbye"]);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+}

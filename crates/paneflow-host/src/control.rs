@@ -30,6 +30,7 @@ pub const CONTROL_METHODS: &[&str] = &[
     "surface.search",
     "surface.status",
     "surface.ports",
+    "surface.announcements",
     "surface.send_text",
     "surface.send_keystroke",
     "pane.write",
@@ -530,6 +531,11 @@ fn answer(
                     })?,
             };
             Ok(json!(ports))
+        }
+        "surface.announcements" => {
+            let session = resolve_session(aliases, params)?;
+            let take = params.get("take").and_then(Value::as_bool) == Some(true);
+            Ok(json!(host.announcements(&session, take)?))
         }
         "fleet.list" => {
             let mut sessions = host.list(None);

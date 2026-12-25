@@ -315,11 +315,17 @@ impl CallbackState {
             BackendEvent::ClipboardStore(text) => {
                 let pending = self.pending_clipboard_events.get();
                 if pending >= MAX_PENDING_CLIPBOARD_EVENTS {
-                    push_overflow(&mut events, 1, text.len());
+                    let replaced = events
+                        .iter()
+                        .rposition(|event| matches!(event, BackendEvent::ClipboardStore(_)))
+                        .and_then(|newest| events.remove(newest));
+                    if let Some(BackendEvent::ClipboardStore(replaced)) = replaced {
+                        push_overflow(&mut events, 1, replaced.len());
+                    }
                 } else {
                     self.pending_clipboard_events.set(pending + 1);
-                    events.push_back(BackendEvent::ClipboardStore(text));
                 }
+                events.push_back(BackendEvent::ClipboardStore(text));
             }
             BackendEvent::Title(title) => {
                 events.retain(|event| !matches!(event, BackendEvent::Title(_)));

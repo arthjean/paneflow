@@ -583,6 +583,79 @@ fn undoing_the_close_of_a_busy_type_brings_the_surface_back_alive_once_a_place_i
     }
 }
 
+fn hear(events: &Receiver<LinkEvent>, session: &str, told: &mut Vec<Value>) {
+    let deadline = Instant::now() + WAIT;
+    while let Ok(event) = events.recv_timeout(Duration::from_secs(2)) {
+        assert!(Instant::now() < deadline, "the events never settle");
+        if let LinkEvent::Event {
+            event_type,
+            payload,
+        } = event
+            && event_type == "surface_event"
+            && payload["session"] == session
+        {
+            told.push(payload);
+        }
+    }
+}
+
+#[test]
+fn what_a_drawing_announces_is_told_once_to_each_client_and_taken_once() {
+    let bench = Bench::open();
+    let (first, first_events) = bench.client();
+    let shown = bench.show(&first, "roster");
+    let (second, second_events) = bench.client();
+    for link in [&first, &second] {
+        call(link, "workspace.attach_all", json!({"event_scope": "all"}));
+    }
+    let session = &shown.session;
+    shows(&first, session, "> Ada");
+    press(&first, session, "*");
+    shows(&second, session, "said the news");
+
+    let (mut to_first, mut to_second) = (Vec::new(), Vec::new());
+    until("the first client hears the bell", || {
+        press(&first, session, "&");
+        hear(&first_events, session, &mut to_first);
+        to_first
+            .iter()
+            .any(|event| event["type"] == "terminal.bell")
+            .then_some(())
+    });
+    hear(&second_events, session, &mut to_second);
+    let of_kind = |told: &[Value], kind: &str| {
+        told.iter()
+            .filter(|event| event["type"] == kind)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for kind in [
+        "terminal.clipboard_written",
+        "terminal.desktop_notification",
+        "terminal.progress_report",
+        "terminal.bell",
+    ] {
+        let told = of_kind(&to_first, kind);
+        assert_eq!(told.len(), 1, "{kind}: {to_first:#?}");
+        assert_eq!(told[0]["surface_id"], shown.surface, "{told:?}");
+        assert_eq!(told, of_kind(&to_second, kind));
+    }
+
+    let take = |link: &Link| {
+        call(
+            link,
+            "surface.announcements",
+            json!({"session": session, "take": true}),
+        )
+    };
+    let taken = take(&first);
+    assert_eq!(taken["copy"]["text"], "Ada", "{taken}");
+    assert_eq!(taken["notifications"][0]["body"], "Ada is here", "{taken}");
+    assert_eq!(taken["progress"]["progress"], 40, "{taken}");
+    let left = take(&second);
+    assert_eq!(left["notifications"], json!([]), "{left}");
+}
+
 fn availability(link: &Link, surface: u64) -> Value {
     call(link, "surface.describe", json!({"surface_id": surface}))["surface"]["availability"].take()
 }

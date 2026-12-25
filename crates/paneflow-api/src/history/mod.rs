@@ -1,3 +1,4 @@
+mod announcements;
 mod arrangement;
 mod availability;
 mod client_scripts;
@@ -25,11 +26,11 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = remote_surfaces::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
 pub const SURFACE_TYPES_REVISION: u32 = surface_types::REVISION;
+pub const API_REVISION: u32 = announcements::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
@@ -236,6 +237,7 @@ impl History {
                 undo_closes::revision(),
                 pointer_input::revision(),
                 remote_surfaces::revision(),
+                announcements::revision(),
             ],
         }
     }

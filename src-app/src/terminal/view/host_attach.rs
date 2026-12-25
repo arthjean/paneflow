@@ -1863,6 +1863,14 @@ mod tests {
         )
         .unwrap();
         let server = crate::test_server::TestServer::start(&home);
+        crate::control_link::link(&server.endpoint)
+            .unwrap()
+            .call(
+                "workspace.attach_all",
+                serde_json::json!({"event_scope": "all"}),
+                Duration::from_secs(30),
+            )
+            .unwrap();
 
         for (policy, expected) in [
             (Osc52ClipboardConfig::Off, "before"),
