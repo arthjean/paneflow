@@ -246,6 +246,7 @@ section = "utils"
 priority = "optional"
 revision = "1"
 maintainer-scripts = "../packaging/debian"
+conflicts = "paneflow-server"
 depends = "libc6, libwayland-client0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libvulkan1, libfontconfig1, libfreetype6, fontconfig, ca-certificates"
 extended-description = """\
 Paneflow is a native terminal multiplexer for coding agents. Run agents in
@@ -281,6 +282,7 @@ auto-req = "no"
 post_install_script = "packaging/rpm/postinst.sh"
 pre_uninstall_script = "packaging/rpm/preun.sh"
 post_uninstall_script = "packaging/rpm/postun.sh"
+post_trans_script = "packaging/rpm/postinst.sh"
 assets = [
     { source = "target/release/paneflow",                                       dest = "/usr/bin/paneflow",                                                         mode = "755" },
     { source = "target/release/paneflow-server",                                dest = "/usr/bin/paneflow-server",                                                  mode = "755" },
@@ -306,3 +308,6 @@ assets = [
 "libfontconfig.so.1()(64bit)" = "*"
 "libfreetype.so.6()(64bit)" = "*"
 "/usr/bin/fc-list" = "*"
+
+[package.metadata.generate-rpm.conflicts]
+"paneflow-server" = "*"

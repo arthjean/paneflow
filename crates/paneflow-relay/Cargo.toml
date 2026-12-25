@@ -60,3 +60,54 @@ libc.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+name = "paneflow-relay"
+maintainer = "Arthur Jean <arthur.jean@strivex.fr>"
+copyright = "2025 Arthur Jean"
+license-file = ["../../LICENSE", "0"]
+changelog = "../../debian/changelog"
+section = "net"
+priority = "optional"
+revision = "1"
+maintainer-scripts = "../../packaging/debian"
+depends = "libc6 (>= 2.35), systemd | systemd-standalone-sysusers"
+conf-files = ["/etc/paneflow-relay/relay.toml"]
+extended-description = """\
+Paneflow relay passes encrypted traffic between a Paneflow server and the
+devices paired with it, when they cannot reach each other directly. It serves
+only the servers you allow, limits the rate of each device and cannot read
+what it carries.
+
+Set the address and the certificate in /etc/paneflow-relay/relay.toml, allow a
+server with "paneflow-relay allow", then enable paneflow-relay.service."""
+assets = [
+    ["target/release/paneflow-relay", "usr/bin/", "755"],
+    ["../../packaging/relay/paneflow-relay.service", "usr/lib/systemd/system/paneflow-relay.service", "644"],
+    ["../../packaging/relay/paneflow-relay.sysusers.conf", "usr/lib/sysusers.d/paneflow-relay.conf", "644"],
+    ["../../packaging/relay/relay.toml", "etc/paneflow-relay/relay.toml", "644"],
+    ["../../target/licenses/RELAY_CRATE_LICENSES.md", "usr/share/doc/paneflow-relay/CRATE_LICENSES.md", "644"],
+    ["../../packaging/paneflow-release.asc", "usr/share/keyrings/paneflow-relay-archive.asc", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "paneflow-relay"
+summary = "Relay that passes encrypted traffic between Paneflow servers and devices"
+release = "1"
+auto-req = "no"
+post_install_script = "packaging/relay/rpm/postinst.sh"
+pre_uninstall_script = "packaging/relay/rpm/preun.sh"
+post_uninstall_script = "packaging/relay/rpm/postun.sh"
+post_trans_script = "packaging/rpm/postinst.sh"
+assets = [
+    { source = "target/release/paneflow-relay", dest = "/usr/bin/paneflow-relay", mode = "755" },
+    { source = "packaging/relay/paneflow-relay.service", dest = "/usr/lib/systemd/system/paneflow-relay.service", mode = "644" },
+    { source = "packaging/relay/paneflow-relay.sysusers.conf", dest = "/usr/lib/sysusers.d/paneflow-relay.conf", mode = "644" },
+    { source = "packaging/relay/relay.toml", dest = "/etc/paneflow-relay/relay.toml", mode = "644", config = "noreplace" },
+    { source = "target/licenses/RELAY_CRATE_LICENSES.md", dest = "/usr/share/doc/paneflow-relay/CRATE_LICENSES.md", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/paneflow-relay/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libc.so.6(GLIBC_2.35)(64bit)" = "*"
+"systemd" = "*"

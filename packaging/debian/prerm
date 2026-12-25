@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] && [ "${DPKG_MAINTSCRIPT_PACKAGE:-}" = paneflow-relay ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now paneflow-relay.service || true
+fi
+
+exit 0

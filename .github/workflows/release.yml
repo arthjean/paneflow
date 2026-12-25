@@ -83,7 +83,9 @@ jobs:
           name: release-ci-scripts
           path: |
             scripts/ci-retry-network.sh
+            scripts/minisign-with-openssl.sh
             scripts/smoke-linux-package.sh
+            scripts/smoke-linux-server.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -210,6 +212,44 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
         run: bash ci-scripts/smoke-linux-package.sh "$DISTRO" "${TAG#v}" release-assets
 
+  smoke-linux-server:
+    name: Smoke test - server and relay on ${{ matrix.name }} (${{ matrix.arch }})
+    needs: linux
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: debian, name: Debian 12, image: "debian:bookworm-slim", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: x86_64, runs-on: ubuntu-24.04 }
+          - { distro: ubuntu, name: Ubuntu 22.04, image: "ubuntu:22.04", arch: aarch64, runs-on: ubuntu-24.04-arm }
+          - { distro: fedora, name: Fedora 40, image: "fedora:40", arch: aarch64, runs-on: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the package smoke scripts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-ci-scripts
+          path: ./ci-scripts
+
+      - name: Download the built Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-assets-*-Linux
+          path: ./release-assets
+          merge-multiple: true
+
+      - name: Install the server and the relay and check that they run
+        env:
+          DISTRO: ${{ matrix.distro }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: bash ci-scripts/smoke-linux-server.sh "$DISTRO" "${TAG#v}" release-assets
+
   dry-run-summary:
     name: Dry-run artifact summary
     if: github.event_name == 'workflow_dispatch'
@@ -239,7 +279,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, ci-verdict, linux, macos, windows, smoke-linux]
+    needs: [preflight, ci-verdict, linux, macos, windows, smoke-linux, smoke-linux-server]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release

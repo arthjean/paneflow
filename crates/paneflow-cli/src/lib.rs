@@ -18,6 +18,8 @@ mod config_cmd;
 mod control_cmds;
 mod do_cmd;
 mod events_cmd;
+#[cfg(target_os = "linux")]
+mod exchange_cmd;
 #[allow(
     clippy::expect_used,
     reason = "each step state and the parser establish the value first"
@@ -273,6 +275,12 @@ enum ServerCommand {
     Uninstall(service_cmd::UninstallArgs),
     #[command(hide = true, about = "Run the server for the service manager")]
     Run(service_cmd::RunArgs),
+    #[cfg(target_os = "linux")]
+    #[command(hide = true, about = "Exchange two folders in one step")]
+    Exchange {
+        one: std::path::PathBuf,
+        other: std::path::PathBuf,
+    },
 }
 
 #[derive(clap::Args, Debug)]

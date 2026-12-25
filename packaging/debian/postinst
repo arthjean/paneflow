@@ -1,9 +1,27 @@
 #!/bin/sh
 set -e
 
-KEYRING=/usr/share/keyrings/paneflow-archive.asc
+SHARED_KEYRING=/usr/share/keyrings/paneflow-archive.asc
+RELAY_KEYRING=/usr/share/keyrings/paneflow-relay-archive.asc
 SOURCES=/etc/apt/sources.list.d/paneflow.list
-REPO_LINE='deb [signed-by=/usr/share/keyrings/paneflow-archive.asc] https://pkg.paneflow.dev/apt stable main'
+
+repo_line() {
+    printf 'deb [signed-by=%s] https://pkg.paneflow.dev/apt stable main\n' "$1"
+}
+
+points_to_a_missing_keyring() {
+    for candidate in "$SHARED_KEYRING" "$RELAY_KEYRING"; do
+        if [ ! -s "$candidate" ] && [ "$(cat "$SOURCES")" = "$(repo_line "$candidate")" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+case "${DPKG_MAINTSCRIPT_PACKAGE:-paneflow}" in
+paneflow-relay) KEYRING="$RELAY_KEYRING" ;;
+*) KEYRING="$SHARED_KEYRING" ;;
+esac
 
 case "$1" in
 configure)
@@ -12,9 +30,17 @@ configure)
         exit 1
     fi
 
-    if [ ! -f "$SOURCES" ]; then
-        echo "$REPO_LINE" > "$SOURCES"
+    if [ ! -f "$SOURCES" ] || points_to_a_missing_keyring; then
+        repo_line "$KEYRING" > "$SOURCES"
         chmod 644 "$SOURCES"
+    fi
+
+    if [ "${DPKG_MAINTSCRIPT_PACKAGE:-}" = paneflow-relay ]; then
+        systemd-sysusers /usr/lib/sysusers.d/paneflow-relay.conf
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            systemctl try-restart paneflow-relay.service || true
+        fi
     fi
 
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then

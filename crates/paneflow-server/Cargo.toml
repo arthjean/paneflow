@@ -85,3 +85,56 @@ windows-sys = { version = "0.59", features = [
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+name = "paneflow-server"
+maintainer = "Arthur Jean <arthur.jean@strivex.fr>"
+copyright = "2025 Arthur Jean"
+license-file = ["../../LICENSE", "0"]
+changelog = "../../debian/changelog"
+section = "utils"
+priority = "optional"
+revision = "1"
+maintainer-scripts = "../../packaging/debian"
+conflicts = "paneflow"
+depends = "libc6 (>= 2.35), ca-certificates"
+extended-description = """\
+Paneflow keeps terminal sessions, workspaces and coding agents running on a
+machine without a screen. This package holds the server, the paneflow command
+line and the helpers that report what each agent does. A desktop or another
+command line connects to it.
+
+Run "paneflow server install" to start the server with the machine. The
+paneflow package holds the same programs with the desktop application."""
+assets = [
+    ["target/release/paneflow-cli", "usr/bin/paneflow", "755"],
+    ["target/release/paneflow-server", "usr/bin/", "755"],
+    ["../../native/libghostty/THIRD_PARTY_NOTICES.md", "usr/share/doc/paneflow-server/THIRD_PARTY_NOTICES.md", "644"],
+    ["../../THIRD_PARTY_NOTICES.md", "usr/share/doc/paneflow-server/APP_THIRD_PARTY_NOTICES.md", "644"],
+    ["../../target/licenses/CRATE_LICENSES.md", "usr/share/doc/paneflow-server/CRATE_LICENSES.md", "644"],
+    ["../../packaging/paneflow-release.asc", "usr/share/keyrings/paneflow-archive.asc", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "paneflow-server"
+summary = "Paneflow server and command line for a machine without a screen"
+release = "1"
+auto-req = "no"
+post_install_script = "packaging/rpm/postinst.sh"
+pre_uninstall_script = "packaging/rpm/preun.sh"
+post_trans_script = "packaging/rpm/postinst.sh"
+assets = [
+    { source = "target/release/paneflow-cli", dest = "/usr/bin/paneflow", mode = "755" },
+    { source = "target/release/paneflow-server", dest = "/usr/bin/paneflow-server", mode = "755" },
+    { source = "native/libghostty/THIRD_PARTY_NOTICES.md", dest = "/usr/share/doc/paneflow-server/THIRD_PARTY_NOTICES.md", mode = "644" },
+    { source = "THIRD_PARTY_NOTICES.md", dest = "/usr/share/doc/paneflow-server/APP_THIRD_PARTY_NOTICES.md", mode = "644" },
+    { source = "target/licenses/CRATE_LICENSES.md", dest = "/usr/share/doc/paneflow-server/CRATE_LICENSES.md", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/paneflow-server/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libc.so.6(GLIBC_2.35)(64bit)" = "*"
+"ca-certificates" = "*"
+
+[package.metadata.generate-rpm.conflicts]
+"paneflow" = "*"

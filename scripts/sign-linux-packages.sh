@@ -74,7 +74,7 @@ cat > "$HOME/.rpmmacros" <<RPMMACROS
     %{__plaintext_filename}
 RPMMACROS
 
-for deb in target/"${TARGET}"/debian/paneflow_*.deb; do
+for deb in target/"${TARGET}"/debian/paneflow*_*.deb; do
   [ -f "$deb" ] || continue
   echo "→ dpkg-sig --sign builder $deb"
   dpkg-sig -k "$GPG_KEY_ID" --sign builder "$deb"
@@ -100,7 +100,7 @@ if ! rpm --dbpath "$RPM_DB" -qa 'gpg-pubkey*' | grep -qi "${KEY_SHORT}"; then
   exit 1
 fi
 echo "→ Imported gpg-pubkey-${KEY_SHORT} into isolated rpm DB at ${RPM_DB}"
-for deb in target/"${TARGET}"/debian/paneflow_*.deb; do
+for deb in target/"${TARGET}"/debian/paneflow*_*.deb; do
   [ -f "$deb" ] || continue
   echo "→ dpkg-sig --verify $deb"
   dpkg-sig --verify "$deb" | tee /tmp/dpkg-sig-verify.log

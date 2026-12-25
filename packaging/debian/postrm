@@ -1,11 +1,35 @@
 #!/bin/sh
 set -e
 
+SHARED_KEYRING=/usr/share/keyrings/paneflow-archive.asc
+RELAY_KEYRING=/usr/share/keyrings/paneflow-relay-archive.asc
+SOURCES=/etc/apt/sources.list.d/paneflow.list
+
+repo_line() {
+    printf 'deb [signed-by=%s] https://pkg.paneflow.dev/apt stable main\n' "$1"
+}
+
+hand_over() {
+    if [ -f "$SOURCES" ] && [ ! -s "$1" ] && [ -s "$2" ] && [ "$(cat "$SOURCES")" = "$(repo_line "$1")" ]; then
+        repo_line "$2" > "$SOURCES"
+    fi
+}
+
+case "$1" in
+remove|purge)
+    hand_over "$SHARED_KEYRING" "$RELAY_KEYRING"
+    hand_over "$RELAY_KEYRING" "$SHARED_KEYRING"
+    ;;
+esac
+
 case "$1" in
 purge)
-    rm -f /etc/apt/sources.list.d/paneflow.list
-    rm -f /usr/share/keyrings/paneflow-archive.asc
-    rm -f /usr/share/keyrings/paneflow-archive.gpg
+    if [ ! -e /usr/bin/paneflow-server ] && [ ! -e /usr/bin/paneflow-relay ]; then
+        rm -f "$SOURCES"
+        rm -f "$SHARED_KEYRING"
+        rm -f "$RELAY_KEYRING"
+        rm -f /usr/share/keyrings/paneflow-archive.gpg
+    fi
     ;;
 
 remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
@@ -14,6 +38,10 @@ remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
 *)
     ;;
 esac
+
+if [ -d /run/systemd/system ] && [ "${DPKG_MAINTSCRIPT_PACKAGE:-}" = paneflow-relay ]; then
+    systemctl daemon-reload || true
+fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -f /usr/share/icons/hicolor >/dev/null 2>&1 || true

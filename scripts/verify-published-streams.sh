@@ -13,6 +13,7 @@ RPM_ARCHES=(x86_64 aarch64)
 usage() {
   echo "usage: $0 [--stream apt|rpm|cask]... <version>" >&2
   echo "  checks that the apt and rpm repositories and the Homebrew cask serve paneflow <version>," >&2
+  echo "  with the server and relay packages in the two repositories," >&2
   echo "  with valid repository signatures, bypassing the CDN cache; every stream by default" >&2
   exit 2
 }
@@ -44,7 +45,7 @@ if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 2
 fi
 ((${#streams[@]} > 0)) || streams=(apt rpm cask)
-PACKAGE=paneflow
+PACKAGES=(paneflow paneflow-server paneflow-relay)
 [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || { echo "PANEFLOW_VERIFY_ATTEMPTS must be a positive integer" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "PANEFLOW_VERIFY_INTERVAL_SECONDS must be a non-negative integer" >&2; exit 2; }
 
@@ -98,7 +99,7 @@ problem=""
 signature_broken=0
 
 check_apt() {
-  local dir="$work/apt" arch listed expected_sha actual_sha found
+  local dir="$work/apt" arch listed expected_sha actual_sha found package
   rm -rf "$dir"
   mkdir -p "$dir"
   fetch "$PKG_BASE_URL/apt/dists/stable/InRelease" "$dir/InRelease" || { problem="InRelease could not be fetched: $(cat "$dir/InRelease.err")"; return 1; }
@@ -125,25 +126,27 @@ check_apt() {
       problem="$listed has SHA256 $actual_sha, the signed InRelease expects $expected_sha"
       return 1
     fi
-    found="$(gunzip -c "$dir/Packages-$arch.gz" | awk -v name="$PACKAGE" '
-      /^Package:/ { package = $2 }
-      /^Version:/ && package == name { print $2 }
-    ')"
-    if [ -z "$found" ]; then
-      problem="$listed lists no $PACKAGE package"
-      return 1
-    fi
-    if ! grep -qxE "${version//./\\.}(-[0-9]+)?" <<<"$found"; then
-      problem="$listed still lists $PACKAGE $(tr '\n' ' ' <<<"$found" | sed 's/ $//'), expected $version"
-      return 1
-    fi
+    for package in "${PACKAGES[@]}"; do
+      found="$(gunzip -c "$dir/Packages-$arch.gz" | awk -v name="$package" '
+        /^Package:/ { package = $2 }
+        /^Version:/ && package == name { print $2 }
+      ')"
+      if [ -z "$found" ]; then
+        problem="$listed lists no $package package"
+        return 1
+      fi
+      if ! grep -qxE "${version//./\\.}(-[0-9]+)?" <<<"$found"; then
+        problem="$listed still lists $package $(tr '\n' ' ' <<<"$found" | sed 's/ $//'), expected $version"
+        return 1
+      fi
+    done
     summary+=("$arch $(grep -m1 -xE "${version//./\\.}(-[0-9]+)?" <<<"$found")")
   done
-  echo "apt: InRelease signature valid; $PACKAGE ${summary[*]}"
+  echo "apt: InRelease signature valid; ${PACKAGES[*]} ${summary[*]}"
 }
 
 check_rpm() {
-  local dir="$work/rpm" href expected_sha actual_sha arch triples
+  local dir="$work/rpm" href expected_sha actual_sha arch triples package
   rm -rf "$dir"
   mkdir -p "$dir"
   fetch "$PKG_BASE_URL/rpm/repodata/repomd.xml" "$dir/repomd.xml" || { problem="repomd.xml could not be fetched: $(cat "$dir/repomd.xml.err")"; return 1; }
@@ -176,12 +179,14 @@ check_rpm() {
     /<version / { ver = $0; sub(/.* ver="/, "", ver); sub(/".*/, "", ver); print name, arch, ver }
   ')"
   for arch in "${RPM_ARCHES[@]}"; do
-    if ! grep -qxF "$PACKAGE $arch $version" <<<"$triples"; then
-      problem="repodata lists no $PACKAGE $version for $arch (newest: $(awk -v a="$arch" -v name="$PACKAGE" '$1 == name && $2 == a { print $3 }' <<<"$triples" | sort -V | tail -1))"
-      return 1
-    fi
+    for package in "${PACKAGES[@]}"; do
+      if ! grep -qxF "$package $arch $version" <<<"$triples"; then
+        problem="repodata lists no $package $version for $arch (newest: $(awk -v a="$arch" -v name="$package" '$1 == name && $2 == a { print $3 }' <<<"$triples" | sort -V | tail -1))"
+        return 1
+      fi
+    done
   done
-  echo "rpm: repomd.xml signature valid; $PACKAGE $version on ${RPM_ARCHES[*]}"
+  echo "rpm: repomd.xml signature valid; ${PACKAGES[*]} $version on ${RPM_ARCHES[*]}"
 }
 
 check_cask() {

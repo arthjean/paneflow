@@ -290,6 +290,17 @@ paneflow-X.Y.Z-aarch64-apple-darwin.dmg
 paneflow-X.Y.Z-x86_64-pc-windows-msvc.msi
 ```
 
+The Linux legs also publish the server and the relay on their own, for a
+machine without a screen, for `amd64` and `arm64`, and the script that
+installs the server:
+
+```
+paneflow-server-X.Y.Z-linux-<amd64|arm64>.<deb|rpm|tar.gz>
+paneflow-relay-X.Y.Z-linux-<amd64|arm64>.<deb|rpm|tar.gz>
+paneflow-server-install.sh
+paneflow-server-latest.txt
+```
+
 The Windows leg also publishes the libghostty provenance report, with its
 `.sha256` and `.minisig`:
 
@@ -297,9 +308,16 @@ The Windows leg also publishes the libghostty provenance report, with its
 paneflow-X.Y.Z-x86_64-pc-windows-msvc.libghostty-provenance.json
 ```
 
-That makes 35 assets: 10 primary artifacts and the report, each with its two
-sidecars, plus the two `.AppImage.zsync` files. v0.20.0 carries exactly that
-set.
+That makes 77 assets: 10 application artifacts, 12 server and relay packages,
+the two install script files and the report, each with its two sidecars, plus
+the two `.AppImage.zsync` files. v0.20.0, before the server packages, carried
+35.
+
+The updater up to 0.20 installs the first asset whose name ends in
+`-<arch><suffix>`, such as `-x86_64.deb`, whatever its beginning. A server or
+relay package named that way would replace the application, so those names end
+in `-linux-amd64` or `-linux-arm64`. `scripts/test-ci-scripts.sh` applies that
+rule to the full list.
 
 The in-app updater matches assets by their `-<arch>.<format>` suffix
 (`src-app/src/update/checker.rs`), so a renamed or missing asset breaks
@@ -321,10 +339,11 @@ and checks:
 
 - apt: `InRelease` verifies against `packaging/paneflow-release.asc`, each
   `binary-<arch>/Packages.gz` matches the SHA-256 that the signed `InRelease`
-  lists, and both architectures list `paneflow X.Y.Z-1`;
+  lists, and both architectures list `X.Y.Z-1` of `paneflow`,
+  `paneflow-server` and `paneflow-relay`;
 - rpm: `repomd.xml.asc` verifies, the primary metadata matches the SHA-256 of
-  the signed `repomd.xml`, and it lists `paneflow X.Y.Z` for `x86_64` and
-  `aarch64`;
+  the signed `repomd.xml`, and it lists `X.Y.Z` of the three packages for
+  `x86_64` and `aarch64`;
 - cask: `Casks/paneflow.rb` in `arthjean/homebrew-paneflow` declares
   `version "X.Y.Z"` and a real `sha256`, read through the GitHub API with
   `GH_TOKEN` or the `gh` login.
@@ -383,8 +402,8 @@ it by hand. Both commands must exit 0 and print `paneflow X.Y.Z`.
 ## Workflow layout
 
 `release.yml` is the orchestrator and the only file that triggers. It holds
-`preflight`, `ci-verdict`, one call per platform, the Linux package smoke
-matrix, the dry-run summary and the publish job. The builds live in three
+`preflight`, `ci-verdict`, one call per platform, the Linux package and
+server smoke matrices, the dry-run summary and the publish job. The builds live in three
 reusable workflows, which nothing else calls:
 
 | File | Jobs | Secrets it receives |
@@ -427,7 +446,7 @@ not a release.
 | `release-preflight.sh` | none | `GITHUB_REPOSITORY`, `EVENT_NAME`, and `PUSH_SHA` and `TAG` for a push, or `VERSION`, `TARGET_REF`, `MSI_UPGRADE_VERSION` and `MSI_SMOKES` for a dispatch | Resolves the commit to build and fails on a tag that does not match the `Cargo.toml` version, or on a dispatch version that cannot run the MSI smokes |
 | `check-minisign-pubkeys.sh` | none | `PANEFLOW_MINISIGN_PUBKEY`, `PANEFLOW_MINISIGN_PUBKEY_NEXT` | Fails when the update public key every binary embeds is empty or malformed; the `_NEXT` rotation slot may be empty |
 | `build-icons.sh` | none | | Regenerates the icons from the masters, on every leg before packaging |
-| `generate-crate-licenses.sh` | `<target> <out-file> [--metadata <json>]` | | Writes `CRATE_LICENSES.md`, the license texts of the crates the target's binaries link, which every package must ship |
+| `generate-crate-licenses.sh` | `<target> <out-file> [--metadata <json>] [--relay]` | | Writes `CRATE_LICENSES.md`, the license texts of the crates the target's binaries link, which every package must ship. `--relay` covers the relay alone |
 | `ci-retry-network.sh` (fixtures) | `<command> [args...]` | | Runs a command and retries it on a transient network failure, with a `::warning::` per retry |
 
 `scripts/test-ci-scripts.sh` runs the scripts marked "fixtures" against
@@ -438,6 +457,10 @@ fixtures, on any machine.
 The two Linux legs build in the `ubuntu:22.04` image on an `ubuntu-24.04`
 host, so every binary and every library the AppImage bundles comes from
 Ubuntu 22.04, the floor `packaging/debian/postinst` promises.
+
+The relay builds in a cargo call of its own. In one call with the application,
+cargo would merge their features and turn on `ring-ml-kem` and
+`platform-verifier` in the application and the server.
 
 The container costs nothing measurable. `cargo build --release` took 13 min
 22 s (x86_64) and 11 min 21 s (aarch64) on the `ubuntu-22.04` hosts of run
@@ -456,9 +479,13 @@ the MCP helper was removed).
 | `verify-libghostty-package.sh` | `--binary <elf> --notice <file>` | | Checks that the binary links the pinned libghostty statically and that the notice names it |
 | `bundle-tarball.sh` | `[version]` | `ARCH`, `TARGET` | Builds the `.tar.gz`; the version defaults to the one in `Cargo.toml` |
 | `bundle-appimage.sh` | `<version>` | `ARCH`, `TARGET` | Builds the `.AppImage` and its `.zsync` with the pinned `linuxdeploy` and `appimagetool` |
+| `bundle-server.sh` | `<version> <arch> <triple>` | | Builds the server and the relay `.tar.gz` in `target/server-bundle/` |
 | `sign-linux-packages.sh` (fixtures, unsigned paths) | `<triple>` | `GPG_PRIVATE_KEY`, `GPG_KEY_ID`, `GPG_PASSPHRASE`, `RELEASE_MODE` | Signs the `.deb` with `dpkg-sig` and the `.rpm` with `rpmsign`, then verifies both |
-| `stage-linux-assets.sh` (fixtures) | `<version> <arch> <triple>` | | Copies the tarball, AppImage, `.deb` and `.rpm` into `release-assets/` under their release names, with a `.sha256` each |
+| `stage-linux-assets.sh` (fixtures) | `<version> <arch> <triple>` | | Copies the tarball, AppImage, `.deb` and `.rpm`, and those of the server and the relay, into `release-assets/` under their release names, with a `.sha256` each |
+| `stage-server-installer.sh` (fixtures) | `<version>` | `PANEFLOW_MINISIGN_PUBKEY`, `PANEFLOW_MINISIGN_PUBKEY_NEXT` | Writes the public keys into `packaging/server/install.sh` and stages it with `paneflow-server-latest.txt`, on the x86_64 leg |
 | `smoke-linux-package.sh` | `<ubuntu\|debian\|fedora\|opensuse\|arch> <version> <asset-dir>` | | Installs the x86_64 package as the distribution does and checks what it wrote. It runs as root and edits `/etc`: use a throwaway container |
+| `smoke-linux-server.sh` | `<ubuntu\|debian\|fedora> <version> <asset-dir>` | | Installs the server with `paneflow-server-install.sh`, from a local copy of the release signed with a throwaway key, and the relay with the package manager. It checks the refusals, `paneflow ls`, a team pane, and that no package overwrites another. Use a throwaway container |
+| `minisign-with-openssl.sh` | `new <dir>` or `sign <dir> <file> [name]` | | Makes a throwaway key and signs with it, for the smoke and the fixtures. Never for a release |
 | `resolve-previous-release.sh` (fixtures) | `<current-tag>` | `GH_TOKEN` | Writes `old_tag` and `old_version`, the newest stable release other than the current tag, to `$GITHUB_OUTPUT` |
 | `sign-update-e2e-tarball.sh` | `<new-asset-dir>` | `MINISIGN_SECRET_KEY` | Signs the new x86_64 tarball the way the publish job will |
 | `run-update-e2e.sh` | `<new-asset-dir> <old-asset-dir>` | `OLD_VERSION` | Runs `test-update-e2e.sh` from the old tarball to the new one |

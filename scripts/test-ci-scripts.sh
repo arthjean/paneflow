@@ -716,14 +716,18 @@ in_dir() {
 }
 
 linux_leg() {
-  local dir="$WORK/release-legs/$1"
-  mkdir -p "$dir/target/bundle" "$dir/target/appimage" \
-    "$dir/target/x86_64-unknown-linux-gnu/debian" "$dir/target/x86_64-unknown-linux-gnu/generate-rpm"
-  echo tarball > "$dir/target/bundle/paneflow-1.2.3-x86_64.tar.gz"
-  echo appimage > "$dir/target/appimage/paneflow-1.2.3-x86_64.AppImage"
-  echo zsync > "$dir/target/appimage/paneflow-1.2.3-x86_64.AppImage.zsync"
-  echo deb > "$dir/target/x86_64-unknown-linux-gnu/debian/paneflow_1.2.3-1_amd64.deb"
-  echo rpm > "$dir/target/x86_64-unknown-linux-gnu/generate-rpm/paneflow-1.2.3-1.x86_64.rpm"
+  local dir="$WORK/release-legs/$1" arch="${2:-x86_64}" package_arch=amd64 package target
+  [ "$arch" = x86_64 ] || package_arch=arm64
+  target="$dir/target/$arch-unknown-linux-gnu"
+  mkdir -p "$dir/target/bundle" "$dir/target/appimage" "$dir/target/server-bundle" "$target/debian" "$target/generate-rpm"
+  echo tarball > "$dir/target/bundle/paneflow-1.2.3-$arch.tar.gz"
+  echo appimage > "$dir/target/appimage/paneflow-1.2.3-$arch.AppImage"
+  echo zsync > "$dir/target/appimage/paneflow-1.2.3-$arch.AppImage.zsync"
+  for package in paneflow paneflow-server paneflow-relay; do
+    echo "deb" > "$target/debian/${package}_1.2.3-1_$package_arch.deb"
+    echo "rpm" > "$target/generate-rpm/$package-1.2.3-1.$arch.rpm"
+    [ "$package" = paneflow ] || echo "$package tarball" > "$dir/target/server-bundle/$package-1.2.3-linux-$package_arch.tar.gz"
+  done
   printf '%s' "$dir"
 }
 
@@ -1039,14 +1043,18 @@ release_staging_cases() {
   expect "a complete Linux leg is staged" 0 "paneflow-1\.2\.3-x86_64\.rpm\.sha256" in_dir "$dir" "$stage" v1.2.3 x86_64 x86_64-unknown-linux-gnu
   names="$(cd "$dir/release-assets" && printf '%s ' *)"
   expect "the staged Linux assets carry the release names and one checksum each" 0 \
-    "^paneflow-1\.2\.3-x86_64\.AppImage paneflow-1\.2\.3-x86_64\.AppImage\.sha256 paneflow-1\.2\.3-x86_64\.AppImage\.zsync paneflow-1\.2\.3-x86_64\.deb paneflow-1\.2\.3-x86_64\.deb\.sha256 paneflow-1\.2\.3-x86_64\.rpm paneflow-1\.2\.3-x86_64\.rpm\.sha256 paneflow-1\.2\.3-x86_64\.tar\.gz paneflow-1\.2\.3-x86_64\.tar\.gz\.sha256 $" \
+    "^paneflow-1\.2\.3-x86_64\.AppImage paneflow-1\.2\.3-x86_64\.AppImage\.sha256 paneflow-1\.2\.3-x86_64\.AppImage\.zsync paneflow-1\.2\.3-x86_64\.deb paneflow-1\.2\.3-x86_64\.deb\.sha256 paneflow-1\.2\.3-x86_64\.rpm paneflow-1\.2\.3-x86_64\.rpm\.sha256 paneflow-1\.2\.3-x86_64\.tar\.gz paneflow-1\.2\.3-x86_64\.tar\.gz\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.deb paneflow-relay-1\.2\.3-linux-amd64\.deb\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.rpm paneflow-relay-1\.2\.3-linux-amd64\.rpm\.sha256 paneflow-relay-1\.2\.3-linux-amd64\.tar\.gz paneflow-relay-1\.2\.3-linux-amd64\.tar\.gz\.sha256 paneflow-server-1\.2\.3-linux-amd64\.deb paneflow-server-1\.2\.3-linux-amd64\.deb\.sha256 paneflow-server-1\.2\.3-linux-amd64\.rpm paneflow-server-1\.2\.3-linux-amd64\.rpm\.sha256 paneflow-server-1\.2\.3-linux-amd64\.tar\.gz paneflow-server-1\.2\.3-linux-amd64\.tar\.gz\.sha256 $" \
     echo "$names"
   expect "a staged checksum verifies next to its asset" 0 "paneflow-1\.2\.3-x86_64\.deb: OK" in_dir "$dir/release-assets" sha256sum -c paneflow-1.2.3-x86_64.deb.sha256
   expect "staged assets pass the staging check" 0 "" in_dir "$dir" env RELEASE_MODE=release "$staged"
 
   dir="$(linux_leg no-rpm)"
-  rm "$dir"/target/x86_64-unknown-linux-gnu/generate-rpm/*.rpm
+  rm "$dir"/target/x86_64-unknown-linux-gnu/generate-rpm/paneflow-1.2.3-1.x86_64.rpm
   expect "a Linux leg without its rpm fails the staging" 1 "" in_dir "$dir" "$stage" 1.2.3 x86_64 x86_64-unknown-linux-gnu
+
+  dir="$(linux_leg no-server-deb)"
+  rm "$dir"/target/x86_64-unknown-linux-gnu/debian/paneflow-server_*.deb
+  expect "a Linux leg without its server deb fails the staging" 1 "" in_dir "$dir" "$stage" 1.2.3 x86_64 x86_64-unknown-linux-gnu
 
   dir="$(linux_leg empty-appimage)"
   : > "$dir/target/appimage/paneflow-1.2.3-x86_64.AppImage"
@@ -1078,6 +1086,168 @@ release_staging_cases() {
     failures=$((failures + 1))
   fi
   cases=$((cases + 1))
+}
+
+asset_the_updater_of_0_20_installs() {
+  local arch="$1" suffix="$2" name lowered expected
+  expected="$(tr '[:upper:]' '[:lower:]' <<< "-$arch$suffix")"
+  while IFS= read -r name; do
+    lowered="$(tr '[:upper:]' '[:lower:]' <<< "$name")"
+    if [[ "$lowered" == *"$expected" ]]; then
+      echo "$name"
+      return
+    fi
+  done
+  echo "no asset"
+}
+
+updater_asset_cases() {
+  local dir="$WORK/release-legs/every-asset" leg arch names order listed key
+  key="$(printf 'Ed%040d' 0 | base64 | tr -d '\n')"
+  mkdir -p "$dir/release-assets"
+  for arch in x86_64 aarch64; do
+    leg="$(linux_leg "updater-$arch" "$arch")"
+    in_dir "$leg" "$ROOT/scripts/stage-linux-assets.sh" 1.2.3 "$arch" "$arch-unknown-linux-gnu" > /dev/null
+    cp "$leg"/release-assets/* "$dir/release-assets/"
+  done
+  expect "the server install script is staged with the release keys" 0 "" \
+    in_dir "$dir" env PANEFLOW_MINISIGN_PUBKEY="$key" PANEFLOW_MINISIGN_PUBKEY_NEXT="$key" "$ROOT/scripts/stage-server-installer.sh" v1.2.3
+  expect "the staged install script trusts both keys" 0 "^PUBLIC_KEYS='$key $key'$" grep '^PUBLIC_KEYS=' "$dir/release-assets/paneflow-server-install.sh"
+  expect "the staged install script is valid shell" 0 "" sh -n "$dir/release-assets/paneflow-server-install.sh"
+  expect "the release names the version the install script takes" 0 "^1\.2\.3$" cat "$dir/release-assets/paneflow-server-latest.txt"
+  expect "an install script without a key is not staged" 1 "PANEFLOW_MINISIGN_PUBKEY is empty" \
+    in_dir "$dir" env -u PANEFLOW_MINISIGN_PUBKEY "$ROOT/scripts/stage-server-installer.sh" v1.2.3
+  for names in paneflow-1.2.3-aarch64-apple-darwin.dmg paneflow-1.2.3-x86_64-pc-windows-msvc.msi paneflow-1.2.3-x86_64-pc-windows-msvc.libghostty-provenance.json; do
+    : > "$dir/release-assets/$names"
+    : > "$dir/release-assets/$names.sha256"
+  done
+  names="$(cd "$dir/release-assets" && for listed in *; do
+    echo "$listed"
+    case "$listed" in *.sha256 | *.zsync) ;; *) echo "$listed.minisig" ;; esac
+  done)"
+  expect "the full list of assets holds the server and relay packages of both architectures" 0 "^12$" \
+    grep -cE '^paneflow-(server|relay)-1\.2\.3-linux-(amd64|arm64)\.(deb|rpm|tar\.gz)$' <<< "$names"
+  for order in sort "sort -r"; do
+    listed="$($order <<< "$names")"
+    for arch in x86_64 aarch64; do
+      for suffix in .deb .rpm .tar.gz .AppImage; do
+        expect "0.20 on $arch still installs the application from $suffix ($order)" 0 "^paneflow-1\.2\.3-$arch${suffix//./\\.}$" \
+          asset_the_updater_of_0_20_installs "$arch" "$suffix" <<< "$listed"
+      done
+    done
+    expect "0.20 on macOS still installs the application ($order)" 0 "^paneflow-1\.2\.3-aarch64-apple-darwin\.dmg$" \
+      asset_the_updater_of_0_20_installs aarch64 -apple-darwin.dmg <<< "$listed"
+    expect "0.20 on Windows still installs the application ($order)" 0 "^paneflow-1\.2\.3-x86_64-pc-windows-msvc\.msi$" \
+      asset_the_updater_of_0_20_installs x86_64 -pc-windows-msvc.msi <<< "$listed"
+  done
+}
+
+server_release() {
+  local site="$1" version="$2" keys="$3" name="paneflow-server-$2-linux-amd64" build="$WORK/server-release"
+  rm -rf "$build"
+  mkdir -p "$build/$name/bin" "$site/latest/download" "$site/download/v$version"
+  printf '#!/bin/sh\nif [ "$1 $2" = "server exchange" ]; then mv "$3" "$3.part" && mv "$4" "$3" && mv "$3.part" "$4"; else echo "paneflow %s"; fi\n' \
+    "$version" > "$build/$name/bin/paneflow"
+  cp "$ROOT/packaging/server/launch.sh" "$build/$name/launch"
+  chmod +x "$build/$name/launch"
+  printf '#!/bin/sh\necho "paneflow-server %s"\n' "$version" > "$build/$name/bin/paneflow-server"
+  chmod +x "$build/$name"/bin/*
+  tar -C "$build" -czf "$site/download/v$version/$name.tar.gz" "$name"
+  echo "$version" > "$site/latest/download/paneflow-server-latest.txt"
+  "$ROOT/scripts/minisign-with-openssl.sh" sign "$keys" "$site/download/v$version/$name.tar.gz"
+  "$ROOT/scripts/minisign-with-openssl.sh" sign "$keys" "$site/latest/download/paneflow-server-latest.txt"
+}
+
+server_install_cases() {
+  if [ "$(uname -s)" != Linux ] || ! openssl pkeyutl -help 2>&1 | grep -q -- -rawin; then
+    echo "skip the packaging/server/install.sh cases: they need Linux and OpenSSL 3"
+    return 0
+  fi
+  local site="$WORK/server-site" keys="$WORK/server-keys" other="$WORK/other-server-keys" home="$WORK/server-home"
+  local bin="$WORK/server-bin" file key
+  "$ROOT/scripts/minisign-with-openssl.sh" new "$keys"
+  "$ROOT/scripts/minisign-with-openssl.sh" new "$other"
+  key="$(cat "$keys/public")"
+  mkdir -p "$home" "$bin"
+  printf '#!/bin/sh\nif [ "$1" = -m ]; then echo "${FAKE_MACHINE:-x86_64}"; else echo Linux; fi\n' > "$bin/uname"
+  chmod +x "$bin/uname"
+  local bare=(env HOME="$home" PATH="$bin:$PATH" sh "$ROOT/packaging/server/install.sh")
+  local run=("${bare[@]}" --user --base-url "file://$site" --public-key)
+  server_release "$site" 1.2.3 "$keys"
+  file="$site/download/v1.2.3/paneflow-server-1.2.3-linux-amd64.tar.gz"
+
+  expect "an install script that holds no key refuses to run" 1 "holds no public key" "${bare[@]}" --user
+  expect "an unknown architecture is refused" 1 "no Paneflow server for riscv64" env FAKE_MACHINE=riscv64 "${run[@]}" "$key"
+  expect "a download signed with another key is refused" 1 "a key this script does not trust" "${run[@]}" "$(cat "$other/public")"
+  cp "$file" "$WORK/genuine.tar.gz"
+  cp "$file.minisig" "$WORK/genuine.minisig"
+  printf 'x' >> "$file"
+  expect "a download changed after it was signed is refused" 1 "the file is not the one that was signed" "${run[@]}" "$key"
+  cp "$WORK/genuine.tar.gz" "$file"
+  sed -i '3s/linux-amd64/linux-arm64/' "$file.minisig"
+  expect "a signature with a changed comment is refused" 1 "its comment was changed" "${run[@]}" "$key"
+  "$ROOT/scripts/minisign-with-openssl.sh" sign "$keys" "$file" paneflow-server-1.2.2-linux-amd64.tar.gz
+  expect "a signature made for another file is refused" 1 "it was made for 'paneflow release artifact paneflow-server-1\.2\.2" "${run[@]}" "$key"
+  expect "every refusal leaves the account as it was" 0 "^$" find "$home" -mindepth 1
+  cp "$WORK/genuine.minisig" "$file.minisig"
+
+  expect "the server is installed for the account" 0 "Paneflow server 1\.2\.3 is installed\." "${run[@]}" "$key"
+  expect "the installed command answers" 0 "^paneflow 1\.2\.3$" "$home/.local/bin/paneflow" --version
+  local stale="$home/.local/paneflow-server.new.late" marker=.paneflow-server-install
+  cp -R "$home/.local/paneflow-server" "$stale"
+  sed -i '2s/.*/paneflow-server.new.late/' "$stale/$marker"
+  expect "a second run changes nothing" 0 "1\.2\.3 is already installed" "${run[@]}" "$key"
+  expect "a second run removes what a late cut left" 0 "^paneflow-server$" ls "$home/.local" --ignore=bin
+  cp -R "$home/.local/paneflow-server" "$stale"
+  sed -i '2s/.*/paneflow-server.new.late/' "$stale/$marker"
+  echo mine > "$stale/bin/notes.txt"
+  mkdir "$home/.local/paneflow-server.old" "$home/.local/paneflow-server.new.notes"
+  echo mine > "$home/.local/paneflow-server.old/notes.txt"
+  echo mine > "$home/.local/paneflow-server.new.notes/file"
+  cp -R "$home/.local/paneflow-server" "$home/.local/paneflow-server.new.copy"
+  expect "a run names a folder it did not make" 0 "paneflow-server\.old was left as it is" "${run[@]}" "$key"
+  expect "a run keeps the files it did not write" 0 "^3$" sh -c 'cat "$1".old/notes.txt "$1".new.notes/file "$1".new.late/bin/notes.txt | grep -c mine' sh "$home/.local/paneflow-server"
+  expect "a run removes its own files beside them" 0 "^bin/notes.txt$" sh -c 'cd "$1" && find . -type f | sed "s,^\./,,"' sh "$stale"
+  expect "a copy the user made stays whole" 0 "^paneflow 1\.2\.3$" "$home/.local/paneflow-server.new.copy/bin/paneflow" --version
+  rm -r "$stale" "$home/.local/paneflow-server.old" "$home/.local/paneflow-server.new.notes" "$home/.local/paneflow-server.new.copy"
+  expect "a version on several lines is refused" 1 "is not a version" "${run[@]}" "$key" --version "$(printf '1.2.3\n../other')"
+  server_release "$site" 1.3.0 "$keys"
+  mv "$home/.local/paneflow-server" "$home/.local/paneflow-server.old"
+  sed -i '2s/.*/paneflow-server.old/' "$home/.local/paneflow-server.old/$marker"
+  expect "a run cut off during an update is taken up again" 0 "1\.3\.0 is installed, instead of 1\.2\.3" "${run[@]}" "$key"
+  expect "the update leaves nothing behind" 0 "^paneflow-server$" ls "$home/.local" --ignore=bin
+  expect "the updated command answers" 0 "^paneflow 1\.3\.0$" "$home/.local/bin/paneflow" --version
+  server_release "$site" 1.2.3 "$keys"
+  expect "an older latest release does not replace a newer server" 0 "Nothing was changed" "${run[@]}" "$key"
+  local outside="$WORK/outside" live="$home/.local/paneflow-server"
+  mkdir -p "$outside/x"
+  echo mine | tee "$outside/deep" "$outside/x/deep" "$outside/part" "$outside/paneflow" > /dev/null
+  cp -R "$live" "$stale"
+  sed -i '2s/.*/paneflow-server.new.late/' "$stale/$marker"
+  ln -s "$outside" "$stale/bin/l"
+  ln -s "$outside" "$stale/l"
+  ln -sf "$outside/part" "$stale/launch"
+  printf '%s\n' bin/l/deep /l/x/deep ./l/x/deep l/x/deep >> "$stale/$marker"
+  cp -R "$live" "$home/.local/paneflow-server.new.linked"
+  sed -i '2s/.*/paneflow-server.new.linked/' "$home/.local/paneflow-server.new.linked/$marker"
+  rm -r "$home/.local/paneflow-server.new.linked/bin"
+  ln -s "$outside" "$home/.local/paneflow-server.new.linked/bin"
+  expect "a run with a lying marker and links finishes" 0 "already installed" "${run[@]}" "$key" --version 1.3.0
+  expect "a lying marker and links delete nothing outside" 0 "^4$" sh -c 'cat "$1/deep" "$1/x/deep" "$1/part" "$1/paneflow" | grep -c mine' sh "$outside"
+  expect "a folder whose files are links is removed" 1 "" test -e "$home/.local/paneflow-server.new.linked"
+  rm -r "$stale"
+  ln -s "$outside/part" "$live/$marker.part"
+  echo mine > "$live/notes.txt"
+  expect "a named older version is installed" 0 "1\.2\.3 is installed, instead of 1\.3\.0" "${run[@]}" "$key" --version 1.2.3
+
+  expect "an update writes nothing through a planted link" 0 "^mine$" cat "$outside/part"
+  expect "an update keeps a file added to the installed folder" 0 "^mine$" sh -c 'cat "$1".new.*/notes.txt' sh "$home/.local/paneflow-server"
+
+  ln -sfn "$home/.local/paneflow.app/bin/paneflow" "$home/.local/bin/paneflow"
+  expect "the full archive of the account is not replaced" 1 "belongs to another installation" "${run[@]}" "$key"
+  rm "$home/.local/bin/paneflow"
+  mkdir "$home/.local/paneflow.app"
+  expect "the server is not installed beside the full archive" 1 "the Paneflow application is installed in" "${run[@]}" "$key"
 }
 
 signing_detection_cases() {
@@ -1145,6 +1315,7 @@ release_tag_cases() {
   expect "only releases of other artifacts leave no previous application release" 0 "No previous stable release found" env PATH="$gh_bin:$PATH" CANNED_GH_LOG="$WORK/gh.log" CANNED_GH_OUTPUT="$WORK/release-list-only-other.txt" GITHUB_OUTPUT=/dev/stdout "$previous" v1.2.3
 
   expect "the package smoke refuses an unknown distribution" 2 "unknown distribution 'gentoo'" "$smoke" gentoo 1.2.3 "$WORK"
+  expect "the server smoke refuses an unknown distribution" 2 "unknown distribution 'gentoo'" "$ROOT/scripts/smoke-linux-server.sh" gentoo 1.2.3 "$WORK"
   expect "the package smoke without its arguments is a usage error" 2 "usage: smoke-linux-package\.sh" "$smoke" ubuntu
 }
 
@@ -1321,15 +1492,17 @@ new_gpg_home() {
 }
 
 fake_streams() {
-  local root="$1" version="$2" gpg_home="$3" arch packages sha size
+  local root="$1" version="$2" gpg_home="$3" arch package packages sha size
   mkdir -p "$root/apt/dists/stable" "$root/rpm/repodata" "$root/cask"
   {
     printf 'Origin: Paneflow test\nSuite: stable\nCodename: stable\nArchitectures: amd64 arm64\nComponents: main\nSHA256:\n'
     for arch in amd64 arm64; do
       packages="$root/apt/dists/stable/main/binary-$arch"
       mkdir -p "$packages"
-      printf 'Package: paneflow\nVersion: %s-1\nArchitecture: %s\nFilename: pool/main/p/paneflow/paneflow_%s-1_%s.deb\n\n' \
-        "$version" "$arch" "$version" "$arch" > "$packages/Packages"
+      for package in paneflow paneflow-server paneflow-relay; do
+        printf 'Package: %s\nVersion: %s-1\nArchitecture: %s\nFilename: pool/main/p/%s/%s_%s-1_%s.deb\n\n' \
+          "$package" "$version" "$arch" "$package" "$package" "$version" "$arch"
+      done > "$packages/Packages"
       gzip -n -c "$packages/Packages" > "$packages/Packages.gz"
       sha="$(sha256sum "$packages/Packages.gz" | awk '{print $1}')"
       size="$(wc -c < "$packages/Packages.gz" | tr -d ' ')"
@@ -1342,7 +1515,9 @@ fake_streams() {
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<metadata packages="4">\n'
     for arch in x86_64 aarch64; do
       for release in 1.0.0 "$version"; do
-        printf '<package type="rpm">\n  <name>paneflow</name>\n  <arch>%s</arch>\n  <version epoch="0" ver="%s" rel="1"/>\n</package>\n' "$arch" "$release"
+        for package in paneflow paneflow-server paneflow-relay; do
+          printf '<package type="rpm">\n  <name>%s</name>\n  <arch>%s</arch>\n  <version epoch="0" ver="%s" rel="1"/>\n</package>\n' "$package" "$arch" "$release"
+        done
       done
     done
     printf '</metadata>\n'
@@ -1390,7 +1565,7 @@ published_stream_cases() {
 
   expect "every stream serving the version, with valid signatures, passes" 0 "cask: version 1\.2\.3" \
     "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/current" PANEFLOW_CASK_URL="$base/current/cask/paneflow.rb" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" 1.2.3
-  expect "the apt check reports the signed InRelease and both architectures" 0 "apt: InRelease signature valid; paneflow amd64 1\.2\.3-1 arm64 1\.2\.3-1" \
+  expect "the apt check reports the signed InRelease and both architectures" 0 "apt: InRelease signature valid; paneflow paneflow-server paneflow-relay amd64 1\.2\.3-1 arm64 1\.2\.3-1" \
     "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/current" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --stream apt v1.2.3
   cases=$((cases + 1))
   if ! grep -qE 'GET /current/apt/dists/stable/InRelease\?cb=[0-9]+-' "$log"; then
@@ -1416,6 +1591,14 @@ published_stream_cases() {
     "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/swapped" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --stream apt 1.2.3
   expect "repositories signed by another key fail" 1 "rpm stream: repomd\.xml does not carry a valid signature" \
     "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/foreign" "$verify" --stream rpm 1.2.3
+  rm -rf "$root/no-server"
+  cp -R "$root/current" "$root/no-server"
+  printf 'Package: paneflow\nVersion: 1.2.3-1\n\n' | gzip -n -c > "$root/no-server/apt/dists/stable/main/binary-amd64/Packages.gz"
+  awk -v sha="$(sha256sum "$root/no-server/apt/dists/stable/main/binary-amd64/Packages.gz" | awk '{print $1}')" \
+    '$3 == "main/binary-amd64/Packages.gz" { $1 = " " sha } { print }' "$root/current/apt/dists/stable/Release" > "$root/no-server/apt/dists/stable/Release"
+  gpg --homedir "$signer" --batch --quiet --yes --clearsign --output "$root/no-server/apt/dists/stable/InRelease" "$root/no-server/apt/dists/stable/Release"
+  expect "a repository without the server package fails" 1 "main/binary-amd64/Packages\.gz lists no paneflow-server package" \
+    "${common[@]}" PANEFLOW_PKG_BASE_URL="$base/no-server" PANEFLOW_VERIFY_ATTEMPTS=1 "$verify" --stream apt 1.2.3
   expect "a prerelease version is refused" 2 "is not a stable MAJOR\.MINOR\.PATCH version" "$verify" 1.3.0-rc.1
 
   kill "$server" 2>/dev/null || true
@@ -1830,6 +2013,8 @@ crate_licenses_cases() {
     "$repo/scripts/require-crate-licenses.sh" aarch64-apple-darwin
   expect "a package script takes the crate license notice of its target" 0 "target/licenses/CRATE_LICENSES.md" \
     "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu
+  expect "the relay package refuses to ship without a notice of its own" 1 "RELAY_CRATE_LICENSES.md is missing" \
+    "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu --relay
 }
 
 check_workflows_cases
@@ -1843,6 +2028,8 @@ candidate_manifest_cases
 filter_coverage_cases
 glibc_floor_cases
 release_staging_cases
+updater_asset_cases
+server_install_cases
 signing_detection_cases
 release_tag_cases
 libghostty_archive_cases

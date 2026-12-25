@@ -70,6 +70,12 @@ if [ "$HAD_PREVIOUS" -eq 1 ]; then
 fi
 
 ln -sfn "$APP/bin/paneflow" "$BIN/paneflow"
+if [ "$(readlink "$BIN/paneflow-server" || true)" = "$LOCAL/paneflow-server/launch" ]; then
+    ln -sfn "$APP/bin/paneflow-server" "$BIN/paneflow-server"
+    echo "note: the paneflow command now opens the application instead of the server in $LOCAL/paneflow-server." >&2
+    echo "      If you set that server up as a service, run 'paneflow server install' to move the service" >&2
+    echo "      to the application. Then you can remove the folder." >&2
+fi
 
 DESKTOP_SRC="$APP/share/applications/paneflow.desktop"
 if [ -f "$DESKTOP_SRC" ]; then

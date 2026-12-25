@@ -117,7 +117,7 @@ smoke_ubuntu() {
   "${RETRY[@]}" apt-get install -y --no-install-recommends ca-certificates
 
   stage "Install paneflow.deb (exercises postinst)"
-  deb="$(single_asset 'paneflow-*.deb')"
+  deb="$(single_asset 'paneflow-[0-9]*.deb')"
   "${RETRY[@]}" apt-get install -y --no-install-recommends "$deb"
 
   stage "Assert postinst wrote paneflow.list with expected content"
@@ -161,7 +161,7 @@ smoke_debian() {
   "${RETRY[@]}" apt-get install -y --no-install-recommends ca-certificates
 
   stage "Install paneflow.deb (exercises postinst on Debian 12)"
-  deb="$(single_asset 'paneflow-*.deb')"
+  deb="$(single_asset 'paneflow-[0-9]*.deb')"
   "${RETRY[@]}" apt-get install -y --no-install-recommends "$deb"
 
   stage "Assert paneflow --version matches the released tag"
@@ -182,7 +182,7 @@ smoke_debian() {
 smoke_fedora() {
   local rpm
   stage "Install paneflow.rpm (exercises %post scriptlet)"
-  rpm="$(single_asset 'paneflow-*.rpm')"
+  rpm="$(single_asset 'paneflow-[0-9]*.rpm')"
   "${RETRY[@]}" dnf install -y --allowerasing "$rpm"
 
   stage "Assert the package ships paneflow-server and the license files"
@@ -235,7 +235,7 @@ smoke_opensuse() {
   three_attempts "zypper refresh" zypper --non-interactive --gpg-auto-import-keys refresh
 
   stage "Install paneflow.rpm via zypper"
-  rpm="$(single_asset 'paneflow-*.rpm')"
+  rpm="$(single_asset 'paneflow-[0-9]*.rpm')"
   three_attempts "zypper install" zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm "$rpm"
 
   stage "Assert paneflow --version matches the released tag"
@@ -262,7 +262,7 @@ smoke_arch() {
     vulkan-icd-loader fontconfig freetype2
 
   stage "Extract paneflow.app/ and assert --version matches the tag"
-  tarball="$(single_asset 'paneflow-*.tar.gz')"
+  tarball="$(single_asset 'paneflow-[0-9]*.tar.gz')"
   mkdir -p /opt/paneflow-smoke
   tar -xzf "$tarball" -C /opt/paneflow-smoke
   paneflow_bin="$(find /opt/paneflow-smoke -type f -name paneflow -executable | head -n1)"

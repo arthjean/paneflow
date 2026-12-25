@@ -238,6 +238,8 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
         ServerCommand::Install(asked) => service_cmd::install(asked),
         ServerCommand::Uninstall(asked) => service_cmd::uninstall(asked),
         ServerCommand::Run(asked) => service_cmd::run_server(asked),
+        #[cfg(target_os = "linux")]
+        ServerCommand::Exchange { one, other } => super::exchange_cmd::run(&one, &other),
         ServerCommand::Restart(confirmation) => {
             let (home, _) = only_the_local_server()?;
             if !confirmation.yes {

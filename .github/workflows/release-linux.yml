@@ -127,6 +127,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo build --release -p paneflow-app -p paneflow-server -p paneflow-cli --locked --target "$TARGET"
 
+      - name: Build the relay on its own
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release -p paneflow-relay --locked --target "$TARGET"
+
       - name: Verify packaged libghostty identity and static linkage
         env:
           TARGET: ${{ matrix.target }}
@@ -143,6 +148,7 @@ jobs:
             "target/$TARGET/release/paneflow" \
             "target/$TARGET/release/paneflow-server" \
             "target/$TARGET/release/paneflow-cli" \
+            "target/$TARGET/release/paneflow-relay" \
             "target/embed-build/$TARGET/release-min/paneflow-shim" \
             "target/embed-build/$TARGET/release-min/paneflow-ai-hook" \
             "target/embed-build/$TARGET/release-min/paneflow-resume"
@@ -150,7 +156,9 @@ jobs:
       - name: Generate Rust crate licenses
         env:
           TARGET: ${{ matrix.target }}
-        run: scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
+        run: |
+          scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
+          scripts/generate-crate-licenses.sh "$TARGET" target/licenses/RELAY_CRATE_LICENSES.md --relay
 
       - name: Produce tar.gz
         env:
@@ -159,8 +167,20 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
         run: bash scripts/bundle-tarball.sh "${TAG#v}"
 
+      - name: Produce the server and relay tar.gz
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: bash scripts/bundle-server.sh "${TAG#v}" "$ARCH" "$TARGET"
+
       - name: Produce .deb
-        run: cargo deb --no-build -p paneflow-app --target ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          for package in paneflow-app paneflow-server paneflow-relay; do
+            cargo deb --no-build -p "$package" --target "$TARGET"
+          done
 
       - name: Lintian check
         run: |
@@ -169,7 +189,12 @@ jobs:
             target/${{ matrix.target }}/debian/*.deb
 
       - name: Produce .rpm
-        run: cargo generate-rpm -p src-app --target ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          for package in src-app crates/paneflow-server crates/paneflow-relay; do
+            cargo generate-rpm -p "$package" --target "$TARGET"
+          done
 
       - name: Sign .deb and .rpm with release key
         env:
@@ -193,6 +218,14 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: scripts/stage-linux-assets.sh "${TAG#v}" "$ARCH" "$TARGET"
 
+      - name: Stage the server install script
+        if: matrix.arch == 'x86_64'
+        env:
+          PANEFLOW_MINISIGN_PUBKEY: ${{ vars.PANEFLOW_MINISIGN_PUBKEY }}
+          PANEFLOW_MINISIGN_PUBKEY_NEXT: ${{ vars.PANEFLOW_MINISIGN_PUBKEY_NEXT }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: scripts/stage-server-installer.sh "$TAG"
+
       - name: Verify release artifacts staged
         run: scripts/check-staged-assets.sh
 
@@ -201,24 +234,6 @@ jobs:
         with:
           name: release-assets-${{ matrix.arch }}-Linux
           path: release-assets/
-          retention-days: 7
-          compression-level: 0
-
-      - name: Package the command line without a window
-        if: inputs.mode == 'dry-run'
-        env:
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
-          TAG: ${{ env.RELEASE_TAG }}
-        run: bash scripts/bundle-headless.sh "${TAG#v}" "$ARCH" "$TARGET"
-
-      - name: Upload the command line without a window
-        if: inputs.mode == 'dry-run'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: headless-${{ matrix.arch }}-Linux
-          path: target/headless/*.tar.gz
-          if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
