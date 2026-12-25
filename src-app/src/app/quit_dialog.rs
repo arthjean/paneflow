@@ -69,11 +69,24 @@ fn busy_agent_counts<'a>(
         })
 }
 
-pub(crate) fn quit_summary(sessions: usize, working: usize, waiting: usize) -> String {
-    let mut text = format!(
-        "{} running.",
-        super::plural(sessions, "session is", "sessions are")
-    );
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Running {
+    sessions: usize,
+    detached: usize,
+}
+
+fn quit_summary(running: Running, working: usize, waiting: usize) -> String {
+    let Running { sessions, detached } = running;
+    let mut text = if detached > 0 && detached == sessions {
+        let count = super::plural(detached, "detached session is", "detached sessions are");
+        format!("{count} running outside any tab.")
+    } else {
+        let count = super::plural(sessions, "session is", "sessions are");
+        match detached {
+            0 => format!("{count} running."),
+            _ => format!("{count} running, {detached} of them detached."),
+        }
+    };
     match (working, waiting) {
         (0, 0) => {}
         (w, 0) => text.push_str(&format!(
@@ -94,7 +107,7 @@ pub(crate) fn quit_summary(sessions: usize, working: usize, waiting: usize) -> S
 }
 
 pub(crate) struct QuitDialog {
-    sessions: usize,
+    running: Running,
     working: usize,
     waiting: usize,
     remember: bool,
@@ -197,7 +210,8 @@ impl PaneFlowApp {
             return;
         }
         let policy = self.cached_config.resolved_on_quit();
-        let sessions = self.live_session_targets(cx).len();
+        let running = self.running_sessions(&self.live_session_targets(cx));
+        let sessions = running.sessions;
         if sessions == 0 && crate::worker_bootstrap::server_is_out_of_reach() {
             match crate::worker_bootstrap::step_of_a_server_not_stopping() {
                 Some(step) if policy == OnQuit::Stop => self.warn_of_programs_left(step, cx),
@@ -208,7 +222,7 @@ impl PaneFlowApp {
         match quit_plan(policy, sessions) {
             QuitPlan::QuitNow => self.quit_keeping_sessions(cx),
             QuitPlan::StopEverything => self.exit_stopping_everything(cx),
-            QuitPlan::Ask => self.open_exit_dialog(sessions, cx),
+            QuitPlan::Ask => self.open_exit_dialog(running, cx),
         }
     }
 
@@ -233,10 +247,10 @@ impl PaneFlowApp {
         });
     }
 
-    fn open_exit_dialog(&mut self, sessions: usize, cx: &mut Context<Self>) {
+    fn open_exit_dialog(&mut self, running: Running, cx: &mut Context<Self>) {
         let (working, waiting) = self.busy_agent_counts();
         self.quit_dialog = Some(QuitDialog {
-            sessions,
+            running,
             working,
             waiting,
             remember: false,
@@ -253,15 +267,15 @@ impl PaneFlowApp {
     }
 
     fn warn_of_programs_left(&mut self, step: &'static str, cx: &mut Context<Self>) {
-        self.open_exit_dialog(0, cx);
+        self.open_exit_dialog(Running::default(), cx);
         if let Some(dialog) = self.quit_dialog.as_mut() {
             dialog.server_step = Some(step);
         }
     }
 
-    fn show_stop_step(&mut self, sessions: usize, step: String, cx: &mut Context<Self>) {
+    fn show_stop_step(&mut self, running: Running, step: String, cx: &mut Context<Self>) {
         if self.quit_dialog.is_none() {
-            self.open_exit_dialog(sessions, cx);
+            self.open_exit_dialog(running, cx);
             if let Some(dialog) = self.quit_dialog.as_mut() {
                 dialog.stopping = true;
             }
@@ -274,7 +288,7 @@ impl PaneFlowApp {
 
     fn follow_stop_steps(
         &self,
-        sessions: usize,
+        running: Running,
         steps: smol::channel::Receiver<String>,
         cx: &mut Context<Self>,
     ) {
@@ -283,7 +297,7 @@ impl PaneFlowApp {
             while !steps.is_closed()
                 && let Ok(step) = steps.recv().await
             {
-                let shown = this.update(cx, |app, cx| app.show_stop_step(sessions, step, cx));
+                let shown = this.update(cx, |app, cx| app.show_stop_step(running, step, cx));
                 if shown.is_err() {
                     return;
                 }
@@ -299,7 +313,7 @@ impl PaneFlowApp {
         );
         self.session_exit_pending = false;
         self.stopping_everything = None;
-        let sessions = self.live_session_targets(cx).len();
+        let running = self.running_sessions(&self.live_session_targets(cx));
         let (working, waiting) = self.busy_agent_counts();
         let (remember, details_open, return_focus) = self.quit_dialog.as_ref().map_or(
             (false, false, crate::FocusReturn::default()),
@@ -312,7 +326,7 @@ impl PaneFlowApp {
             },
         );
         self.quit_dialog = Some(QuitDialog {
-            sessions,
+            running,
             working,
             waiting,
             remember,
@@ -436,6 +450,18 @@ impl PaneFlowApp {
         targets
     }
 
+    fn running_sessions(&self, targets: &[StopTarget]) -> Running {
+        let detached = self.live_detached_sessions();
+        let unlisted = detached
+            .iter()
+            .filter(|session| targets.iter().all(|(_, target, _)| target != *session))
+            .count();
+        Running {
+            sessions: targets.len() + unlisted,
+            detached: detached.len(),
+        }
+    }
+
     fn remember_quit_choice(&mut self, choice: OnQuit, cx: &mut Context<Self>) {
         let Some(dialog) = self.quit_dialog.as_ref() else {
             return;
@@ -481,16 +507,17 @@ impl PaneFlowApp {
         self.remember_quit_choice(OnQuit::Stop, cx);
         self.save_session_before_exit(cx, move |app, cx| {
             let mut targets = app.live_session_targets(cx);
+            let running = app.running_sessions(&targets);
             let endpoint = host_link::host_endpoint().map(|target| target.endpoint);
             app.session_exit_pending = true;
             app.stopping_everything = Some(host_link::StoppingEverything::begin());
             if let Some(dialog) = app.quit_dialog.as_mut() {
                 dialog.stopping = true;
                 dialog.stop_step = None;
-                dialog.sessions = targets.len();
+                dialog.running = running;
             }
             let (step, steps) = smol::channel::unbounded();
-            app.follow_stop_steps(targets.len(), steps, cx);
+            app.follow_stop_steps(running, steps, cx);
             targets.extend(app.release_undo_window_sessions());
             cx.notify();
             let executor = cx.background_executor().clone();
@@ -676,22 +703,23 @@ impl PaneFlowApp {
                 ),
             ),
         };
-        let summary = if stopping && dialog.sessions == 0 {
+        let summary = if stopping && dialog.running.sessions == 0 {
             "Stopping the server...".to_string()
         } else if stopping {
             format!(
                 "Stopping {}...",
-                super::plural(dialog.sessions, "session", "sessions")
+                super::plural(dialog.running.sessions, "session", "sessions")
             )
         } else if durability_only {
             "All sessions stopped.".to_string()
         } else if let Some(step) = dialog.server_step {
             step.to_string()
         } else {
-            quit_summary(dialog.sessions, dialog.working, dialog.waiting)
+            quit_summary(dialog.running, dialog.working, dialog.waiting)
         };
 
-        let header = modal_header(ui, question, summary);
+        let header =
+            modal_header(ui, question, summary.clone()).debug_selector(move || summary.clone());
 
         let explanation = div()
             .px(MODAL_PADDING)
@@ -935,6 +963,10 @@ fn quit_focus_ring(radius: Pixels, ui: crate::theme::ColorPalette) -> impl IntoE
 mod tests {
     use super::*;
 
+    fn running(sessions: usize, detached: usize) -> Running {
+        Running { sessions, detached }
+    }
+
     #[test]
     fn an_agent_listed_under_two_workspaces_is_counted_once() {
         let agent = |surface: u64, state: AgentState| {
@@ -969,18 +1001,22 @@ mod tests {
 
     #[test]
     fn summary_counts_sessions_and_agents_in_plain_words() {
-        assert_eq!(quit_summary(1, 0, 0), "1 session is running.");
+        assert_eq!(quit_summary(running(1, 0), 0, 0), "1 session is running.");
         assert_eq!(
-            quit_summary(3, 2, 0),
+            quit_summary(running(3, 0), 2, 0),
             "3 sessions are running. 2 agents are working."
         );
         assert_eq!(
-            quit_summary(2, 0, 1),
+            quit_summary(running(2, 0), 0, 1),
             "2 sessions are running. 1 agent is waiting for input."
         );
         assert_eq!(
-            quit_summary(4, 1, 2),
+            quit_summary(running(4, 0), 1, 2),
             "4 sessions are running. 1 agent is working and 2 are waiting for input."
+        );
+        assert_eq!(
+            quit_summary(running(3, 1), 0, 0),
+            "3 sessions are running, 1 of them detached."
         );
     }
 
@@ -1011,7 +1047,7 @@ mod tests {
     #[test]
     fn a_failure_offers_collapsed_details_while_the_first_question_offers_remember() {
         let dialog = |stopping, failure: Option<StopAllOutcome>| QuitDialog {
-            sessions: 1,
+            running: running(1, 0),
             working: 0,
             waiting: 0,
             remember: false,

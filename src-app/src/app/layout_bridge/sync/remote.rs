@@ -17,9 +17,13 @@ pub(crate) struct RemoteHosts {
     hosts: Vec<RemoteHost>,
     current: Option<view::Route>,
     refusal: Option<String>,
+    close_asked: Option<RemoteWorkspace>,
 }
 
+mod detached;
 mod view;
+
+pub(crate) use detached::RemoteWorkspace;
 
 type Dial = dyn Fn(
         Host,
@@ -38,6 +42,7 @@ pub(crate) struct RemoteHost {
     pub(crate) host: Host,
     sync: LayoutSync,
     page: view::Page,
+    programs: detached::Programs,
     connection: Arc<Mutex<()>>,
     generation: u64,
     server: Option<HostInstanceToken>,
@@ -50,6 +55,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+enum Received {
+    Quiet,
+    Changed,
+    Refused(u64, String),
+    CloseAsked(u64),
+}
+
+impl Received {
+    fn or_quiet(changed: bool) -> Self {
+        if changed { Self::Changed } else { Self::Quiet }
+    }
 }
 
 impl RemoteHost {
@@ -138,6 +156,7 @@ impl RemoteHost {
         self.sync = LayoutSync::default();
         self.shortcuts = ShortcutTable::default();
         self.page = Default::default();
+        self.programs = Default::default();
     }
 
     fn lost(&mut self, message: String) {
@@ -194,7 +213,7 @@ impl RemoteHost {
         self.server = server;
     }
 
-    fn receive(&mut self, incoming: Incoming) -> Option<(u64, String)> {
+    fn receive(&mut self, incoming: Incoming) -> Received {
         if let Incoming::Connected(connected) = &incoming {
             self.follow_the_new_link(connected.server.clone());
         }
@@ -202,6 +221,7 @@ impl RemoteHost {
         match incoming {
             Incoming::Connected(connected) => {
                 self.delay = Duration::ZERO;
+                self.programs.connected();
                 sync.phase = Phase::Live;
                 sync.views = connected
                     .views
@@ -230,8 +250,12 @@ impl RemoteHost {
                 sync.absorb_list(rows);
             }
             Incoming::Viewed(view) => {
-                sync.absorb_view(*view);
+                let workspace = view.workspace_id;
+                if sync.absorb_view(*view) {
+                    self.note_viewed(workspace);
+                }
             }
+            Incoming::Programs(rows) => self.programs.read(rows),
             Incoming::ViewGone { workspace } => {
                 sync.forget_view(workspace);
                 sync.list_wanted = true;
@@ -256,10 +280,10 @@ impl RemoteHost {
                         && let Some(id) = request.workspace
                     {
                         sync.wanted.insert(id);
-                        return Some((
+                        return Received::Refused(
                             id,
                             refusal_message(request.kind, &reason, limit).unwrap_or(message),
-                        ));
+                        );
                     }
                     if not_found && let Some(id) = request.workspace {
                         sync.wanted.insert(id);
@@ -272,16 +296,19 @@ impl RemoteHost {
                 sync.absorb_the_ports_read(&session, &ports);
             }
             Incoming::Surface(event) => {
-                if sync.absorb_port_event(&event).is_none() {
+                if sync.absorb_port_event(&event).is_none() && !self.note_lifecycle(&event) {
                     self.page.note_launch(&event);
                 }
             }
+            Incoming::Agent(event) => return Received::or_quiet(self.note_agent(&event)),
             Incoming::RemoteAction { target, action } if sync.phase == Phase::Live => {
-                self.page.action(target, &action, sync)
+                if let Some(workspace) = self.page.action(target, &action, sync) {
+                    return Received::CloseAsked(workspace);
+                }
             }
             _ => {}
         }
-        None
+        Received::Changed
     }
 }
 
@@ -315,6 +342,7 @@ impl RemoteHosts {
                     host,
                     sync: LayoutSync::default(),
                     page: Default::default(),
+                    programs: Default::default(),
                     connection: Arc::default(),
                     generation: 0,
                     server: None,
@@ -416,22 +444,35 @@ impl RemoteHosts {
                 {
                     route.refresh(&item.host.id);
                 }
-                if let Some((workspace, message)) = item.receive(incoming)
-                    && self
-                        .current
-                        .as_ref()
-                        .is_some_and(|route| route.matches(&item.host.id, workspace))
-                {
-                    self.refusal = Some(message);
+                match item.receive(incoming) {
+                    Received::Quiet => {}
+                    Received::Changed => changed = true,
+                    Received::Refused(workspace, message) => {
+                        changed = true;
+                        let shown = self
+                            .current
+                            .as_ref()
+                            .is_some_and(|route| route.matches(&item.host.id, workspace));
+                        if shown {
+                            self.refusal = Some(message);
+                        }
+                    }
+                    Received::CloseAsked(workspace) => {
+                        changed = true;
+                        self.close_asked = Some(RemoteWorkspace {
+                            host: item.host.id.clone(),
+                            workspace,
+                        });
+                    }
                 }
                 if item.sync.link.is_none() && item.reconnecting() {
                     item.start(wake.clone());
                 }
-                changed = true;
                 if i + 1 == DRAIN_MAX_PER_TICK {
                     wake.notify();
                 }
             }
+            item.ask_for_the_programs();
             item.sync.converge();
         }
         changed

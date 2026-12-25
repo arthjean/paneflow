@@ -126,10 +126,7 @@ fn body_of(workspace: &Workspace) -> Value {
 
 fn model_workspace(workspace: &Workspace) -> ModelWorkspace {
     match serde_json::to_value(workspace) {
-        Ok(Value::Object(mut map)) => {
-            map.remove("detached");
-            ModelWorkspace(map)
-        }
+        Ok(Value::Object(map)) => ModelWorkspace(map),
         _ => ModelWorkspace::default(),
     }
 }
@@ -546,6 +543,35 @@ mod tests {
         let announced = book.refresh(model.state(), &surfaces());
         assert_eq!(announced.views, vec![(workspace, before + 1)]);
         assert!(announced.list, "a rename changes the list");
+    }
+
+    #[test]
+    fn a_detached_surface_is_in_the_view_and_raises_its_revision() {
+        let mut model = model_with_one_workspace();
+        let mut book = ViewBook::starting_at(10);
+        book.refresh(model.state(), &surfaces());
+        let workspace = model.state().workspaces[0].id;
+        let before = book.revision(workspace).expect("held");
+        let surface = paneflow_layout::SurfaceId(model.reserve());
+        let detached = NewSurface {
+            id: surface,
+            definition: terminal(),
+        };
+        model
+            .apply(
+                Op::CreateDetached {
+                    workspace,
+                    surface: Box::new(detached),
+                },
+                2,
+            )
+            .expect("the terminal is created");
+        let announced = book.refresh(model.state(), &surfaces());
+        let revision = book.revision(workspace).expect("held");
+        assert_eq!(announced.views, [(workspace, revision)]);
+        assert!(revision > before);
+        let view = book.view(&model.state().workspaces[0], revision, &surfaces());
+        assert_eq!(view.layout.0["detached"][0]["id"], json!(surface.get()));
     }
 
     #[test]

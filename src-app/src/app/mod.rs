@@ -53,6 +53,7 @@ pub mod server_restart;
 pub mod server_wait;
 pub mod session;
 pub mod sessions_sidebar;
+pub(crate) mod set_aside_dialog;
 pub mod settings;
 pub(crate) mod shells;
 pub mod sidebar;

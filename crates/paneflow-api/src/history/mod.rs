@@ -10,6 +10,7 @@ mod groups;
 mod key_modes;
 mod layout_limits;
 mod layouts;
+mod listed_detached;
 mod machines;
 mod navigation;
 mod pairing;
@@ -31,7 +32,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = repeated_takes::REVISION;
+pub const API_REVISION: u32 = listed_detached::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -249,6 +250,7 @@ impl History {
                 sleeping_terminals::revision(),
                 server_selection::revision(),
                 repeated_takes::revision(),
+                listed_detached::revision(),
             ],
         }
     }

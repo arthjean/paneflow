@@ -119,7 +119,7 @@ impl PaneFlowApp {
             self.dismiss_transient_surfaces();
             let tabs = match &then {
                 UnsavedContinuation::Close(target) => close_target_tabs(&self.workspaces, target),
-                UnsavedContinuation::CloseSelection(picks) => self.sidebar_pick_tabs(picks),
+                UnsavedContinuation::CloseSelection(picks) => self.sidebar_pick_contents(picks, cx),
                 _ => Vec::new(),
             };
             self.unsaved_dialog = Some(UnsavedDialog {
@@ -161,7 +161,7 @@ impl PaneFlowApp {
                 self.request_close_checked(target, discard, Some(window), cx)
             }
             UnsavedContinuation::CloseSelection(picks) => {
-                if self.sidebar_pick_tabs(&picks) != tabs {
+                if self.sidebar_pick_contents(&picks, cx) != tabs {
                     self.show_toast(STALE_CLOSE_MESSAGE, cx);
                     return;
                 }

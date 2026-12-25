@@ -3,6 +3,7 @@ pub(crate) mod agents;
 mod agents_section;
 pub(crate) mod context_menu;
 pub(crate) mod customize_menu;
+pub(crate) mod detached;
 mod drop;
 pub(crate) mod keyboard;
 mod lane;
@@ -52,6 +53,12 @@ use crate::{
     workspace::{Tab, Workspace},
 };
 
+fn remote_inset(row: gpui::Div) -> gpui::Div {
+    row.mx(px(SIDEBAR_ROW_MARGIN_X))
+        .pl(px(SIDEBAR_ROW_PADDING_LEFT))
+        .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
+}
+
 const SIDEBAR_EMPTY_STATE_WIDTH: f32 = 192.0;
 const SIDEBAR_EMPTY_OPEN_FOLDER: &str = "Open folder";
 const SIDEBAR_EMPTY_CLONE_REPO: &str = "Clone repository";
@@ -89,15 +96,19 @@ fn sidebar_motion_topology(workspaces: &[Workspace], shown: &[usize]) -> Vec<(u6
         .collect()
 }
 
+fn workspace_matches(workspace: &Workspace, query: &str) -> bool {
+    query.is_empty()
+        || [&workspace.title, &workspace.cwd, &workspace.git_branch]
+            .iter()
+            .any(|value| value.to_lowercase().contains(query))
+}
+
 fn sidebar_matching_tabs(
     workspace: &Workspace,
     query: &str,
     tab_text: impl Fn(&Tab) -> String,
 ) -> Option<Vec<usize>> {
-    let workspace_matches = query.is_empty()
-        || [&workspace.title, &workspace.cwd, &workspace.git_branch]
-            .iter()
-            .any(|value| value.to_lowercase().contains(query));
+    let workspace_matches = workspace_matches(workspace, query);
     let tabs: Vec<_> = workspace
         .tabs()
         .iter()
@@ -654,12 +665,9 @@ impl PaneFlowApp {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .mx(px(SIDEBAR_ROW_MARGIN_X))
-                .pl(px(SIDEBAR_ROW_PADDING_LEFT))
-                .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
                 .mt(px(8.))
                 .child(
-                    div()
+                    remote_inset(div())
                         .flex()
                         .items_center()
                         .justify_between()
@@ -676,7 +684,7 @@ impl PaneFlowApp {
                 )
                 .when(item.reconnecting(), |list| {
                     list.child(
-                        div()
+                        remote_inset(div())
                             .id(SharedString::from(format!("reconnecting-{}", item.host.id)))
                             .role(Role::Status)
                             .aria_label("Reconnecting")
@@ -686,7 +694,7 @@ impl PaneFlowApp {
                     )
                 })
                 .children(item.error.iter().map(|message| {
-                    div()
+                    remote_inset(div())
                         .id(SharedString::from(format!("remote-error-{}", item.host.id)))
                         .role(Role::Status)
                         .aria_label(SharedString::from(format!("{label}: {message}")))
@@ -694,16 +702,17 @@ impl PaneFlowApp {
                         .text_color(ui.danger_color)
                         .child(message.clone())
                 }))
-                .children(item.rows().iter().map(|row| {
+                .children(item.rows().iter().flat_map(|row| {
                     let server = item.host.id.clone();
                     let workspace = row.workspace_id;
+                    let detached = self.render_remote_detached(&server, workspace, ui, cx);
                     let selected = self.remote_hosts.selected(&server, workspace);
                     let ports = item.ports_line(workspace);
                     let named = match &ports {
                         Some(ports) => format!("{label}: {}, listening: {ports}", row.title),
                         None => format!("{label}: {}", row.title),
                     };
-                    div()
+                    let title = div()
                         .id(SharedString::from(format!(
                             "remote-{}-{}",
                             item.host.id, row.workspace_id
@@ -734,7 +743,8 @@ impl PaneFlowApp {
                                 .text_size(px(11.))
                                 .text_color(ui.text_muted_color)
                                 .child(ports)
-                        }))
+                        }));
+                    std::iter::once(remote_inset(div()).child(title)).chain(detached)
                 }))
         }));
         let fade = scroll_edge_fades(
@@ -902,11 +912,12 @@ impl PaneFlowApp {
             .flex_col()
             .gap(px(SIDEBAR_ROW_SPACING))
             .child(divider)
-            .children(item.rows().iter().map(|row| {
+            .children(item.rows().iter().flat_map(|row| {
                 let server = item.host.id.clone();
                 let workspace = row.workspace_id;
+                let detached = self.render_remote_detached(&server, workspace, ui, cx);
                 let selected = self.remote_hosts.selected(&server, workspace);
-                sidebar_compact_tile(
+                let tile = sidebar_compact_tile(
                     format!("remote-{server}-{workspace}"),
                     ("icons/terminal.svg", ui.text_muted_color),
                     SharedString::from(format!("{label}: {}", row.title)),
@@ -919,6 +930,8 @@ impl PaneFlowApp {
                 .role(Role::TreeItem)
                 .aria_level(1)
                 .aria_selected(selected)
+                .into_any_element();
+                std::iter::once(tile).chain(detached.into_iter().map(IntoElement::into_any_element))
             }))
     }
 
@@ -1032,6 +1045,10 @@ impl PaneFlowApp {
         for i in order {
             let ws = &self.workspaces[i];
             let Some(tabs) = sidebar_matching_tabs(ws, query, |tab| self.tab_text(tab, cx).shown)
+                .or_else(|| {
+                    self.a_detached_terminal_matches(i, query, cx)
+                        .then(Vec::new)
+                })
             else {
                 continue;
             };
@@ -1232,10 +1249,27 @@ impl PaneFlowApp {
                 .get(row)
                 .copied()
                 .unwrap_or(SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT);
-            list = list.child(edge_faded(
-                sidebar_list_row(natural, *amount, height),
-                edge_fade,
-            ));
+            let row_slot = edge_faded(sidebar_list_row(natural, *amount, height), edge_fade);
+            let (SidebarRow::Folder(ws_idx) | SidebarRow::Tab(ws_idx, _)) = *row;
+            let ends_its_workspace = !matches!(
+                animated_rows.get(k + 1),
+                Some((SidebarRow::Tab(next, _), _)) if *next == ws_idx
+            );
+            let detached = if ends_its_workspace {
+                self.sidebar_detached_rows(ws_idx, &query, compact, cx)
+            } else {
+                Vec::new()
+            };
+            list =
+                if detached.is_empty() {
+                    list.child(row_slot)
+                } else {
+                    list.child(div().flex_none().w_full().child(row_slot).children(
+                        detached.into_iter().map(|held| {
+                            edge_faded(self.render_detached_row(held, ui, cx), edge_fade)
+                        }),
+                    ))
+                };
         }
         if self.sidebar_tab_drag.is_animating(now) {
             window.request_animation_frame();

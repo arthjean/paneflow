@@ -122,6 +122,11 @@ impl PaneFlowApp {
         if self.unsaved_dialog.is_some() {
             return;
         }
+        if let CloseTarget::Workspace(idx) = &target
+            && self.ask_about_detached(*idx, cx)
+        {
+            return;
+        }
         let unsaved = self.unsaved_views_for_close(&target, cx);
         if self.ask_about_unsaved(unsaved, UnsavedContinuation::Close(target.clone()), cx) {
             return;

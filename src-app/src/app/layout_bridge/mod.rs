@@ -8,6 +8,7 @@ mod guard;
 mod navigate;
 mod project;
 mod select;
+mod set_aside;
 mod stage;
 pub(crate) mod sync;
 
@@ -312,6 +313,35 @@ impl LayoutBridge {
         self.surfaces.get(&id).cloned()
     }
 
+    pub(crate) fn detached_sessions(
+        &self,
+    ) -> impl Iterator<Item = &paneflow_config::schema::SessionId> {
+        self.model
+            .state()
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.detached)
+            .filter_map(paneflow_layout::Surface::session)
+    }
+
+    pub(crate) fn holds_detached(&self, session: &paneflow_config::schema::SessionId) -> bool {
+        self.detached_sessions().any(|held| held == session)
+    }
+
+    pub(crate) fn detached_in(&self, app_id: u64) -> Option<&[paneflow_layout::Surface]> {
+        let workspace = self.model.state().workspace(self.workspace_id(app_id)?)?;
+        Some(&workspace.detached)
+    }
+
+    pub(crate) fn workspace_detaching(&self, surface: SurfaceId) -> Option<WorkspaceId> {
+        self.model
+            .state()
+            .workspaces
+            .iter()
+            .find(|ws| ws.detached.iter().any(|held| held.id == surface))
+            .map(|ws| ws.id)
+    }
+
     pub(crate) fn workspace_id(&self, app_id: u64) -> Option<WorkspaceId> {
         self.workspace_ids.get(&app_id).copied()
     }
@@ -441,7 +471,7 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
                 let tab = state.tab_of_layer(paneflow_layout::LayerId(id))?.id;
                 state.find_tab(tab).map(|(ws, _)| state.workspaces[ws].id)
             })
-            .or_else(|| state.find_surface(SurfaceId(id)).map(|at| at.workspace))
+            .or_else(|| state.workspace_of_surface(SurfaceId(id)).map(|ws| ws.id))
             .or_else(|| {
                 state
                     .workspaces

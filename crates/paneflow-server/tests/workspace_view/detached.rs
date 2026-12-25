@@ -74,7 +74,10 @@ fn a_terminal_outside_a_tab_keeps_its_program_through_every_placement() {
         created.get("tab_id").is_none_or(Value::is_null),
         "{created}"
     );
-    assert_eq!(created["revision"], shown["revision"], "{created}");
+    assert!(
+        created["revision"].as_u64() > shown["revision"].as_u64(),
+        "{created}"
+    );
     let process = pid(&link, &session);
 
     let listed = row(&link, workspace, surface).unwrap();
@@ -82,8 +85,9 @@ fn a_terminal_outside_a_tab_keeps_its_program_through_every_placement() {
     assert_eq!(listed["label"], "aside", "{listed}");
     assert!(listed.get("tab_id").is_none_or(Value::is_null), "{listed}");
     let seen = view(&link, workspace);
-    assert_eq!(seen["revision"], shown["revision"]);
-    assert!(!seen.to_string().contains(&session), "{seen}");
+    assert_eq!(seen["revision"], created["revision"], "{seen}");
+    assert_eq!(seen["tabs"], shown["tabs"], "{seen}");
+    assert_eq!(seen["layout"]["detached"][0]["id"], surface, "{seen}");
     let host = call(&link, "surface.list", json!({}));
     let host_row = host["surfaces"]
         .as_array()
@@ -125,6 +129,58 @@ fn a_terminal_outside_a_tab_keeps_its_program_through_every_placement() {
     let unknown = json!({"surface_id": 987_654_321});
     assert_eq!(refusal(&link, "surface.detach", unknown).code, "not_found");
     link.close();
+}
+
+#[test]
+fn an_older_client_keeps_editing_what_it_read_when_a_script_opens_a_terminal_outside_a_tab() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (script, _events) = open_link(&server, "cli");
+    for spoken in [2, 14, 30] {
+        let workspace = create_workspace(&script, &format!("older {spoken}"), None);
+        bound_session(&script, workspace);
+        let Opened::Welcome(mut older) = Control::open(
+            server.endpoint().as_path(),
+            &hello(spoken, 1, None),
+            PATIENCE,
+        )
+        .unwrap() else {
+            panic!("no welcome")
+        };
+        assert_eq!(older.welcome["api_revision"], spoken);
+        let named = json!({"workspace_id": workspace});
+        let attached = answered(&mut older, "workspace.attach", named.clone());
+        assert!(attached["error"].is_null(), "{attached}");
+        let held = answered(&mut older, "workspace.view", named.clone())["payload"].clone();
+        let tab = held["tabs"][0]["tab_id"].as_u64().unwrap();
+
+        let created = create_detached(&script, workspace, &idle());
+        let session = created["session"].as_str().unwrap();
+        assert!(created["revision"].as_u64() > held["revision"].as_u64());
+        heard_until(&mut older, |message| {
+            shows(message, workspace, &created["revision"])
+        });
+
+        let title = format!("renamed by {spoken}");
+        let applied = answered(
+            &mut older,
+            "layout.apply",
+            json!({"ops": [{"op": "rename_tab", "tab": tab, "name": title}]}),
+        );
+        assert!(applied["error"].is_null(), "{applied}");
+        let after = answered(&mut older, "workspace.view", named)["payload"].clone();
+        assert!(!after.to_string().contains(session), "{after}");
+        assert!(after["layout"].get("detached").is_none(), "{after}");
+        assert_eq!(after["tabs"][0]["panes"], held["tabs"][0]["panes"]);
+        let current = view(&script, workspace);
+        assert_eq!(current["tabs"][0]["name"], title, "{current}");
+        assert_eq!(
+            current["layout"]["detached"][0]["id"], created["surface_id"],
+            "{current}"
+        );
+        older.close();
+    }
+    script.close();
 }
 
 #[test]

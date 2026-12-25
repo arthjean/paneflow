@@ -103,6 +103,7 @@ impl PaneFlowApp {
         self.sidebar_space_menu_open = false;
         self.tab_menu_open = None;
         self.sidebar_selection.close_menu();
+        self.detached_menu = None;
         self.pane_menu_open = None;
         self.pane_buttons_menu_open = None;
         self.files_menu_open = None;
@@ -523,8 +524,8 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn close_shown_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_hosts.close_shown() {
-            cx.notify();
+        if let Some(shown) = self.remote_hosts.shown() {
+            self.close_remote_workspace(shown, cx);
             return;
         }
         if let Some(idx) = self.shown_workspace_idx() {

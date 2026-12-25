@@ -82,6 +82,7 @@ pub(crate) enum WorkspaceMenuAction {
     MoveToNewSpace,
     MarkRead,
     ToggleMute,
+    Detached(super::detached::DetachedAction),
     Close,
 }
 
@@ -325,6 +326,11 @@ impl PaneFlowApp {
             }))
             .item(mute.mnemonic('m'))
             .separator()
+            .items(self.detached_submenu(idx, cx).map(|terminals| {
+                MenuItem::submenu("Detached Terminals", terminals)
+                    .icon(icon::TERMINAL)
+                    .mnemonic('d')
+            }))
             .item(MenuItem::new("Close Workspace", WorkspaceMenuAction::Close).icon(icon::CLOSE))
     }
 
@@ -516,6 +522,9 @@ impl PaneFlowApp {
             }
             WorkspaceMenuAction::MarkRead => self.mark_workspace_read(idx, cx),
             WorkspaceMenuAction::ToggleMute => self.toggle_workspace_muted(idx, cx),
+            WorkspaceMenuAction::Detached(action) => {
+                self.run_detached_action(action.clone(), window, cx)
+            }
             WorkspaceMenuAction::Close => self.close_workspace_at(idx, window, cx),
         }
     }

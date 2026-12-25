@@ -15,6 +15,8 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::test_server::{Relay, TestServer, call, listen_until_a_line_comes};
 use crate::workspace::{Workspace as Local, next_workspace_id_in};
 
+mod detached;
+
 const PATIENCE: Duration = Duration::from_secs(60);
 const TYPED: &str = "=";
 const LAB: &str = "lab";

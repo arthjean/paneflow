@@ -3,9 +3,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{Corners, Entity, Hsla, Pixels, Point};
 
+use super::detached::{DetachedTerminal, REMOTE_NOT_CONNECTED};
 use super::*;
 use crate::app::close_policy::{CloseIntent, CloseTarget, close_target_tabs};
 use crate::app::diff_dock::code::view::CodeView;
+use crate::app::layout_bridge::sync::RemoteWorkspace;
 use crate::app::menu_icons as icon;
 use crate::app::unsaved_dialog::UnsavedContinuation;
 use crate::settings::components::{
@@ -23,6 +25,7 @@ const SELECTION_FILL_ALPHA: f32 = 0.16;
 const SELECTION_DIALOG_WIDTH: Pixels = px(460.);
 const SELECTION_DIALOG_RADIUS: Pixels = crate::app::constants::PANE_CARD_RADIUS;
 const SELECTION_DIALOG_MAX_ROWS: usize = 8;
+const SELECTION_DIALOG_LIST_HEIGHT: Pixels = px(280.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarPick {
@@ -327,10 +330,27 @@ impl SidebarSelectionMotion {
     }
 }
 
+#[derive(Clone)]
+enum Closing {
+    Picks(Vec<SidebarPick>),
+    Remote(RemoteWorkspace),
+}
+
 struct SelectionCloseDialog {
-    picks: Vec<SidebarPick>,
+    closing: Closing,
     focused: bool,
     return_focus: crate::FocusReturn,
+}
+
+const CLOSE_WORKSPACE: &str = "Close workspace";
+
+struct CloseQuestion {
+    title: String,
+    sessions: usize,
+    detached: usize,
+    named_in_full: usize,
+    rows: Vec<(SharedString, SharedString)>,
+    confirm: &'static str,
 }
 
 pub(crate) struct SidebarSelectionState {
@@ -740,12 +760,75 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn sidebar_pick_tabs(&self, picks: &[SidebarPick]) -> Vec<u64> {
+    pub(crate) fn sidebar_pick_contents(&self, picks: &[SidebarPick], cx: &gpui::App) -> Vec<u64> {
         picks
             .iter()
             .filter_map(|pick| self.sidebar_pick_target(*pick))
             .flat_map(|target| close_target_tabs(&self.workspaces, &target))
+            .chain(
+                self.detached_with(picks, cx)
+                    .into_iter()
+                    .map(|(_, held)| held.at.surface.0),
+            )
             .collect()
+    }
+
+    fn detached_with(
+        &self,
+        picks: &[SidebarPick],
+        cx: &gpui::App,
+    ) -> Vec<(String, DetachedTerminal)> {
+        picks
+            .iter()
+            .filter_map(|pick| match self.sidebar_pick_target(*pick)? {
+                CloseTarget::Workspace(idx) => Some(idx),
+                _ => None,
+            })
+            .flat_map(|idx| {
+                let title = &self.workspaces[idx].title;
+                self.detached_terminals(idx, cx)
+                    .into_iter()
+                    .map(|held| (title.clone(), held))
+            })
+            .collect()
+    }
+
+    pub(crate) fn ask_about_detached(&mut self, ws_idx: usize, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return false;
+        };
+        let picks = vec![SidebarPick::Workspace(ws.id)];
+        if self.detached_with(&picks, cx).is_empty() {
+            return false;
+        }
+        self.open_selection_close_dialog(Closing::Picks(picks), cx);
+        true
+    }
+
+    pub(crate) fn close_remote_workspace(
+        &mut self,
+        remote: RemoteWorkspace,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_hosts.detached_at(&remote).is_empty() {
+            self.remote_hosts.close_workspace(&remote);
+            cx.notify();
+        } else {
+            self.open_selection_close_dialog(Closing::Remote(remote), cx);
+        }
+    }
+
+    fn open_selection_close_dialog(&mut self, closing: Closing, cx: &mut Context<Self>) {
+        if self.sidebar_selection.dialog.is_some() {
+            return;
+        }
+        self.dismiss_transient_surfaces();
+        self.sidebar_selection.dialog = Some(SelectionCloseDialog {
+            closing,
+            focused: false,
+            return_focus: crate::FocusReturn::default(),
+        });
+        cx.notify();
     }
 
     fn sidebar_pick_row(
@@ -785,16 +868,10 @@ impl PaneFlowApp {
         let picks = self.sidebar_selection.selection.picks().to_vec();
         match picks.len() {
             0 => {}
-            1 => self.close_sidebar_picks(picks, window, cx),
-            _ => {
-                self.dismiss_transient_surfaces();
-                self.sidebar_selection.dialog = Some(SelectionCloseDialog {
-                    picks,
-                    focused: false,
-                    return_focus: crate::FocusReturn::default(),
-                });
-                cx.notify();
+            1 if self.detached_with(&picks, cx).is_empty() => {
+                self.close_sidebar_picks(picks, window, cx);
             }
+            _ => self.open_selection_close_dialog(Closing::Picks(picks), cx),
         }
     }
 
@@ -911,8 +988,17 @@ impl PaneFlowApp {
             return;
         };
         self.return_focus(&dialog.return_focus, window, cx);
-        let picks: Vec<SidebarPick> = dialog
-            .picks
+        let picks = match dialog.closing {
+            Closing::Picks(picks) => picks,
+            Closing::Remote(remote) => {
+                if !self.remote_hosts.close_workspace(&remote) {
+                    self.show_toast(REMOTE_NOT_CONNECTED, cx);
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let picks: Vec<SidebarPick> = picks
             .into_iter()
             .filter(|pick| self.sidebar_pick_target(*pick).is_some())
             .collect();
@@ -955,35 +1041,124 @@ impl PaneFlowApp {
         let Some(dialog) = self.sidebar_selection.dialog.as_ref() else {
             return div().into_any_element();
         };
-        let ui = crate::theme::active_palette();
-        let live: Vec<SidebarPick> = dialog
-            .picks
+        match dialog.closing.clone() {
+            Closing::Picks(picks) => self.render_picks_close_dialog(&picks, cx),
+            Closing::Remote(remote) => self.render_remote_close_dialog(&remote, window, cx),
+        }
+    }
+
+    fn render_remote_close_dialog(
+        &mut self,
+        remote: &RemoteWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((host, title)) = self.remote_hosts.names(remote) else {
+            self.dismiss_selection_close_dialog(window, cx);
+            return div().into_any_element();
+        };
+        let detached = self.remote_detached_terminals(remote, cx);
+        let running = detached.iter().filter(|held| !held.ended).count();
+        let sessions = self.remote_hosts.sessions_in_tabs_of(remote) + running;
+        let rows = detached
+            .iter()
+            .map(|held| (held.name.clone().into(), held.state_word().into()))
+            .collect();
+        self.render_close_dialog(
+            CloseQuestion {
+                title: format!("Close \u{201c}{title}\u{201d} on {host}?"),
+                sessions,
+                detached: detached.len(),
+                named_in_full: detached.len(),
+                rows,
+                confirm: CLOSE_WORKSPACE,
+            },
+            cx,
+        )
+    }
+
+    fn render_picks_close_dialog(
+        &mut self,
+        picks: &[SidebarPick],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let live: Vec<SidebarPick> = picks
             .iter()
             .copied()
             .filter(|pick| self.sidebar_pick_target(*pick).is_some())
             .collect();
         let (workspaces, tabs) = selection_counts(&live);
+        let detached = self.detached_with(&live, cx);
         let sessions: usize = live
             .iter()
             .filter_map(|pick| self.sidebar_pick_target(*pick))
             .map(|target| self.close_target_terminals(&target, cx).len())
-            .sum();
+            .sum::<usize>()
+            + detached.iter().filter(|(_, held)| !held.ended).count();
+        let only = match live.as_slice() {
+            [pick @ SidebarPick::Workspace(_)] => self.sidebar_pick_row(*pick, cx),
+            _ => None,
+        };
+        let title = match &only {
+            Some((title, _)) => format!("Close \u{201c}{title}\u{201d}?"),
+            None => format!("Close {}?", selection_summary(workspaces, tabs)),
+        };
+        let confirm = if only.is_some() {
+            CLOSE_WORKSPACE
+        } else {
+            "Close selection"
+        };
 
-        let header = modal_header(
-            ui,
-            format!("Close {}?", selection_summary(workspaces, tabs)),
-            stopped_sessions_summary(sessions),
-        );
-        let list = confirmation_list(
-            ui,
+        let picked_rows: Vec<_> = if only.is_some() {
+            Vec::new()
+        } else {
             live.iter()
-                .filter_map(|pick| self.sidebar_pick_row(*pick, cx)),
-            SELECTION_DIALOG_MAX_ROWS,
-        );
+                .filter_map(|pick| self.sidebar_pick_row(*pick, cx))
+                .collect()
+        };
+        let named_in_full = picked_rows.len().min(SELECTION_DIALOG_MAX_ROWS) + detached.len();
+        let detached_rows = detached.iter().map(|(workspace, held)| {
+            let name = if only.is_some() {
+                held.name.clone()
+            } else {
+                format!("{workspace} \u{203a} {}", held.name)
+            };
+            (
+                SharedString::from(name),
+                SharedString::from(held.state_word()),
+            )
+        });
+        let question = CloseQuestion {
+            title,
+            sessions,
+            detached: detached.len(),
+            named_in_full,
+            rows: detached_rows.chain(picked_rows).collect(),
+            confirm,
+        };
+        self.render_close_dialog(question, cx)
+    }
+
+    fn render_close_dialog(&self, asked: CloseQuestion, cx: &mut Context<Self>) -> AnyElement {
+        let ui = crate::theme::active_palette();
+        let header = modal_header(ui, asked.title, stopped_sessions_summary(asked.sessions));
+        let list = div()
+            .id("selection-close-list")
+            .when(asked.detached > 0, |list| {
+                list.debug_selector(|| "selection-close-detached".into())
+            })
+            .max_h(SELECTION_DIALOG_LIST_HEIGHT)
+            .overflow_y_scroll()
+            .child(confirmation_list(ui, asked.rows, asked.named_in_full));
         let explanation = confirmation_warning(
             ui,
-            "Closing stops the sessions running in everything listed above. Files, branches \
-             and worktrees on disk are kept.",
+            if asked.detached == 0 {
+                "Closing stops the sessions running in everything listed above. Files, branches \
+                 and worktrees on disk are kept."
+            } else {
+                "Detached terminals run outside any tab, and closing their workspace ends them \
+                 with its tabs. Files, branches and worktrees on disk are kept."
+            },
         );
         let footer = modal_footer()
             .child(secondary_button(
@@ -996,7 +1171,7 @@ impl PaneFlowApp {
                 }),
             ))
             .child(
-                destructive_button("selection-close-confirm", "Close selection").on_activate(
+                destructive_button("selection-close-confirm", asked.confirm).on_activate(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.confirm_selection_close(window, cx);
                         cx.stop_propagation();

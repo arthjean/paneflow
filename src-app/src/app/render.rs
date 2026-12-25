@@ -470,6 +470,13 @@ impl Render for PaneFlowApp {
             if self.unsaved_dialog.is_some() {
                 content = content.child(self.render_unsaved_dialog(window, cx));
             }
+            content = content.children(self.render_set_aside_dialog(window, cx));
+            if self.sidebar_selection.dialog_open() {
+                content = content.child(self.render_selection_close_dialog(window, cx));
+            }
+            if let Some(menu) = self.detached_menu_shown() {
+                content = content.child(self.render_detached_menu(menu, window, cx));
+            }
             content = content.children(self.render_key_mode_badge(ui));
             if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
                 content = content.child(self.render_toast(&toast, ui, cx));
@@ -1248,6 +1255,8 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_about_dialog(cx));
         }
 
+        app_content = app_content.children(self.render_set_aside_dialog(window, cx));
+
         if self.system_info_dialog.is_some() {
             app_content = app_content.child(self.render_system_info_dialog(cx));
         }
@@ -1288,6 +1297,10 @@ impl Render for PaneFlowApp {
             && menu.tab.resolve(&self.workspaces).is_some()
         {
             app_content = app_content.child(self.render_tab_context_menu(menu, ui, window, cx));
+        }
+
+        if let Some(menu) = self.detached_menu_shown() {
+            app_content = app_content.child(self.render_detached_menu(menu, window, cx));
         }
 
         if self.pane_menu_open.as_ref().is_some_and(|menu| {

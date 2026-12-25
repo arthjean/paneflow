@@ -319,7 +319,7 @@ impl JsonSchema for ModelWorkspace {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "object",
-            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots"
+            "description": "The workspace as the layout model holds it, with every tab, split, group, pane and surface definition, and under detached the surfaces that run outside every tab; a client that renders the workspace reads it. Its focused, zoomed and floating_zoomed fields name slots"
         })
     }
 }

@@ -12,7 +12,7 @@ use paneflow_layout::{
     Workspace, WorkspaceId,
 };
 
-use super::{LayoutLink, LayoutSync, RemoteHosts};
+use super::{LayoutLink, LayoutSync, RemoteHosts, RemoteWorkspace};
 use crate::PaneFlowApp;
 use crate::app::floating_panes::shared::toggle_op;
 use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER_FLOOR};
@@ -138,25 +138,22 @@ impl Page {
         self.focus = None;
     }
 
-    pub(super) fn action(&mut self, target: u64, action: &str, sync: &mut LayoutSync) {
-        let Some((revision, ws)) = &self.workspace else {
-            return;
-        };
-        let Some(tab) = ws.tabs.get(ws.active_tab) else {
-            return;
-        };
-        let Some(surface) = self.focus else {
-            return;
-        };
-        let Some((_, terminal)) = self.terminals.get(&surface) else {
-            return;
-        };
+    pub(super) fn action(
+        &mut self,
+        target: u64,
+        action: &str,
+        sync: &mut LayoutSync,
+    ) -> Option<u64> {
+        let (revision, ws) = self.workspace.as_ref()?;
+        let tab = ws.tabs.get(ws.active_tab)?;
+        let surface = self.focus?;
+        let (_, terminal) = self.terminals.get(&surface)?;
         if terminal.entity_id().as_u64() != target
             || sync.held_revision(ws.id.0) != Some(*revision)
             || sync.wanted.contains(&ws.id.0)
             || sync.reading.contains(&ws.id.0)
         {
-            return;
+            return None;
         }
         let op = match action {
             "close_pane" => tab.focused.map(|pane| Op::ClosePane {
@@ -168,11 +165,7 @@ impl Page {
                 workspace: None,
                 undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
             }),
-            "close_workspace" => Some(Op::CloseWorkspace {
-                workspace: ws.id,
-                focus: true,
-                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
-            }),
+            "close_workspace" => return Some(ws.id.0),
             "toggle_floating_pane" => {
                 pane_showing(tab, Some(surface)).and_then(|pane| toggle_op(tab, pane))
             }
@@ -195,6 +188,7 @@ impl Page {
         if let Some(op) = op {
             sync.submit(&op, Some(ws.id.0));
         }
+        None
     }
 }
 
@@ -256,21 +250,6 @@ impl RemoteHosts {
         }
         self.current.as_ref()?;
         self.shortcuts()?.label(action)
-    }
-
-    pub(crate) fn close_shown(&mut self) -> bool {
-        let Some(route) = self.current.clone() else {
-            return false;
-        };
-        route.apply(
-            self,
-            Op::CloseWorkspace {
-                workspace: WorkspaceId(route.workspace),
-                focus: true,
-                undoable_for_secs: paneflow_layout::WINDOW_UNDOABLE_SECS,
-            },
-        );
-        true
     }
 
     pub(crate) fn shortcut_target(&self, cx: &gpui::App) -> Option<ShortcutTarget> {
@@ -585,7 +564,7 @@ impl RemoteHosts {
         )
     }
 
-    fn live(&mut self, id: &str) -> Option<&mut super::RemoteHost> {
+    pub(super) fn live(&mut self, id: &str) -> Option<&mut super::RemoteHost> {
         self.hosts
             .iter_mut()
             .find(|item| item.host.id == id && item.sync.phase == super::Phase::Live)
@@ -631,6 +610,13 @@ pub(super) struct Route {
 impl Route {
     pub(super) fn matches(&self, host: &str, workspace: u64) -> bool {
         self.id == host && self.workspace == workspace
+    }
+
+    pub(super) fn shows(&self) -> RemoteWorkspace {
+        RemoteWorkspace {
+            host: self.id.clone(),
+            workspace: self.workspace,
+        }
     }
 
     pub(super) fn refresh(&mut self, host: &str) {

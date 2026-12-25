@@ -1,7 +1,7 @@
 mod remote;
 #[cfg(test)]
 pub(crate) use remote::DialedHost;
-pub(crate) use remote::{RemoteHost, RemoteHosts};
+pub(crate) use remote::{RemoteHost, RemoteHosts, RemoteWorkspace};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -812,6 +812,9 @@ impl PaneFlowApp {
         if let Some(message) = self.remote_hosts.take_refusal() {
             self.show_toast(message, cx);
         }
+        if let Some(asked) = self.remote_hosts.take_close_asked() {
+            self.close_remote_workspace(asked, cx);
+        }
         self.layout.sync.converge();
         if self.layout.sync.render_due && !self.layout.sync.rendering_waits() {
             self.layout.sync.render_due = false;
@@ -863,6 +866,7 @@ impl PaneFlowApp {
             Incoming::RemoteAction { .. }
             | Incoming::RemoteError(_)
             | Incoming::AccessRemoved
+            | Incoming::Programs(_)
             | Incoming::Keymap { .. } => {
                 unreachable!()
             }
@@ -1018,7 +1022,7 @@ impl PaneFlowApp {
             self.settle_the_opened_layout(opening.probes_folders, cx);
         }
         for notice in connected.notices {
-            self.show_layout_notice(&notice, cx);
+            self.show_layout_notice(notice, cx);
         }
         if let Some(cause) = connected.write_error {
             self.show_toast(
@@ -1149,9 +1153,10 @@ impl PaneFlowApp {
         self.settle_the_opened_layout(false, cx);
     }
 
-    fn show_layout_notice(&mut self, notice: &LayoutNotice, cx: &mut Context<Self>) {
-        self.emit_session_corrupted(notice);
-        crate::app::session::show_session_message(notice.title(), &notice.message, cx);
+    fn show_layout_notice(&mut self, notice: LayoutNotice, cx: &mut Context<Self>) {
+        self.emit_session_corrupted(&notice);
+        self.set_aside_dialog.tell(notice);
+        cx.notify();
     }
 
     #[cfg(test)]

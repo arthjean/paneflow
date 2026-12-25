@@ -275,6 +275,7 @@ impl PaneFlowApp {
             || self.sidebar_customize_menu_open
             || self.sidebar_space_menu_open
             || self.sidebar_selection.menu().is_some()
+            || self.detached_menu.is_some()
     }
 
     fn move_cursor_row(&mut self, row: SidebarRow, down: bool, cx: &mut Context<Self>) {

@@ -1,3 +1,5 @@
+mod detached;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2107,14 +2109,19 @@ fn pin_the_window_says_once_why_the_layout_starts_empty(cx: &mut TestAppContext)
         crate::app::bootstrap::Startup::ConformanceWithServer,
         true,
     );
-    let (title, detail) = rig
-        .cx
-        .pending_prompt()
+    let (title, files) = rig
+        .app
+        .read_with(rig.cx, |app, _| {
+            let notice = app.set_aside_dialog.shown()?;
+            Some((notice.title(), notice.told.files.clone()))
+        })
         .expect("the window says what happened to the layout");
     assert_eq!(title, "Your previous layout could not be fully restored");
-    assert!(detail.contains(".damaged-"), "{detail}");
-    rig.cx.simulate_prompt_answer("OK");
+    assert!(files[0].display().to_string().contains(".damaged-"));
+    assert!(rig.cx.debug_bounds("set-aside-dialog").is_some());
+    rig.cx.simulate_keystrokes("escape");
     rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("set-aside-dialog").is_none());
     finish(&mut rig, server);
 
     let server = Running::open(&home);
@@ -2123,7 +2130,10 @@ fn pin_the_window_says_once_why_the_layout_starts_empty(cx: &mut TestAppContext)
     pump(&mut rig, "the window back on the server", |app| {
         settled(app)
     });
-    assert!(!rig.cx.has_pending_prompt(), "a notice is shown only once");
+    assert!(
+        rig.cx.debug_bounds("set-aside-dialog").is_none(),
+        "a notice is shown only once"
+    );
     finish(&mut rig, server);
 }
 

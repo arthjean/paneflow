@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use paneflow_agents::host_row::{HostAgentRow, row_from_snapshot};
 use paneflow_api::methods::config::{ClientKeymap, KEYMAP_CHANGED};
 use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::hosts::HostList;
@@ -17,6 +18,8 @@ use paneflow_serve::state_store::{Notice, NoticeReason};
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
 
+use super::set_aside::{self, Told};
+use crate::app::host_agents::LIFECYCLE_EVENTS;
 use crate::app::wake::AppWake;
 use crate::control_link::StreamFrame;
 use crate::terminal::host_link::LaunchedProgram;
@@ -57,6 +60,7 @@ pub(crate) enum Request {
         beside: Option<u64>,
     },
     Keymap,
+    Programs,
     Ports {
         sessions: Vec<String>,
     },
@@ -82,6 +86,7 @@ impl Request {
             | Self::Hosts
             | Self::TerminalOn { .. }
             | Self::Keymap
+            | Self::Programs
             | Self::Ports { .. } => None,
         }
     }
@@ -100,7 +105,7 @@ pub(crate) struct Connected {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutNotice {
     pub(crate) reason: NoticeReason,
-    pub(crate) message: String,
+    pub(crate) told: Told,
     pub(crate) kept_bytes: u64,
     pub(crate) kept_age_seconds: Option<u64>,
 }
@@ -156,6 +161,7 @@ pub(crate) enum Incoming {
         workspace: u64,
     },
     Listed(Vec<WorkspaceRow>),
+    Programs(Option<Vec<HostAgentRow>>),
     Ports {
         session: String,
         ports: TerminalPorts,
@@ -316,7 +322,7 @@ impl LayoutLink {
                             payload,
                         } if matches!(
                             event_type.as_str(),
-                            "workspace_view_changed" | "workspaces_changed"
+                            "workspace_view_changed" | "workspaces_changed" | "agent_changed"
                         ) =>
                         {
                             if let Some(change) =
@@ -330,7 +336,10 @@ impl LayoutLink {
                             payload,
                         } if event_type == "surface_event"
                             && (LaunchedProgram::from_event(&payload).is_some()
-                                || payload["type"] == TERMINAL_PORTS_CHANGED) =>
+                                || payload["type"] == TERMINAL_PORTS_CHANGED
+                                || payload["type"]
+                                    .as_str()
+                                    .is_some_and(|kind| LIFECYCLE_EVENTS.contains(&kind))) =>
                         {
                             events.send(Incoming::Surface(payload));
                         }
@@ -491,9 +500,9 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     let bootstrap: Bootstrap = serde_json::from_value(answered)
         .map_err(|error| LinkError::of_response(&json!({"message": error.to_string()})))?;
     check_open()?;
+    let notices = unshown_notices(link, &bootstrap.status);
     call(link, "workspace.attach_all", json!({"event_scope": "all"}))?;
     crate::terminal::note_ownership_scope_change();
-    let notices = unshown_notices(&bootstrap.status);
     let write_error = bootstrap.status["layout"]["write_error"]
         .as_str()
         .map(str::to_owned);
@@ -525,20 +534,42 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     })
 }
 
-fn unshown_notices(status: &Value) -> Vec<LayoutNotice> {
+fn read_set_aside(link: &Link) -> Option<set_aside::Held> {
+    let read = |method| match call(link, method, json!({})) {
+        Ok(answer) => Some(answer),
+        Err(error) => {
+            log::warn!("paneflow: {method} did not describe the layout set aside: {error:?}");
+            None
+        }
+    };
+    let status = read("worker.status")?;
+    Some(set_aside::Held::of(
+        &status,
+        read("agent.snapshot").as_ref(),
+    ))
+}
+
+fn unshown_notices(link: &Link, status: &Value) -> Vec<LayoutNotice> {
     let layout = &status["layout"];
     if layout["shown"] == true {
         return Vec::new();
     }
     let notices: Vec<Notice> =
         serde_json::from_value(layout["notices"].clone()).unwrap_or_default();
+    if notices.is_empty() {
+        return Vec::new();
+    }
+    let held = read_set_aside(link);
     notices
         .into_iter()
         .map(|notice| {
             let kept = std::fs::metadata(&notice.kept).ok();
             LayoutNotice {
                 reason: notice.reason,
-                message: notice.message,
+                told: match &held {
+                    Some(held) => held.explain(&notice),
+                    None => Told::of(&notice),
+                },
                 kept_bytes: kept.as_ref().map_or(0, std::fs::Metadata::len),
                 kept_age_seconds: kept
                     .and_then(|kept| kept.modified().ok()?.elapsed().ok())
@@ -712,6 +743,21 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     }
                 }
             }
+            Request::Programs => match call(link, "agent.snapshot", json!({})) {
+                Ok(snapshot) => Incoming::Programs(Some(
+                    snapshot["sessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(row_from_snapshot)
+                        .collect(),
+                )),
+                Err(error) if error.is_transport() => return true,
+                Err(error) => {
+                    log::debug!("paneflow: agent.snapshot failed: {error:?}");
+                    Incoming::Programs(None)
+                }
+            },
             Request::Hosts => match call(link, "hosts.list", json!({})).and_then(|value| {
                 serde_json::from_value(value)
                     .map_err(|error| LinkError::of_response(&json!({"message":error.to_string()})))

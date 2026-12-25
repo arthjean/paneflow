@@ -133,7 +133,13 @@ impl WorkerNotification {
     }
 }
 
-fn event_keeps_row(frame: &Value) -> bool {
+pub(crate) const LIFECYCLE_EVENTS: [&str; 3] = [
+    paneflow_api::methods::events::TERMINAL_STARTED,
+    paneflow_api::methods::events::TERMINAL_RESTARTED,
+    paneflow_api::methods::events::TERMINAL_EXITED,
+];
+
+pub(crate) fn event_keeps_row(frame: &Value) -> bool {
     ["agent", "declared_status", "title"]
         .into_iter()
         .any(|field| frame.get(field).is_some_and(|value| !value.is_null()))
@@ -325,6 +331,14 @@ impl PaneFlowApp {
         }
     }
 
+    pub(crate) fn live_detached_sessions(&self) -> Vec<SessionId> {
+        self.layout
+            .detached_sessions()
+            .filter(|session| self.host_agents.row(session).is_none_or(|row| row.live))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn apply_surface_event(&mut self, event: &Value, cx: &mut Context<Self>) {
         if let Some((session, launched)) = LaunchedProgram::from_event(event) {
             self.show_launched_programs(&[(session, launched)].into(), true, cx);
@@ -338,6 +352,12 @@ impl PaneFlowApp {
         else {
             return;
         };
+        if kind.is_some_and(|kind| LIFECYCLE_EVENTS.contains(&kind))
+            && self.layout.holds_detached(&session)
+        {
+            self.read_host_agents(false);
+            return;
+        }
         if kind != Some(paneflow_api::methods::events::TERMINAL_PROGRAM_STATUS_CHANGED) {
             return;
         }
@@ -565,7 +585,12 @@ impl PaneFlowApp {
             return;
         };
         let row = row_from_event(&session, frame);
-        if let Some(row) = row.as_ref() {
+        let ended_outside_a_tab = self
+            .host_agents
+            .row(&session)
+            .is_some_and(|held| !held.live)
+            && self.layout.holds_detached(&session);
+        if let Some(row) = row.as_ref().filter(|_| !ended_outside_a_tab) {
             if event_keeps_row(frame) {
                 self.host_agents.rows.insert(session.clone(), row.clone());
             } else {

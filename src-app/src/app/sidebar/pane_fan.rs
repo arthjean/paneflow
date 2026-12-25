@@ -14,8 +14,8 @@ use crate::ui_primitives::animation_clock;
 use super::SIDEBAR_ROW_LINE_HEIGHT;
 
 pub(super) const FAN_MAX_TILES: usize = 6;
-const FAN_TILE_WIDTH: f32 = 20.;
-const FAN_TILE_HEIGHT: f32 = 16.;
+pub(super) const FAN_TILE_WIDTH: f32 = 20.;
+pub(super) const FAN_TILE_HEIGHT: f32 = 16.;
 const FAN_DEPTH_SCALE: f32 = 0.9;
 const FAN_FIRST_STEP: f32 = 6.;
 const FAN_STEP_DECAY: f32 = 0.85;

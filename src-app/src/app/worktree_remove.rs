@@ -320,7 +320,16 @@ impl PaneFlowApp {
                 })
             })
             .collect();
-        blockers_for(path, &workspaces, &tabs, sessions)
+        let mut blockers = blockers_for(path, &workspaces, &tabs, sessions);
+        for (session, title) in self.detached_sessions_of_root(path, cx) {
+            let named = blockers.iter().any(|blocker| {
+                matches!(blocker, WorktreeBlocker::Session { session: known, .. } if *known == session)
+            });
+            if !named {
+                blockers.push(WorktreeBlocker::Session { session, title });
+            }
+        }
+        blockers
     }
 
     pub(crate) fn request_worktree_removal(&mut self, path: PathBuf, cx: &mut Context<Self>) {

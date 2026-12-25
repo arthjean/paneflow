@@ -79,6 +79,48 @@ pub(crate) fn of_terminal(terminal: &TerminalState, prefer_generated_titles: boo
     ))
 }
 
+pub(crate) fn of_session(
+    row: Option<&paneflow_agents::host_row::HostAgentRow>,
+    name: Option<&str>,
+    cwd: Option<&str>,
+    prefer_generated_titles: bool,
+) -> String {
+    let facts = row.map(|row| &row.pane_facts);
+    let foreground = facts.and_then(|facts| facts.foreground.as_ref());
+    let text = pane_text(PaneTextFacts {
+        name,
+        title: row
+            .and_then(|row| row.program_title.as_deref())
+            .filter(|title| !crate::terminal::is_executable_path_title(title)),
+        title_owner: facts.and_then(|facts| facts.title_owner.as_ref()),
+        foreground,
+        cwd: None,
+        program: row
+            .and_then(program_of_row)
+            .map(TerminalAgent::display_name),
+        prefer_generated_titles,
+        home: home_text(),
+    })
+    .text;
+    let directory = foreground
+        .and_then(|foreground| foreground.cwd.as_deref())
+        .or(cwd);
+    if text == NO_PROGRAM_TEXT {
+        return program_with_directory(NO_PROGRAM_TEXT, directory, home_text()).text;
+    }
+    text
+}
+
+pub(crate) fn program_of_row(
+    row: &paneflow_agents::host_row::HostAgentRow,
+) -> Option<TerminalAgent> {
+    recognized_program(
+        row.pane_facts.foreground.as_ref(),
+        &row.pane_facts.program_records,
+    )
+    .or(row.runtime)
+}
+
 pub(crate) fn pane_text(facts: PaneTextFacts<'_>) -> PaneText {
     if let Some(name) = meaningful(facts.name) {
         return PaneText::plain(name);

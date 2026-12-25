@@ -224,7 +224,8 @@ hides the workspace name while Settings is open.
 | Key mode badge | Bottom center of the window, 18 px inset, while a key mode is active or a key sequence waits for its next key | A 28 px capsule on the toast's surface, padding 12, gap 6, 12 px text: `Mode` in `text_muted_color` before the mode's name in Medium, `resize`. Several active modes read `jump / resize`, the last entered at the end. A sequence shows the keys pressed so far and an ellipsis, `Ctrl+B …`, after the mode and a colon when both apply. It takes no click, does not animate, and leaves with the mode or the sequence | `render_key_mode_badge` in `src-app/src/app/key_modes.rs` |
 | Pane banner | Bottom right of its pane, 16 px inset, 340 wide at most | The Settings dialog surface (`kit::floating_card`): opaque `ink.dialog`, 1 px `dialog_edge`, shadow 6 down and 20 blur, radius 12, padding 16. A 13 px Medium headline on two lines at most, an optional 12 px secondary line truncated from its start (the directory of a resume offer), then 14 below, the actions aligned to the end with gap 8: 28 px pill buttons, the secondary action first and the primary last in `#339cff` under a white label (`kit::Tone::Accent`). Shared by program resume offers, conversation offers and write requests; a write request keeps Deny and Allow both secondary | `src-app/src/terminal/view/conversation.rs`, `src-app/src/terminal/view/program_resume_banner.rs` |
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `surface_hover_color` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
-| Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts, one muted line of consequence, the `Remember my choice` toggle row on `surface_hover_color` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. When the setting is to stop everything and the window has not reached a server that is starting, the same card shows the server's step and says programs keep running, with only `Cancel` and `Quit anyway`. Tab, Shift-Tab, left and right move a 1 px `outline_color` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
+| Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts (detached terminals are counted and named as such), one muted line of consequence, the `Remember my choice` toggle row on `surface_hover_color` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. When the setting is to stop everything and the window has not reached a server that is starting, the same card shows the server's step and says programs keep running, with only `Cancel` and `Quit anyway`. Tab, Shift-Tab, left and right move a 1 px `outline_color` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
+| Layout notice dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 520 wide: what happened to the saved layout, then a `menu_panel` with the file and its whole folder in Geist Mono 12, wrapped and never cut, beside a 48 px muted label column. The programs left without a tab follow in the band of the confirmation dialogs, running ones first, twins on one row, scrolling past 200 px, then the muted line that says how cleanup resumes. `Copy path` and `Reveal in File Explorer` (or Finder, or File Manager) stay beside a solid `Close` in `switch_blue`. Escape and Enter close, a second notice waits for the first, and focus returns to where it was | `src-app/src/app/set_aside_dialog.rs` |
 | System Info dialog | Centered | The card of the unsaved files dialog at squircle 20, 560 wide, padding 20: a 44 px app icon beside a 16 px Semibold title and the build line at 11 px muted, then one 11 px muted eyebrow and one `menu_panel` per report section (`System`, `Rendering`) whose rows set a 116 px muted label column beside the value in Geist Mono 12, then the privacy line at 11 px muted, `Close`, and a solid `Copy` button in the toggle blue `#339cff` with a white label (`solid_button`). Escape closes, Enter copies, and focus returns to where it was | `src-app/src/app/system_info_dialog.rs` |
 | About dialog | Centered | Opened by the app icon at the top left of the title bar, the main menu, the command palette and the macOS app menu. A compact card at squircle 8 (`PANE_RADIUS`), 320 wide: an 80 px box holding the full-color app icon (`icons/paneflow-app-icon-large.svg`, the Paneflow mark about 64 px), `Paneflow` at 16 px Semibold, `Version <version>` and `Built on <Month D, YYYY>` at 13 px muted, `Copyright <year> Arthur Jean` 16 px below, and a centered update button that follows the update state the title bar pill shows (`about_update_button`): `Check for Updates` before any check or after a failed one, `Checking…`, `Up to Date` once the last check found nothing, `Try Again` after a failed manual check, `Update to <version>` in the pill's blue when an update is available (it starts the same install as the pill), `Downloading…` and `Installing…`, `Restart to Update` in blue, `Retry Update`, and `Update via rpm-ostree` or `Update via Package Manager` for a system install. A state with nothing to do draws the button disabled: `surface_hover_color` at 0.5, muted ink at 0.7, no hover. A 24 px close button with a 12 px glyph sits 12 px from the top right corner. The build date comes from `build.rs` (`PANEFLOW_BUILD_DATE`, `SOURCE_DATE_EPOCH` when set, otherwise the day the build script last ran, so an incremental debug build can show an older day). Escape, Enter and a click outside the card close it, and focus returns to where it was. Like every dialog on `modal_backdrop`, the 0.55 black scrim occludes the window: nothing behind it takes a hover, a click or a selection, and the click that closes it reaches nothing else | `src-app/src/app/about_dialog.rs` |
 
@@ -1127,13 +1128,29 @@ returns with the first key pressed in the tree. The selection adds no surface
 of its own: no bar, no counter. A selection click focuses the tree, so
 `Delete` or `Backspace` closes the selection, as does the context menu of a
 selected row, which holds `Close 2 workspaces and 3 tabs` and `Clear
-selection` in place of the row's own menu. A single row closes at once, as its hover action does.
+selection` in place of the row's own menu. A single row closes at once, as its hover action does,
+unless its workspace holds detached terminals.
 Two or more ask first, in the card of the worktree removal dialog: the title
 `Close 2 workspaces and 3 tabs?`, the number of sessions that will stop, up to
 eight rows with their kind word, then `Cancel` and a destructive `Close
 selection`; Enter confirms and Escape cancels. Unsaved files are then asked
 about once for the whole selection, the rows leave with the motion of 4.8, and
 one toast names what was closed.
+
+A detached terminal runs in a workspace outside every tab
+(`src-app/src/app/sidebar/detached.rs`). It has a row after the workspace's tab rows, and
+nothing is drawn when there is none. The row is a tab row in `text_muted_color` with its
+badge at 0.6 opacity and an 11 px mark at the end, `Detached` or, once its program ends,
+`Ended`; hover trades the mark for the close button. A click shows the terminal in a new
+tab with the focus, and the row's menu holds `Show in New Tab` and `Close Terminal`. The
+workspace menu gains a `Detached Terminals` submenu with the same two items under a heading
+for each terminal, cut with an ellipsis. The compact rail keeps the faded badge alone, and
+the filter matches the name. Closing a workspace that holds some, by any gesture, asks
+first in the selection's dialog: the title `Close “orbit”?`, every detached terminal by
+name before the other rows, in a list that scrolls past 280 px, and `Close workspace`.
+A workspace of another server has the same rows under its title and the same question,
+`Close “orbit” on studio?`. A server too old to send its detached terminals shows no row
+and closes at once.
 
 Drop placeholder while dragging: margin 6, radius 8, blue at 0.10 with a 0.22
 border and a 2 px line.
@@ -2188,6 +2205,9 @@ boot, once the window is painted, and holds four times the default. Empty states
 glyph spins while scanning. A pane whose type has no interface this window knows holds one
 (`surface_ui.rs`): the `package` glyph, `Cannot show this pane`, and a line that names the type
 and the interfaces it needs.
+
+When the server sets part of the saved layout aside, the window says so once in the layout
+notice dialog of 3.3.
 
 ### 5.9 Welcome and empty states
 

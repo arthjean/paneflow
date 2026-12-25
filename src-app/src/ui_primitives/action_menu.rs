@@ -1127,7 +1127,7 @@ fn heading_row(label: SharedString, lead: Pixels, ui: ColorPalette) -> Div {
         .text_size(HEADING_TEXT)
         .font_weight(FontWeight::MEDIUM)
         .text_color(ui.text_muted_color)
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 fn submenu_row_bounds(parent_width: Pixels) -> Bounds<Pixels> {
