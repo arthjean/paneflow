@@ -328,8 +328,10 @@ fn closing_the_focused_pane_holds_its_session_and_focuses_the_previous_sibling()
     fx.split("a", Direction::Vertical, "b");
     fx.split("b", Direction::Vertical, "c");
     assert_eq!(fx.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
+    let pane = fx.pane_id("b");
+    fx.apply(Op::FocusPane { pane });
     let applied = fx.apply(Op::ClosePane {
-        pane: fx.pane_id("b"),
+        pane,
         undoable_for_secs: 60,
     });
     assert_eq!(fx.shape(0, 0), "V(0.625 a, 0.375 c)");
@@ -836,6 +838,8 @@ fn a_move_that_empties_its_tab_closes_it_and_rehomes_the_sessions() {
         tab: moved,
         workspace: alpha,
         index: Some(0),
+        before: None,
+        focus: true,
     });
     assert_eq!(effects(&applied, &fx), ["rehome c"]);
     assert_eq!(fx.model.state().workspaces[0].tabs[0].id, moved);
@@ -844,6 +848,8 @@ fn a_move_that_empties_its_tab_closes_it_and_rehomes_the_sessions() {
             tab: moved,
             workspace: WorkspaceId(555_555),
             index: None,
+            before: None,
+            focus: true,
         }),
         Err(OpError::NotFound)
     );
@@ -1800,6 +1806,8 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
                 tab: tab.id,
                 workspace: target,
                 index: Some(rng.below(4)),
+                before: None,
+                focus: true,
             }
         }
     })

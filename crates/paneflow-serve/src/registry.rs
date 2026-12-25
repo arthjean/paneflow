@@ -274,7 +274,9 @@ impl Registry {
         authority.client = client;
         let params = &params;
         match &entry.serve {
-            Serve::Ready(handler) => handler(worker, params, ConnectionId::INTERNAL, &authority),
+            Serve::Ready(handler) => worker.noting_visits(client, || {
+                handler(worker, params, ConnectionId::INTERNAL, &authority)
+            }),
             Serve::Closing(handler, after) => {
                 let answer = handler(worker, params, ConnectionId::INTERNAL, &authority);
                 after(worker);
@@ -301,7 +303,9 @@ impl Registry {
         authority.client = Some(connection);
         let params = &params;
         match &entry.serve {
-            Serve::Ready(handler) => handler(worker, params, connection, &authority),
+            Serve::Ready(handler) => worker.noting_visits(Some(connection), || {
+                handler(worker, params, connection, &authority)
+            }),
             Serve::Closing(handler, after) => {
                 let answer = handler(worker, params, connection, &authority);
                 after(worker);

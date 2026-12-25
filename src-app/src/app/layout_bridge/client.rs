@@ -442,6 +442,26 @@ fn call(link: &Link, method: &str, params: Value) -> Result<Value, LinkError> {
     link.call(method, params, CALL_DEADLINE)
 }
 
+fn apply_ops(link: &Link, ops: Vec<Value>) -> Result<Value, LinkError> {
+    let mut asked = json!({"ops": ops});
+    if !link.supports("layout.apply", &asked) {
+        let ops = asked["ops"].as_array_mut().into_iter().flatten();
+        ops.for_each(move_as_an_older_server_does);
+    }
+    call(link, "layout.apply", asked)
+}
+
+fn move_as_an_older_server_does(op: &mut Value) {
+    if op["op"] == "move_tab"
+        && op["focus"] == true
+        && op["before"].is_null()
+        && let Some(fields) = op.as_object_mut()
+    {
+        fields.remove("focus");
+        fields.remove("before");
+    }
+}
+
 fn attach_the_shown_workspace(link: &Link, shown: Option<u64>) {
     let Some(workspace) = shown else {
         return;
@@ -609,34 +629,32 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
             continue;
         };
         let incoming = match request {
-            Request::Apply { token, ops } => {
-                match call(link, "layout.apply", json!({"ops": ops})) {
-                    Ok(applied) => Incoming::Applied {
+            Request::Apply { token, ops } => match apply_ops(link, ops) {
+                Ok(applied) => Incoming::Applied {
+                    token,
+                    ids: placeholder_ids(&applied["ids"]),
+                },
+                Err(error) if error.is_transport() => {
+                    let _ = inbox.send(Incoming::Refused {
                         token,
-                        ids: placeholder_ids(&applied["ids"]),
-                    },
-                    Err(error) if error.is_transport() => {
-                        let _ = inbox.send(Incoming::Refused {
-                            token,
-                            not_found: false,
-                            reason: "unreachable".to_string(),
-                            limit: None,
-                            message: error.message,
-                        });
-                        return true;
-                    }
-                    Err(error) => Incoming::Refused {
-                        token,
-                        not_found: is_not_found(&error),
-                        limit: error
-                            .data
-                            .as_ref()
-                            .and_then(|data| usize::try_from(data["limit"].as_u64()?).ok()),
-                        reason: error.reason().unwrap_or(&error.code).to_string(),
+                        not_found: false,
+                        reason: "unreachable".to_string(),
+                        limit: None,
                         message: error.message,
-                    },
+                    });
+                    return true;
                 }
-            }
+                Err(error) => Incoming::Refused {
+                    token,
+                    not_found: is_not_found(&error),
+                    limit: error
+                        .data
+                        .as_ref()
+                        .and_then(|data| usize::try_from(data["limit"].as_u64()?).ok()),
+                    reason: error.reason().unwrap_or(&error.code).to_string(),
+                    message: error.message,
+                },
+            },
             Request::HoldUnsaved { tabs } => {
                 match call(link, "layout.hold_unsaved", json!({"tabs": tabs})) {
                     Ok(_) => Incoming::UnsavedAnswered { refused: None },
@@ -847,6 +865,54 @@ mod tests {
             relayed(&json!({"event": "tab.created", "payload": {}})),
             None
         );
+    }
+
+    #[test]
+    fn a_tab_dragged_to_another_workspace_moves_on_an_older_server_too() {
+        use crate::test_server::{Relay, TestServer, call};
+        use paneflow_wire::{SilenceLimits, link::LinkHello};
+
+        const PATIENCE: Duration = Duration::from_secs(60);
+        let home = tempfile::tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let config = json!({"default_shell": shell, "shell_integration": false});
+        std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+        let server = TestServer::start(home.path());
+        let ask = |method: &str, params: Value| call(&server.endpoint, method, params, PATIENCE);
+        let [from, to] = ["from", "to"].map(|name| {
+            let made = ask(
+                "workspace.create",
+                json!({"name": name, "cwd": home.path()}),
+            );
+            made["workspace_id"].as_u64().unwrap()
+        });
+        let view = |workspace: u64| ask("workspace.view", json!({"workspace_id": workspace}));
+        let tab = view(from)["tabs"][0]["tab_id"].as_u64().unwrap();
+        let dragged = json!(paneflow_layout::Op::MoveTab {
+            tab: paneflow_layout::TabId(tab),
+            workspace: paneflow_layout::WorkspaceId(to),
+            index: Some(0),
+            before: None,
+            focus: true,
+        });
+        let since = paneflow_api::history::History::shipped()
+            .request_since("layout.apply", &json!({"ops": [dragged.clone()]}));
+        let relay = Arc::new(Relay::default());
+        relay.speaks.store(since - 1, Ordering::Release);
+        let link = Link::open(
+            relay.to("older", &server.endpoint, SilenceLimits::default()),
+            LinkHello::new("window", "paneflow-test", "test"),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(link.revision(), Some(since - 1));
+        let moved = apply_ops(&link, vec![dragged]);
+        assert!(moved.is_ok(), "{moved:?}");
+        let shown = view(to);
+        assert_eq!(shown["tabs"][0]["tab_id"], tab, "{shown}");
+        assert_eq!(shown["active_tab_id"], tab, "{shown}");
+        link.close();
+        server.stop();
     }
 
     #[test]

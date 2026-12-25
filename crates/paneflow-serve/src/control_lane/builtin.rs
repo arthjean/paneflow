@@ -5,10 +5,15 @@ use paneflow_api::{
     methods::{config::KeyBindingRow, surface::SplitDirection},
 };
 use paneflow_host::worker_lane::{BindingOutcome, ERR_NOT_FOUND, LaneError};
-use paneflow_layout::{NewNode, NewPane, NewSurface, NewTab, Op, Preset, SlotId, SurfaceId, TabId};
+use paneflow_layout::{
+    NewNode, NewPane, NewSurface, NewTab, Op, Preset, SlotId, State, Step, SurfaceId, TabId,
+    Toward, WorkspaceId,
+};
 use serde_json::json;
 
+use crate::focus_history::Walked;
 use crate::layout_authority::{ConnectionId, PLACEHOLDER_FLOOR};
+use crate::navigation::{Motion, go_to, show_pane};
 use crate::server::Worker;
 
 #[derive(Debug, PartialEq)]
@@ -22,6 +27,8 @@ enum Action {
     Zoom,
     Equalize,
     Layout(Preset),
+    Focus(Motion),
+    Walk(Walked),
     Client,
 }
 
@@ -41,6 +48,14 @@ const ON_THE_SERVER: &[&str] = &[
     "layout_even_vertical",
     "layout_main_vertical",
     "layout_tiled",
+    "focus_left",
+    "focus_right",
+    "focus_up",
+    "focus_down",
+    "focus_next_pane",
+    "focus_previous_pane",
+    "focus_back",
+    "focus_forward",
 ];
 
 pub fn server_actions() -> impl Iterator<Item = &'static str> {
@@ -49,6 +64,10 @@ pub fn server_actions() -> impl Iterator<Item = &'static str> {
 
 pub fn runs_on_server(name: &str) -> bool {
     destination(name).is_some_and(|action| action != Action::Client)
+}
+
+pub fn starts_at_the_focused_pane(name: &str) -> bool {
+    matches!(destination(name), Some(Action::Focus(_)))
 }
 
 pub(super) fn is_client(name: &str) -> bool {
@@ -72,6 +91,14 @@ fn destination(name: &str) -> Option<Action> {
         "layout_even_vertical" => Action::Layout(Preset::EvenVertical),
         "layout_main_vertical" => Action::Layout(Preset::MainVertical),
         "layout_tiled" => Action::Layout(Preset::Tiled),
+        "focus_left" => Action::Focus(Motion::Toward(Toward::Left)),
+        "focus_right" => Action::Focus(Motion::Toward(Toward::Right)),
+        "focus_up" => Action::Focus(Motion::Toward(Toward::Up)),
+        "focus_down" => Action::Focus(Motion::Toward(Toward::Down)),
+        "focus_next_pane" => Action::Focus(Motion::Pane(Step::Next)),
+        "focus_previous_pane" => Action::Focus(Motion::Pane(Step::Previous)),
+        "focus_back" => Action::Walk(Walked::Back),
+        "focus_forward" => Action::Walk(Walked::Forward),
         _ => paneflow_api::default_bindings::context_for(name).map(|_| Action::Client)?,
     })
 }
@@ -96,9 +123,10 @@ pub(super) fn dispatch(
                 args: binding.args,
             });
         }
-        Action::Split(direction) => {
+        Action::Split(direction) => worker.noting_visits(Some(client), || {
             crate::structural::split_by_key(worker, principal, surface, direction)
-        }
+        }),
+        Action::Walk(way) => return walk_the_visits(worker, principal, client, way),
         action => {
             let shows = matches!(
                 action,
@@ -107,7 +135,13 @@ pub(super) fn dispatch(
                     | Action::PreviousTab
                     | Action::Undo
                     | Action::Zoom
+                    | Action::Focus(_)
             );
+            let surface = if surface == 0 && matches!(action, Action::Focus(_)) {
+                shown_surface(worker, WorkspaceId(workspace)).unwrap_or_default()
+            } else {
+                surface
+            };
             let state = worker.layout.current_state();
             let at = state
                 .find_surface(SurfaceId(surface))
@@ -159,9 +193,18 @@ pub(super) fn dispatch(
                         .is_none()
                         .then_some(at.slot),
                 },
+                Action::Focus(motion) => {
+                    let held = &ws.tabs[tab_index];
+                    match worker.slot_reached(Some(client), held, at.slot, motion, false) {
+                        Some(reached) => show_pane(reached, motion),
+                        None => return Ok(BindingOutcome::Handled),
+                    }
+                }
                 Action::Equalize => Op::Equalize { tab },
                 Action::Layout(preset) => Op::ApplyPreset { tab, preset },
-                Action::Client | Action::Split(_) | Action::Session(_) => unreachable!(),
+                Action::Client | Action::Split(_) | Action::Session(_) | Action::Walk(_) => {
+                    unreachable!()
+                }
             };
             let workspace = ws.id;
             crate::registry::registry()
@@ -184,6 +227,36 @@ pub(super) fn dispatch(
         }
     };
     result.map_err(super::lane_error)?;
+    Ok(BindingOutcome::Handled)
+}
+
+fn walk_the_visits(
+    worker: &Arc<Worker>,
+    principal: &Principal,
+    client: ConnectionId,
+    way: Walked,
+) -> Result<BindingOutcome, LaneError> {
+    let Some(mut walk) = worker.walk_of(client) else {
+        return Ok(BindingOutcome::Handled);
+    };
+    while let Some(surface) = walk.step(way) {
+        let ops = |state: &State| Some(json!({"ops": go_to(state, surface)?}));
+        let Some(ops) = ops(&worker.layout.current_state()) else {
+            continue;
+        };
+        let shown = crate::registry::registry().and_then(|registry| {
+            registry.call(worker, "layout.apply", &ops, principal, Some(client))
+        });
+        match shown {
+            Ok(_) => {}
+            Err(_) if go_to(&worker.layout.current_state(), surface).is_none() => continue,
+            Err(error) => return Err(super::lane_error(error)),
+        }
+        worker.walk_on(client, walk);
+        return Ok(BindingOutcome::Shown {
+            surface: surface.get(),
+        });
+    }
     Ok(BindingOutcome::Handled)
 }
 

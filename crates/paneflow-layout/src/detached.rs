@@ -101,12 +101,14 @@ pub(crate) fn detach(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError>
     }
     let at = s.state.find_surface(surface).ok_or(OpError::NotFound)?;
     let tab = &mut s.state.workspaces[at.workspace_index].tabs[at.tab_index];
-    let held = tab.slot(at.slot).ok_or(OpError::NotFound)?.panes.len();
-    let (taken, next_focus) = if held > 1 {
+    let group = tab.slot(at.slot).ok_or(OpError::NotFound)?;
+    let held = group.panes.len();
+    let (taken, had_the_focus, next_focus) = if held > 1 {
+        let had_the_focus = tab.focused == Some(at.slot) && group.active == at.index;
         let taken = tab
             .edit_slot(at.slot, |group| group.take(at.index))
             .ok_or(OpError::NotFound)?;
-        (taken, None)
+        (taken, had_the_focus, None)
     } else {
         let Lifted {
             mut slot,
@@ -115,7 +117,7 @@ pub(crate) fn detach(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError>
             ..
         } = lift_slot(tab, at.slot, Reflow::ShareSpace)?;
         let taken = slot.panes.pop().ok_or(OpError::NotFound)?;
-        (taken, neighbor.filter(|_| was_focused))
+        (taken, was_focused, neighbor)
     };
     let emptied = tab.holds_no_pane();
     s.state.workspaces[at.workspace_index]
@@ -124,7 +126,9 @@ pub(crate) fn detach(s: &mut Scratch, surface: SurfaceId) -> Result<(), OpError>
     if emptied {
         return remove_tab(s, at.workspace_index, at.tab_index, None);
     }
-    s.focus(next_focus);
+    if had_the_focus {
+        s.give_the_focus_back(at.tab, next_focus);
+    }
     Ok(())
 }
 

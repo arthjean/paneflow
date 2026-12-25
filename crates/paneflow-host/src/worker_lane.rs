@@ -21,6 +21,7 @@ pub struct LaneCaller<'a> {
     pub client_id: &'a str,
     pub principal: &'a Principal,
     pub peer: Option<&'a PeerIdentity>,
+    pub user: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

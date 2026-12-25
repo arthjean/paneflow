@@ -115,6 +115,8 @@ fn a_pane_whose_tab_left_comes_back_in_a_new_tab_of_its_workspace() {
         tab: moved,
         workspace: beta,
         index: None,
+        before: None,
+        focus: true,
     });
     let applied = fx.apply(Op::UndoClose { tab: None });
     assert_eq!(effects(&applied, &fx), ["reattach c"]);

@@ -5,6 +5,7 @@ mod effects;
 mod gestures;
 #[cfg(test)]
 mod guard;
+mod navigate;
 mod project;
 mod select;
 mod stage;
@@ -26,6 +27,7 @@ use crate::pane::{Pane, PaneSurface};
 use crate::workspace::Workspace;
 
 pub(crate) use effects::HeldSurface;
+pub(crate) use navigate::PaneMotion;
 
 pub(crate) type Spawner =
     Box<dyn FnOnce(&mut PaneFlowApp, u64, &mut Context<PaneFlowApp>) -> PaneSurface>;
@@ -50,6 +52,7 @@ pub(crate) struct LayoutBridge {
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
     focus_sent: Option<SlotId>,
+    focus_awaits_a_close: bool,
 }
 
 impl Default for LayoutBridge {
@@ -80,6 +83,7 @@ impl LayoutBridge {
             held: HashMap::new(),
             sync: sync::LayoutSync::default(),
             focus_sent: None,
+            focus_awaits_a_close: false,
         }
     }
 

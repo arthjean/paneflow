@@ -375,6 +375,12 @@ impl Tab {
             .map(|slot| slot.id)
     }
 
+    pub fn slot_with_the_focus(&self) -> Option<SlotId> {
+        self.focused
+            .filter(|slot| self.shows(*slot))
+            .or_else(|| self.first_shown_slot())
+    }
+
     pub(crate) fn root_of_mut(&mut self, slot: SlotId) -> Option<&mut Node> {
         self.roots_mut().find(|root| root.contains(slot))
     }
@@ -392,6 +398,14 @@ impl Tab {
         } else {
             self.zoomed
         }
+    }
+
+    pub(crate) fn hides_behind_a_zoom(&self, slot: SlotId) -> bool {
+        let zoomed = match self.layer_of(slot) {
+            Some(_) => self.floating_zoomed,
+            None => self.floating_zoomed.or(self.zoomed),
+        };
+        zoomed.is_some_and(|zoomed| zoomed != slot)
     }
 
     pub(crate) fn show_layer_of(&mut self, slot: SlotId) {
@@ -547,6 +561,13 @@ impl State {
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
         let (ws, tab) = self.find_tab(id)?;
         self.workspaces.get(ws)?.tabs.get(tab)
+    }
+
+    pub fn find_split(&self, id: SplitId) -> Option<(usize, usize)> {
+        self.workspaces.iter().enumerate().find_map(|(ws, held)| {
+            let holds = |tab: &Tab| tab.roots().any(|root| root.split(id).is_some());
+            Some((ws, held.tabs.iter().position(holds)?))
+        })
     }
 
     pub fn find_slot(&self, id: SlotId) -> Option<(usize, usize)> {

@@ -881,6 +881,16 @@ impl SessionHost {
         }
     }
 
+    pub fn terminals_transferred(
+        &self,
+        mover: Option<(&str, &paneflow_api::Principal)>,
+        sessions: &[SessionId],
+    ) {
+        if let Some(shared) = self.control_shared.get() {
+            shared.own_transferred(self, mover, sessions);
+        }
+    }
+
     pub fn declare_hosts(&self, declared: crate::server::DeclaredHosts) -> std::io::Result<()> {
         self.control_shared().declare_hosts(self.home(), declared)
     }

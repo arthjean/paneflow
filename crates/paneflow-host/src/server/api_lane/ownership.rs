@@ -613,6 +613,48 @@ impl ControlShared {
         principal: &Principal,
         sessions: &[SessionId],
     ) {
+        self.take_for(host, client, principal, sessions, "undo");
+    }
+
+    pub(crate) fn own_transferred(
+        &self,
+        host: &SessionHost,
+        mover: Option<(&str, &Principal)>,
+        sessions: &[SessionId],
+    ) {
+        if let Some((client, principal)) = mover {
+            self.take_for(host, client, principal, sessions, "take");
+        }
+        let mover = mover.map(|(client, _)| client);
+        let mut owners = self.owners(host);
+        for session in sessions {
+            let Some(surface) = owners.get_mut(session) else {
+                continue;
+            };
+            let address = terminal_address(host, session);
+            surface.reconcile_address(host, session, address);
+            if mover.is_some() && surface.owner.as_deref() == mover {
+                continue;
+            }
+            let told = surface.followers();
+            let previous = surface.owner.clone();
+            let generation = surface.generation;
+            surface.retain_claims(
+                |claim| !claim.take,
+                eligible_owner(host, session, generation, address),
+            );
+            surface.publish_to(host, session, previous, "detach", &told);
+        }
+    }
+
+    fn take_for(
+        &self,
+        host: &SessionHost,
+        client: &str,
+        principal: &Principal,
+        sessions: &[SessionId],
+        reason: &str,
+    ) {
         let mut owners = self.owners(host);
         if !self.hub.connected_clients().iter().any(|id| id == client) {
             return;
@@ -647,7 +689,7 @@ impl ControlShared {
             surface.reconcile_address(host, session, address);
             let previous = surface.owner.clone();
             surface.claim(claim, None);
-            surface.publish(host, session, previous, "undo");
+            surface.publish(host, session, previous, reason);
         }
     }
 

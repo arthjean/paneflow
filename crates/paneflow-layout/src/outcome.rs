@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use paneflow_config::schema::SessionId;
+
 use crate::ids::{LayerId, PaneId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{Node, State, Tab};
 
@@ -25,6 +27,7 @@ pub struct Outcome {
     pub created_layers: Vec<LayerId>,
     pub zoom: Option<Zoomed>,
     pub reopened: Option<Reopened>,
+    pub transferred: Vec<SessionId>,
 }
 
 impl Outcome {
@@ -42,6 +45,7 @@ impl Outcome {
                 })
             }),
             reopened: None,
+            transferred: Vec::new(),
         }
     }
 }

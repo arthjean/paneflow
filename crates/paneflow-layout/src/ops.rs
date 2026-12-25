@@ -15,7 +15,7 @@ use crate::model::{
 use crate::outcome::Reopened;
 use crate::reopen;
 use crate::session::empty_tab;
-use crate::tree;
+use crate::tree::{self, Cut};
 use crate::undo::{
     ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, Closer, FloatedAt, Frame,
     GroupedAt, UndoHistory, held_for_ms,
@@ -161,6 +161,11 @@ pub enum Op {
     FocusPane {
         pane: SlotId,
     },
+    ShowPane {
+        pane: SlotId,
+        #[serde(default)]
+        raise: bool,
+    },
     SelectTab {
         tab: TabId,
     },
@@ -239,7 +244,12 @@ pub enum Op {
     MoveTab {
         tab: TabId,
         workspace: WorkspaceId,
+        #[serde(default)]
         index: Option<usize>,
+        #[serde(default)]
+        before: Option<TabId>,
+        #[serde(default)]
+        focus: bool,
     },
     ReorderTab {
         tab: TabId,
@@ -449,6 +459,7 @@ impl Op {
             Self::CloseTab { .. } => "close_tab",
             Self::CloseWorkspace { .. } => "close_workspace",
             Self::FocusPane { .. } => "focus_pane",
+            Self::ShowPane { .. } => "show_pane",
             Self::SelectTab { .. } => "select_tab",
             Self::SelectWorkspace { .. } => "select_workspace",
             Self::RenameSurface { .. } => "rename_surface",
@@ -500,7 +511,9 @@ pub(crate) struct Scratch {
     pub(crate) focus: Option<SlotId>,
     pub(crate) zoom: Option<(SlotId, bool)>,
     pub(crate) reopened: Option<Reopened>,
+    pub(crate) transferred: Vec<SessionId>,
     pub(crate) closer: Option<Closer>,
+    pub(crate) visited: Vec<SurfaceId>,
     pub(crate) now_ms: u64,
     pub(crate) limits: Limits,
 }
@@ -550,10 +563,39 @@ impl Scratch {
         }
     }
 
+    pub(crate) fn give_the_focus_back(&mut self, tab: TabId, neighbor: Option<SlotId>) {
+        let visited = self.visited.iter().find_map(|surface| {
+            let at = self.state.find_surface(*surface)?;
+            let shown = at.tab == tab && !self.state.tab(tab)?.hides_behind_a_zoom(at.slot);
+            shown.then_some((at.slot, at.index))
+        });
+        let Some((slot, index)) = visited else {
+            return self.focus(neighbor);
+        };
+        if let Ok(tab) = tab_mut(&mut self.state, tab) {
+            tab.edit_slot(slot, |group| group.active = index);
+        }
+        self.focus(Some(slot));
+    }
+
+    fn tab_last_visited_in(&self, workspace: WorkspaceId) -> Option<usize> {
+        self.visited.iter().find_map(|surface| {
+            let at = self.state.find_surface(*surface)?;
+            (at.workspace == workspace).then_some(at.tab_index)
+        })
+    }
+
     fn focus_first_of_shown(&mut self) {
         let pane = shown_index(&self.state)
             .and_then(|idx| self.state.workspaces[idx].active_tab())
             .and_then(Tab::first_shown_slot);
+        self.focus(pane);
+    }
+
+    fn keep_the_focus_of_shown(&mut self) {
+        let pane = shown_index(&self.state)
+            .and_then(|idx| self.state.workspaces[idx].active_tab())
+            .and_then(Tab::slot_with_the_focus);
         self.focus(pane);
     }
 }
@@ -596,7 +638,9 @@ fn address_slots(state: &State, op: &mut Op) {
         Op::Split { target, .. } | Op::MoveSurface { target, .. } | Op::MovePane { target, .. } => {
             vec![target]
         }
-        Op::AddSurface { pane, .. } | Op::FocusPane { pane } => vec![pane],
+        Op::AddSurface { pane, .. } | Op::FocusPane { pane } | Op::ShowPane { pane, .. } => {
+            vec![pane]
+        }
         Op::ResizePane { before, after, .. } => vec![before, after],
         Op::SetZoom { pane, .. } => pane.iter_mut().collect(),
         Op::PlaceSurface { place, .. } => place.target_mut().into_iter().collect(),
@@ -618,6 +662,7 @@ fn bring_forward(s: &mut Scratch, pane: SlotId) -> Result<(), OpError> {
 
 pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
     if let Op::FocusPane { pane }
+    | Op::ShowPane { pane, .. }
     | Op::SetZoom {
         pane: Some(pane), ..
     } = op
@@ -670,6 +715,7 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             undoable_for_secs,
         } => close_workspace(s, workspace, focus, s.held_for(undoable_for_secs)),
         Op::FocusPane { pane } => focus_pane(s, pane),
+        Op::ShowPane { pane, raise } => show_pane(s, pane, raise),
         Op::SelectTab { tab } => select_tab(s, tab),
         Op::SelectWorkspace { workspace, focus } => select_workspace(s, workspace, focus),
         Op::RenameSurface { surface, name } => {
@@ -754,7 +800,9 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             tab,
             workspace,
             index,
-        } => move_tab(s, tab, workspace, index),
+            before,
+            focus,
+        } => move_tab(s, tab, workspace, (index, before), focus),
         Op::ReorderTab { tab, to } => reorder_tab(s, tab, to),
         Op::ReorderWorkspace {
             workspace,
@@ -1013,6 +1061,19 @@ fn split(
     ratio: Option<f32>,
 ) -> Result<(), OpError> {
     let share = share_of_before(ratio)?;
+    if let Some(divided) = whole_split(&s.state, target) {
+        return split_a_split(
+            s,
+            divided,
+            Cut {
+                direction,
+                edge,
+                share,
+            },
+            new,
+            focus,
+        );
+    }
     let tab = tab_of_slot(&mut s.state, target)?;
     if tab.zoom_covering(target).is_some() {
         return Err(OpError::Zoomed);
@@ -1022,6 +1083,43 @@ fn split(
     let Scratch { state, counter, .. } = s;
     let tab = tab_of_slot(state, target)?;
     split_with(tab, target, direction, edge, share, added, counter)?;
+    if focus {
+        s.focus(first);
+    }
+    Ok(())
+}
+
+fn whole_split(state: &State, target: SlotId) -> Option<(usize, usize, SplitId)> {
+    let split = SplitId(target.0);
+    let (ws, tab) = state.find_split(split)?;
+    Some((ws, tab, split))
+}
+
+fn split_a_split(
+    s: &mut Scratch,
+    (ws, tab, divided): (usize, usize, SplitId),
+    cut: Cut,
+    new: NewNode,
+    focus: bool,
+) -> Result<(), OpError> {
+    let held = &s.state.workspaces[ws].tabs[tab];
+    let tiled = |root: &Node| root.split(divided).is_some();
+    let zoomed = if held.root.as_ref().is_some_and(tiled) {
+        held.zoomed
+    } else {
+        held.floating_zoomed
+    };
+    if zoomed.is_some() {
+        return Err(OpError::Zoomed);
+    }
+    let added = build_node(s, new)?;
+    let first = first_placed(&added);
+    let id = SplitId(s.counter.allocate());
+    s.state.workspaces[ws].tabs[tab]
+        .roots_mut()
+        .find_map(|root| root.split_node_mut(divided))
+        .ok_or(OpError::NotFound)?
+        .wrap(id, added, cut);
     if focus {
         s.focus(first);
     }
@@ -1054,7 +1152,7 @@ pub(crate) fn split_with(
     added: Node,
     counter: &IdSource,
 ) -> Result<(), OpError> {
-    let cut = tree::Cut {
+    let cut = Cut {
         direction,
         edge,
         share,
@@ -1115,13 +1213,17 @@ fn open_tab(
         active.root = tab.root;
         return Ok(());
     }
+    place_tab_beside_the_shown_one(ws, tab, focus);
+    Ok(())
+}
+
+fn place_tab_beside_the_shown_one(ws: &mut Workspace, tab: Tab, focus: bool) {
     let shown = ws.active_tab;
     let fills_the_workspace = ws.is_empty_shell();
     place_tab(ws, tab);
     if !focus && !fills_the_workspace {
         ws.active_tab = shown;
     }
-    Ok(())
 }
 
 pub(crate) fn place_tab(ws: &mut Workspace, tab: Tab) {
@@ -1222,8 +1324,12 @@ pub(crate) fn lift_slot(tab: &mut Tab, pane: SlotId, reflow: Reflow) -> Result<L
             (closed.node, closed.slot, closed.focus)
         }
         Reflow::ShareSpace => {
+            let order = root.slot_ids();
+            let at = order.iter().position(|held| *held == pane).unwrap_or(0);
+            let beside = order.get(at.wrapping_sub(1)).or(order.get(at + 1));
+            let neighbor = beside.copied();
             let (rest, removed) = root.remove_slot(pane);
-            (rest, removed, None)
+            (rest, removed, neighbor)
         }
     };
     let removed = removed.ok_or(OpError::NotFound)?;
@@ -1304,8 +1410,8 @@ fn close_pane(s: &mut Scratch, pane: SlotId, hold: Option<Hold>) -> Result<(), O
     if undoable && layer.is_none() {
         tab.zoomed = None;
     }
-    if was_focused || (undoable && layer.is_none()) {
-        s.focus(neighbor);
+    if was_focused {
+        s.give_the_focus_back(tab_id, neighbor);
     }
     let record = ClosedRecord::Pane(ClosedPane {
         workspace: ws_id,
@@ -1330,6 +1436,8 @@ fn close_grouped(
     let (ws_idx, tab_idx) = s.state.find_slot(slot).ok_or(OpError::NotFound)?;
     let workspace = s.state.workspaces[ws_idx].id;
     let tab = &mut s.state.workspaces[ws_idx].tabs[tab_idx];
+    let tab_id = tab.id;
+    let had_the_focus = tab.focused == Some(slot);
     let (removed, active) = tab
         .edit_slot(slot, |group| {
             let active = group.active == index;
@@ -1346,6 +1454,9 @@ fn close_grouped(
         before: tab.root_of_mut(slot).map(|root| Frame::of(root)),
         after: None,
     });
+    if had_the_focus && active {
+        s.give_the_focus_back(tab_id, None);
+    }
     close(s, record, hold);
     Ok(())
 }
@@ -1398,6 +1509,7 @@ pub(crate) fn remove_tab(
     let shown = shown_index(&s.state) == Some(ws_idx);
     let ws = &mut s.state.workspaces[ws_idx];
     let ws_id = ws.id;
+    let was_active = ws.active_tab == tab_idx;
     let removed = ws.tabs.remove(tab_idx);
     if !ws.detached.is_empty() {
         keep_a_tab(ws, &s.counter);
@@ -1406,10 +1518,13 @@ pub(crate) fn remove_tab(
         Some(Box::new(remove_workspace(s, ws_idx)))
     } else {
         settle_active_tab(ws, tab_idx);
+        if was_active && let Some(visited) = s.tab_last_visited_in(ws_id) {
+            s.state.workspaces[ws_idx].active_tab = visited;
+        }
         None
     };
     if shown {
-        s.focus_first_of_shown();
+        s.keep_the_focus_of_shown();
     }
     if removed.holds_no_pane() {
         return Ok(());
@@ -1480,6 +1595,26 @@ fn focus_pane(s: &mut Scratch, pane: SlotId) -> Result<(), OpError> {
     let tab = tab_of_slot(&mut s.state, pane)?;
     tab.show_layer_of(pane);
     tab.remember_focus(pane);
+    Ok(())
+}
+
+fn show_pane(s: &mut Scratch, pane: SlotId, raise: bool) -> Result<(), OpError> {
+    let (ws, tab) = s.state.find_slot(pane).ok_or(OpError::NotFound)?;
+    show_tab(&mut s.state, ws, tab);
+    let held = &mut s.state.workspaces[ws].tabs[tab];
+    match held
+        .floating
+        .iter()
+        .position(|layer| layer.root.contains(pane))
+    {
+        Some(index) if raise => {
+            let layer = held.floating.remove(index);
+            held.floating.push(layer);
+        }
+        Some(_) => {}
+        None => held.zoomed = held.zoomed.filter(|zoomed| *zoomed == pane),
+    }
+    s.focus(Some(pane));
     Ok(())
 }
 
@@ -1996,30 +2131,43 @@ fn move_tab(
     s: &mut Scratch,
     tab: TabId,
     workspace: WorkspaceId,
-    index: Option<usize>,
+    (index, before): (Option<usize>, Option<TabId>),
+    focus: bool,
 ) -> Result<(), OpError> {
     let (src_ws, src_tab) = s.state.find_tab(tab).ok_or(OpError::NotFound)?;
     let dest_ws = s
         .state
         .workspace_index(workspace)
         .ok_or(OpError::NotFound)?;
-    if src_ws == dest_ws {
+    if src_ws == dest_ws || index.is_some() && before.is_some() {
         return Err(OpError::Invalid);
     }
+    let index = match before {
+        Some(before) => Some(
+            s.state.workspaces[dest_ws]
+                .tab_index(before)
+                .ok_or(OpError::NotFound)?,
+        ),
+        None => index,
+    };
     let ws = &mut s.state.workspaces[src_ws];
     let moved = ws.tabs.remove(src_tab);
     settle_active_tab(ws, src_tab);
     keep_a_tab(ws, &s.counter);
     let target = s.state.workspaces[dest_ws].id;
-    rehome(s, moved.panes().filter_map(pane_session).collect(), target);
+    let sessions: Vec<SessionId> = moved.panes().filter_map(pane_session).collect();
+    s.transferred.clone_from(&sessions);
+    rehome(s, sessions, target);
     let dest = &mut s.state.workspaces[dest_ws];
-    place_tab(dest, moved);
+    place_tab_beside_the_shown_one(dest, moved, focus);
     if let Some(index) = index {
         let last = dest.tabs.len() - 1;
         reorder_in(dest, last, index.min(last));
     }
-    point_at(&mut s.state, dest_ws);
-    s.focus_first_of_shown();
+    if focus {
+        point_at(&mut s.state, dest_ws);
+    }
+    s.keep_the_focus_of_shown();
     Ok(())
 }
 
@@ -2452,7 +2600,7 @@ fn close_layer(s: &mut Scratch, layer: LayerId, hold: Option<Hold>) -> Result<()
         focused: last,
     });
     if was_focused {
-        s.focus(next);
+        s.give_the_focus_back(id, next);
     }
     close(s, record, hold);
     Ok(())

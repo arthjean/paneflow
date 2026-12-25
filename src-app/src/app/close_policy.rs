@@ -156,6 +156,9 @@ impl PaneFlowApp {
         } else {
             0
         };
+        if let Some(window) = window.as_deref() {
+            self.note_layout_focus(window, cx);
+        }
         match target {
             CloseTarget::FloatingWindow(layer) => self.close_floating_window(layer, cx),
             CloseTarget::Pane(pane) => {

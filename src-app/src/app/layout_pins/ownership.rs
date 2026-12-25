@@ -403,12 +403,10 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
     focus_reaches(&mut rig, &note, "the note pane");
 
     shared.take();
-    rig.cx.simulate_keystrokes("alt-left");
-    focus_reaches(&mut rig, &pane, "the default focus-left key");
+    rig.act(|_, window, cx| window.dispatch_action(Box::new(crate::FocusLeft), cx));
+    focus_reaches(&mut rig, &pane, "the focus-left command");
     play(rig.cx);
-    shared.viewer_owns(
-        "the default focus-left key, matched by the server keymap, takes the terminal it focuses",
-    );
+    shared.viewer_owns("the focus-left command of the user takes the terminal it focuses");
 
     click_on(&mut rig, "layout-child-1");
     focus_reaches(&mut rig, &note, "a click on the note");
@@ -504,10 +502,8 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     std::fs::write(paneflow_home::init_lua_path_in(&home), NEXT_TAB_LUA).expect("init.lua");
     let mut shared = SharedTerminal::start_in(&home);
     let (other_tab, other_session) = shared.open_tab();
-    let (shared_surface, shared_session) = shared.surface();
     let viewer = shared.viewer();
     let in_other_tab = shared.window_viewer(other_tab, other_session);
-    let beside = shared.window_viewer(shared_surface, shared_session);
     let (terminal, pane, typing, typing_pane) = rig.act(move |app, window, cx| {
         crate::ui_primitives::set_reduce_motion(false, cx);
         let ws_id = next_workspace_id_in(None);
@@ -559,6 +555,8 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     }
 
     let shared_pane = pane.clone();
+    let (beside_surface, beside_session) = shared.split_beside();
+    let beside = shared.window_viewer(beside_surface, beside_session);
     let typing_beside = rig.act(move |app, _, cx| {
         let workspace = app.active_workspace().expect("the workspace").id;
         let typing = cx.new(|cx| beside(workspace, cx));
@@ -571,11 +569,19 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     focus_reaches(&mut rig, &typing_beside.1, "the pane beside the shared one");
     shared.take();
     rig.cx.simulate_keystrokes("alt-left");
-    focus_reaches(&mut rig, &pane, "the focus-left key typed in a terminal");
-    play(rig.cx);
-    shared.viewer_owns(
-        "the focus-left key typed in a terminal, matched by the server keymap, takes the terminal it focuses",
-    );
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.act(|app, _, cx| app.process_lua_config_frames(cx));
+        rig.cx.run_until_parked();
+        if shared.viewer_owns_now() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the focus-left key typed in a terminal takes the terminal the server focuses"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     rig.act(|app, _, cx| {
         app.workspaces.clear();

@@ -3,6 +3,7 @@ mod events;
 mod ids;
 mod limits;
 mod model;
+mod navigate;
 mod ops;
 mod outcome;
 mod reopen;
@@ -26,6 +27,7 @@ pub use model::{
     Node, Pane, Slot, Split, State, Surface, SurfaceLocation, Tab, TabExtras, Workspace,
     WorkspaceExtras,
 };
+pub use navigate::{Step, Toward};
 pub use ops::{
     Edge, MAX_LABEL_CHARS, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset,
     explicit_name, numbered_label, workspace_title,
@@ -34,9 +36,9 @@ pub use outcome::{Outcome, Reopened, Zoomed};
 pub use saved::{Resumed, resume};
 pub use session::{Loaded, export, export_node, load};
 pub use undo::{
-    ClosedDetached, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, Closer,
-    FloatedAt, Frame, GroupedAt, HeldSession, MAX_CLOSED_RECORDS, MAX_UNDOABLE_SECS, UndoHistory,
-    WINDOW_UNDOABLE_SECS,
+    AskedBy, ClosedDetached, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,
+    Closer, FloatedAt, Frame, GroupedAt, HeldSession, MAX_CLOSED_RECORDS, MAX_UNDOABLE_SECS,
+    UndoHistory, WINDOW_UNDOABLE_SECS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,23 +275,24 @@ impl Model {
         self.apply_for(Some(Closer::LOCAL), op, now_ms)
     }
 
-    pub fn apply_for(
+    pub fn apply_for<'a>(
         &mut self,
-        closer: Option<Closer>,
+        by: impl Into<AskedBy<'a>>,
         op: Op,
         now_ms: u64,
     ) -> Result<Applied, OpError> {
         let ids = self.counter.clone();
-        self.apply_with_ids(closer, op, now_ms, &ids)
+        self.apply_with_ids(by, op, now_ms, &ids)
     }
 
-    pub fn apply_with_ids(
+    pub fn apply_with_ids<'a>(
         &mut self,
-        closer: Option<Closer>,
+        by: impl Into<AskedBy<'a>>,
         op: Op,
         now_ms: u64,
         ids: &IdSource,
     ) -> Result<Applied, OpError> {
+        let AskedBy { closer, visited } = by.into();
         let mut scratch = ops::Scratch {
             state: self.state.clone(),
             counter: ids.fork(),
@@ -299,7 +302,9 @@ impl Model {
             focus: None,
             zoom: None,
             reopened: None,
+            transferred: Vec::new(),
             closer,
+            visited: visited.to_vec(),
             now_ms,
             limits: self.limits,
         };
@@ -318,6 +323,7 @@ impl Model {
             && scratch.effects.is_empty();
         let outcome = Outcome {
             reopened: scratch.reopened,
+            transferred: scratch.transferred,
             ..Outcome::between(&self.state, &scratch.state, scratch.zoom)
         };
         if unchanged {

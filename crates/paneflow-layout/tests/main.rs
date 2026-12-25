@@ -9,6 +9,7 @@ mod groups;
 mod leases;
 mod limits;
 mod model;
+mod navigate;
 mod sequences;
 mod tree;
 mod undo;

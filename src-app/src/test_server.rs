@@ -1,7 +1,7 @@
 use std::io;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -339,6 +339,7 @@ pub(crate) struct Relay {
     pub(crate) ignores_new_control_links: AtomicBool,
     pub(crate) dialed: AtomicUsize,
     pub(crate) lag_ms: AtomicU64,
+    pub(crate) speaks: AtomicU32,
     wires: Mutex<Vec<Arc<Wire>>>,
 }
 
@@ -416,6 +417,25 @@ fn opens_a_control_link(payload: &[u8]) -> bool {
     payload.starts_with(b"GET /api/control ")
 }
 
+fn claiming_revision(payload: &[u8], older: u32) -> Vec<u8> {
+    const COMPRESSED: u8 = 0x40;
+    let mut payload = payload.to_vec();
+    let Some(frame) = first_frame(&payload)
+        .filter(|frame| older != 0 && frame.is_text && payload[0] & COMPRESSED == 0)
+    else {
+        return payload;
+    };
+    let text = String::from_utf8_lossy(&frame.content);
+    let named = format!("\"api_revision\":{}", paneflow_api::history::API_REVISION);
+    if let Some(at) = text.find(&named) {
+        let older = format!("\"api_revision\":{older:>2}");
+        for (index, (was, is)) in named.bytes().zip(older.bytes()).enumerate() {
+            payload[frame.content_at + at + index] ^= was ^ is;
+        }
+    }
+    payload
+}
+
 fn is_a_resume(payload: &[u8]) -> bool {
     const MASKED_BINARY: u8 = 0x82;
     const MASKED: u8 = 0x80;
@@ -479,7 +499,8 @@ impl RemoteStream for HeldWire {
         std::thread::sleep(Duration::from_millis(
             wire.relay.lag_ms.load(Ordering::Acquire),
         ));
-        wire.writer.lock().unwrap().send_all(payload, timeout)
+        let payload = claiming_revision(payload, wire.relay.speaks.load(Ordering::Acquire));
+        wire.writer.lock().unwrap().send_all(&payload, timeout)
     }
 
     fn break_off(&self) {

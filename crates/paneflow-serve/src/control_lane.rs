@@ -1,6 +1,6 @@
 mod builtin;
 
-pub use builtin::{runs_on_server, server_actions};
+pub use builtin::{runs_on_server, server_actions, starts_at_the_focused_pane};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -83,6 +83,7 @@ impl ControlLane {
             caller.principal.clone(),
             caller.client_id,
             caller.peer,
+            caller.user.as_deref(),
         );
         if known.is_none() && clients.stays_connected(caller.client_id) {
             worker.layout.arrive(connection);
@@ -671,6 +672,8 @@ impl WorkerLane for ControlLane {
                 paneflow_api::methods::surface::SplitDirection::Horizontal
             },
             surface_id: Some(split.anchor),
+            split_id: None,
+            tab_id: None,
             cwd: split.cwd,
             command: Some(split.command),
             prompt: None,
@@ -859,6 +862,7 @@ mod tests {
                     client_id: kind,
                     principal: &table_principal(kind, &calling_pane),
                     peer: None,
+                    user: None,
                 },
                 "action.invoke",
                 invoke.clone(),
@@ -885,6 +889,7 @@ mod tests {
                     client_id: "unverified",
                     principal: &Principal::External,
                     peer: None,
+                    user: None,
                 },
                 "action.invoke",
                 invoke.clone(),
@@ -898,6 +903,63 @@ mod tests {
         host.request_shutdown(true).unwrap();
         server.stop().unwrap();
     }
+    #[test]
+    fn a_client_without_a_known_user_has_no_history_to_go_back_in() {
+        let home = tempfile::tempdir().unwrap();
+        let running = crate::test_host::open_worker(home.path(), Default::default());
+        let lane = ControlLane::new(running.worker());
+        let ask = |user: Option<&str>, method: &str, params: Value| {
+            let caller = LaneCaller {
+                client_id: user.unwrap_or("someone"),
+                principal: &Principal::Window,
+                peer: None,
+                user: user.map(str::to_string),
+            };
+            lane.call(&caller, method, params)
+                .unwrap_or_else(|error| panic!("{method}: {error:?}"))
+        };
+        let shown = || crate::focus_history::Place::shown(&running.worker().layout.current_state());
+        let landed_after_a_close = |user: Option<&str>| {
+            ask(user, "workspace.create", json!({"cwd": home.path()}));
+            let first = shown().unwrap().surface.get();
+            let split = |beside: u64| {
+                let asked =
+                    json!({"surface_id": beside, "direction": "vertical", "cwd": home.path()});
+                ask(user, "surface.split", asked)["surface_id"]
+                    .as_u64()
+                    .unwrap()
+            };
+            let second = split(first);
+            let third = split(second);
+            for surface in [second, first, third] {
+                ask(user, "surface.focus", json!({"surface_id": surface}));
+            }
+            let went_back = ask(user, "focus_history.reverse", json!({}));
+            ask(user, "surface.focus", json!({"surface_id": third}));
+            ask(user, "surface.close", json!({"surface_id": third}));
+            let landed = shown().unwrap().surface.get();
+            (
+                went_back["reversed"] == true,
+                landed == first,
+                landed == second,
+            )
+        };
+        assert_eq!(landed_after_a_close(Some("me")), (true, true, false));
+        assert_eq!(landed_after_a_close(None), (false, false, true));
+
+        let left = shown().unwrap().surface.get();
+        let state = running.worker().layout.current_state();
+        let others = state.surfaces().map(|surface| surface.id.get());
+        let other = others.into_iter().find(|surface| *surface != left).unwrap();
+        ask(Some("me"), "surface.focus", json!({"surface_id": other}));
+        let went_back = ask(Some("me"), "focus_history.reverse", json!({}));
+        assert_eq!(
+            went_back["surface_id"], left,
+            "the pane left counts even when another client showed it: {went_back}"
+        );
+        running.stop();
+    }
+
     #[test]
     fn builtins_keep_the_callers_authority_and_return_window_actions_to_the_host() {
         use paneflow_host::client_key::Chord;
@@ -921,6 +983,7 @@ mod tests {
                 reason: "the peer exited".into(),
             },
             peer: None,
+            user: None,
         };
         let refused = lane
             .handle_binding(&caller, 1, 1, BindingRequest::Key(typed("x")))
@@ -931,6 +994,7 @@ mod tests {
             client_id: "window",
             principal: &Principal::Window,
             peer: None,
+            user: None,
         };
         assert_eq!(
             lane.handle_binding(&caller, 1, 1, BindingRequest::Key(typed("y")))
@@ -982,6 +1046,7 @@ mod tests {
                         client_id: &client_id,
                         principal: &principal,
                         peer: None,
+                        user: None,
                     },
                     method,
                     params,

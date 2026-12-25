@@ -165,6 +165,19 @@ struct Doubt {
 }
 
 impl Caller {
+    fn on_the_lane<'a>(&'a self, client_id: &'a str) -> LaneCaller<'a> {
+        LaneCaller {
+            client_id,
+            principal: &self.principal,
+            peer: self.peer.as_deref(),
+            user: match (&self.principal, &self.identity) {
+                (Principal::Unverified { .. }, _) => None,
+                (_, Some(identity)) => super::identity::user_of(identity),
+                (_, None) => Some(super::identity::THIS_USER.to_string()),
+            },
+        }
+    }
+
     fn process(&self) -> Option<data::ProcessKey> {
         self.peer
             .as_ref()
@@ -1561,11 +1574,7 @@ impl HostApi {
                 format!("{method} is served by the Paneflow server, and this host runs no worker"),
             ));
         };
-        let caller = LaneCaller {
-            client_id: call.client_id,
-            principal: &call.principal.principal,
-            peer: call.principal.peer.as_deref(),
-        };
+        let caller = call.principal.on_the_lane(call.client_id);
         lane.call(&caller, method, std::mem::take(&mut call.payload))
             .map_err(worker_error)
     }
@@ -1625,11 +1634,7 @@ impl HostApi {
             .worker_lane()
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no keymap"))?;
         let desk = KeyDesk {
-            caller: LaneCaller {
-                client_id: call.client_id,
-                principal,
-                peer: call.principal.peer.as_deref(),
-            },
+            caller: call.principal.on_the_lane(call.client_id),
             identity: call.principal,
             revision: call.revision,
             lane,
@@ -2183,11 +2188,7 @@ impl HostApi {
                 format!("{method} is served by the Paneflow server, and this host runs no worker"),
             ));
         };
-        let caller = LaneCaller {
-            client_id: call.client_id,
-            principal: &call.principal.principal,
-            peer: call.principal.peer.as_deref(),
-        };
+        let caller = call.principal.on_the_lane(call.client_id);
         let sink = self.shared.start_follow(call.client_id, method);
         lane.follow(&caller, method, stream_params, sink)
             .inspect_err(|_| {
@@ -2313,11 +2314,7 @@ impl HostApi {
                     ),
                 ));
             };
-            let caller = LaneCaller {
-                client_id: call.client_id,
-                principal: &call.principal.principal,
-                peer: call.principal.peer.as_deref(),
-            };
+            let caller = call.principal.on_the_lane(call.client_id);
             let sink = self.shared.attachment_sink(
                 call.client_id,
                 Arc::clone(&attachment),
@@ -2746,11 +2743,7 @@ impl HostApi {
         let lane = self.host.worker_lane().ok_or_else(|| {
             ApiError::new(ErrorCode::NotSupported, "this host runs no client script")
         })?;
-        let caller = LaneCaller {
-            client_id: call.client_id,
-            principal: &call.principal.principal,
-            peer: call.principal.peer.as_deref(),
-        };
+        let caller = call.principal.on_the_lane(call.client_id);
         let (shared, client_id) = (Arc::downgrade(&self.shared), call.client_id.to_string());
         let stopped = Arc::new(move |reason: &str| {
             if let Some(shared) = shared.upgrade() {

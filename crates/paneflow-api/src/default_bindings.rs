@@ -95,6 +95,31 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         context: None,
     },
     DefaultBinding {
+        key: "alt-pagedown",
+        action_name: "focus_next_pane",
+        context: None,
+    },
+    DefaultBinding {
+        key: "alt-pageup",
+        action_name: "focus_previous_pane",
+        context: None,
+    },
+    DefaultBinding {
+        key: "ctrl-alt-shift-[",
+        action_name: "focus_back",
+        context: None,
+    },
+    DefaultBinding {
+        key: "secondary-shift-b",
+        action_name: "focus_back",
+        context: None,
+    },
+    DefaultBinding {
+        key: "ctrl-alt-shift-]",
+        action_name: "focus_forward",
+        context: None,
+    },
+    DefaultBinding {
         key: "secondary-shift-j",
         action_name: "jump_next_waiting",
         context: None,
@@ -462,6 +487,16 @@ pub const OTHER_PLATFORM_DEFAULTS: &[DefaultBinding] = &[
         context: Some("Terminal"),
     },
     DefaultBinding {
+        key: "alt-]",
+        action_name: "focus_next_pane",
+        context: None,
+    },
+    DefaultBinding {
+        key: "alt-[",
+        action_name: "focus_previous_pane",
+        context: None,
+    },
+    DefaultBinding {
         key: "ctrl-alt-pagedown",
         action_name: "next_space",
         context: None,
@@ -501,6 +536,10 @@ pub fn repeats_while_held(action: &str) -> bool {
             | "focus_right"
             | "focus_up"
             | "focus_down"
+            | "focus_next_pane"
+            | "focus_previous_pane"
+            | "focus_back"
+            | "focus_forward"
             | "font_size_increase"
             | "font_size_decrease"
             | "scroll_page_up"

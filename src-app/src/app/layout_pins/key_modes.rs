@@ -1,6 +1,8 @@
 use gpui::{AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext};
 use gpui::{Modifiers, VisualTestContext};
 
+use paneflow_host::client_key::Chord;
+
 use super::lua::{close_palette, mount, open_palette, pump_until};
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
@@ -441,6 +443,61 @@ fn pin_a_french_keyboard_types_the_keys_of_a_sequence(cx: &mut TestAppContext) {
         .update(keys.cx, |view, _| view.commit_text("@"));
     let sent = keys.sent();
     assert_eq!(sent, ["press @ for anyone"], "alone it is a character");
+    let altgr = Modifiers {
+        alt: true,
+        ..Modifiers::control()
+    };
+    let bound: Vec<_> = paneflow_api::default_bindings::DEFAULTS
+        .iter()
+        .chain(paneflow_api::default_bindings::PLATFORM_DEFAULTS)
+        .filter_map(|default| Some((default.key, Chord::parse(default.key)?)))
+        .collect();
+    let runs = |keys: &Keys<'_>| {
+        let sent = keys.terminal.read_with(&*keys.cx, |view, _| {
+            view.terminal.queued_key_input_for_test()
+        });
+        let chord = sent.iter().filter_map(Chord::from_input).next_back()?;
+        let hit = bound.iter().find(|(_, default)| *default == chord)?;
+        Some(hit.0)
+    };
+    for (symbol, key, modifiers) in [
+        ("[", "5", altgr),
+        ("]", ")", altgr),
+        ("[", "[", altgr),
+        ("]", "]", altgr),
+        ("{", "{", altgr),
+        ("}", "}", altgr),
+        ("[", "[", Modifiers::none()),
+        ("]", "]", Modifiers::none()),
+    ] {
+        keys.cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: Some(symbol.into()),
+            },
+            is_held: false,
+            prefer_character_input: true,
+        });
+        keys.terminal
+            .update(keys.cx, |view, _| view.commit_text(symbol));
+        let sent = keys.sent();
+        assert_eq!(sent.len(), 1, "{symbol} on {key}: {sent:?}");
+        assert!(
+            sent[0].starts_with("press") && sent[0].ends_with("for anyone"),
+            "{symbol} on {key} is typed: {sent:?}"
+        );
+        assert_eq!(runs(&keys), None, "{symbol} on {key} is no shortcut");
+    }
+    let mut shortcuts = vec!["ctrl-alt-shift-[", "ctrl-alt-shift-]"];
+    if cfg!(not(target_os = "macos")) {
+        shortcuts.extend(["alt-[", "alt-]"]);
+    }
+    for key in shortcuts {
+        keys.type_keys(key);
+        assert_eq!(runs(&keys), Some(key));
+        keys.sent();
+    }
 
     keys.type_keys("ctrl-b");
     keys.cx.simulate_event(KeyDownEvent {

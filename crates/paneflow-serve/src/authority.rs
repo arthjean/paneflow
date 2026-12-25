@@ -94,6 +94,7 @@ const OPS_THAT_LAUNCH_NOTHING: &[&str] = &[
     "set_ratios",
     "set_zoom",
     "show_layer",
+    "show_pane",
     "swap_panes",
     "undo_close",
     "zoom_pane",

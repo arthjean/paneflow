@@ -362,6 +362,8 @@ fn layers_follow_their_tab_and_survive_a_restart() {
         tab: id,
         workspace: other,
         index: None,
+        before: None,
+        focus: true,
     });
     assert_eq!(fx.model.state().find_slot(b).map(|(ws, _)| ws), {
         fx.model.state().workspace_index(other)

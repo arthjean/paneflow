@@ -201,6 +201,9 @@ pub struct Renamed {
 pub struct FocusParams {
     #[schemars(required)]
     pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "When given, the workspace that must hold the surface")]
+    pub workspace_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -286,9 +289,17 @@ pub struct SplitParams {
     #[schemars(description = "horizontal stacks the panes, vertical puts them side by side")]
     pub direction: SplitDirection,
     #[schemars(
-        description = "Split the pane holding this surface; the shown tab's first pane when absent"
+        description = "Split the pane holding this surface; the focused pane of tab_id, or of the shown tab, when absent"
     )]
     pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Divide the whole area of this split, the new pane on one side and everything it holds on the other. Exclusive with surface_id and tab_id"
+    )]
+    pub split_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Split the focused pane of this tab. Exclusive with surface_id")]
+    pub tab_id: Option<u64>,
     pub cwd: Option<String>,
     pub command: Option<String>,
     pub prompt: Option<String>,
@@ -323,6 +334,11 @@ pub struct SplitDone {
     pub direction: String,
     pub panes: usize,
     pub surface_id: u64,
+    #[serde(default)]
+    #[schemars(
+        description = "The surface or the split that was divided; null when the new pane opened its own tab"
+    )]
+    pub anchor_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
 }
@@ -635,7 +651,7 @@ method! {
 method! {
     Split {
         name: "surface.split",
-        summary: "Split the pane holding a surface and start a terminal in the new pane.",
+        summary: "Split a pane, or the whole area of a split, and start a terminal in the new pane.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -650,7 +666,8 @@ method! {
             "tab_id": 3,
             "direction": "vertical",
             "panes": 2,
-            "surface_id": 9
+            "surface_id": 9,
+            "anchor_id": 7
         })],
     }
 }

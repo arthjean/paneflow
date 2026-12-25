@@ -396,6 +396,19 @@ impl Node {
         }
     }
 
+    pub(crate) fn split_node_mut(&mut self, id: SplitId) -> Option<&mut Node> {
+        if matches!(self, Node::Split(split) if split.id == id) {
+            return Some(self);
+        }
+        match self {
+            Node::Pane(_) | Node::Group(_) => None,
+            Node::Split(split) => split
+                .children
+                .iter_mut()
+                .find_map(|c| c.node.split_node_mut(id)),
+        }
+    }
+
     pub fn split_ids(&self) -> Vec<SplitId> {
         let mut out = Vec::new();
         self.collect_split_ids(&mut out);

@@ -225,6 +225,8 @@ pub(crate) fn assemble(
         surfaces,
         principals: Mutex::new(Default::default()),
         connection_clients: Mutex::new(Default::default()),
+        connection_users: Mutex::new(Default::default()),
+        focus_history: Mutex::new(Default::default()),
         agent_callers: Mutex::new(Default::default()),
         acting: Default::default(),
         follow_keepalive: crate::server::follow_keepalive(launching.follow_keepalive),

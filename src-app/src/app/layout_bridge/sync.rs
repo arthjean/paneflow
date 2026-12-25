@@ -670,6 +670,13 @@ impl LayoutSync {
         }
     }
 
+    fn closes_the_shown_tab(&self) -> bool {
+        let shown = self.rows.iter().find(|row| row.active);
+        shown
+            .and_then(|row| self.views.get(&row.workspace_id)?.active_tab_id)
+            .is_some_and(|tab| self.closing_tabs.contains(&tab))
+    }
+
     fn view_revision(&self) -> u64 {
         self.views
             .values()
@@ -1030,7 +1037,11 @@ impl PaneFlowApp {
     fn draw_layout_views(&mut self, unstarted: UnstartedTerminals, cx: &mut Context<Self>) {
         let state = self.layout.sync.view_state();
         let revision = self.layout.sync.view_revision();
-        if unstarted == UnstartedTerminals::LeaveToTheServer && state == *self.layout.model.state()
+        let gives_the_focus =
+            self.layout.focus_awaits_a_close && !self.layout.sync.closes_the_shown_tab();
+        if unstarted == UnstartedTerminals::LeaveToTheServer
+            && state == *self.layout.model.state()
+            && !gives_the_focus
         {
             self.layout.model.set_revision(revision);
             self.show_availabilities(cx);
@@ -1196,7 +1207,12 @@ impl PaneFlowApp {
         self.project_layout(cx);
         self.layout.prune();
         let focused_after = model_focus(self.layout.model.state());
-        if focused_after != focused_before && !self.layout.sync.settling_after_a_cut {
+        if self.layout.sync.closes_the_shown_tab() {
+            self.layout.focus_awaits_a_close = true;
+            self.pending_pane_focus = None;
+        } else if std::mem::take(&mut self.layout.focus_awaits_a_close)
+            || (focused_after != focused_before && !self.layout.sync.settling_after_a_cut)
+        {
             self.pending_pane_focus = focused_after.and_then(|(_, pane)| self.layout.pane(pane));
         }
         cx.notify();

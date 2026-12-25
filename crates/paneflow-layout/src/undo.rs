@@ -3,7 +3,7 @@ use std::collections::{HashSet, VecDeque};
 
 use paneflow_config::schema::SessionId;
 
-use crate::ids::{LayerId, SlotId, SplitId, TabId, WorkspaceId};
+use crate::ids::{LayerId, SlotId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{Bounds, Direction, Group, Layer, Node, Pane, State, Surface, Tab, Workspace};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
@@ -13,6 +13,21 @@ pub const WINDOW_UNDOABLE_SECS: i64 = 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Closer(pub u64);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AskedBy<'a> {
+    pub closer: Option<Closer>,
+    pub visited: &'a [SurfaceId],
+}
+
+impl From<Option<Closer>> for AskedBy<'_> {
+    fn from(closer: Option<Closer>) -> Self {
+        Self {
+            closer,
+            visited: &[],
+        }
+    }
+}
 
 impl Closer {
     pub const LOCAL: Self = Self(u64::MAX);

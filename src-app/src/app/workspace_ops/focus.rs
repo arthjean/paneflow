@@ -1,9 +1,14 @@
 use gpui::{App, Context, Focusable as _, Window};
 
 use crate::PaneFlowApp;
-use crate::layout::{FocusDirection, FocusNav, focus_in_direction};
+use paneflow_layout::{Step, Toward};
+
+use crate::app::layout_bridge::PaneMotion;
 use crate::workspace::{Tab, Workspace};
-use crate::{FocusDown, FocusLeft, FocusReturn, FocusRight, FocusUp, JumpNextWaiting};
+use crate::{
+    FocusBack, FocusDown, FocusForward, FocusLeft, FocusNextPane, FocusPreviousPane, FocusReturn,
+    FocusRight, FocusUp, JumpNextWaiting,
+};
 
 impl PaneFlowApp {
     pub(crate) fn shown_tab(&self) -> Option<&Tab> {
@@ -50,24 +55,25 @@ impl PaneFlowApp {
 
     pub(crate) fn handle_focus(
         &mut self,
-        dir: FocusDirection,
+        motion: PaneMotion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.shown_tab().filter(|tab| tab.has_panes()) {
-            if matches!(
-                focus_in_direction(&tab.placed_trees(), dir, window, cx),
-                FocusNav::Moved
-            ) {
+            let from = tab
+                .focused_pane(window, cx)
+                .or_else(|| self.focused_layout_pane());
+            if self.move_pane_focus(from, motion, window, cx) {
                 self.user_moved_focus |= crate::keybindings::a_user_acts();
-                if let Some(pane) = self
-                    .shown_tab()
-                    .and_then(|tab| tab.focused_pane(window, cx))
-                {
-                    self.raise_floating_window_of(&pane, cx);
-                }
             } else {
-                self.show_toast("No pane in that direction", cx);
+                self.show_toast(
+                    match motion {
+                        PaneMotion::Toward(_) => "No pane in that direction",
+                        PaneMotion::Step(Step::Next) => "No pane after this one",
+                        PaneMotion::Step(Step::Previous) => "No pane before this one",
+                    },
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -112,7 +118,7 @@ impl PaneFlowApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.handle_focus(FocusDirection::Left, w, cx);
+        self.handle_focus(PaneMotion::Toward(Toward::Left), w, cx);
     }
     pub(crate) fn handle_focus_right(
         &mut self,
@@ -120,10 +126,10 @@ impl PaneFlowApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.handle_focus(FocusDirection::Right, w, cx);
+        self.handle_focus(PaneMotion::Toward(Toward::Right), w, cx);
     }
     pub(crate) fn handle_focus_up(&mut self, _: &FocusUp, w: &mut Window, cx: &mut Context<Self>) {
-        self.handle_focus(FocusDirection::Up, w, cx);
+        self.handle_focus(PaneMotion::Toward(Toward::Up), w, cx);
     }
     pub(crate) fn handle_focus_down(
         &mut self,
@@ -131,7 +137,45 @@ impl PaneFlowApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.handle_focus(FocusDirection::Down, w, cx);
+        self.handle_focus(PaneMotion::Toward(Toward::Down), w, cx);
+    }
+
+    pub(crate) fn handle_focus_next_pane(
+        &mut self,
+        _: &FocusNextPane,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_focus(PaneMotion::Step(Step::Next), w, cx);
+    }
+
+    pub(crate) fn handle_focus_previous_pane(
+        &mut self,
+        _: &FocusPreviousPane,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_focus(PaneMotion::Step(Step::Previous), w, cx);
+    }
+
+    pub(crate) fn handle_focus_back(
+        &mut self,
+        _: &FocusBack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_moved_focus |= crate::keybindings::a_user_acts();
+        self.run_server_action("focus_back", window, cx);
+    }
+
+    pub(crate) fn handle_focus_forward(
+        &mut self,
+        _: &FocusForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_moved_focus |= crate::keybindings::a_user_acts();
+        self.run_server_action("focus_forward", window, cx);
     }
 
     pub(crate) fn handle_jump_next_waiting(

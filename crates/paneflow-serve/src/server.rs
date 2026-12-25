@@ -55,6 +55,8 @@ pub struct Worker {
     pub surfaces: Arc<crate::surface_types::Surfaces>,
     pub principals: Mutex<std::collections::HashMap<ConnectionId, Principal>>,
     pub(crate) connection_clients: Mutex<std::collections::HashMap<ConnectionId, String>>,
+    pub(crate) connection_users: Mutex<std::collections::HashMap<ConnectionId, String>>,
+    pub(crate) focus_history: Mutex<crate::focus_history::FocusHistory>,
     pub agent_callers:
         Mutex<std::collections::HashMap<ConnectionId, crate::agent_caller::CallerVerdict>>,
     pub(crate) acting: crate::authority::ActingRuns,
@@ -101,13 +103,30 @@ impl Worker {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn lock_connection_users(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<ConnectionId, String>> {
+        self.connection_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn user_of(&self, connection: ConnectionId) -> Option<String> {
+        self.lock_connection_users().get(&connection).cloned()
+    }
+
     pub(crate) fn admit_connection(
         &self,
         connection: ConnectionId,
         principal: Principal,
         client_id: &str,
         peer: Option<&paneflow_peer::PeerIdentity>,
+        user: Option<&str>,
     ) {
+        if let Some(user) = user {
+            self.lock_connection_users()
+                .insert(connection, user.to_string());
+        }
         self.connection_clients
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -175,6 +194,7 @@ impl Worker {
             .remove(&connection);
         self.lock_principals().remove(&connection);
         self.lock_agent_callers().remove(&connection);
+        self.lock_connection_users().remove(&connection);
         self.config.scripts.forget(connection);
         self.prompts.forget_connection(connection);
     }
@@ -477,11 +497,17 @@ impl Worker {
         ids_from: Option<u64>,
     ) -> Result<crate::layout_authority::ApplyOutcome, ServeError> {
         let requester = requester.into();
+        let visited = self.visited_by(requester.client);
+        let requester = Requester {
+            visited: &visited,
+            ..requester
+        };
         let outcome = self.layout.apply(requester, op, ids_from, &|events| {
             self.log_layout_events(events)
         });
         if let Ok(outcome) = &outcome {
             self.own_reopened(requester, &outcome.returned);
+            self.own_transferred(requester, &outcome.transferred);
         }
         self.settle_surfaces();
         self.report(Vec::new());
@@ -524,16 +550,47 @@ impl Worker {
         }
     }
 
+    fn own_transferred(
+        &self,
+        requester: Requester<'_>,
+        sessions: &[paneflow_config::schema::SessionId],
+    ) {
+        if sessions.is_empty() {
+            return;
+        }
+        let mover = requester
+            .client
+            .and_then(|connection| Some((self.client_of(connection)?, connection)))
+            .map(|(client, connection)| (client, self.principal_of(connection)));
+        let mover = mover
+            .as_ref()
+            .map(|(client, principal)| (client.as_str(), principal));
+        self.core.host().terminals_transferred(mover, sessions);
+    }
+
     pub(crate) fn apply_layout_batch(
         self: &Arc<Self>,
         requester: Requester<'_>,
         ops: Vec<Value>,
     ) -> Result<crate::layout_authority::BatchOutcome, ServeError> {
-        let outcome = self
+        let visited = self.visited_by(requester.client);
+        let requester = Requester {
+            visited: &visited,
+            ..requester
+        };
+        let mut outcome = self
             .layout
             .apply_batch(requester, ops, &|events| self.log_layout_events(events));
-        if let Ok(outcome) = &outcome {
+        if let Ok(outcome) = &mut outcome {
             self.own_reopened(requester, &outcome.returned);
+            if !outcome.transferred.is_empty() {
+                self.own_transferred(requester, &outcome.transferred);
+                for (workspace, revision) in &mut outcome.revisions {
+                    if let Ok(id) = workspace.parse() {
+                        *revision = self.layout.view_revision(paneflow_layout::WorkspaceId(id));
+                    }
+                }
+            }
         }
         self.settle_surfaces();
         self.report(Vec::new());
@@ -655,7 +712,8 @@ pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
 
 pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
     use paneflow_api::methods::{
-        closing, config, events, layout, prompt, surface, surface_type, system, worker, workspace,
+        closing, config, events, layout, navigation, prompt, surface, surface_type, system, worker,
+        workspace,
     };
 
     use crate::surface_types::methods as surface_methods;
@@ -764,6 +822,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 connection: call.connection,
                 authority: Some(call.authority),
                 client: call.authority.client,
+                visited: &[],
             };
             if let Some(ops) = call.params.ops {
                 if call.params.op.is_some() || call.params.ids_from.is_some() {
@@ -820,6 +879,13 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<surface_type::ListWorkspaceSurfaces>(surface_methods::list_of_workspace)
         .ready::<closing::CloseSurface>(crate::structural::surface_close)
         .ready::<closing::UndoClose>(crate::structural::undo_close)
+        .ready::<navigation::Reverse>(crate::navigation::reverse)
+        .ready::<navigation::FocusToward>(crate::navigation::focus_toward)
+        .ready::<navigation::FocusNextPane>(crate::navigation::focus_next_pane)
+        .ready::<navigation::FocusPreviousPane>(crate::navigation::focus_previous_pane)
+        .ready::<navigation::FocusNextTab>(crate::navigation::focus_next_tab)
+        .ready::<navigation::FocusPreviousTab>(crate::navigation::focus_previous_tab)
+        .ready::<navigation::FocusTab>(crate::navigation::focus_tab)
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)

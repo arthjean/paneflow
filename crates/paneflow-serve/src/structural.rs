@@ -330,7 +330,7 @@ pub(crate) fn type_into(
     }
 }
 
-fn not_found(message: String) -> ServeError {
+pub(crate) fn not_found(message: String) -> ServeError {
     ServeError {
         code: paneflow_host::worker_lane::ERR_NOT_FOUND,
         message,
@@ -367,6 +367,36 @@ pub(crate) fn anchor_slot(
         .ok_or_else(|| invalid("No active workspace"))?;
     let pane = tab.focused.or_else(|| tab.first_shown_slot());
     Ok((index, tab.id, pane))
+}
+
+fn divided(
+    state: &State,
+    params: &surface::SplitParams,
+) -> Result<(usize, TabId, Option<SlotId>), ServeError> {
+    match (params.surface_id, params.split_id, params.tab_id) {
+        (surface, None, None) => anchor_slot(state, surface),
+        (None, Some(id), None) => {
+            let (ws, tab) = state
+                .find_split(paneflow_layout::SplitId(id))
+                .ok_or_else(|| not_found(format!("split {id} not found")))?;
+            Ok((ws, state.workspaces[ws].tabs[tab].id, Some(SlotId(id))))
+        }
+        (None, None, Some(id)) => {
+            let (ws, tab) = state
+                .find_tab(TabId(id))
+                .ok_or_else(|| not_found(format!("tab {id} not found")))?;
+            let tab = &state.workspaces[ws].tabs[tab];
+            Ok((ws, tab.id, tab.slot_with_the_focus()))
+        }
+        _ => Err(invalid("surface_id, split_id and tab_id are exclusive")),
+    }
+}
+
+fn anchor_id(state: &State, target: SlotId) -> u64 {
+    state
+        .slot(target)
+        .and_then(|slot| slot.active_surface())
+        .map_or(target.get(), |surface| surface.id.get())
 }
 
 pub(crate) fn tab_worktrees(
@@ -422,7 +452,7 @@ fn split(
         authority.refuse_in_sandbox("a worktree")?;
     }
     let state = worker.layout.current_state();
-    let (ws_index, anchor_tab, anchor) = anchor_slot(&state, params.surface_id)?;
+    let (ws_index, anchor_tab, anchor) = divided(&state, &params)?;
     let ws = &state.workspaces[ws_index];
     let request = params.worktree.clone().map(|request| {
         let anchor_worktree = ws
@@ -480,6 +510,7 @@ fn split(
         active: 0,
     };
     let new_tab = matches!(decision.target, Target::NewTab(_));
+    let mut anchor_answered = None;
     let (placed_tab, op) = match decision.target {
         Target::Tab(tab) => {
             let target = match anchor.filter(|_| tab == anchor_tab) {
@@ -489,6 +520,7 @@ fn split(
                     .and_then(|tab| tab.focused.or_else(|| tab.first_shown_slot()))
                     .ok_or_else(|| invalid("the target tab holds no pane"))?,
             };
+            anchor_answered = Some(anchor_id(&state, target));
             (
                 tab,
                 Op::Split {
@@ -541,6 +573,7 @@ fn split(
         "direction": direction_name,
         "panes": workspace_pane_count(&built.state, ws_index),
         "surface_id": surface.get(),
+        "anchor_id": anchor_answered,
     });
     if !prepared.notices.is_empty() {
         done["notices"] = json!(std::mem::take(&mut prepared.notices));
@@ -639,11 +672,12 @@ pub(crate) fn team_close(worker: &Arc<Worker>, surface: u64) -> Result<(), Serve
     .map(drop)
 }
 
-fn requested_by<'a, P>(call: &Call<'a, P>) -> Requester<'a> {
+pub(crate) fn requested_by<'a, P>(call: &Call<'a, P>) -> Requester<'a> {
     Requester {
         connection: call.connection,
         authority: Some(call.authority),
         client: call.authority.client,
+        visited: &[],
     }
 }
 
@@ -720,6 +754,13 @@ pub(crate) fn surface_focus(
     let location = state
         .find_surface(SurfaceId(sid))
         .ok_or_else(|| not_in_a_tab(&state, sid))?;
+    if call
+        .params
+        .workspace_id
+        .is_some_and(|named| named != location.workspace.get())
+    {
+        return Err(not_found(format!("surface {sid} not found")));
+    }
     let tab = location.tab;
     let mut ops = vec![
         Op::SelectWorkspace {

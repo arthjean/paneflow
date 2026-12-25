@@ -7,7 +7,7 @@ pub(super) fn idle() -> String {
     format!("{} idle", fixture())
 }
 
-fn close(link: &Link, workspace: u64, surface: u64, seconds: Option<i64>) -> Value {
+pub(super) fn close(link: &Link, workspace: u64, surface: u64, seconds: Option<i64>) -> Value {
     let mut params = json!({"workspace_id": workspace, "surface_id": surface});
     if let Some(seconds) = seconds {
         params["undoable_for_secs"] = json!(seconds);
@@ -38,23 +38,23 @@ pub(super) fn wait_for_end(link: &Link, session: &str) {
     }
 }
 
-struct Bench {
+pub(super) struct Bench {
     _home: tempfile::TempDir,
     server: Server,
-    link: Link,
-    workspace: u64,
-    anchor: u64,
+    pub(super) link: Link,
+    pub(super) workspace: u64,
+    pub(super) anchor: u64,
     placeholder: u64,
 }
 
-struct Program {
-    surface: u64,
-    session: String,
+pub(super) struct Program {
+    pub(super) surface: u64,
+    pub(super) session: String,
     pid: u64,
 }
 
 impl Bench {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let home = configured_home();
         let server = start_server(home.path());
         let (link, _events) = open_link(&server, "app");
@@ -81,18 +81,18 @@ impl Bench {
         }
     }
 
-    fn program(&mut self) -> Program {
+    pub(super) fn program(&mut self) -> Program {
         self.placeholder += 10;
         let (_, surface) =
             split_running_idle(&self.link, self.workspace, self.anchor, self.placeholder);
         self.known(surface)
     }
 
-    fn client(&self) -> Link {
+    pub(super) fn client(&self) -> Link {
         open_link(&self.server, "app").0
     }
 
-    fn control(&self, revision: u32, token: Option<&str>) -> Control {
+    pub(super) fn control(&self, revision: u32, token: Option<&str>) -> Control {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let opened = Control::open(
@@ -113,12 +113,12 @@ impl Bench {
         shown_sessions(&self.link, self.workspace).contains(&program.session)
     }
 
-    fn still_runs(&self, program: &Program) {
+    pub(super) fn still_runs(&self, program: &Program) {
         assert_eq!(live_pid(&self.link, &program.session), Some(program.pid));
     }
 }
 
-fn asked(control: &mut Control, method: &str, params: Value) -> Value {
+pub(super) fn asked(control: &mut Control, method: &str, params: Value) -> Value {
     let answer = control.call(method, params).unwrap();
     assert!(answer.get("error").is_none(), "{method}: {answer}");
     answer["payload"].clone()

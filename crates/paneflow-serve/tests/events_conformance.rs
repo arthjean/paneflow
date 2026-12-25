@@ -773,6 +773,7 @@ fn case_evicted_when_since_left_the_ring_or_the_epoch_differs(
                     client_id: "expired-cursor",
                     principal: &paneflow_api::Principal::External,
                     peer: None,
+                    user: None,
                 },
                 METHOD_EVENTS_FOLLOW,
                 params,

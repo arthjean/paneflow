@@ -117,7 +117,7 @@ fn a_key_with_a_prefix_reaches_only_the_sequence_that_ends_with_it() {
         "paneflow.bind('ctrl-b>c', 'open_settings')\n\
          paneflow.bind('ctrl-b>w', 'reset_terminal')\n\
          paneflow.bind('ctrl-b>z', function() return false end)\n\
-         paneflow.bind('resize/left', 'focus_left')",
+         paneflow.bind('resize/left', 'jump_next_waiting')",
     );
     let offered = call(
         &pane.link,
@@ -154,7 +154,7 @@ fn a_key_with_a_prefix_reaches_only_the_sequence_that_ends_with_it() {
         BOUND
     );
     let action = next_event(&pane.events, |kind, _| kind == "client_action");
-    assert_eq!(action["action"], "focus_left");
+    assert_eq!(action["action"], "jump_next_waiting");
     let given_back = json!({"program_only": true, "prefix": ["ctrl-b"]});
     assert_eq!(outcome(&pane.press(letter('c'), given_back)), WRITTEN);
     pane.only_received("cdzcc");
@@ -220,7 +220,7 @@ fn a_function_bound_to_a_key_reads_the_key_and_decides_who_gets_it() {
 fn a_key_without_a_surface_is_refused_while_a_document_is_in_front() {
     let pane = EchoPane::open(
         "paneflow.bind('ctrl-e', 'open_settings')\n\
-         paneflow.bind('ctrl-y', 'focus_left')",
+         paneflow.bind('ctrl-y', 'jump_next_waiting')",
     );
     let terminal = first_pane(&view(&pane.link, pane.workspace));
     let document = pane.home.path().join("notes.md");
@@ -259,7 +259,7 @@ fn a_key_without_a_surface_is_refused_while_a_document_is_in_front() {
         BOUND
     );
     let action = next_event(&pane.events, |kind, _| kind == "client_action");
-    assert_eq!(action["action"], "focus_left");
+    assert_eq!(action["action"], "jump_next_waiting");
     pane.only_received("b");
     pane.link.close();
 }
@@ -280,7 +280,7 @@ fn client_keymap_layers_the_requests_own_shortcuts_and_reports_what_cannot_run()
         "paneflow.mode('resize', { exclusive = true })\n\
          paneflow.action{ name = 'dev', title = 'Dev', repeats = true, args = { file = 'string' }, run = function() end }\n\
          paneflow.bind('ctrl-b>c', 'dev', { file = 'a' })\n\
-         paneflow.bind('resize/left', 'focus_left')\n\
+         paneflow.bind('resize/left', 'jump_next_waiting')\n\
          paneflow.unbind('resize/right')\n\
          paneflow.bind('ctrl-j', 'quit')\n\
          paneflow.bind('ctrl-u', 'enter_mode', { name = 'resise' })",

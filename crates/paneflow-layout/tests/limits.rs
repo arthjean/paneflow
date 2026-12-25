@@ -227,6 +227,8 @@ fn a_lowered_limit_closes_nothing_and_only_refuses_growth() {
             tab: second,
             workspace: beta,
             index: None,
+            before: None,
+            focus: true,
         },
         OpError::TabLimit,
     );

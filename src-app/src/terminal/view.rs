@@ -2754,6 +2754,37 @@ mod tests {
             }
         }
 
+        pub(crate) fn split_beside(&self) -> (u64, paneflow_config::schema::SessionId) {
+            use serde_json::json;
+            let split = json!({"surface_id": self.surface, "direction": "vertical"});
+            let done = self
+                .owner_link
+                .call("surface.split", split, Self::PATIENCE)
+                .unwrap();
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            loop {
+                let asked = json!({"workspace_id": self.workspace});
+                let view = self
+                    .owner_link
+                    .call("workspace.view", asked, Self::PATIENCE)
+                    .unwrap();
+                let panes = view["tabs"][0]["panes"].as_array().unwrap();
+                let surface = panes
+                    .iter()
+                    .map(|pane| &pane["surface"])
+                    .find(|surface| surface["surface_id"] == done["surface_id"])
+                    .unwrap();
+                if surface["session"].is_string() {
+                    return (
+                        done["surface_id"].as_u64().unwrap(),
+                        serde_json::from_value(surface["session"].clone()).unwrap(),
+                    );
+                }
+                assert!(std::time::Instant::now() < deadline, "{view}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
         fn counted_viewer(
             &self,
         ) -> (

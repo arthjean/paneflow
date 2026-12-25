@@ -123,21 +123,6 @@ impl Tab {
             .chain(self.visible_layers().map(|layer| &layer.tree))
     }
 
-    pub(crate) fn placed_trees(&self) -> Vec<(&LayoutTree, [f32; 4])> {
-        const WHOLE_TAB: [f32; 4] = [0., 0., 1., 1.];
-        self.root
-            .iter()
-            .map(|root| (root, WHOLE_TAB))
-            .chain(self.visible_layers().map(|layer| {
-                let bounds = layer.bounds;
-                (
-                    &layer.tree,
-                    [bounds.x, bounds.y, bounds.width, bounds.height],
-                )
-            }))
-            .collect()
-    }
-
     pub fn layer_of(&self, pane: &Entity<Pane>) -> Option<&FloatingLayer> {
         self.floating
             .iter()

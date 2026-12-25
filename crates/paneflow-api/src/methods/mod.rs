@@ -97,6 +97,7 @@ pub mod facts;
 pub mod host;
 pub mod hosts;
 pub mod layout;
+pub mod navigation;
 pub mod ports;
 pub mod program_records;
 pub mod prompt;
@@ -397,6 +398,13 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<surface_type::ListWorkspaceSurfaces>(),
         Descriptor::of::<closing::CloseSurface>(),
         Descriptor::of::<closing::UndoClose>(),
+        Descriptor::of::<navigation::Reverse>(),
+        Descriptor::of::<navigation::FocusToward>(),
+        Descriptor::of::<navigation::FocusNextPane>(),
+        Descriptor::of::<navigation::FocusPreviousPane>(),
+        Descriptor::of::<navigation::FocusNextTab>(),
+        Descriptor::of::<navigation::FocusPreviousTab>(),
+        Descriptor::of::<navigation::FocusTab>(),
         Descriptor::of::<layout::ViewMethod>(),
         Descriptor::of::<layout::Attach>(),
         Descriptor::of::<layout::LeaseIds>(),

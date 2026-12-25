@@ -482,11 +482,11 @@ fn pin_a_program_that_ends_in_the_last_pane_of_a_workspace_removes_the_workspace
 }
 
 #[gpui::test]
-fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane(
+fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_pane_before_it(
     cx: &mut TestAppContext,
 ) {
     if super::ran_in_its_own_home(
-        pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane,
+        pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_pane_before_it,
     ) {
         return;
     }
@@ -500,7 +500,7 @@ fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane(
     rig.requests();
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
     assert_eq!(rig.shape(0, 0), "V(0.625 a, 0.375 b)");
-    assert_eq!(rig.focused().as_deref(), Some("a"));
+    assert_eq!(rig.focused().as_deref(), Some("b"));
     assert_eq!(rig.requests(), ["hold c"]);
 }
 

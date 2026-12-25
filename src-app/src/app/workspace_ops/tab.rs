@@ -520,6 +520,8 @@ impl PaneFlowApp {
                     tab: model_tab,
                     workspace,
                     index: Some(insert_idx),
+                    before: None,
+                    focus: true,
                 },
                 cx,
             )

@@ -6,16 +6,17 @@ use crate::{
 };
 use crate::{
     ClearScrollHistory, ClosePane, CloseTab, CloseWorkspace, CopyWorkspacePath, DismissSearch,
-    FocusDown, FocusLeft, FocusRight, FocusUp, JumpNextPrompt, JumpNextWaiting, JumpPrevPrompt,
-    LayoutEvenHorizontal, LayoutEvenVertical, LayoutMainVertical, LayoutTiled, MarkdownCopy,
-    MarkdownFindDismiss, MarkdownFindNext, MarkdownFindOpen, MarkdownFindPrev,
-    MarkdownScrollPageDown, MarkdownScrollPageUp, MinimizeFloatingWindow, MinimizeFloatingWindows,
-    NewFloatingPane, NewTab, NewWorkspace, NextTab, NextWorkspace, OpenWorkspaceInCursor,
-    OpenWorkspaceInVsCode, OpenWorkspaceInWebStorm, OpenWorkspaceInZed, PreviousTab, Quit,
-    ResetTerminal, RevealWorkspaceInFileManager, ScrollPageDown, ScrollPageUp, SearchNext,
-    SearchPrev, SelectWorkspace1, SelectWorkspace2, SelectWorkspace3, SelectWorkspace4,
-    SelectWorkspace5, SelectWorkspace6, SelectWorkspace7, SelectWorkspace8, SelectWorkspace9,
-    SplitEqualize, SplitHorizontally, SplitVertically, StopSession, TerminalCopy, TerminalPaste,
+    FocusBack, FocusDown, FocusForward, FocusLeft, FocusNextPane, FocusPreviousPane, FocusRight,
+    FocusUp, JumpNextPrompt, JumpNextWaiting, JumpPrevPrompt, LayoutEvenHorizontal,
+    LayoutEvenVertical, LayoutMainVertical, LayoutTiled, MarkdownCopy, MarkdownFindDismiss,
+    MarkdownFindNext, MarkdownFindOpen, MarkdownFindPrev, MarkdownScrollPageDown,
+    MarkdownScrollPageUp, MinimizeFloatingWindow, MinimizeFloatingWindows, NewFloatingPane, NewTab,
+    NewWorkspace, NextTab, NextWorkspace, OpenWorkspaceInCursor, OpenWorkspaceInVsCode,
+    OpenWorkspaceInWebStorm, OpenWorkspaceInZed, PreviousTab, Quit, ResetTerminal,
+    RevealWorkspaceInFileManager, ScrollPageDown, ScrollPageUp, SearchNext, SearchPrev,
+    SelectWorkspace1, SelectWorkspace2, SelectWorkspace3, SelectWorkspace4, SelectWorkspace5,
+    SelectWorkspace6, SelectWorkspace7, SelectWorkspace8, SelectWorkspace9, SplitEqualize,
+    SplitHorizontally, SplitVertically, StopSession, TerminalCopy, TerminalPaste,
     TerminalSelectAll, ToggleFloatingPane, ToggleSearch, ToggleZoom, UndoClosePane,
 };
 use crate::{MoveWorkspaceToSpace, NewSpace, NextSpace, PreviousSpace};
@@ -196,6 +197,30 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         name: "focus_down",
         factory: || Box::new(FocusDown),
         description: "Focus down",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "focus_next_pane",
+        factory: || Box::new(FocusNextPane),
+        description: "Focus next pane",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "focus_previous_pane",
+        factory: || Box::new(FocusPreviousPane),
+        description: "Focus previous pane",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "focus_back",
+        factory: || Box::new(FocusBack),
+        description: "Go back to the last visited pane",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "focus_forward",
+        factory: || Box::new(FocusForward),
+        description: "Go forward to the pane you came back from",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {

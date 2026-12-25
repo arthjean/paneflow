@@ -110,6 +110,7 @@ impl Bench {
                     client_id: &format!("{principal:?}"),
                     principal,
                     peer: None,
+                    user: None,
                 },
                 method,
                 params,

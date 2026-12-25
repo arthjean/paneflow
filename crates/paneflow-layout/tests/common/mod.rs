@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use paneflow_config::schema::{SessionId, SpaceId, SurfaceDefinition};
 use paneflow_layout::{
-    Applied, Direction, Edge, Effect, Model, NewNode, NewPane, NewTab, NewWorkspace, Node, Op,
-    SlotId, SurfaceId, TabId, Workspace, WorkspaceId,
+    Applied, AskedBy, Closer, Direction, Edge, Effect, Model, NewNode, NewPane, NewTab,
+    NewWorkspace, Node, Op, SlotId, SurfaceId, TabId, Workspace, WorkspaceId,
 };
 
 pub struct Fixture {
@@ -143,6 +143,21 @@ impl Fixture {
         let label = format!("{op:?}");
         self.model
             .apply(op, self.now)
+            .unwrap_or_else(|error| panic!("{label} failed: {error}"))
+    }
+
+    pub fn apply_having_visited(&mut self, op: Op, newest_first: &[&str]) -> Applied {
+        let label = format!("{op:?}");
+        let visited: Vec<SurfaceId> = newest_first
+            .iter()
+            .map(|name| self.surface_id(name))
+            .collect();
+        let by = AskedBy {
+            closer: Some(Closer::LOCAL),
+            visited: &visited,
+        };
+        self.model
+            .apply_for(by, op, self.now)
             .unwrap_or_else(|error| panic!("{label} failed: {error}"))
     }
 

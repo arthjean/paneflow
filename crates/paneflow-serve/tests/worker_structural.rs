@@ -487,6 +487,7 @@ impl LaneCaller {
                     client_id: self.client_id,
                     principal: &self.principal,
                     peer: None,
+                    user: None,
                 },
                 method,
                 params,

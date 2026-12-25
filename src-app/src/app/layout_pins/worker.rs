@@ -1209,6 +1209,132 @@ fn pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window(
     finish(&mut rig, server);
 }
 
+fn focus_lands(rig: &mut Rig<'_>, home: &Path, name: &str, what: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while rig.focused().as_deref() != Some(name) {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert!(
+            Instant::now() < deadline,
+            "{what}: the keyboard is in {:?}, not in {name}",
+            rig.focused()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.act(|app, window, cx| app.note_layout_focus(window, cx));
+    assert_converged(rig, home);
+    let pane = model_pane(rig, name);
+    let state = server_view(home).state;
+    let shown = &state.workspaces[state.active_workspace];
+    let seen = shown.tabs[shown.active_tab].slot_with_the_focus();
+    assert_eq!(seen.map(|slot| slot.0), Some(pane), "{what} on the server");
+}
+
+#[gpui::test]
+fn pin_the_window_moves_to_the_next_pane_and_goes_back_past_a_closed_one(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_the_window_moves_to_the_next_pane_and_goes_back_past_a_closed_one,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    rig.focus("b");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    rig.focus("a");
+    focus_lands(&mut rig, &home, "a", "the first pane");
+
+    rig.act(|app, window, cx| app.handle_focus_next_pane(&crate::FocusNextPane, window, cx));
+    focus_lands(&mut rig, &home, "b", "the next pane");
+    rig.act(|app, window, cx| app.handle_focus_right(&crate::FocusRight, window, cx));
+    focus_lands(&mut rig, &home, "c", "the pane on the right");
+    rig.act(|app, window, cx| app.handle_focus_next_pane(&crate::FocusNextPane, window, cx));
+    focus_lands(&mut rig, &home, "c", "no pane after the last one");
+    let told = rig.act(|app, _, _| app.toast_messages());
+    assert_eq!(told, ["No pane after this one"]);
+
+    rig.act(|app, window, cx| app.handle_focus_back(&crate::FocusBack, window, cx));
+    focus_lands(&mut rig, &home, "b", "the pane left last");
+    rig.act(|app, window, cx| app.handle_focus_back(&crate::FocusBack, window, cx));
+    focus_lands(&mut rig, &home, "a", "the pane left before");
+
+    rig.focus("b");
+    focus_lands(&mut rig, &home, "b", "the pane to close");
+    rig.focus("c");
+    focus_lands(&mut rig, &home, "c", "the pane left open");
+    let closed = rig.surface_id("b");
+    call(&home, "surface.close", json!({"surface_id": closed}));
+    pump(&mut rig, "the close", |app| shown_panes(app) == 2);
+    rig.act(|app, window, cx| app.handle_focus_back(&crate::FocusBack, window, cx));
+    focus_lands(
+        &mut rig,
+        &home,
+        "a",
+        "the pane visited before the closed one",
+    );
+
+    rig.act(|app, window, cx| app.handle_toggle_zoom(&crate::ToggleZoom, window, cx));
+    assert_converged(&mut rig, &home);
+    rig.act(|app, window, cx| app.handle_focus_right(&crate::FocusRight, window, cx));
+    focus_lands(&mut rig, &home, "c", "a pane the zoom hid");
+    finish(&mut rig, server);
+}
+
+fn lands_without_passing_by(rig: &mut Rig<'_>, home: &Path, name: &str, neighbor: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while rig.focused().as_deref() != Some(name) {
+        assert_ne!(
+            rig.focused().as_deref(),
+            Some(neighbor),
+            "a key typed now would go to {neighbor}"
+        );
+        assert!(Instant::now() < deadline, "the focus never reached {name}");
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+    }
+    focus_lands(rig, home, name, "after the close");
+}
+
+#[gpui::test]
+fn pin_closing_goes_back_to_the_last_pane_or_tab_visited_and_types_nowhere_else(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_closing_goes_back_to_the_last_pane_or_tab_visited_and_types_nowhere_else,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    for (beside, opened) in [("a", "b"), ("b", "c")] {
+        rig.focus(beside);
+        split(&mut rig);
+        focus_lands(&mut rig, &home, opened, "a new pane");
+    }
+    for name in ["a", "c"] {
+        rig.focus(name);
+        focus_lands(&mut rig, &home, name, "a visit");
+    }
+    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
+    lands_without_passing_by(&mut rig, &home, "a", "b");
+
+    for opened in ["d", "e"] {
+        rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
+        focus_lands(&mut rig, &home, opened, "a new tab");
+    }
+    for tab in [0, 2] {
+        rig.act(|app, window, cx| app.focus_workspace_tab(0, tab, window, cx));
+        focus_lands(&mut rig, &home, ["a", "", "e"][tab], "a tab");
+    }
+    rig.act(|app, window, cx| app.handle_close_tab(&CloseTab, window, cx));
+    lands_without_passing_by(&mut rig, &home, "a", "d");
+    finish(&mut rig, server);
+}
+
 #[gpui::test]
 fn pin_a_workspace_opened_with_no_window_is_drawn_with_the_server_sessions(
     cx: &mut TestAppContext,

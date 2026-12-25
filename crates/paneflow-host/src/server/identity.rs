@@ -74,6 +74,21 @@ pub(super) fn of_network_program(
     identity
 }
 
+pub(super) const THIS_USER: &str = "this user";
+
+pub(super) fn user_of(caller: &CallerIdentity) -> Option<String> {
+    let account = || caller.uid.map(|uid| uid.to_string()).or(caller.sid.clone());
+    match caller.kind {
+        CallerKind::Anonymous => None,
+        CallerKind::Process => account().map(|account| format!("account {account}")),
+        CallerKind::Tailnet => caller
+            .user_id
+            .as_ref()
+            .map(|user| format!("tailnet {user}")),
+        CallerKind::PairedDevice => caller.device_id.as_ref().map(|id| format!("device {id}")),
+    }
+}
+
 pub(super) fn of_tailnet_device(device: Device, address: SocketAddr) -> CallerIdentity {
     let display = match (&device.login_name, &device.name) {
         (Some(login), Some(name)) => format!("{login} on {name}"),
@@ -114,6 +129,23 @@ pub(crate) fn of_paired_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_account_or_device_is_a_user() {
+        let of = |kind| CallerIdentity::new(kind, Transport::LOCAL);
+        assert_eq!(user_of(&of(CallerKind::Anonymous)), None);
+        assert_eq!(user_of(&of(CallerKind::Process)), None);
+        let claimed = CallerIdentity {
+            uid: Some(1000),
+            ..of(CallerKind::Anonymous)
+        };
+        assert_eq!(user_of(&claimed), None);
+        let known = CallerIdentity {
+            uid: Some(1000),
+            ..of(CallerKind::Process)
+        };
+        assert_eq!(user_of(&known).as_deref(), Some("account 1000"));
+    }
 
     #[test]
     fn a_tailnet_device_is_named_with_its_user_its_node_and_its_tags() {

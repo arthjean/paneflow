@@ -20,8 +20,8 @@ use paneflow_config::schema::{
 };
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
-    Bounds, Closer, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Limits,
-    Model, Op, OpError, Reopened, Snapshot, SurfaceId,
+    AskedBy, Bounds, Closer, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId,
+    Limits, Model, Op, OpError, Reopened, Snapshot, SurfaceId,
 };
 use serde_json::{Value, json};
 
@@ -152,11 +152,14 @@ struct Core {
 }
 
 impl Core {
-    fn closer_of(&self, requester: Requester<'_>) -> Option<Closer> {
-        requester
+    fn asked_by<'a>(&self, requester: Requester<'a>) -> AskedBy<'a> {
+        let present = requester
             .client
-            .filter(|client| self.present.contains(client))
-            .map(|client| Closer(client.0))
+            .filter(|client| self.present.contains(client));
+        AskedBy {
+            closer: present.map(|client| Closer(client.0)),
+            visited: requester.visited,
+        }
     }
 
     fn sessions_to_keep(&mut self) -> HashSet<SessionId> {
@@ -222,6 +225,7 @@ pub struct ApplyOutcome {
     pub applied: AppliedOp,
     pub created: Vec<(SurfaceId, CreatedSession)>,
     pub returned: Option<Returned>,
+    pub transferred: Vec<SessionId>,
     pub launch_error: Option<ServeError>,
 }
 
@@ -234,6 +238,7 @@ pub struct BatchOutcome {
     pub ids: BTreeMap<String, u64>,
     pub results: Vec<OpResult>,
     pub returned: Vec<Returned>,
+    pub transferred: Vec<SessionId>,
     pub events: Vec<PublishedEvent>,
     pub to_type: Vec<(CreatedSession, Typed)>,
     pub launch_error: Option<ServeError>,
@@ -277,7 +282,7 @@ fn remap_placeholders(value: &mut Value, assigned: &BTreeMap<u64, u64>) {
 #[derive(Clone, Copy)]
 struct Attempt<'a> {
     connection: ConnectionId,
-    closer: Option<Closer>,
+    by: AskedBy<'a>,
     kind: &'a str,
     op: &'a Op,
     ids_from: Option<u64>,
@@ -290,6 +295,7 @@ pub struct Requester<'a> {
     pub(crate) connection: ConnectionId,
     pub(crate) authority: Option<&'a Authority>,
     pub(crate) client: Option<ConnectionId>,
+    pub(crate) visited: &'a [SurfaceId],
 }
 
 impl From<ConnectionId> for Requester<'_> {
@@ -298,6 +304,7 @@ impl From<ConnectionId> for Requester<'_> {
             connection,
             authority: None,
             client: Some(connection),
+            visited: &[],
         }
     }
 }
@@ -584,17 +591,15 @@ fn try_batch(
             ));
         }
     }
-    let closer = core.closer_of(requester);
+    let by = core.asked_by(requester);
     let mut applied_ops = Vec::with_capacity(ops.len());
     let mut spawns = Vec::new();
     for BatchOp { kind, op } in ops {
-        let applied = trial
-            .apply_for(closer, op.clone(), now_ms)
-            .map_err(|error| {
-                op_refused_by(trial.limits(), kind, error, || {
-                    refusal_cause(trial.state(), op, error)
-                })
-            })?;
+        let applied = trial.apply_for(by, op.clone(), now_ms).map_err(|error| {
+            op_refused_by(trial.limits(), kind, error, || {
+                refusal_cause(trial.state(), op, error)
+            })
+        })?;
         offers_the_new_types(&core.surfaces, trial.state(), kind, op)?;
         keeps_unsaved(
             core,
@@ -1469,6 +1474,10 @@ impl LayoutAuthority {
         core.model.state().clone()
     }
 
+    pub(crate) fn shown_place(&self) -> Option<crate::focus_history::Place> {
+        crate::focus_history::Place::shown(self.lock().model.state())
+    }
+
     pub fn reserve_id(&self) -> u64 {
         let _turn = self.lock_store();
         self.lock().model.reserve()
@@ -1512,7 +1521,7 @@ impl LayoutAuthority {
                 let mut core = self.lock();
                 let attempt = Attempt {
                     connection,
-                    closer: core.closer_of(requester),
+                    by: core.asked_by(requester),
                     kind: &kind,
                     op: &op,
                     ids_from,
@@ -1573,6 +1582,7 @@ impl LayoutAuthority {
                 },
                 created: bound.created,
                 returned: returned(&applied),
+                transferred: applied.outcome.transferred,
                 launch_error: bound.launch_error,
             });
         };
@@ -1664,7 +1674,7 @@ impl LayoutAuthority {
     ) -> Result<(Model, paneflow_layout::Applied, Vec<SurfaceId>), ServeError> {
         let Attempt {
             connection,
-            closer,
+            by,
             kind,
             op,
             ids_from,
@@ -1706,7 +1716,7 @@ impl LayoutAuthority {
             _ => trial.ids(),
         };
         let applied = trial
-            .apply_with_ids(closer, op.clone(), now_ms, &ids)
+            .apply_with_ids(by, op.clone(), now_ms, &ids)
             .map_err(|error| {
                 op_refused_by(core.model.limits(), kind, error, || {
                     refusal_cause(core.model.state(), op, error)
@@ -2827,6 +2837,11 @@ impl LayoutAuthority {
                 .map(|applied| op_result(&applied.outcome))
                 .collect(),
             returned: trial.applied.iter().filter_map(returned).collect(),
+            transferred: trial
+                .applied
+                .iter()
+                .flat_map(|applied| applied.outcome.transferred.iter().cloned())
+                .collect(),
             events,
             to_type,
             launch_error,

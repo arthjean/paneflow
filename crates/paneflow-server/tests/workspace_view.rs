@@ -12,6 +12,8 @@ mod key_sequences;
 mod labels_and_limits;
 #[path = "workspace_view/launch_input.rs"]
 mod launch_input;
+#[path = "workspace_view/navigation.rs"]
+mod navigation;
 #[path = "workspace_view/owners.rs"]
 mod owners;
 #[path = "workspace_view/repeated_creation.rs"]

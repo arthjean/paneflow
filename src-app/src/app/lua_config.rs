@@ -608,38 +608,29 @@ impl PaneFlowApp {
         }
     }
 
-    pub(super) fn run_client_shortcut(
+    pub(crate) fn run_server_action(
         &mut self,
-        binding: paneflow_api::methods::config::KeyBindingRow,
+        action: &str,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.remote_hosts.shortcuts().is_some() {
-            self.run_remote_shortcut(binding, cx);
-            return;
-        }
-        if !self.lua_config.reachable {
-            self.notify_scripting_unavailable(cx);
-            return;
-        }
-        let context = self.focused_invoke_context("key", window, cx);
-        let workspace_id = context.workspace_id;
-        let surface_id = context.surface_id.or_else(|| {
-            self.focused_terminal(cx)
-                .map(|terminal| terminal.read(cx).surface_id())
-        });
         let Some(endpoint) = crate::control_link::current_endpoint() else {
-            self.notify_scripting_unavailable(cx);
             return;
         };
         let params = paneflow_api::methods::host::ClientActionParams {
-            action: binding.action,
-            key: Some(binding.key),
-            workspace_id,
-            surface_id,
+            action: action.to_owned(),
             window_id: Some(window.window_handle().window_id().as_u64()),
             ..Default::default()
         };
+        self.ask_for_the_action(endpoint, params, cx);
+    }
+
+    fn ask_for_the_action(
+        &mut self,
+        endpoint: PathBuf,
+        params: paneflow_api::methods::host::ClientActionParams,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let result = smol::unblock(move || {
                 crate::control_link::request(
@@ -657,6 +648,44 @@ impl PaneFlowApp {
             });
         })
         .detach();
+    }
+
+    pub(super) fn run_client_shortcut(
+        &mut self,
+        binding: paneflow_api::methods::config::KeyBindingRow,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_hosts.shortcuts().is_some() {
+            self.run_remote_shortcut(binding, cx);
+            return;
+        }
+        if !self.lua_config.reachable {
+            self.notify_scripting_unavailable(cx);
+            return;
+        }
+        let context = self.focused_invoke_context("key", window, cx);
+        let workspace_id = context.workspace_id;
+        let from_the_focused_pane =
+            paneflow_serve::control_lane::starts_at_the_focused_pane(&binding.action);
+        let surface_id = context.surface_id.or_else(|| {
+            self.focused_terminal(cx)
+                .filter(|_| !from_the_focused_pane)
+                .map(|terminal| terminal.read(cx).surface_id())
+        });
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
+            self.notify_scripting_unavailable(cx);
+            return;
+        };
+        let params = paneflow_api::methods::host::ClientActionParams {
+            action: binding.action,
+            key: Some(binding.key),
+            workspace_id,
+            surface_id,
+            window_id: Some(window.window_handle().window_id().as_u64()),
+            ..Default::default()
+        };
+        self.ask_for_the_action(endpoint, params, cx);
     }
 
     fn run_remote_shortcut(

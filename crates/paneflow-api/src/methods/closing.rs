@@ -65,6 +65,7 @@ method! {
         ordered: true,
         notes: &[
             "Its program stops at once, unless undoable_for_secs asks to keep it for client.undo_close. A tab that loses its last surface closes, and so does a workspace that loses its last tab.",
+            "When it had the focus, the focus goes back to the pane the closing user visited last in that tab, else to the pane beside it. A tab that closes shows the tab that user visited last in the workspace, else the one beside it.",
             "Only the connection that closed something can undo it. A one-shot call has no connection to undo with, so its close is final.",
         ],
         params: CloseSurfaceParams,
