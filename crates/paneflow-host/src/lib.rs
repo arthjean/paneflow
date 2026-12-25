@@ -55,6 +55,7 @@ pub mod resume_rules;
 pub mod runtime;
 pub mod runtime_observer;
 pub mod sandbox;
+mod sealed_file;
 pub mod server;
 pub mod service;
 pub mod session_data;

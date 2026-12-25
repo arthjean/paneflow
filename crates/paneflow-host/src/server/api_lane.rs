@@ -3105,6 +3105,9 @@ impl HostApi {
                         .get()
                         .is_some_and(|facts| facts.exit_empty),
                     session_count: host.owned_sessions().len(),
+                    asleep_count: host.asleep_count(),
+                    sleep_after_ms: u64::try_from(host.sleep_after().as_millis())
+                        .unwrap_or(u64::MAX),
                     config: host.worker_lane().map(|lane| lane.loaded_config()),
                     listeners: self.shared.listeners(host),
                     limits: host.worker_lane().and_then(|lane| lane.layout_limits()),

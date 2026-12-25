@@ -2021,6 +2021,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
         drawn: None,
         far: None,
         timings: HostTimings::default(),
+        sleep_room: None,
     };
     spec.env
         .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "1000".into());

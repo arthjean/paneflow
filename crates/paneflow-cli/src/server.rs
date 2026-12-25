@@ -158,7 +158,13 @@ fn summary(status: &Value) -> String {
             text(&status["pid"]),
             text(&status["started_at"])
         ),
-        format!("running programs: {}", text(&status["session_count"])),
+        match status["asleep_count"].as_u64() {
+            Some(asleep) if asleep > 0 => format!(
+                "running programs: {} ({asleep} asleep)",
+                text(&status["session_count"])
+            ),
+            _ => format!("running programs: {}", text(&status["session_count"])),
+        },
     ];
     for listener in status["listeners"].as_array().into_iter().flatten() {
         let addresses: Vec<String> = listener["addresses"]

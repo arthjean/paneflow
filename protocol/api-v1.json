@@ -26007,6 +26007,7 @@
           "result": {
             "api_min_revision": 1,
             "api_revision": 1,
+            "asleep_count": 1,
             "build_id": "abc123",
             "config": {
               "generation": 1,
@@ -26040,6 +26041,7 @@
             ],
             "pid": 4242,
             "session_count": 2,
+            "sleep_after_ms": 60000,
             "started_at": "2026-12-24T09:30:00Z",
             "uptime_ms": 60000,
             "version": "0.19.0"
@@ -26311,6 +26313,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "asleep_count": {
+            "default": 0,
+            "description": "How many of these sessions sleep: their program runs, their contents are in an encrypted file until the next use",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
           "build_id": {
             "type": "string"
           },
@@ -26386,6 +26395,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sleep_after_ms": {
+            "default": 0,
+            "description": "How long a terminal stays idle before it sleeps, in milliseconds, and up to 32 times that when it keeps waking; 0 means it never sleeps",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "started_at": {
             "default": "",
             "description": "When the server started, as an RFC 3339 time in UTC",
@@ -26413,6 +26429,8 @@
           "started_at",
           "exit_empty",
           "session_count",
+          "asleep_count",
+          "sleep_after_ms",
           "listeners"
         ],
         "title": "ServerStatusResult",

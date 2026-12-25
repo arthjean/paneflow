@@ -377,6 +377,56 @@ fn the_status_is_json_unless_a_person_asks() {
 }
 
 #[test]
+fn an_idle_program_sleeps_in_a_file_and_answers_when_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let folder = paneflow_home::host_dir_in(home).join("asleep");
+    let files = || -> Vec<_> {
+        std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{:032x}.sleep", 7)), "left behind").unwrap();
+    std::fs::write(folder.join("mine.txt"), "kept").unwrap();
+    succeeded(home, &["host", "start", "--", "--sleep-after", "1"]);
+    assert_eq!(files(), [folder.join("mine.txt")]);
+    std::fs::remove_file(folder.join("mine.txt")).unwrap();
+    let mut client = client(home);
+    let script = if cfg!(windows) {
+        "echo WITNESS& pause"
+    } else {
+        "echo WITNESS; read line"
+    };
+    let created = client
+        .call("session.create", shell_running(home, script))
+        .unwrap();
+    let session = &created["session"];
+    let mut until_asleep = || {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let status = client.call("server.status", json!({})).unwrap();
+            if status["asleep_count"] == 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        client
+            .call("session.text", json!({"session": session}))
+            .unwrap()
+    };
+    let shown = until_asleep();
+    assert!(shown.to_string().contains("WITNESS"), "{shown}");
+    let shown = until_asleep();
+    assert!(shown.to_string().contains("WITNESS"), "{shown}");
+    succeeded(home, &["server", "stop", "--yes"]);
+    assert!(files().is_empty(), "{:?}", files());
+}
+
+#[test]
 fn a_command_starts_no_server_when_autostart_is_off() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();

@@ -450,6 +450,36 @@ impl CallbackState {
         self.program_status.borrow_mut()
     }
 
+    pub(crate) fn has_events(&self) -> bool {
+        !self.events.borrow().is_empty()
+    }
+
+    pub(crate) fn keep_facts(
+        &self,
+        history_clear_pending: bool,
+        key_encoder_overrides: crate::input_options::KeyEncoderOverrides,
+    ) -> crate::KeptFacts {
+        crate::KeptFacts {
+            program_status: self.program_status.take(),
+            program_facts: self.program_facts.take(),
+            recent_requests: self.recent_requests.take(),
+            keeps_recent_requests: self.keeps_recent_requests.get(),
+            last_bell_at: self.last_bell_at.get(),
+            render_holds_started: self.render_holds_started.get(),
+            history_clear_pending,
+            key_encoder_overrides,
+        }
+    }
+
+    pub(crate) fn restore_facts(&self, facts: crate::KeptFacts) {
+        self.program_status.replace(facts.program_status);
+        self.program_facts.replace(facts.program_facts);
+        self.recent_requests.replace(facts.recent_requests);
+        self.keeps_recent_requests.set(facts.keeps_recent_requests);
+        self.last_bell_at.set(facts.last_bell_at);
+        self.render_holds_started.set(facts.render_holds_started);
+    }
+
     pub(crate) fn drain(&self) -> Vec<BackendEvent> {
         self.pending_write_pty_bytes.set(0);
         self.pending_clipboard_events.set(0);

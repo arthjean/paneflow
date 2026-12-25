@@ -37,12 +37,14 @@ native_modules!(
     batch,
     callback_ffi,
     callbacks,
+    clipboard_watch,
     color,
     constructor,
     engine,
     formatter,
     grid,
     handles,
+    hibernation,
     html_output,
     input_options,
     kitty,
@@ -58,6 +60,7 @@ native_modules!(
     snapshot,
     snapshot_cell,
     snapshot_codec,
+    snapshot_equality,
     snapshot_room,
     snapshot_ffi,
     snapshot_state,
@@ -77,6 +80,8 @@ pub use engine::{FeedStop, HistoryClear, Reached};
 pub use error::{GhosttyError, Result};
 #[cfg(ghostty_native)]
 pub use formatter::{FormatterFormat, FormatterOptions, ScreenExtra, TerminalExtra};
+#[cfg(ghostty_native)]
+pub use hibernation::{EngineLimits, KeptFacts, SleepRefusal, SleepingState, WakeSettings};
 pub use input::{
     FocusEvent, Key, KeyAction, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput,
 };

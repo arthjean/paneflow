@@ -6059,6 +6059,7 @@ dependencies = [
  "portable-pty",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

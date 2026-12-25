@@ -25,6 +25,11 @@ use crate::process_listing::{LISTING_INTERVAL, ListingSlot};
 use crate::protocol::{InputOrigin, MAX_CHECKPOINT_BYTES, MAX_OUTPUT_TAIL_BYTES, REQUEST_DEADLINE};
 use crate::stream::{LAST_SCREEN_WINDOW, LAST_SCREENS, LastScreen, OutputStream};
 
+mod rest;
+
+use ghostty::program_status::ProgramStatusRecords;
+use rest::{EngineSetup, Rest};
+
 const READ_CHUNK_BYTES: usize = 32 * 1024;
 const IMAGE_READ_PATIENCE: Duration = Duration::from_secs(10);
 const IMAGE_READ_POLL: Duration = Duration::from_millis(20);
@@ -79,6 +84,7 @@ pub struct SpawnSpec {
     pub drawn: Option<DrawnProgram>,
     pub far: Option<Arc<crate::far::Far>>,
     pub timings: crate::timings::HostTimings,
+    pub(crate) sleep_room: Option<Arc<crate::sealed_file::SleepRoom>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -273,6 +279,7 @@ enum Message {
     RootExiting(SyncSender<()>),
     Command(Command),
     ProcessListing,
+    Sealed,
 }
 
 #[derive(Default)]
@@ -371,13 +378,15 @@ pub struct RuntimeResources {
     pub input_budget_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SessionMemory {
     pub resident_bytes: u64,
     pub virtual_bytes: u64,
     pub compressed_bytes: u64,
     pub image_bytes: u64,
     pub compression_supported: bool,
+    pub asleep: bool,
+    pub asleep_file_bytes: u64,
 }
 
 impl From<ghostty::TerminalMemoryUsage> for SessionMemory {
@@ -396,6 +405,8 @@ impl From<ghostty::TerminalMemoryUsage> for SessionMemory {
                 .primary_image_bytes
                 .saturating_add(usage.alternate_image_bytes),
             compression_supported: usage.compression_supported,
+            asleep: false,
+            asleep_file_bytes: 0,
         }
     }
 }
@@ -412,6 +423,7 @@ struct Shared {
     input_at_ms: AtomicU64,
     resets: AtomicU64,
     title_sequence: AtomicU64,
+    asleep: AtomicBool,
     stream: Arc<OutputStream>,
     runtime_id: u64,
     inbox: PtyInbox,
@@ -436,6 +448,7 @@ impl Shared {
             input_at_ms: AtomicU64::new(0),
             resets: AtomicU64::new(0),
             title_sequence: AtomicU64::new(0),
+            asleep: AtomicBool::new(false),
             stream: OutputStream::new(output_tail_bytes),
             runtime_id: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
@@ -743,6 +756,10 @@ impl SessionRuntime {
 
     pub fn title_sequence(&self) -> u64 {
         self.shared.title_sequence.load(Ordering::Acquire)
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.shared.asleep.load(Ordering::Acquire)
     }
 
     pub fn is_live(&self) -> bool {
@@ -1101,6 +1118,7 @@ enum GroundOp {
 
 struct Session {
     terminal: Option<ghostty::DisplayTerminal>,
+    rest: Rest,
     images: ImageRelay,
     image_sources: Arc<ImageSources>,
     image_read: Option<ImageRead>,
@@ -1256,7 +1274,7 @@ fn serve_loop(session: &mut Session, rx: &Receiver<Message>) {
                 let _ = ack.send(());
             }
             Ok(Message::Command(command)) => session.handle(command),
-            Ok(Message::ProcessListing) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Message::ProcessListing | Message::Sealed) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 disconnected = true;
                 if session.finished() {
@@ -1371,7 +1389,8 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
     let size = window_size(spec.cols, spec.rows, cell)
         .map_err(|e| format!("invalid terminal size: {e}"))?;
-    let mut terminal = match &spec.far {
+    let setup = EngineSetup::of(spec);
+    let terminal = match &spec.far {
         Some(far) => {
             let mut shown = crate::data_stream::restore_snapshot(
                 far.snapshot(),
@@ -1384,65 +1403,16 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
                 .map_err(|e| format!("invalid terminal size: {e}"))?;
             shown
         }
-        None => ghostty::DisplayTerminal::new(
-            size,
-            spec.scrollback_lines,
-            ghostty::TerminalAppearance::default(),
-        )
-        .map_err(|e| format!("terminal engine initialization failed: {e}"))?,
+        None => setup.empty_terminal(size)?,
     };
-    if let Some(appearance) = &spec.appearance {
-        apply_appearance(&mut terminal, appearance)
-            .map_err(|e| format!("terminal appearance could not be applied: {e}"))?;
-    }
-    terminal
-        .set_continuation_max_bytes(CONTINUATION_MAX_BYTES)
-        .map_err(|e| format!("continuation tracking could not be enabled: {e}"))?;
-    if let Err(error) = ghostty::install_png_decoder() {
-        log::warn!("paneflow-host: PNG images cannot be shown: {error}");
-    }
-    terminal
-        .set_image_limits(ghostty::ImageLimits::SHARED)
-        .map_err(|e| format!("image limits could not be applied: {e}"))?;
-    terminal.keep_recent_requests();
-    if let Err(error) = terminal.set_terminfo_name(TERMINFO_NAME) {
-        log::warn!("paneflow-host: terminfo name could not be configured: {error}");
-    }
-    if let Err(error) = terminal.set_glyph_protocol(false) {
-        log::warn!("paneflow-host: the glyph protocol could not be disabled: {error}");
-    }
-    if let Err(error) = terminal.enable_program_status() {
-        log::warn!("paneflow-host: program status reports could not be enabled: {error}");
-    }
-    terminal.program_status_mut().track_changes();
-    if spec.program_resume.is_some()
-        && let Err(error) = terminal.capture_unknown_sequences(true)
-    {
-        log::warn!("paneflow-host: OSC 7577 reports could not be captured: {error}");
-    }
-    if let Err(error) = terminal
-        .set_xt_checksum_extension(spec.xt_checksum.extension)
-        .and_then(|()| terminal.set_xt_checksum_report(spec.xt_checksum.report))
-    {
-        log::warn!("paneflow-host: checksum reports could not be configured: {error}");
-    }
-    let pulls_scrollback = spec
-        .far
-        .as_ref()
-        .map_or(crate::pty::RESIZE_PULLS_SCROLLBACK, |far| {
-            !far.is_on_windows()
-        });
-    if let Err(error) = terminal.set_resize_pull_scrollback(pulls_scrollback) {
-        log::warn!("paneflow-host: the resize scrollback policy could not be configured: {error}");
-    }
-    let scrollback_bytes = spec
-        .scrollback_lines
-        .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
-        .min(MAX_SCROLLBACK_BYTES);
-    if let Err(error) = terminal.set_scrollback_max_bytes(Some(scrollback_bytes)) {
-        log::warn!("paneflow-host: scrollback budget could not be configured: {error}");
-    }
-    Ok(terminal)
+    setup.prepare(terminal, spec.appearance.as_ref())
+}
+
+fn screen_modes(terminal: &ghostty::DisplayTerminal) -> ghostty::Result<ScreenModes> {
+    Ok(ScreenModes {
+        alternate_screen: terminal.shows_alternate_screen()?,
+        modes: terminal.terminal_modes()?,
+    })
 }
 
 struct Started {
@@ -1685,6 +1655,7 @@ impl Session {
     ) -> Self {
         Self {
             terminal: Some(terminal),
+            rest: Rest::of(spec),
             images: ImageRelay::default(),
             image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
             image_read: None,
@@ -1933,6 +1904,7 @@ impl Session {
         };
         earliest([
             output,
+            self.rest.due_at(),
             self.record_feed.due_at(),
             self.announcement_feed.due_at(),
             self.listing_check_at,
@@ -2005,6 +1977,7 @@ impl Session {
         if relayed.is_empty() {
             return;
         }
+        self.note_change();
         self.shared.stream.append(relayed);
         if let Some(terminal) = self.terminal.as_mut()
             && let Err(error) = terminal.feed(relayed)
@@ -2049,6 +2022,9 @@ impl Session {
     }
 
     fn feed_some(&mut self, chunk: &[u8]) -> usize {
+        if !chunk.is_empty() {
+            self.wake();
+        }
         self.shared
             .output_changed_at_ms
             .store(crate::manifest::now_ms(), Ordering::Release);
@@ -2110,6 +2086,7 @@ impl Session {
         if held.is_empty() {
             return;
         }
+        self.note_change();
         self.shared.stream.append(&held);
         if let Some(terminal) = self.terminal.as_mut()
             && let Err(error) = terminal.feed(&held)
@@ -2372,10 +2349,9 @@ impl Session {
     }
 
     fn publish_record_changes(&mut self, owner: Option<&crate::pane_facts::ProcessRef>) {
-        let Some(terminal) = self.terminal.as_mut() else {
+        let Some(changes) = self.change_records(ProgramStatusRecords::take_changes) else {
             return;
         };
-        let changes = terminal.program_status_mut().take_changes();
         let now = Instant::now();
         let mut released = Vec::new();
         for change in changes {
@@ -2437,18 +2413,13 @@ impl Session {
 
     fn stamp_record_owners(&mut self) -> Option<crate::pane_facts::ProcessRef> {
         let unstamped = self
-            .terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.program_status().has_unstamped_owner());
+            .status_records()
+            .is_some_and(|records| records.has_unstamped_owner());
         if !unstamped {
             return None;
         }
         let owner = self.arrival_owner();
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal
-                .program_status_mut()
-                .stamp_owner(owner.as_ref().map(|owner| owner.pid));
-        }
+        self.change_records(|records| records.stamp_owner(owner.as_ref().map(|owner| owner.pid)));
         owner
     }
 
@@ -2460,18 +2431,14 @@ impl Session {
             return;
         }
         self.expired_for_foreground = Some(foreground.leader.pid);
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal
-                .program_status_mut()
-                .release_in_progress_not_owned_by(|owner| foreground.holds(owner));
-        }
+        self.change_records(|records| {
+            records.release_in_progress_not_owned_by(|owner| foreground.holds(owner));
+        });
         self.publish_record_changes(None);
     }
 
     fn release_in_progress(&mut self) {
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal.program_status_mut().child_exited();
-        }
+        self.change_records(ProgramStatusRecords::child_exited);
         self.publish_record_changes(None);
     }
 
@@ -2500,6 +2467,9 @@ impl Session {
             refuse(command, RuntimeError::Unverified(reason));
             return;
         }
+        let Some(command) = self.answer_without_waking(command) else {
+            return;
+        };
         let Some(terminal) = self.terminal.as_mut() else {
             refuse(command, RuntimeError::NotLive);
             return;
@@ -2542,12 +2512,7 @@ impl Session {
                 let _ = reply.send(formatted);
             }
             Command::Modes(reply) => {
-                let modes = terminal.terminal_modes().and_then(|modes| {
-                    Ok(ScreenModes {
-                        alternate_screen: terminal.shows_alternate_screen()?,
-                        modes,
-                    })
-                });
+                let modes = screen_modes(terminal);
                 let _ = reply.send(modes.map_err(|e| RuntimeError::Engine(e.to_string())));
             }
             Command::EncodeKey(input, option, reply) => {
@@ -2562,13 +2527,6 @@ impl Session {
                     None => terminal.encode_key(&input),
                 };
                 let _ = reply.send(result.map_err(|e| RuntimeError::Engine(e.to_string())));
-            }
-            Command::MemoryUsage(reply) => {
-                let usage = terminal
-                    .memory_usage()
-                    .map(SessionMemory::from)
-                    .map_err(|e| RuntimeError::Engine(e.to_string()));
-                let _ = reply.send(usage);
             }
             Command::SurfaceEvent(event, reply) => {
                 let result = event
@@ -2620,7 +2578,7 @@ impl Session {
             Command::Reset(reply) => {
                 let _ = reply.send(self.ground_op(GroundOp::Reset));
             }
-            Command::Stop { .. } => {}
+            Command::MemoryUsage(_) | Command::Stop { .. } => {}
             #[cfg(test)]
             Command::InjectPanic | Command::InjectStall(_) => {}
             #[cfg(all(test, windows))]
@@ -2674,26 +2632,27 @@ impl Session {
     }
 
     fn viewport_scan(&mut self) -> Result<ViewportScan, RuntimeError> {
-        if self.terminal.is_none() {
+        if self.status_records().is_none() {
             return Err(RuntimeError::NotLive);
         }
         let foreground_process_group = self.foreground_process_group();
         let job = self.read_foreground(crate::pane_facts::OwnerCause::Scan);
         self.expire_for_foreground(job.as_ref());
-        let Some(terminal) = self.terminal.as_ref() else {
+        let mut shown_foreground = std::mem::take(&mut self.shown_foreground);
+        let foreground = job.as_ref().map(|job| {
+            let declares_itself = |pid| {
+                self.status_records().is_some_and(|records| {
+                    records
+                        .records()
+                        .any(|record| record.owner_pid() == Some(pid))
+                })
+            };
+            shown_foreground.of(job, declares_itself, Instant::now())
+        });
+        self.shown_foreground = shown_foreground;
+        let Some(records) = self.status_records() else {
             return Err(RuntimeError::NotLive);
         };
-        let declares_itself = |pid| {
-            terminal
-                .program_status()
-                .records()
-                .any(|record| record.owner_pid() == Some(pid))
-        };
-        let foreground = job.as_ref().map(|job| {
-            self.shown_foreground
-                .of(job, declares_itself, Instant::now())
-        });
-        let records = terminal.program_status();
         Ok(ViewportScan {
             foreground_process_group,
             cols: self.cols,
@@ -2871,6 +2830,7 @@ impl Session {
             self.tail_release_at = None;
             self.shared.stream.release();
         }
+        self.go_to_rest();
         self.advance_stop(now);
     }
 
@@ -2962,6 +2922,7 @@ impl Session {
             tree.root_reaped();
         }
         self.exit = Some(outcome.clone());
+        self.note_change();
         self.release_in_progress();
         if self.descendants_unresolved == 0 {
             self.shared.set_unverified(None);
@@ -3019,6 +2980,7 @@ impl Session {
     }
 
     fn refuse_images(&mut self) {
+        self.wake();
         self.images.refuse_images();
         self.give_up_reading();
         let Some(terminal) = self.terminal.as_ref() else {
@@ -3040,6 +3002,7 @@ impl Session {
         let Some(exit) = self.exit.clone() else {
             return;
         };
+        self.wake();
         self.feed_held_output();
         self.completed = true;
         let child_exited = serde_json::json!({"type": "child_exited", "exit_code": exit.code});
@@ -3080,6 +3043,7 @@ impl Session {
 
     fn retire_engine(&mut self) {
         self.terminal = None;
+        self.finish_resting();
         if self.completed {
             self.shared.inbox.close();
         }
@@ -3105,6 +3069,7 @@ impl Session {
     }
 
     fn begin_stop(&mut self, reply: Option<SyncSender<StopReport>>, deadline: Instant) {
+        self.note_change();
         self.writer = None;
         self.close_drawing();
         if self.far.is_none() && !self.process_tree.is_owned() && self.exit.is_none() {
@@ -3501,6 +3466,9 @@ fn hold_test_child_start(_env: &BTreeMap<String, String>) {}
 pub(crate) mod tests {
     use super::*;
     use crate::image_relay::IMAGE_BYTES;
+
+    mod rest;
+
     #[test]
     fn client_key_shift_enter_follows_live_keyboard_modes() {
         let mut terminal = ghostty::DisplayTerminal::new(
@@ -3736,6 +3704,7 @@ pub(crate) mod tests {
             program_resume: None,
             far: None,
             timings: crate::timings::HostTimings::default(),
+            sleep_room: None,
         }
     }
 

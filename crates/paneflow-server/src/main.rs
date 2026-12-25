@@ -155,6 +155,13 @@ struct ServeArgs {
     exit_empty: bool,
     #[arg(
         long,
+        value_name = "SECONDS",
+        overrides_with = "sleep_after",
+        help = "Move the contents of a terminal idle for SECONDS to an encrypted file until its next use, which frees its memory while its program goes on; a terminal that keeps waking waits up to 32 times longer (defaults to 60, 0 for never)"
+    )]
+    sleep_after: Option<u32>,
+    #[arg(
+        long,
         value_name = "FILE",
         help = "Load this Lua file of the state home, or of its lua folder, instead of init.lua (defaults to PANEFLOW_CONFIG)"
     )]
@@ -495,6 +502,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         ready_stdout,
         restore,
         limits,
+        sleep_after,
         as_service: controller,
         ..
     } = asked;
@@ -503,11 +511,11 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     let startup_deadline = std::time::Instant::now() + paneflow_host::bootstrap::STARTUP_WAIT;
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
     let endpoint = endpoint.unwrap_or_else(|| paneflow_host::endpoint::host_endpoint_path(home));
-    let host = match paneflow_host::SessionHost::open(
-        home,
-        &endpoint,
-        paneflow_host::HostTimings::from_debug_environment(),
-    ) {
+    let mut timings = paneflow_host::HostTimings::from_debug_environment();
+    if let Some(seconds) = sleep_after {
+        timings.sleep_after = std::time::Duration::from_secs(seconds.into());
+    }
+    let host = match paneflow_host::SessionHost::open(home, &endpoint, timings) {
         Ok(host) => host,
         Err(HostError::OwnerBusy(message)) => {
             eprintln!("paneflow-server: {}", server::busy_home(home, &message));

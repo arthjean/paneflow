@@ -19,6 +19,7 @@ pub struct HostTimings {
     pub facts_refresh: Duration,
     pub owner_lock_wait: Duration,
     pub resume_exit_grace: Duration,
+    pub sleep_after: Duration,
     pub output_tail_bytes: usize,
 }
 
@@ -39,6 +40,7 @@ impl HostTimings {
         facts_refresh: Duration::from_secs(1),
         owner_lock_wait: Duration::from_millis(500),
         resume_exit_grace: Duration::from_secs(2),
+        sleep_after: Duration::from_secs(60),
         output_tail_bytes: crate::protocol::MAX_OUTPUT_TAIL_BYTES,
     };
 
@@ -86,7 +88,7 @@ impl HostTimings {
     }
 
     #[cfg(debug_assertions)]
-    fn named_fields(&mut self) -> [(&'static str, &mut Duration); 15] {
+    fn named_fields(&mut self) -> [(&'static str, &mut Duration); 16] {
         let Self {
             control_idle_slice,
             follow_keepalive,
@@ -103,6 +105,7 @@ impl HostTimings {
             facts_refresh,
             owner_lock_wait,
             resume_exit_grace,
+            sleep_after,
             output_tail_bytes: _,
         } = self;
         [
@@ -124,6 +127,7 @@ impl HostTimings {
             ("FACTS_REFRESH", facts_refresh),
             ("OWNER_LOCK_WAIT", owner_lock_wait),
             ("RESUME_EXIT_GRACE", resume_exit_grace),
+            ("SLEEP_AFTER", sleep_after),
         ]
     }
 }
@@ -159,6 +163,7 @@ mod tests {
             facts_refresh: Duration::ZERO,
             owner_lock_wait: Duration::ZERO,
             resume_exit_grace: Duration::ZERO,
+            sleep_after: Duration::ZERO,
             output_tail_bytes: 0,
         }
     }
@@ -234,7 +239,7 @@ mod tests {
             .into_iter()
             .map(|(_, value)| *value)
             .collect();
-        let expected: Vec<Duration> = (1..=15).map(Duration::from_millis).collect();
+        let expected: Vec<Duration> = (1..=16).map(Duration::from_millis).collect();
         assert_eq!(values, expected);
     }
 

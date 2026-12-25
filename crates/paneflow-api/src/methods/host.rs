@@ -30,6 +30,16 @@ pub struct ServerStatusResult {
     #[serde(default)]
     #[schemars(description = "How many sessions run a program")]
     pub session_count: usize,
+    #[serde(default)]
+    #[schemars(
+        description = "How many of these sessions sleep: their program runs, their contents are in an encrypted file until the next use"
+    )]
+    pub asleep_count: usize,
+    #[serde(default)]
+    #[schemars(
+        description = "How long a terminal stays idle before it sleeps, in milliseconds, and up to 32 times that when it keeps waking; 0 means it never sleeps"
+    )]
+    pub sleep_after_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<LoadedConfig>,
     #[serde(default)]
@@ -265,7 +275,7 @@ method! {
         reply: Reply::Ready,
         params: super::NoParams,
         result: ServerStatusResult,
-        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}, "instance_id": "123e4567-e89b-42d3-a456-426614174000", "started_at": "2026-12-24T09:30:00Z", "exit_empty": false, "session_count": 2, "config": {"generation": 1, "hash": ""}, "listeners": [{"endpoint": "paneflow.sock", "addresses": ["paneflow.sock"], "transport": "unix", "admission": "peer_credentials", "primary": true}], "limits": {"workspaces": 0, "surfaces": 0, "tabs_per_workspace": 32, "panes_per_tab": 32, "panes_per_group": 8, "panes_per_new_group": 64}})],
+        examples: [({} => {"pid": 4242, "version": "0.19.0", "build_id": "abc123", "api_revision": 1, "api_min_revision": 1, "endpoint": "paneflow.sock", "uptime_ms": 60000, "counters": {"process_listings": 0, "snapshot_broadcasts": 0}, "instance_id": "123e4567-e89b-42d3-a456-426614174000", "started_at": "2026-12-24T09:30:00Z", "exit_empty": false, "session_count": 2, "asleep_count": 1, "sleep_after_ms": 60000, "config": {"generation": 1, "hash": ""}, "listeners": [{"endpoint": "paneflow.sock", "addresses": ["paneflow.sock"], "transport": "unix", "admission": "peer_credentials", "primary": true}], "limits": {"workspaces": 0, "surfaces": 0, "tabs_per_workspace": 32, "panes_per_tab": 32, "panes_per_group": 8, "panes_per_new_group": 64}})],
     }
 }
 

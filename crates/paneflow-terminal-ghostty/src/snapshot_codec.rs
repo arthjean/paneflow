@@ -223,6 +223,24 @@ impl<'src> SnapshotDecoder<'src> {
         Ok(self.terminal.insert(terminal))
     }
 
+    pub(crate) fn decode_untouched(&mut self) -> Result<OwnedHandle<sys::GhosttyTerminal>> {
+        if self.kept_until.is_some() {
+            return Err(GhosttyError::LimitExceeded {
+                resource: "restored snapshot memory",
+                limit: crate::limits::MAX_RESTORED_SCREEN_BYTES,
+            });
+        }
+        let mut raw: sys::GhosttyTerminal = std::ptr::null_mut();
+        let result = unsafe { sys::ghostty_snapshot_decoder_decode(self.raw, &mut raw) };
+        check("snapshot_decoder_decode", result)?;
+        if raw.is_null() {
+            return Err(GhosttyError::AbiMismatch(
+                "snapshot decoder returned a null terminal".into(),
+            ));
+        }
+        Ok(unsafe { OwnedHandle::from_raw(raw, sys::ghostty_terminal_free) })
+    }
+
     fn decode_screens(&mut self, restore: SnapshotRestore) -> Result<DisplayTerminal> {
         let mut raw_terminal: sys::GhosttyTerminal = std::ptr::null_mut();
         let result = unsafe { sys::ghostty_snapshot_decoder_ready(self.raw, &mut raw_terminal) };

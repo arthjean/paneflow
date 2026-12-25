@@ -63,6 +63,7 @@ pub struct DisplayTerminal {
     pub(crate) key_encoder_overrides: crate::input_options::KeyEncoderOverrides,
     pub(crate) callbacks: Box<CallbackState>,
     pub(crate) history_clear_pending: bool,
+    pub(crate) clipboard_watch: crate::clipboard_watch::ClipboardWatch,
     pub(crate) _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -87,6 +88,7 @@ pub struct FeedStop {
 
 impl DisplayTerminal {
     pub fn feed(&mut self, bytes: &[u8]) -> Result<()> {
+        self.clipboard_watch.note(bytes);
         let mut rest = bytes;
         if self.history_clear_pending {
             let (result, consumed) = write_until_ground(self.terminal.raw(), rest);
@@ -115,6 +117,8 @@ impl DisplayTerminal {
             boundaries |= GROUND;
         }
         let (result, stop) = write_until(self.terminal.raw(), bytes, boundaries);
+        self.clipboard_watch
+            .note(bytes.get(..stop.consumed).unwrap_or(bytes));
         self.invalidate_search_rail();
         if result != sys::GhosttyResult_GHOSTTY_NO_VALUE {
             check("terminal_vt_write_until", result)?;
@@ -142,6 +146,8 @@ impl DisplayTerminal {
             return Ok(Some(0));
         }
         let (result, consumed) = write_until_ground(self.terminal.raw(), bytes);
+        self.clipboard_watch
+            .note(bytes.get(..consumed).unwrap_or(bytes));
         self.invalidate_search_rail();
         match result {
             sys::GhosttyResult_GHOSTTY_SUCCESS => {
@@ -254,6 +260,7 @@ impl DisplayTerminal {
             );
         }
         self.callbacks.push(BackendEvent::Reset);
+        self.clipboard_watch = crate::clipboard_watch::ClipboardWatch::default();
         self.history_clear_pending = false;
         self.invalidate_search_rail();
         self.snapshot_cache.invalidate();

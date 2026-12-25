@@ -142,6 +142,7 @@ impl DisplayTerminal {
             snapshot_cache: crate::snapshot::SnapshotCache::new(),
             callbacks,
             history_clear_pending: false,
+            clipboard_watch: crate::clipboard_watch::ClipboardWatch::default(),
             _not_send_or_sync: PhantomData,
         })
     }

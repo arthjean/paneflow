@@ -388,6 +388,7 @@ pub struct SessionHost {
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
     shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
     timings: HostTimings,
+    sleep_room: Option<Arc<crate::sealed_file::SleepRoom>>,
     #[cfg(test)]
     barrier: Mutex<Option<BarrierHook>>,
     #[cfg(test)]
@@ -532,6 +533,11 @@ impl SessionHost {
                 None
             }
         };
+        let sleep_room = crate::sealed_file::SleepRoom::reserve(&paneflow_home::host_dir_in(home))
+            .map_err(|error| {
+                log::warn!("paneflow-host: idle terminals stay in memory: {error}");
+            })
+            .ok();
         let submit_paste_delay = load_submit_paste_delay(home);
         let elevated = crate::program_resume::host_is_elevated();
         if elevated {
@@ -580,6 +586,7 @@ impl SessionHost {
             resume_watches: Mutex::new(std::collections::HashSet::new()),
             shared_folder_records: Mutex::new(Vec::new()),
             timings,
+            sleep_room,
             #[cfg(test)]
             barrier: Mutex::new(None),
             #[cfg(test)]
@@ -696,6 +703,22 @@ impl SessionHost {
 
     pub(crate) fn streaming_connections(&self) -> &Arc<AtomicUsize> {
         &self.streaming_connections
+    }
+
+    pub fn asleep_count(&self) -> usize {
+        self.lock_sessions()
+            .values()
+            .filter_map(|record| record.runtime.as_ref())
+            .filter(|runtime| runtime.is_asleep())
+            .count()
+    }
+
+    pub fn sleep_after(&self) -> Duration {
+        if self.sleep_room.is_some() {
+            self.timings.sleep_after
+        } else {
+            Duration::ZERO
+        }
     }
 
     pub fn resource_report(&self) -> ResourceReport {
@@ -830,6 +853,9 @@ impl SessionHost {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("paneflow-host: {error}"),
             Err(error) => log::warn!("paneflow-host: instance record not retired: {error}"),
+        }
+        if let Some(room) = &self.sleep_room {
+            room.empty_within(self.timings.critical_write_deadline);
         }
     }
 
@@ -2261,6 +2287,7 @@ impl SessionHost {
             drawn: drawn.clone(),
             far,
             timings: self.timings,
+            sleep_room: self.sleep_room.clone(),
         };
         let created = self.launch(
             session,
@@ -2594,6 +2621,7 @@ impl SessionHost {
                 sandbox,
                 drawn: drawn.clone(),
                 timings: self.timings,
+                sleep_room: self.sleep_room.clone(),
             };
             drop(guard);
             record.drawn = drawn;

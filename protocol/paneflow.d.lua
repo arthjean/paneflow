@@ -2773,6 +2773,7 @@ paneflow.server.pairing.remove = function(params) end
 ---@class paneflow.server.status.result
 ---@field api_min_revision integer
 ---@field api_revision integer
+---@field asleep_count integer
 ---@field build_id string
 ---@field config? table
 ---@field counters any
@@ -2785,6 +2786,7 @@ paneflow.server.pairing.remove = function(params) end
 ---@field pairing? table
 ---@field pid integer
 ---@field session_count integer
+---@field sleep_after_ms integer
 ---@field started_at string
 ---@field uptime_ms integer
 ---@field version string

@@ -20,6 +20,7 @@ mod remote_surfaces;
 mod retry_keys;
 mod saved_layout;
 pub mod server_surfaces;
+mod sleeping_terminals;
 mod surface_types;
 mod terminal_reads;
 mod undo_closes;
@@ -28,7 +29,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = navigation::REVISION;
+pub const API_REVISION: u32 = sleeping_terminals::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -242,6 +243,7 @@ impl History {
                 announcements::revision(),
                 grouped_input::revision(),
                 navigation::revision(),
+                sleeping_terminals::revision(),
             ],
         }
     }

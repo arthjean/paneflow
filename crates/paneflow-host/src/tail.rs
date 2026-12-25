@@ -15,11 +15,19 @@ pub struct OutputTail {
 
 impl OutputTail {
     pub fn new(capacity: usize) -> Self {
+        Self::starting_at(0, capacity)
+    }
+
+    pub fn starting_at(start: u64, capacity: usize) -> Self {
         Self {
             capacity,
-            start: 0,
+            start,
             bytes: VecDeque::new(),
         }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     pub fn start_offset(&self) -> u64 {

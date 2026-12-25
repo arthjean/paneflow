@@ -4125,6 +4125,129 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_window_behind_a_sleeping_terminal_resumes_without_waking_it() {
+        use crate::data_stream::{DataStream, StreamRead, open_terminal, resume_terminal};
+        const PATIENCE: Duration = Duration::from_secs(60);
+        let (_home, host, server) = start_with(crate::HostTimings {
+            sleep_after: Duration::from_millis(500),
+            ..crate::HostTimings::default()
+        });
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("sleep")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let (_, _, log) = host.data_source(&session, None).unwrap();
+        let run = |command: &str| {
+            host.input(&session, None, format!("{command}\r").into_bytes())
+                .unwrap();
+        };
+        let read_to = |stream: &mut DataStream, count: u64| {
+            let mut read = Vec::new();
+            let deadline = Instant::now() + PATIENCE;
+            while stream.received() < count {
+                assert!(
+                    Instant::now() < deadline,
+                    "{} of {count}",
+                    stream.received()
+                );
+                match stream.read(Duration::from_millis(250)) {
+                    StreamRead::Bytes(bytes) => read.extend(bytes),
+                    StreamRead::Idle => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+            read
+        };
+        let resume = |token, count| {
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                match resume_terminal(server.endpoint(), token, count, PATIENCE) {
+                    Err(crate::data_stream::StreamOpenError::Rejected(
+                        paneflow_wire::data::Reject::AlreadyConnected,
+                    )) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    opened => return opened.unwrap(),
+                }
+            }
+        };
+        let mut status = || client.call("server.status", json!({})).unwrap();
+        assert_eq!(status()["sleep_after_ms"], 500);
+        let mut until_asleep = || {
+            assert!(wait_until(PATIENCE, || status()["asleep_count"] == 1));
+        };
+        let open = || {
+            open_terminal(server.endpoint(), "sleep", &session, PATIENCE)
+                .unwrap()
+                .stream
+        };
+        until_asleep();
+        let start_of_log = log.end_offset();
+        let mut first = open();
+        while !matches!(first.read(Duration::from_secs(1)), StreamRead::Idle) {}
+        let (nonce, first_from) = (first.nonce(), first.received());
+        assert_eq!(log.end_offset(), start_of_log);
+        if cfg!(windows) {
+            run("for /L %i in (1,1,3000) do @echo row %i");
+        } else {
+            run("i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo row $i; done");
+        }
+        let mut seen = read_to(&mut first, first_from + 9_000);
+        host.resize(&session, None, 90, 26, None).unwrap();
+        assert!(wait_until(PATIENCE, || {
+            host.text(&session)
+                .is_ok_and(|shown| shown.text.contains("row 3000"))
+        }));
+        let (token, count) = (first.token(), first.received());
+        first.drop_without_close();
+        until_asleep();
+        let end = log.end_offset();
+        assert!(count - first_from < end - start_of_log, "it is behind");
+        let report = serde_json::to_value(host.resource_report()).unwrap();
+        let row = &report["sessions"][0];
+        assert_eq!(row["memory"]["asleep"], true);
+        assert!(row["memory"]["asleep_file_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(row["memory"]["resident_bytes"], 0);
+        assert_eq!(row["runtime"]["tail_allocated_bytes"], 0);
+
+        let mut second = resume(token, count);
+        let halfway = count + (end - start_of_log - (count - first_from)) / 2;
+        seen.extend(read_to(&mut second, halfway));
+        assert_eq!(host.asleep_count(), 1, "catching up wakes nothing");
+        let (token, count) = (second.token(), second.received());
+        second.drop_without_close();
+
+        run("echo after the wake");
+        assert!(wait_until(PATIENCE, || {
+            host.text(&session)
+                .is_ok_and(|shown| shown.text.matches("after the wake").count() >= 2)
+        }));
+        let mut third = resume(token, count);
+        until_asleep();
+        let end = log.end_offset();
+        seen.extend(read_to(&mut third, first_from + (end - start_of_log)));
+        let expected = log.read_sealed(start_of_log, usize::MAX, nonce).unwrap();
+        assert!(seen == expected.data, "nothing is lost or repeated");
+
+        let (token, count) = (third.token(), third.received() - 100);
+        third.drop_without_close();
+        log.close_sealed_output();
+        log.damage_sealed_output();
+        let mut lost = resume(token, count);
+        let reason = loop {
+            match lost.read(Duration::from_millis(250)) {
+                StreamRead::Idle => {}
+                StreamRead::Closed(reason) => break reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(crate::data_stream::StreamOpenError::Closed(reason).reconnect_required());
+        let opened = open_terminal(server.endpoint(), "sleep", &session, PATIENCE).unwrap();
+        assert!(!opened.snapshot.is_empty(), "a fresh copy takes over");
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
     fn a_take_by_the_current_owner_applies_a_new_size_and_only_a_new_one() {
         use paneflow_wire::client::{Control, Opened, hello};
         let (_home, host, server) = start();
