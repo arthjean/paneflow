@@ -195,17 +195,21 @@ pub fn prepare(
     surface: SurfaceId,
     session: SessionId,
     inputs: LaunchInputs,
-) -> Option<PreparedLaunch> {
-    let known = state.surface(surface)?;
+) -> Result<Option<PreparedLaunch>, LaunchError> {
+    let Some(known) = state.surface(surface) else {
+        return Ok(None);
+    };
     if !known.has_session() {
-        return None;
+        return Ok(None);
     }
-    let ws = state.workspace_of_surface(surface)?;
+    let Some(ws) = state.workspace_of_surface(surface) else {
+        return Ok(None);
+    };
     if !known.is_terminal() {
-        return Some(PreparedLaunch {
+        return Ok(Some(PreparedLaunch {
             request: drawn_request(ws, session, inputs),
             notices: Vec::new(),
-        });
+        }));
     }
     let config =
         paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(home));
@@ -220,7 +224,7 @@ pub fn prepare(
     } else {
         spawn.cwd
     };
-    let (launch, shell_notice) = paneflow_launch::resolve(
+    let (mut launch, shell_notice) = paneflow_launch::resolve(
         paneflow_launch::LaunchSpec {
             config: &config,
             shell: known.definition.shell.as_deref(),
@@ -238,13 +242,16 @@ pub fn prepare(
             helper_bin_dir: support.helper_bin_dir.clone(),
         },
     );
+    if let Some(options) = &known.definition.options {
+        configure_terminal_launch(&mut launch, options)?;
+    }
     let mut notices: Vec<String> = shell_notice.into_iter().collect();
     if let Some(space_env) = &space_env {
         let dirs = paneflow_launch::space::config_dirs(space_env, &launch.env);
         notices.extend(paneflow_launch::space::ensure_config_dirs(&dirs));
     }
     let durable: Option<WorkspaceId> = ws.extras.durable_id.clone();
-    Some(PreparedLaunch {
+    Ok(Some(PreparedLaunch {
         request: paneflow_launch::create_request(
             &launch,
             session,
@@ -253,5 +260,93 @@ pub fn prepare(
             inputs.cell,
         ),
         notices,
-    })
+    }))
+}
+
+fn configure_terminal_launch(
+    launch: &mut paneflow_launch::Launch,
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), LaunchError> {
+    let enabled = |name| options.get(name).and_then(serde_json::Value::as_bool) == Some(true);
+    if enabled("login") || enabled("interactive") {
+        let name = Path::new(&launch.shell)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(&launch.shell)
+            .to_ascii_lowercase();
+        let posix_options = matches!(
+            name.as_str(),
+            "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh"
+        );
+        let flags_at = if name == "bash"
+            && launch
+                .extra_args
+                .first()
+                .is_some_and(|arg| matches!(arg.as_str(), "--rcfile" | "--init-file"))
+        {
+            2.min(launch.extra_args.len())
+        } else {
+            0
+        };
+        if enabled("login") {
+            let flag = match name.as_str() {
+                _ if posix_options => "-l",
+                "pwsh" if cfg!(unix) => "-Login",
+                _ => {
+                    return Err(LaunchError::Refused(format!(
+                        "{} does not support starting as a login shell",
+                        launch.shell
+                    )));
+                }
+            };
+            launch.extra_args.insert(flags_at, flag.into());
+        }
+        if enabled("interactive") {
+            if posix_options {
+                launch.extra_args.insert(flags_at, "-i".into());
+            } else if !matches!(name.as_str(), "pwsh" | "powershell") {
+                return Err(LaunchError::Refused(format!(
+                    "{} does not support interactive shell startup for a command",
+                    launch.shell
+                )));
+            }
+        }
+    }
+    if let Some(prefix) = options
+        .get("path_prepend")
+        .and_then(serde_json::Value::as_array)
+        .filter(|paths| !paths.is_empty())
+    {
+        let existing = launch
+            .env
+            .get("PATH")
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        let mut parts = existing
+            .as_deref()
+            .map(std::env::split_paths)
+            .into_iter()
+            .flatten()
+            .peekable();
+        let mut path = Vec::new();
+        if let Some(bin) = launch.env.get("PANEFLOW_BIN_DIR")
+            && parts.peek().is_some_and(|first| first == Path::new(bin))
+        {
+            path.extend(parts.next());
+        }
+        path.extend(
+            prefix
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(PathBuf::from),
+        );
+        path.extend(parts);
+        let joined = std::env::join_paths(path).map_err(|error| {
+            LaunchError::Refused(format!("path_prepend cannot be added to PATH: {error}"))
+        })?;
+        launch
+            .env
+            .insert("PATH".into(), joined.to_string_lossy().into_owned());
+    }
+    Ok(())
 }

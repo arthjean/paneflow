@@ -52,6 +52,7 @@ mod sliced_wait;
 mod surface_cmd;
 mod surface_read;
 mod terminal_questions;
+mod terminfo_cmd;
 pub mod tmux_shim;
 mod up_cmd;
 mod wait_cmd;
@@ -92,6 +93,7 @@ const VERBS: &[&str] = &[
     "host",
     "client",
     "hosts",
+    "terminfo",
     "resolve",
     "pair",
     "resume",
@@ -352,6 +354,11 @@ enum Commands {
         about = "Reload or check init.lua, the Lua configuration the worker runs"
     )]
     Config(config_cmd::ConfigCommand),
+    #[command(
+        subcommand,
+        about = "Install and check Paneflow's terminal description"
+    )]
+    Terminfo(terminfo_cmd::TerminfoCommand),
     #[command(alias = "list_panes", about = "List the panes of the active workspace")]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
@@ -820,6 +827,7 @@ pub fn run() -> i32 {
         if matches!(
             command,
             Commands::Host(_)
+                | Commands::Terminfo(_)
                 | Commands::Server(
                     ServerCommand::Stop(_)
                         | ServerCommand::Restart(_)
@@ -892,6 +900,16 @@ pub fn run() -> i32 {
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
                 e.code
+            }
+        };
+    }
+
+    if let Commands::Terminfo(command) = command {
+        return match terminfo_cmd::run(command) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("paneflow: {}", error.message);
+                error.code
             }
         };
     }
@@ -1142,6 +1160,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Actions { json } => config_cmd::actions(json),
         Commands::Config(command) => config_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
+        Commands::Terminfo(command) => terminfo_cmd::run(command),
         Commands::Hosts(command) => hosts_cmd::run(command, client),
         Commands::Pair(args) => pair_cmd::run(args, client),
         Commands::Client(command) => client_cmd::run(command),

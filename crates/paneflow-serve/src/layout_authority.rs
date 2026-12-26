@@ -2202,6 +2202,7 @@ impl LayoutAuthority {
             session.clone(),
             inputs,
         )
+        .map_err(|error| launch_refused(&error))?
         .ok_or_else(|| {
             op_refused(
                 "launch",

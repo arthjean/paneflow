@@ -441,6 +441,22 @@ pub struct SurfaceDefinition {
     pub host: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalExitPolicy {
+    pub on_completion: bool,
+    pub quick_exit_threshold_ms: u64,
+}
+
+impl Default for TerminalExitPolicy {
+    fn default() -> Self {
+        Self {
+            on_completion: true,
+            quick_exit_threshold_ms: 250,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSessionRef {
     pub runtime: String,
@@ -456,6 +472,14 @@ impl AgentSessionRef {
 }
 
 impl SurfaceDefinition {
+    pub fn terminal_exit_policy(&self) -> Option<TerminalExitPolicy> {
+        if !self.is_terminal() {
+            return None;
+        }
+        let value = self.options.as_ref()?.get("exit")?;
+        serde_json::from_value(value.clone()).ok()
+    }
+
     pub fn adopt_name(&mut self) {
         let named = |name: &Option<String>| {
             name.as_deref()

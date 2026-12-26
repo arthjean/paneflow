@@ -592,10 +592,13 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn exit_closes_pane(&self) -> bool {
+    pub(crate) fn exit_closes_pane(
+        &self,
+        policy: paneflow_config::schema::TerminalExitPolicy,
+    ) -> bool {
         match (self.exit_runtime, self.terminal.exited) {
             (Some(runtime), Some(code)) => {
-                exit_closes_pane(runtime, code, self.terminal.exit_signal.as_deref())
+                exit_closes_pane(runtime, code, self.terminal.exit_signal.as_deref(), policy)
             }
             _ => false,
         }
@@ -1627,7 +1630,6 @@ impl TerminalView {
     }
 }
 
-const QUICK_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
 const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013Au32 as i32;
 const UNKNOWN_EXIT_CODE: i32 = -1;
 
@@ -1635,9 +1637,12 @@ pub(crate) fn exit_closes_pane(
     runtime: std::time::Duration,
     code: i32,
     signal: Option<&str>,
+    policy: paneflow_config::schema::TerminalExitPolicy,
 ) -> bool {
     let stopped = signal.is_some() || code == STATUS_CONTROL_C_EXIT || code == UNKNOWN_EXIT_CODE;
-    !stopped && (code == 0 || runtime > QUICK_FAILURE_WINDOW)
+    policy.on_completion
+        && !stopped
+        && (code == 0 || runtime > std::time::Duration::from_millis(policy.quick_exit_threshold_ms))
 }
 
 pub enum TerminalEvent {
@@ -2421,31 +2426,27 @@ mod tests {
 
     #[test]
     fn a_program_closes_its_pane_unless_it_failed_quickly_or_was_stopped() {
+        let policy = paneflow_config::schema::TerminalExitPolicy::default();
+        let check = |runtime, code, signal| exit_closes_pane(runtime, code, signal, policy);
         let quick = std::time::Duration::from_millis(100);
         let long = std::time::Duration::from_millis(1_000);
+        assert!(check(long, 1, None), "a long run closes whatever its code");
+        assert!(check(quick, 0, None), "a quick success closes");
         assert!(
-            exit_closes_pane(long, 1, None),
-            "a long run closes whatever its code"
-        );
-        assert!(exit_closes_pane(quick, 0, None), "a quick success closes");
-        assert!(
-            !exit_closes_pane(quick, 127, None),
+            !check(quick, 127, None),
             "a quick failure stays to show why"
         );
         assert!(
-            !exit_closes_pane(QUICK_FAILURE_WINDOW, 1, None),
+            !check(std::time::Duration::from_millis(250), 1, None),
             "the window is inclusive"
         );
+        assert!(!check(long, 0, Some("SIGHUP")), "a signal is a stop");
         assert!(
-            !exit_closes_pane(long, 0, Some("SIGHUP")),
-            "a signal is a stop"
-        );
-        assert!(
-            !exit_closes_pane(long, STATUS_CONTROL_C_EXIT, None),
+            !check(long, STATUS_CONTROL_C_EXIT, None),
             "a forced host stop on Windows is a stop"
         );
         assert!(
-            !exit_closes_pane(long, UNKNOWN_EXIT_CODE, None),
+            !check(long, UNKNOWN_EXIT_CODE, None),
             "a runtime failure stays"
         );
     }

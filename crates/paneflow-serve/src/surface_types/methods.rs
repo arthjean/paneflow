@@ -254,6 +254,10 @@ fn create_there(
         custom_name: label,
         session: Some(session.clone()),
         host: Some(host.to_owned()),
+        options: asked
+            .options
+            .get("exit")
+            .map(|exit| Map::from_iter([("exit".into(), exit.clone())])),
         ..SurfaceDefinition::default()
     };
     let built = placement(
@@ -302,7 +306,7 @@ pub(crate) fn create(
     let caller = caller(worker, &call);
     let (known, mut definition) = defined(worker, call.params, call.authority)?;
     let surface = SurfaceId(worker.layout.reserve_id());
-    let mut typed = (None, None);
+    let mut typed = None;
     if known.described.process {
         let fallback = |workspace: &Workspace| {
             (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd))
@@ -326,7 +330,24 @@ pub(crate) fn create(
             },
         };
         definition.cwd = cwd.as_deref().map(|cwd: &Path| cwd.display().to_string());
-        typed = (definition.command.clone(), definition.prompt.take());
+        let initial_input = if definition.is_terminal() {
+            let input = definition
+                .options
+                .as_mut()
+                .and_then(|options| options.remove("initial_input"))
+                .and_then(|value| value.as_str().map(str::to_owned));
+            if definition.options.as_ref().is_some_and(Map::is_empty) {
+                definition.options = None;
+            }
+            input
+        } else {
+            None
+        };
+        typed = crate::typing::Typed::with_initial_input(
+            definition.command.clone(),
+            definition.prompt.take(),
+            initial_input,
+        );
     }
     let op = placement(worker, &state, surface, definition.clone(), &destination)?;
     if !known.described.process
@@ -344,8 +365,9 @@ pub(crate) fn create(
         return Err(error);
     }
     let built = apply(worker, op).inspect_err(|_| worker.surfaces.forget(surface.get()))?;
-    let (command, prompt) = typed;
-    type_into(worker, &built.created, surface, command, prompt);
+    if let (Some(typed), Some(created)) = (typed, built.created.get(&surface)) {
+        crate::typing::type_when_settled(worker.core.clone(), created.clone(), typed);
+    }
     answer_created(worker, &built, surface)
 }
 

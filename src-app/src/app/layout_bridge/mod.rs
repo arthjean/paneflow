@@ -317,6 +317,16 @@ impl LayoutBridge {
         self.surfaces.get(&id).cloned()
     }
 
+    pub(crate) fn terminal_exit_policy(
+        &self,
+        entity: EntityId,
+    ) -> paneflow_config::schema::TerminalExitPolicy {
+        self.surface_id_of(entity)
+            .and_then(|surface| self.model.state().surface(surface))
+            .and_then(|surface| surface.definition.terminal_exit_policy())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn detached_sessions(
         &self,
     ) -> impl Iterator<Item = &paneflow_config::schema::SessionId> {

@@ -236,11 +236,15 @@ struct Bench {
 
 impl Bench {
     fn open() -> Self {
+        Self::open_with_shell_integration(false)
+    }
+
+    fn open_with_shell_integration(shell_integration: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         std::fs::write(
             home.path().join("paneflow.json"),
-            json!({"default_shell": shell, "shell_integration": false}).to_string(),
+            json!({"default_shell": shell, "shell_integration": shell_integration}).to_string(),
         )
         .unwrap();
         std::fs::write(home.path().join("notes.md"), "# Notes\n").unwrap();
@@ -580,6 +584,298 @@ fn a_surface_runs_while_it_is_shown_and_its_end_says_why() {
 }
 
 #[test]
+fn a_terminal_shows_its_preceding_path_and_submits_initial_input() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let (shell, initial_input, inherited_path) = if cfg!(windows) {
+        ("cmd", "echo [%PATH%]\r", "C:\\paneflow-regular-path")
+    } else {
+        (
+            "sh",
+            "printf '[%s]\\n' \"$PATH\"\r",
+            "/paneflow-regular-path",
+        )
+    };
+    let prepended = if cfg!(windows) {
+        "C:\\paneflow-prepended-path"
+    } else {
+        "/paneflow-prepended-path"
+    };
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let expected = format!("{prepended}{separator}{inherited_path}]");
+    let made = ok(
+        &mut client,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+            "shell": shell, "login": false, "env": {"PATH": inherited_path},
+            "path_prepend": [prepended], "initial_input": initial_input
+        }}),
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = ok(
+            &mut client,
+            "surface.read",
+            json!({"session": made["session"]}),
+        );
+        if read["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&expected)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{read}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn terminal_initial_input_stays_unsubmitted_without_a_newline() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let made = ok(
+        &mut client,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+            "initial_input": "echo fresh"
+        }}),
+    );
+    let session = &made["session"];
+    wait_for_terminal_text(&mut client, session, "echo fresh");
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session": session, "text": "-line", "submit": true}),
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let out = ok(&mut client, "surface.read", json!({"session": session}));
+        let text = out["text"].as_str().unwrap_or_default();
+        if text.lines().any(|line| line.trim() == "fresh-line") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn cmd_refuses_a_login_shell_with_its_reason() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let error = refused(
+        &mut client,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+            "shell": "cmd", "login": true
+        }}),
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not support starting as a login shell"),
+        "{error}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn guarded_terminfo_is_the_name_seen_by_a_terminal() {
+    const ISOLATED: &str = "PANEFLOW_TEST_TERMINFO_HOME";
+    if std::env::var_os(ISOLATED).is_none() {
+        let account = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "surface_types::guarded_terminfo_is_the_name_seen_by_a_terminal",
+            ])
+            .env("HOME", account.path())
+            .env_remove("PANEFLOW_TERM")
+            .env(ISOLATED, account.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let account = paneflow_host::terminfo::TerminfoHome::from_environment().unwrap();
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let mut check_name = |expected: &str| {
+        let made = ok(
+            &mut client,
+            "surface.create",
+            json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+                "command": "printf 'term-is-%s\\n' \"$TERM\""
+            }}),
+        );
+        wait_for_terminal_text(
+            &mut client,
+            &made["session"],
+            &format!("term-is-{expected}"),
+        );
+    };
+    check_name("xterm-256color");
+    account.install_local(true).unwrap();
+    check_name("xterm-256color");
+    account.install_local(false).unwrap();
+    check_name("xterm-paneflow");
+    account.remove().unwrap();
+    check_name("xterm-256color");
+}
+
+#[test]
+#[cfg(unix)]
+fn unix_shells_run_terminal_commands_with_interactive_login_flags() {
+    let bench = Bench::open_with_shell_integration(true);
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    for (shell, command) in [
+        (
+            Some("bash"),
+            "shopt -q login_shell && [[ $- == *i* ]] && printf 'checked-%s\\n' profile",
+        ),
+        (
+            std::env::var_os("PANEFLOW_TEST_EXTRA_SHELLS").map(|_| "zsh"),
+            "[[ -o login && -o interactive ]] && printf 'checked-%s\\n' profile",
+        ),
+        (
+            std::env::var_os("PANEFLOW_TEST_EXTRA_SHELLS").map(|_| "fish"),
+            "status is-login; and status is-interactive; and printf 'checked-%s\\n' profile",
+        ),
+    ] {
+        let Some(shell) = shell else {
+            continue;
+        };
+        let made = ok(
+            &mut client,
+            "surface.create",
+            json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+                "shell": shell, "login": true, "interactive": true, "command": command
+            }}),
+        );
+        wait_for_terminal_text(&mut client, &made["session"], "checked-profile");
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn powershell_runs_an_interactive_terminal_command_without_a_login_switch() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let made = ok(
+        &mut client,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+            "shell": "powershell", "login": false, "interactive": true,
+            "command": "Write-Output ('checked-' + $Host.Name)"
+        }}),
+    );
+    wait_for_terminal_text(&mut client, &made["session"], "checked-ConsoleHost");
+}
+
+fn wait_for_terminal_text(client: &mut Client, session: &Value, expected: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = ok(client, "surface.read", json!({"session": session}));
+        if read["text"].as_str().unwrap_or_default().contains(expected) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{read}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn restarting_the_server_does_not_repeat_terminal_launch_input() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    let (_, terminal) = bench.workspace(&mut client);
+    let made = ok(
+        &mut client,
+        "surface.create",
+        json!({"variant": "terminal.shell", "surface_id": terminal, "options": {
+            "command": "echo command>>launch-command.txt",
+            "initial_input": "echo input>>launch-input.txt\r"
+        }}),
+    );
+    let markers = |home: &std::path::Path| {
+        ["launch-command.txt", "launch-input.txt"]
+            .map(|name| std::fs::read_to_string(home.join(name)).unwrap_or_default())
+    };
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if markers(bench.home.path())
+            .each_ref()
+            .map(|text| text.trim())
+            == ["command", "input"]
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the terminal did not run its launch input"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let session = made["session"].clone();
+    drop(client);
+    bench
+        .server
+        .as_ref()
+        .unwrap()
+        .host()
+        .shut_down(true, true)
+        .unwrap();
+    bench.start(true);
+    let mut client = bench.client();
+    let previous = ok(&mut client, "session.inspect", json!({"session": session}));
+    ok(
+        &mut client,
+        "session.restart",
+        json!({"session": session, "expected_generation": previous["generation"]}),
+    );
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session": session, "text": "echo restart-ready", "submit": true}),
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let out = ok(&mut client, "surface.read", json!({"session": session}));
+        if out["text"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.trim() == "restart-ready")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        markers(bench.home.path())
+            .each_ref()
+            .map(|text| text.trim()),
+        ["command", "input"]
+    );
+}
+
+#[test]
 fn a_terminal_whose_program_exits_closes_with_that_reason() {
     let bench = Bench::open();
     let mut client = bench.client();
@@ -635,6 +931,33 @@ fn the_list_describes_the_terminal_and_the_document_with_their_schemas() {
     assert_eq!(markdown["ui"], json!(["document"]));
     assert_eq!(markdown["options_schema"]["required"], json!(["path"]));
     assert_eq!(markdown["open"][0]["types"], json!(["md", "markdown"]));
+}
+
+#[test]
+fn terminal_launch_options_are_discoverable_by_the_previous_api_revision() {
+    let bench = Bench::open();
+    let mut current = bench.client();
+    let mut previous = Client::connect_revision(
+        &bench.endpoint(),
+        "before-terminal-launch-options",
+        paneflow_api::history::API_REVISION - 1,
+    )
+    .unwrap();
+    let options = |client: &mut Client| {
+        let listed = ok(client, "surface_type.list", json!({}));
+        described(&listed, "terminal")["variants"][0]["options_schema"].clone()
+    };
+    let now = options(&mut current);
+    for field in [
+        "login",
+        "interactive",
+        "path_prepend",
+        "initial_input",
+        "exit",
+    ] {
+        assert!(now["properties"][field].is_object(), "{field}: {now}");
+    }
+    assert_eq!(options(&mut previous), now);
 }
 
 #[test]

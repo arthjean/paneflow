@@ -18,13 +18,27 @@ const HOST_CLIENT: &str = "paneflow-serve-typing";
 pub struct Typed {
     pub command: Option<String>,
     pub prompt: Option<String>,
+    initial_input: Option<String>,
 }
 
 impl Typed {
     pub fn new(command: Option<String>, prompt: Option<String>) -> Option<Self> {
+        Self::with_initial_input(command, prompt, None)
+    }
+
+    pub fn with_initial_input(
+        command: Option<String>,
+        prompt: Option<String>,
+        initial_input: Option<String>,
+    ) -> Option<Self> {
         let command = command.filter(|text| !text.is_empty());
         let prompt = prompt.filter(|text| !text.is_empty());
-        (command.is_some() || prompt.is_some()).then_some(Self { command, prompt })
+        let initial_input = initial_input.filter(|text| !text.is_empty());
+        (command.is_some() || prompt.is_some() || initial_input.is_some()).then_some(Self {
+            command,
+            prompt,
+            initial_input,
+        })
     }
 
     pub fn from_definition(definition: &SurfaceDefinition) -> Option<Self> {
@@ -67,6 +81,10 @@ fn type_now(
     if let Some(command) = &typed.command {
         settle_before_the_command(&mut client, created.session());
         write_command(core, created, command).map_err(|error| error.to_string())?;
+    }
+    if let Some(initial_input) = &typed.initial_input {
+        settle_before_the_command(&mut client, created.session());
+        write(core, created, initial_input.as_bytes()).map_err(|error| error.to_string())?;
     }
     if let Some(prompt) = &typed.prompt {
         let settled = wait_for_settle(

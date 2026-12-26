@@ -33,6 +33,7 @@ mod surface_plugins;
 mod surface_types;
 mod targets;
 mod terminal_files;
+mod terminal_launch;
 mod terminal_reads;
 mod undo_closes;
 
@@ -40,7 +41,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = surface_plugins::REVISION;
+pub const API_REVISION: u32 = terminal_launch::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -269,6 +270,7 @@ impl History {
                 client_server_names::revision(),
                 pairing_relay::revision(),
                 surface_plugins::revision(),
+                terminal_launch::revision(),
             ],
         }
     }

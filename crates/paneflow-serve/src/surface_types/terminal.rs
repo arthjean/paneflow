@@ -58,6 +58,11 @@ struct TerminalOptions {
     prompt: Option<String>,
     cwd: Option<String>,
     env: Option<HashMap<String, String>>,
+    login: Option<bool>,
+    interactive: Option<bool>,
+    path_prepend: Option<Vec<String>>,
+    initial_input: Option<String>,
+    exit: Option<paneflow_config::schema::TerminalExitPolicy>,
 }
 
 fn options_schema() -> Value {
@@ -65,10 +70,22 @@ fn options_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "shell": text("Shell to start; the configured one when absent"),
+            "shell": text("Configured shell identifier; the default when absent"),
             "command": text("Command typed into the shell once it is ready"),
             "prompt": text("Text typed after the command"),
             "cwd": text("Folder to start in; the one of the workspace when absent"),
+            "login": {"type": "boolean", "description": "Start the shell as a login shell"},
+            "interactive": {"type": "boolean", "description": "Read the interactive startup files before running the command"},
+            "path_prepend": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Directories to put before the configured PATH"},
+            "initial_input": text("Input sent verbatim after the program starts"),
+            "exit": {
+                "type": "object",
+                "properties": {
+                    "on_completion": {"type": "boolean"},
+                    "quick_exit_threshold_ms": {"type": "integer", "minimum": 0}
+                },
+                "additionalProperties": false
+            },
             "env": {
                 "type": "object",
                 "description": "Environment variables added to the shell",
@@ -184,16 +201,39 @@ impl SurfaceDriver for Terminal {
         _: &SurfaceVariant,
         options: Map<String, Value>,
     ) -> Result<SurfaceDefinition, ServeError> {
-        let options: TerminalOptions = serde_json::from_value(Value::Object(options))
+        let parsed: TerminalOptions = serde_json::from_value(Value::Object(options))
             .map_err(|error| ServeError::invalid_params(format!("options: {error}")))?;
-        let cwd = options.cwd.filter(|cwd| !cwd.trim().is_empty());
+        if parsed.interactive == Some(true) && parsed.command.is_none() {
+            return Err(ServeError::invalid_params(
+                "interactive requires a command run through a shell",
+            ));
+        }
+        let extras = Map::from_iter(
+            [
+                ("login", parsed.login.map(|value| json!(value))),
+                ("interactive", parsed.interactive.map(|value| json!(value))),
+                (
+                    "path_prepend",
+                    parsed.path_prepend.map(|value| json!(value)),
+                ),
+                (
+                    "initial_input",
+                    parsed.initial_input.map(|value| json!(value)),
+                ),
+                ("exit", parsed.exit.map(|value| json!(value))),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?))),
+        );
+        let cwd = parsed.cwd.filter(|cwd| !cwd.trim().is_empty());
         Ok(SurfaceDefinition {
-            shell: options.shell,
+            shell: parsed.shell,
+            options: (!extras.is_empty()).then_some(extras),
             ..terminal_definition(
                 cwd.map(PathBuf::from).as_deref(),
-                options.env,
-                options.command,
-                options.prompt,
+                parsed.env,
+                parsed.command,
+                parsed.prompt,
                 None,
             )
         })

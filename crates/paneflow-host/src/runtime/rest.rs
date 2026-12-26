@@ -19,6 +19,7 @@ pub(super) struct EngineSetup {
     captures_reports: bool,
     xt_checksum: XtChecksum,
     resize_pulls_scrollback: bool,
+    terminfo_name: String,
 }
 
 impl EngineSetup {
@@ -27,6 +28,11 @@ impl EngineSetup {
             scrollback_lines: spec.scrollback_lines,
             captures_reports: spec.program_resume.is_some(),
             xt_checksum: spec.xt_checksum,
+            terminfo_name: spec
+                .env
+                .get("TERM")
+                .cloned()
+                .unwrap_or_else(|| crate::terminfo::FALLBACK.to_owned()),
             resize_pulls_scrollback: spec
                 .far
                 .as_ref()
@@ -81,7 +87,7 @@ impl EngineSetup {
 
     fn configure(&self, terminal: &mut ghostty::DisplayTerminal) -> ghostty::Result<()> {
         terminal.set_continuation_max_bytes(CONTINUATION_MAX_BYTES)?;
-        if let Err(error) = terminal.set_terminfo_name(TERMINFO_NAME) {
+        if let Err(error) = terminal.set_terminfo_name(&self.terminfo_name) {
             log::warn!("paneflow-host: terminfo name could not be configured: {error}");
         }
         if let Err(error) = terminal.set_glyph_protocol(false) {

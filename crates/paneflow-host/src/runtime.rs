@@ -54,7 +54,6 @@ pub(crate) const DEFAULT_CELL: CellSize = CellSize {
     width: 8,
     height: 16,
 };
-const TERMINFO_NAME: &str = "xterm-256color";
 const SCROLLBACK_BYTES_PER_LINE: usize = 1024;
 const MAX_SCROLLBACK_BYTES: usize = 128 * 1024 * 1024;
 pub const CONTINUATION_MAX_BYTES: usize = 64 * 1024;

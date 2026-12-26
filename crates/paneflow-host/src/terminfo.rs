@@ -1,0 +1,19 @@
+pub const NAME: &str = "xterm-paneflow";
+pub const FALLBACK: &str = "xterm-256color";
+pub const SOURCE: &str = concat!(
+    "xterm-paneflow|Paneflow terminal emulator,\n",
+    "\tTc, RGB,\n",
+    "\tSmulx=\\E[4:%p1%dm,\n",
+    "\tSetulc=\\E[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%dm,\n",
+    "\tuse=xterm-256color,\n",
+);
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{TerminfoHome, terminal_name};
+
+#[cfg(not(unix))]
+pub fn terminal_name() -> String {
+    FALLBACK.into()
+}

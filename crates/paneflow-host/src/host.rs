@@ -1526,6 +1526,8 @@ impl SessionHost {
         );
         if sandbox {
             sandbox_env(&mut env, &self.home, session);
+        } else {
+            env.insert("TERM".into(), crate::terminfo::terminal_name());
         }
         env
     }

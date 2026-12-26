@@ -1,6 +1,6 @@
 use gpui::TestAppContext;
 use paneflow_config::schema::TerminalSurfaceProfile;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Rig;
 use crate::app::workspace_ops::SurfaceLaunch;
@@ -30,6 +30,21 @@ fn finish_program(rig: &mut Rig<'_>, name: &str, runtime_ms: u64, code: i32) {
             view.record_exit_for_test(std::time::Duration::from_millis(runtime_ms), code, None);
             cx.emit(crate::terminal::TerminalEvent::ChildExited);
         });
+    });
+}
+
+fn receive_exit_policy_from_the_server(rig: &mut Rig<'_>, exit: Value) {
+    rig.act(|app, _, cx| {
+        let mut snapshot = app.layout.model().snapshot();
+        let root = snapshot.state.workspaces[0].tabs[0].root.as_mut().unwrap();
+        let paneflow_layout::Node::Split(split) = root else {
+            panic!("the server split the tab");
+        };
+        let paneflow_layout::Node::Pane(pane) = &mut split.children[1].node else {
+            panic!("the new terminal has a pane");
+        };
+        pane.surface.definition.options = Some(serde_json::Map::from_iter([("exit".into(), exit)]));
+        app.reconcile_layout(snapshot, cx);
     });
 }
 
@@ -440,6 +455,38 @@ fn pin_a_program_that_ends_after_the_quick_failure_window_closes_its_pane_for_go
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
     assert_eq!(rig.shape(0, 0), "a");
     assert_eq!(rig.toasts(), ["No closed pane to restore"]);
+}
+
+#[gpui::test]
+fn pin_a_terminal_exit_policy_from_the_layout_keeps_the_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_terminal_exit_policy_from_the_layout_keeps_the_pane) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.requests();
+    receive_exit_policy_from_the_server(&mut rig, json!({"on_completion": false}));
+    finish_program(&mut rig, "b", 1_000, 0);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    assert!(rig.requests().is_empty());
+}
+
+#[gpui::test]
+fn pin_a_terminal_uses_the_quick_failure_threshold_from_the_server(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_terminal_uses_the_quick_failure_threshold_from_the_server) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.focus("a");
+    split_v(&mut rig);
+    rig.requests();
+    receive_exit_policy_from_the_server(&mut rig, json!({"quick_exit_threshold_ms": 2_000}));
+    finish_program(&mut rig, "b", 1_000, 127);
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    assert!(rig.requests().is_empty());
 }
 
 #[gpui::test]

@@ -65,6 +65,7 @@ pub mod ssh;
 pub mod stream;
 mod surface_event;
 pub mod tail;
+pub mod terminfo;
 pub mod timings;
 pub mod tmux_compat;
 pub mod transfers;

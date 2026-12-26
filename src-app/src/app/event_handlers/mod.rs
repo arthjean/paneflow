@@ -383,7 +383,11 @@ impl PaneFlowApp {
         terminal: &Entity<TerminalView>,
         cx: &mut Context<Self>,
     ) {
-        if !self.session_exit_pending && terminal.read(cx).exit_closes_pane() {
+        if !self.session_exit_pending
+            && terminal
+                .read(cx)
+                .exit_closes_pane(self.layout.terminal_exit_policy(terminal.entity_id()))
+        {
             self.close_surface_entity_through_model(terminal.entity_id(), 0, cx);
         }
     }
