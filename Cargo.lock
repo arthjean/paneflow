@@ -5799,6 +5799,7 @@ dependencies = [
  "ignore",
  "image",
  "imara-diff",
+ "interprocess",
  "jiff",
  "libc",
  "libm",

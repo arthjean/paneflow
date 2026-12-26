@@ -516,6 +516,7 @@ mod tests {
                 shell: Some(shell.to_string()),
                 args,
                 env: Default::default(),
+                unset_env: Vec::new(),
                 cols: Some(80),
                 rows: Some(24),
                 title: None,
