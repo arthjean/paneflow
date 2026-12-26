@@ -1,4 +1,7 @@
-experimental = ["wrapper-scripts"]
+experimental = ["setup-scripts", "wrapper-scripts"]
+
+[scripts.setup.temporary-folder]
+command = ["pwsh", "-NoProfile", "-File", "scripts/give-test-run-its-temporary-folder.ps1"]
 
 [scripts.wrapper.list-tests]
 command = { command-line = "scripts/list-tests.sh", relative-to = "workspace-root" }
@@ -19,6 +22,11 @@ platform = 'cfg(target_os = "linux")'
 filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
 list-wrapper = "list-tests"
 
+[[profile.default.scripts]]
+platform = 'cfg(windows)'
+filter = "all()"
+setup = "temporary-folder"
+
 [profile.ci]
 default-filter = "all()"
 retries = 1
@@ -33,6 +41,11 @@ path = "junit.xml"
 platform = 'cfg(target_os = "linux")'
 filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host) | package(paneflow-serve) | package(paneflow-server)"
 list-wrapper = "list-tests"
+
+[[profile.ci.scripts]]
+platform = 'cfg(windows)'
+filter = "all()"
+setup = "temporary-folder"
 
 [[profile.default.overrides]]
 filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane) | test(a_hidden_program_that_ran_before_the_pane)"
