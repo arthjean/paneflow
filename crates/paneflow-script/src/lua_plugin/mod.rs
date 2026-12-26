@@ -70,7 +70,7 @@ impl Plugin for LuaPlugin {
             .settings
             .clone()
             .unwrap_or_else(|| serde_json::json!({}));
-        self.creators = vm::Vm::load(self.source.clone(), &self.settings)?.creators()?;
+        self.creators = vm::Vm::load(self.source.clone(), &self.settings, None)?.creators()?;
         if self.creators.is_empty() {
             return Err("the Lua file did not declare a surface type".into());
         }

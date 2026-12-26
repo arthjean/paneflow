@@ -391,6 +391,10 @@ impl SurfaceHandle {
         &self.described
     }
 
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        self.surface == other.surface && Arc::ptr_eq(&self.attempt, &other.attempt)
+    }
+
     pub(crate) fn watch_renames(&self) -> Option<Arc<crate::event_log::SurfaceRenames>> {
         self.worker
             .upgrade()?
@@ -443,6 +447,17 @@ impl SurfaceHandle {
     }
 
     fn current_worker(&self) -> Result<Arc<Worker>, ServeError> {
+        self.worker_for_instance(|_| true)
+    }
+
+    pub(crate) fn running_worker(&self) -> Result<Arc<Worker>, ServeError> {
+        self.worker_for_instance(|instance| matches!(instance.stage, Stage::Running(_)))
+    }
+
+    fn worker_for_instance(
+        &self,
+        accepts: impl FnOnce(&Instance) -> bool,
+    ) -> Result<Arc<Worker>, ServeError> {
         let worker = self
             .worker
             .upgrade()
@@ -451,7 +466,9 @@ impl SurfaceHandle {
             .surfaces
             .live()
             .get(&self.surface)
-            .is_some_and(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))
+            .is_some_and(|instance| {
+                Arc::ptr_eq(&instance.attempt, &self.attempt) && accepts(instance)
+            })
         {
             return Err(not_running(self.surface));
         }

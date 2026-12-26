@@ -131,6 +131,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
         && a.invoke_creator_actions == b.invoke_creator_actions
         && a.invoke_creator_methods == b.invoke_creator_methods
         && a.subscribe_renames == b.subscribe_renames
+        && a.describe_own_surface == b.describe_own_surface
 }
 
 fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
@@ -333,6 +334,12 @@ impl Plugins {
                     entry.declaration.subscribe_renames = false;
                     if let Some(link) = &entry.link {
                         link.revoke_renames();
+                    }
+                }
+                if !declaration.describe_own_surface && entry.declaration.describe_own_surface {
+                    entry.declaration.describe_own_surface = false;
+                    if let Some(link) = &entry.link {
+                        link.revoke_own_surface();
                     }
                 }
                 let methods = &mut entry.declaration.invoke_creator_methods;
@@ -838,6 +845,7 @@ mod tests {
             invoke_creator_actions: Default::default(),
             invoke_creator_methods: Default::default(),
             subscribe_renames: false,
+            describe_own_surface: false,
         });
         entry.program_stamp = stamp(&entry.declaration);
         let plugins = Plugins::default();
@@ -869,6 +877,7 @@ mod tests {
             invoke_creator_actions: Default::default(),
             invoke_creator_methods: Default::default(),
             subscribe_renames: false,
+            describe_own_surface: false,
         };
         let mut entry = Entry::new(declaration);
         let now = Instant::now();

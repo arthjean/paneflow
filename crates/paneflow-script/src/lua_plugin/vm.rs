@@ -72,7 +72,11 @@ pub(super) struct Vm {
 }
 
 impl Vm {
-    pub fn load(source: Source, settings: &serde_json::Value) -> Result<Self, String> {
+    pub fn load(
+        source: Source,
+        settings: &serde_json::Value,
+        context: Option<Context>,
+    ) -> Result<Self, String> {
         let soft: Scope = Rc::default();
         let lua = Lua::new_with(
             StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH | StdLib::COROUTINE,
@@ -169,6 +173,38 @@ impl Vm {
             })
             .map_err(display)?;
         table.set("invoke", invoke).map_err(display)?;
+        let deadline = Rc::clone(&soft);
+        let own_surface = lua
+            .create_function(move |lua, args: MultiValue| {
+                if !args.is_empty() {
+                    return crate::api::failure(
+                        lua,
+                        &CallError::new(
+                            "own_surface takes no arguments",
+                            CallError::INVALID_PARAMS,
+                        ),
+                    );
+                }
+                let result = context
+                    .as_ref()
+                    .ok_or("no surface instance is bound")
+                    .map_err(str::to_owned)
+                    .and_then(|context| {
+                        let remaining = callback_remaining(&deadline);
+                        if remaining.is_zero() {
+                            return Err("the Lua callback has expired".into());
+                        }
+                        context.own_surface(remaining)
+                    });
+                match result {
+                    Ok(value) => Ok(MultiValue::from_iter([crate::json::to_lua(lua, &value)?])),
+                    Err(error) => {
+                        crate::api::failure(lua, &CallError::new(error, CallError::UNAVAILABLE))
+                    }
+                }
+            })
+            .map_err(display)?;
+        table.set("own_surface", own_surface).map_err(display)?;
         let noop = lua
             .create_function(|_, _: mlua::MultiValue| Ok(()))
             .map_err(display)?;
@@ -702,7 +738,7 @@ mod tests {
         let file = home.path().join("block.lua");
         std::fs::write(&file, contents).expect("Lua source");
         let source = validated(home.path(), &file).expect("configuration path");
-        let vm = Vm::load(source, &serde_json::Value::Null).expect("Lua VM");
+        let vm = Vm::load(source, &serde_json::Value::Null, None).expect("Lua VM");
         (home, vm)
     }
 

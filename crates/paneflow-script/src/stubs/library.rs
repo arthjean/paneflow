@@ -278,6 +278,7 @@ function paneflow.host(host) end
 ---@field invoke_creator_actions? string[] Qualified actions of its own creator this module may invoke during an authenticated window's surface method.
 ---@field invoke_creator_methods? string[] Qualified methods of its own creator this module may invoke during an authenticated window's surface method.
 ---@field subscribe_events? string[] Events the module may receive outside a call. Supports surface.renamed on its own live surfaces.
+---@field describe_own_surface? boolean Allow a Lua module to read public metadata of its own live surface.
 ---@field enabled? boolean
 ---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 
@@ -325,6 +326,23 @@ function paneflow.plugin.restart(name) end
 ---@field resize fun(self: paneflow.surface_instance, ev: { width: integer, height: integer })?
 ---@field theme fun(self: paneflow.surface_instance, ev: table)?
 ---@field ["surface.renamed"] fun(self: paneflow.surface_instance, ev: { surface_id: integer, seq: integer })? Requires the module's subscribe_events permission.
+
+---@class paneflow.own_surface_projection
+---@field surface_id integer
+---@field workspace_id integer
+---@field placement "tiled"|"floating"|"detached"
+---@field tab_id? integer
+---@field layer_id? integer
+---@field slot_id? integer
+---@field pane_id? integer
+---@field type string
+---@field variant string
+---@field label string
+
+---Read public metadata of the current live Lua surface. Requires describe_own_surface in the module declaration.
+---@return paneflow.own_surface_projection? surface
+---@return string? message
+function paneflow.own_surface() end
 
 ---@class paneflow.surface_instance
 ---@field id string

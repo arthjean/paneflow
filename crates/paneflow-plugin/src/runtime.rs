@@ -3,6 +3,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
@@ -87,9 +88,17 @@ pub struct Context {
     block_id: String,
     sequence: Arc<AtomicU64>,
     output: Output,
+    delegation: Option<Arc<Delegation>>,
 }
 
 impl Context {
+    pub fn own_surface(&self, remaining: Duration) -> Result<Value, String> {
+        self.delegation
+            .as_ref()
+            .ok_or("this module has no surface projection control")?
+            .project_own_surface(self, remaining)
+    }
+
     pub fn emit(&self, name: &str, payload: Value) -> io::Result<()> {
         self.action(json!({"type": "event", "payload": {"name": name, "payload": payload}}))
     }
@@ -258,6 +267,7 @@ impl Runtime {
             block_id: id,
             sequence: Arc::default(),
             output: Arc::clone(&self.output),
+            delegation: self.delegation.clone(),
         };
         let made = plugin.create(hello, block, context)?;
         slot.insert(made);

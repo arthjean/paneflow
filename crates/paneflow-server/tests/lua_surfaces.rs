@@ -1075,6 +1075,232 @@ fn a_lua_surface_invokes_only_named_actions_of_its_own_creator() {
 }
 
 #[test]
+fn lua_own_surface_projection_is_autonomous_coherent_and_revocable() {
+    let (home, _) = setup(
+        r#"
+        if settings.fail then error('the replacement module cannot start') end
+        local function announce(self, phase, view, denial)
+            local _, scoped = paneflow.call('surface.describe')
+            self:emit('projection_checked', {
+                phase = phase, source = view and view.surface_id or 0,
+                workspace = view and view.workspace_id or 0, tab = view and view.tab_id or 0,
+                label = view and view.label or '', placement = view and view.placement or '',
+                denial = denial or '', scoped = scoped or '',
+            })
+        end
+        paneflow.surface_type {
+            name = settings.creator,
+            draw = function() end,
+            create = function(self)
+                local view, why = paneflow.own_surface()
+                self.cache.creation = view and 'unexpected access' or why
+            end,
+            events = { projection_checked = { fields = {
+                phase = 'string', source = 'integer', workspace = 'integer',
+                tab = 'integer', label = 'string', placement = 'string',
+                denial = 'string', scoped = 'string',
+            } } },
+            on = { ['surface.renamed'] = function(self)
+                local view, denial = paneflow.own_surface()
+                announce(self, 'renamed', view, denial)
+            end },
+            methods = {
+                inspect = function(self, args)
+                    local view, reason
+                    if args.selector then
+                        view, reason = paneflow.own_surface(args.selector)
+                    else
+                        view, reason = paneflow.own_surface()
+                    end
+                    return { view = view, reason = reason, creation = self.cache.creation }
+                end,
+                watch_close = function(self)
+                    self.cache.close_watch = self:every(0.01, function(self)
+                        local view, denial = paneflow.own_surface()
+                        if denial then
+                            self.cache.close_watch:stop()
+                            announce(self, 'closed', view, denial)
+                        end
+                    end)
+                    return { armed = true }
+                end,
+            },
+        }
+    "#,
+    );
+    let common = r#"
+        paneflow.plugin {
+            name = 'silent', module = 'list', settings = { creator = 'silent' },
+            subscribe_events = { 'surface.renamed' },
+        }
+    "#;
+    let write = |declaration: &str| {
+        std::fs::write(
+            home.path().join("init.lua"),
+            format!("{common}\n{declaration}"),
+        )
+        .unwrap();
+    };
+    write(
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { creator = 'projection' },
+            subscribe_events = { 'surface.renamed' }, describe_own_surface = true,
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let (observer, events) = Link::open_with_channel(
+        &paneflow_home::host_endpoint_path(home.path()),
+        LinkHello::new("test", "observes Lua surface projections", "1"),
+    )
+    .unwrap();
+    observer
+        .follow("events.follow", json!({"types":["surface.emitted"]}))
+        .unwrap();
+    let pid = until("the Lua projection plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    until("the Lua plugin without projection consent", || {
+        call(&mut owner, "server.status", json!({}))["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|plugin| plugin["name"] == "silent" && plugin["pid"].is_u64())
+            .then_some(())
+    });
+    let (workspace, terminal) = workspace(&mut owner, home.path());
+    let surface = create(&mut owner, terminal, "projection.plain");
+    let silent = create(&mut owner, terminal, "silent.plain");
+    let rename = |client: &mut Control, id, label| {
+        call(
+            client,
+            "surface.rename",
+            json!({"surface_id":id,"name":label}),
+        );
+    };
+    let next = |id: u64, phase: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the Lua callback announces a projection result");
+            if let LinkEvent::Event { payload, .. } = frame
+                && payload["surface_id"] == id
+                && payload["data"]["name"] == "projection_checked"
+                && payload["data"]["payload"]["phase"] == phase
+            {
+                return payload["data"]["payload"].clone();
+            }
+        }
+    };
+    let shown = call(
+        &mut owner,
+        "surface.describe",
+        json!({"surface_id":surface}),
+    );
+    rename(&mut owner, surface, "first projection");
+    let observed = next(surface, "renamed");
+    assert_eq!(
+        observed,
+        json!({"phase":"renamed","source":surface,"workspace":workspace,"tab":shown["surface"]["tab_id"],
+               "label":"first projection","placement":"tiled","denial":"","scoped":"no authenticated surface call is active"})
+    );
+    rename(&mut owner, silent, "without permission");
+    let denied = next(silent, "renamed");
+    assert_eq!(denied["source"], 0);
+    assert_eq!(
+        denied["denial"],
+        "this Lua plugin has not been granted its surface projection"
+    );
+
+    let inspected = call(
+        &mut owner,
+        "surface.call",
+        json!({"surface_id":surface,"method":"inspect"}),
+    );
+    assert_eq!(inspected["creation"], "the surface instance is not ready");
+    assert_eq!(
+        inspected["view"],
+        json!({"surface_id":surface,"workspace_id":workspace,"placement":"tiled",
+               "tab_id":shown["surface"]["tab_id"],"slot_id":shown["surface"]["slot_id"],
+               "pane_id":shown["surface"]["pane_id"],"type":"projection","variant":"projection.plain",
+               "label":"first projection"})
+    );
+    let targeted = call(
+        &mut owner,
+        "surface.call",
+        json!({"surface_id":surface,"method":"inspect","args":{"selector":silent}}),
+    );
+    assert_eq!(targeted["reason"], "own_surface takes no arguments");
+    assert!(targeted["view"].is_null());
+
+    call(&mut owner, "surface.detach", json!({"surface_id":surface}));
+    rename(&mut owner, surface, "detached projection");
+    let detached = next(surface, "renamed");
+    assert_eq!(detached["label"], "detached projection");
+    assert_eq!(detached["workspace"], workspace);
+    assert_eq!(detached["placement"], "detached");
+    assert_eq!(detached["tab"], 0);
+    call(
+        &mut owner,
+        "surface.place",
+        json!({"surface_id":surface,"beside":terminal,"direction":"vertical"}),
+    );
+
+    assert_eq!(
+        call(
+            &mut owner,
+            "surface.call",
+            json!({"surface_id":surface,"method":"watch_close"})
+        )["armed"],
+        true
+    );
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":surface,"undoable_for_secs":60}),
+    );
+    let closed = next(surface, "closed");
+    assert_eq!(closed["source"], 0);
+    assert_eq!(
+        closed["denial"],
+        "the surface is not currently in the layout"
+    );
+    assert_eq!(
+        call(&mut owner, "client.undo_close", json!({}))["surface_id"],
+        surface
+    );
+    rename(&mut owner, surface, "restored projection");
+    assert_eq!(next(surface, "renamed")["label"], "restored projection");
+
+    write(
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { creator = 'projection', fail = true },
+            subscribe_events = { 'surface.renamed' },
+        }
+    "#,
+    );
+    let replacement = call(&mut owner, "config.reload", json!({}));
+    assert!(
+        replacement["problems"].to_string().contains("plugin list"),
+        "{replacement}"
+    );
+    assert_eq!(list_plugin(&mut owner)["pid"], pid);
+    rename(&mut owner, surface, "after withdrawal");
+    let revoked = next(surface, "renamed");
+    assert_eq!(revoked["source"], 0);
+    assert_eq!(
+        revoked["denial"],
+        "this Lua plugin has not been granted its surface projection"
+    );
+    observer.close();
+    stop_server(server);
+}
+
+#[test]
 fn lua_creator_method_grants_validate_arguments_and_can_be_withdrawn() {
     let (home, _) = setup(
         r#"

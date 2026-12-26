@@ -9,8 +9,8 @@ use paneflow_host::departure::Departure;
 use paneflow_plugin::protocol::{
     API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, CONTROL_PENDING_EVENTS,
     CONTROL_PENDING_REQUESTS, DATA_REVISION, DELEGATION_REVISION, Hello, HostFrame, MAX_FRAME,
-    PluginFrame, ReplyError, SCOPED_REPLY_SEQ, SURFACE_CALLBACK_WAIT, TicketResult, Welcome,
-    read_control,
+    OWN_SURFACE_PROJECTION, PluginFrame, ReplyError, SCOPED_REPLY_SEQ, SURFACE_CALLBACK_WAIT,
+    TicketResult, Welcome, read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
 use paneflow_script::plugins::Declaration;
@@ -23,6 +23,7 @@ use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
 use super::action::{CreatorTarget, Invocation, SurfaceAction};
 use super::data::Data;
+use super::projection;
 
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,6 +49,7 @@ struct State {
     scoped_window: Option<ScopedWindow>,
     subscribe_renames: bool,
     invoke_creator_methods: BTreeSet<String>,
+    describe_own_surface: bool,
 }
 
 #[derive(Default)]
@@ -239,6 +241,7 @@ impl Connection {
                 scoped_window: scoped.then(ScopedWindow::default),
                 subscribe_renames: scoped && declaration.subscribe_renames,
                 invoke_creator_methods: declaration.invoke_creator_methods.clone(),
+                describe_own_surface: scoped && declaration.describe_own_surface,
                 ..State::default()
             })),
             scoped,
@@ -514,6 +517,13 @@ impl Connection {
             .retain(|name| allowed.contains(name));
     }
 
+    pub fn revoke_own_surface(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .describe_own_surface = false;
+    }
+
     pub fn deliver_renames(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.subscribe_renames || state.closed.is_some() {
@@ -636,6 +646,13 @@ impl Connection {
             let started = match body["method"].as_str() {
                 Some("events.follow") => self.start_follow(block, body),
                 Some("action.invoke") => self.start_action(block, body),
+                Some(OWN_SURFACE_PROJECTION) => {
+                    if let Err(error) = self.own_surface(block, body) {
+                        let _ = scoped_reply_bytes(block, request, Err(error))
+                            .and_then(|bytes| self.enqueue(bytes));
+                    }
+                    return Ok(());
+                }
                 _ => return self.scoped_reply(block, request, self.describe(block, body)),
             };
             if let Err(error) = started {
@@ -652,6 +669,45 @@ impl Connection {
             );
         }
         Ok(())
+    }
+
+    fn own_surface(&self, block: &str, body: &Value) -> Result<(), String> {
+        let request: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
+        if request.call_id != 0 || request.target.is_some() || !request.args.is_empty() {
+            return Err("this projection takes no arguments or target".into());
+        }
+        let handle = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::projection_handle(&state, block)?.clone()
+        };
+        let (snapshot, action) = projection::prepare(&handle)?;
+        let bytes = scoped_reply_bytes(block, request.id, Ok(snapshot))?;
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !Self::projection_handle(&state, block)?.same_instance(&handle) {
+            return Err("the surface projection ended".into());
+        }
+        action
+            .lifetime
+            .while_active(|| self.enqueue(bytes))
+            .ok_or_else(|| "the surface projection ended".to_string())?
+    }
+
+    fn projection_handle<'a>(
+        state: &'a State,
+        block: &str,
+    ) -> Result<&'a SurfaceHandle, &'static str> {
+        if !state.describe_own_surface {
+            return Err("this Lua plugin has not been granted its surface projection");
+        }
+        if state.closed.is_some() {
+            return Err("the surface projection ended");
+        }
+        state
+            .surfaces
+            .get(block)
+            .filter(|surface| surface.ready)
+            .map(|surface| &surface.handle)
+            .ok_or("the surface instance is not ready")
     }
 
     fn start_action(self: &Arc<Self>, block: &str, body: &Value) -> Result<(), String> {

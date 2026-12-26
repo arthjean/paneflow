@@ -41,7 +41,8 @@ impl Invocation {
         departure: Option<Arc<Departure>>,
     ) -> Result<(Arc<Worker>, InvokeParams, SurfaceAction), String> {
         let (worker, client) = action_caller(handle, caller)?;
-        let mut operation = SurfaceAction::watch(&worker, handle.id(), self.wait_ms)?;
+        let mut operation =
+            SurfaceAction::watch(&worker, handle.id(), Duration::from_millis(self.wait_ms))?;
         let surface = paneflow_layout::SurfaceId(handle.id());
         let mut context = InvokeContext {
             origin: Some("script".into()),
@@ -88,7 +89,8 @@ impl Invocation {
         target: CreatorTarget,
     ) -> Result<(Value, SurfaceAction), String> {
         let (worker, _) = action_caller(handle, caller)?;
-        let operation = SurfaceAction::watch(&worker, handle.id(), self.wait_ms)?;
+        let operation =
+            SurfaceAction::watch(&worker, handle.id(), Duration::from_millis(self.wait_ms))?;
         let described = handle.surface_type();
         let (creator, name) = self
             .name
@@ -173,8 +175,11 @@ pub(super) struct SurfaceAction {
 }
 
 impl SurfaceAction {
-    fn watch(worker: &Arc<Worker>, surface: u64, wait_ms: u64) -> Result<Self, String> {
-        let wait = Duration::from_millis(wait_ms);
+    pub(super) fn watch(
+        worker: &Arc<Worker>,
+        surface: u64,
+        wait: Duration,
+    ) -> Result<Self, String> {
         if wait.is_zero() || wait > SURFACE_CALLBACK_WAIT {
             return Err("the action must fit within the Lua callback deadline".into());
         }

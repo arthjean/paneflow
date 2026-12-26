@@ -25,6 +25,7 @@ pub struct Declaration {
     pub invoke_creator_actions: BTreeSet<String>,
     pub invoke_creator_methods: BTreeSet<String>,
     pub subscribe_renames: bool,
+    pub describe_own_surface: bool,
 }
 
 fn name_is_valid(name: &str) -> bool {
@@ -100,6 +101,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
                 | "invoke_creator_actions"
                 | "invoke_creator_methods"
                 | "subscribe_events"
+                | "describe_own_surface"
         ) {
             return Err(format!("unknown member {key:?}"));
         }
@@ -120,6 +122,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         "invoke_creator_actions",
         "invoke_creator_methods",
         "subscribe_events",
+        "describe_own_surface",
     ] {
         if read(&spec, member)? != LuaValue::Nil {
             return Err(format!("{member} applies only to Lua modules"));
@@ -187,6 +190,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         invoke_creator_actions: BTreeSet::new(),
         invoke_creator_methods: BTreeSet::new(),
         subscribe_renames: false,
+        describe_own_surface: false,
     })
 }
 
@@ -247,6 +251,11 @@ fn lua_module(
         );
     }
     declaration.subscribe_renames = events.contains("surface.renamed");
+    declaration.describe_own_surface = match read(spec, "describe_own_surface")? {
+        LuaValue::Nil => false,
+        LuaValue::Boolean(value) => value,
+        _ => return Err("describe_own_surface must be a boolean".into()),
+    };
     for name in &declaration.invoke_creator_actions {
         if !qualified(name) {
             return Err(format!(
@@ -341,6 +350,7 @@ fn lua_declaration(
         invoke_creator_actions: BTreeSet::new(),
         invoke_creator_methods: BTreeSet::new(),
         subscribe_renames: false,
+        describe_own_surface: false,
     })
 }
 

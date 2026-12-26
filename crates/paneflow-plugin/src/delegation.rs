@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::protocol::{
     ApiAction, ApiResponse, CONTROL_PENDING_EVENTS, CONTROL_PENDING_REQUESTS, HostFrame,
-    SCOPED_REPLY_SEQ,
+    OWN_SURFACE_PROJECTION, SCOPED_REPLY_SEQ,
 };
 use crate::runtime::{Context, lock, read_frame};
 
@@ -27,6 +27,7 @@ struct Pending {
 pub(crate) struct Delegation {
     sequence: AtomicU64,
     pending: Mutex<Option<Pending>>,
+    projection: Mutex<Option<Pending>>,
 }
 
 impl Delegation {
@@ -69,27 +70,35 @@ impl Delegation {
         let Ok(reply) = serde_json::from_value::<ApiResponse>(body.clone()) else {
             return;
         };
-        let mut pending = lock(&self.pending);
-        if pending
-            .as_ref()
-            .is_some_and(|request| request.id == reply.id && request.block == block)
-            && let Some(request) = pending.take()
-        {
-            let result = match reply.error {
-                Some(error) => Err(error),
-                None => reply
-                    .result
-                    .ok_or_else(|| "missing surface description".to_string()),
-            };
-            let _ = request.sender.send(result);
+        for slot in [&self.pending, &self.projection] {
+            let mut pending = lock(slot);
+            if pending
+                .as_ref()
+                .is_some_and(|request| request.id == reply.id && request.block == block)
+                && let Some(request) = pending.take()
+            {
+                let result = match reply.error {
+                    Some(error) => Err(error),
+                    None => reply
+                        .result
+                        .ok_or_else(|| "missing surface description".to_string()),
+                };
+                let _ = request.sender.send(result);
+                return;
+            }
         }
     }
 
     fn request(&self, context: &Context, mut action: ApiAction, remaining: Duration) -> Reply {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, reply) = mpsc::sync_channel(1);
+        let queue = if action.call_id == 0 {
+            &self.projection
+        } else {
+            &self.pending
+        };
         {
-            let mut pending = lock(&self.pending);
+            let mut pending = lock(queue);
             if pending.is_some() {
                 return Err("a surface description is already pending".into());
             }
@@ -108,8 +117,22 @@ impl Delegation {
                     .recv_timeout(remaining)
                     .map_err(|_| "the server did not return a surface description".to_string())?
             });
-        lock(&self.pending).take();
+        lock(queue).take();
         result
+    }
+
+    pub(crate) fn project_own_surface(&self, context: &Context, remaining: Duration) -> Reply {
+        self.request(
+            context,
+            ApiAction {
+                id: 0,
+                call_id: 0,
+                target: None,
+                method: OWN_SURFACE_PROJECTION.into(),
+                args: Default::default(),
+            },
+            remaining,
+        )
     }
 }
 
@@ -182,5 +205,42 @@ impl CallScope {
             },
             remaining,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_projection_reply_leaves_an_outstanding_callback_reply_in_its_slot() {
+        let delegation = Delegation::default();
+        let (callback_sender, callback) = mpsc::sync_channel(1);
+        let (projection_sender, projection) = mpsc::sync_channel(1);
+        *lock(&delegation.pending) = Some(Pending {
+            block: "4".into(),
+            id: 1,
+            sender: callback_sender,
+        });
+        *lock(&delegation.projection) = Some(Pending {
+            block: "7".into(),
+            id: 2,
+            sender: projection_sender,
+        });
+
+        delegation.deliver("7", &json!({"id":2,"result":{"surface_id":7}}));
+        assert_eq!(
+            projection.try_recv().ok().and_then(Result::ok),
+            Some(json!({"surface_id":7}))
+        );
+        assert!(matches!(
+            callback.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        delegation.deliver("4", &json!({"id":1,"result":{"surface_id":4}}));
+        assert_eq!(
+            callback.try_recv().ok().and_then(Result::ok),
+            Some(json!({"surface_id":4}))
+        );
     }
 }

@@ -239,7 +239,7 @@ impl Actor {
         block: BlockCreate,
         context: Context,
     ) -> Result<Self, String> {
-        let vm = Vm::load(source, &settings)?;
+        let vm = Vm::load(source, &settings, Some(context.clone()))?;
         let spec: Table = vm
             .surfaces
             .raw_get(block.creator.as_str())

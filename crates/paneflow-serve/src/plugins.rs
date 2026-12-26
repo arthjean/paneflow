@@ -2,6 +2,7 @@ mod action;
 mod control;
 mod data;
 mod lifecycle;
+mod projection;
 pub(crate) use lifecycle::Plugins;
 
 use std::collections::{BTreeMap, BTreeSet};
