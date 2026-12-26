@@ -372,6 +372,7 @@ impl TerminalView {
         let ghostty = self.terminal.ghostty_session();
         let ghostty_pending = pending.ghostty;
         let started_for = ghostty.clone();
+        let stop_dock = Arc::clone(&self.stop_pending_dock_launch);
         let profile = params.profile;
         let config_dirs = self.launch.space_config_dirs(&params.env);
         let resume = self.pending_resume.take();
@@ -432,9 +433,19 @@ impl TerminalView {
                         (request, dir_errors)
                     })
                     .await;
+                let session = request.session.clone();
+                let dock_is_closed = || stop_dock.load(std::sync::atomic::Ordering::Acquire);
+                if dock_is_closed() {
+                    return;
+                }
                 let resolved = host_link::resolve_until_settled(
                     request.session.clone(),
                     async |server| {
+                        if dock_is_closed() {
+                            return Err(host_link::HostLinkError::Stream(
+                                paneflow_host::data_stream::StreamOpenError::Abandoned,
+                            ));
+                        }
                         let attempt = request.clone();
                         let shown_in = started_for.clone();
                         smol::unblock(move || {
@@ -442,9 +453,15 @@ impl TerminalView {
                         })
                         .await
                     },
-                    async |pause| Self::wait_before_retry(&this, epoch, pause, cx).await,
+                    async |pause| {
+                        !dock_is_closed() && Self::wait_before_retry(&this, epoch, pause, cx).await
+                    },
                 )
                 .await;
+                if dock_is_closed() {
+                    smol::unblock(move || host_link::stop_closed_dock_session(session)).await;
+                    return;
+                }
                 let Some(resolved) = resolved.filter(|_| !started_for.was_shut_down()) else {
                     return;
                 };
@@ -485,6 +502,9 @@ impl TerminalView {
                     })
                     .await;
                 let _ = this.update(cx, |view, cx| {
+                    if dock_is_closed() {
+                        return;
+                    }
                     if view.attach_epoch != epoch {
                         started_for.shutdown();
                         return;
@@ -587,6 +607,9 @@ impl TerminalView {
                     view.follow_again_later(cx);
                     cx.notify();
                 });
+                if dock_is_closed() {
+                    smol::unblock(move || host_link::stop_closed_dock_session(session)).await;
+                }
             },
         )
         .detach();

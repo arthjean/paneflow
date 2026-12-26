@@ -256,6 +256,7 @@ pub struct TerminalView {
     ime_marked_text: String,
     pub(crate) ime_caret: crate::widgets::ime_caret::ImeCaretReport,
     needs_initial_clear: Arc<std::sync::atomic::AtomicBool>,
+    stop_pending_dock_launch: Arc<std::sync::atomic::AtomicBool>,
     terminal_window_size: Arc<Mutex<Option<TerminalWindowSize>>>,
     launch: HostedLaunch,
     session_intent: SessionIntent,
@@ -1004,6 +1005,7 @@ impl TerminalView {
             ime_marked_text: String::new(),
             ime_caret: Default::default(),
             needs_initial_clear: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            stop_pending_dock_launch: Arc::default(),
             terminal_window_size: Arc::new(Mutex::new(None)),
             launch,
             session_intent: SessionIntent::Create,
@@ -1032,6 +1034,14 @@ impl TerminalView {
 
     pub(crate) fn stay_outside_the_layout(&mut self) {
         self.outside_the_layout = true;
+    }
+
+    pub(crate) fn cancel_pending_dock_launch(&self) {
+        if self.outside_the_layout && self.terminal.hosted.is_none() {
+            self.stop_pending_dock_launch
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.terminal.ghostty_session().shutdown();
+        }
     }
 
     pub(crate) fn launch_workspace_id(&self) -> u64 {

@@ -1258,6 +1258,36 @@ pub(crate) fn stop_session(
     connect(endpoint)?.stop(session, Some(generation))
 }
 
+pub(super) fn stop_closed_dock_session(session: SessionId) {
+    let stop = || -> Result<(), HostLinkError> {
+        let target = host_endpoint().ok_or(HostLinkError::NoHome)?;
+        let mut client = connect_to_home(&target)?;
+        let Some(summary) = inspect_optional(&mut client, &session)? else {
+            return Ok(());
+        };
+        if !summary.owned {
+            return Ok(());
+        }
+        if summary.owns_process() {
+            let ended = stop_session_until(
+                &target.endpoint,
+                &session,
+                summary.manifest.generation,
+                std::time::Instant::now() + paneflow_host::protocol::SHUTDOWN_REPLY_WAIT,
+            )?;
+            if ended.owns_process() {
+                log::warn!("the closed dock terminal {session} still owns a process");
+                return Ok(());
+            }
+        }
+        client.remove(&session)?;
+        Ok(())
+    };
+    if let Err(error) = stop() {
+        log::warn!("the closed dock terminal {session} could not be stopped: {error}");
+    }
+}
+
 fn stop_session_until(
     endpoint: &Path,
     session: &SessionId,

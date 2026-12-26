@@ -419,11 +419,27 @@ impl PaneFlowApp {
             .collect();
         let mut rescued = Vec::new();
         for id in orphaned {
-            if let Some(mut slot) = self.diff_dock.parked.remove(&id) {
-                rescued.extend(take_unsaved_tabs(&mut slot.tabs, cx));
+            if let Some(slot) = self.diff_dock.parked.remove(&id) {
+                rescued.extend(self.release_diff_dock(slot, cx));
             }
         }
         self.keep_rescued_diff_tabs(rescued, cx);
+    }
+
+    fn release_diff_dock(
+        &mut self,
+        mut slot: DiffDockSlot,
+        cx: &mut Context<Self>,
+    ) -> Vec<DiffDockTab> {
+        let mut terminals = Vec::new();
+        for tab in &slot.tabs {
+            if let DiffDockTab::Terminal(terminal) = tab {
+                terminal.read(cx).cancel_pending_dock_launch();
+                terminals.push(terminal.clone());
+            }
+        }
+        self.stop_terminals(terminals, cx);
+        take_unsaved_tabs(&mut slot.tabs, cx)
     }
 
     fn park_live_diff_dock(&mut self, owner: Option<u64>, cx: &mut Context<Self>) {
@@ -452,9 +468,7 @@ impl PaneFlowApp {
         });
         match owner {
             None => {
-                let mut slot = slot;
-                let rescued = take_unsaved_tabs(&mut slot.tabs, cx);
-                drop(slot);
+                let rescued = self.release_diff_dock(slot, cx);
                 self.keep_rescued_diff_tabs(rescued, cx);
             }
             Some(id) if slot.is_idle() => {

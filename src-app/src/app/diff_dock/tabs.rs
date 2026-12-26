@@ -108,6 +108,10 @@ impl PaneFlowApp {
             return;
         };
         let ws_id = ws.id;
+        let server_workspace = self
+            .layout
+            .workspace_id(ws_id)
+            .unwrap_or(paneflow_layout::WorkspaceId(ws_id));
         let cwd = self
             .diff_dock
             .data
@@ -127,6 +131,7 @@ impl PaneFlowApp {
                     cx,
                 );
                 view.stay_outside_the_layout();
+                view.move_to_workspace(ws_id, server_workspace);
                 view
             })
         });

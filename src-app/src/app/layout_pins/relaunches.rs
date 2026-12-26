@@ -573,6 +573,343 @@ fn a_tab_moved_to_a_folder_opened_in_the_window_still_reads_what_is_typed(cx: &m
 }
 
 #[gpui::test]
+fn a_changes_dock_terminal_receives_keys_outside_the_layout(cx: &mut TestAppContext) {
+    if !super::ran_in_its_own_home(a_changes_dock_terminal_receives_keys_outside_the_layout) {
+        a_changes_dock_terminal_receives_input(cx, false);
+    }
+}
+
+#[gpui::test]
+fn a_changes_dock_terminal_in_a_window_created_workspace_receives_input(cx: &mut TestAppContext) {
+    if !super::ran_in_its_own_home(
+        a_changes_dock_terminal_in_a_window_created_workspace_receives_input,
+    ) {
+        a_changes_dock_terminal_receives_input(cx, true);
+    }
+}
+
+#[gpui::test]
+fn closing_a_workspace_stops_a_dock_terminal_still_attaching(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(closing_a_workspace_stops_a_dock_terminal_still_attaching) {
+        return;
+    }
+    struct ReleaseAttach;
+    impl Drop for ReleaseAttach {
+        fn drop(&mut self) {
+            *HELD_ATTACH_FOR_TEST.lock().expect("the held attach") = None;
+        }
+    }
+
+    let mut bench = Bench::open_in(Rig::mount_rendered(cx));
+    bench
+        .rig
+        .cx
+        .update(|_, cx| cx.remove_global::<crate::app::fake_host::FakeHost>());
+    let windows = [bench.first_window()];
+    let kept = bench.attached(&windows);
+    let folder = tempfile::tempdir().expect("the workspace owning the dock");
+    let cwd = folder.path().to_string_lossy().into_owned();
+    bench.rig.act(|app, _, cx| {
+        app.open_workspace_folders(&[folder.path().to_path_buf()], cx);
+    });
+    bench.until(&windows, "the dock's workspace is shown", |bench| {
+        bench.rig.act(|app, _, _| {
+            app.active_workspace()
+                .is_some_and(|workspace| workspace.cwd == cwd)
+        })
+    });
+    let held = ReleaseAttach;
+    let session = bench.rig.act(|app, window, cx| {
+        app.open_diff_dock_panel(cwd.clone(), cx);
+        app.open_diff_terminal_tab(window, cx);
+        let Some(crate::app::diff_dock::DiffDockTab::Terminal(terminal)) =
+            app.diff_dock.diff_tabs.last()
+        else {
+            panic!("the dock opens a terminal");
+        };
+        let session = terminal.read(cx).terminal.session_id.clone();
+        *HELD_ATTACH_FOR_TEST.lock().expect("the held attach") = Some(session.clone());
+        session
+    });
+    bench.until(&windows, "the server starts the dock program", |bench| {
+        bench
+            .server()
+            .host()
+            .inspect(&session)
+            .is_ok_and(|known| known.live)
+    });
+    let process = bench
+        .server()
+        .host()
+        .inspect(&session)
+        .expect("the dock session")
+        .manifest
+        .process
+        .expect("the dock process");
+    bench.rig.act(|app, window, cx| {
+        let index = app
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.cwd == cwd)
+            .expect("the dock's workspace");
+        app.remove_workspace(index, 0, Some(window), cx);
+    });
+    bench.until(&windows, "the dock's workspace is closed", |bench| {
+        bench
+            .rig
+            .act(|app, _, _| app.workspaces.iter().all(|workspace| workspace.cwd != cwd))
+    });
+    drop(held);
+    bench.until(&windows, "the dock process ends", |_| {
+        !process.is_provably_live()
+    });
+    assert!(
+        bench
+            .server()
+            .host()
+            .inspect(&kept)
+            .is_ok_and(|known| known.live)
+    );
+    bench.close(windows.to_vec());
+}
+
+fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: bool) {
+    let mut bench = Bench::open_in(Rig::mount_rendered(cx));
+    bench
+        .rig
+        .cx
+        .update(|_, cx| cx.remove_global::<crate::app::fake_host::FakeHost>());
+    let drawn = bench.first_window();
+    let windows = [drawn];
+    let other_pane = bench.attached(&windows);
+    bench.rig.act(|app, _, _| app.start_lua_config_stream());
+    bench.until(
+        &windows,
+        "the window is listening for terminal shortcuts",
+        |bench| {
+            bench.rig.act(|app, _, cx| {
+                app.process_lua_config_frames(cx);
+                app.lua_config_reachable()
+            })
+        },
+    );
+    let other = tempfile::tempdir().expect("another workspace");
+    let workspace_in_window = other.path().to_string_lossy().into_owned();
+    let cwd = if from_window {
+        bench.rig.act(|app, _, cx| {
+            app.open_workspace_folders(&[other.path().to_path_buf()], cx);
+        });
+        bench.until(&windows, "the window created the workspace", |bench| {
+            bench.rig.cx.read(|cx| {
+                windows[0]
+                    .read(cx)
+                    .active_workspace()
+                    .is_some_and(|workspace| workspace.cwd == workspace_in_window)
+            })
+        });
+        bench.rig.act(|app, window, cx| {
+            app.handle_new_tab(&crate::NewTab, window, cx);
+        });
+        bench.until(
+            &windows,
+            "the window workspace has its own terminal",
+            |bench| {
+                bench
+                    .layout_of_the_server()
+                    .state
+                    .workspaces
+                    .get(1)
+                    .is_some_and(|workspace| {
+                        workspace
+                            .panes()
+                            .any(|pane| pane.surface.session().is_some())
+                    })
+            },
+        );
+        workspace_in_window
+    } else {
+        bench.folder.path().to_string_lossy().into_owned()
+    };
+    let terminal = bench.rig.act(|app, window, cx| {
+        crate::ui_primitives::set_reduce_motion(true, cx);
+        window.activate_window();
+        app.open_diff_dock_panel(cwd.clone(), cx);
+        app.open_diff_terminal_tab(window, cx);
+        let Some(crate::app::diff_dock::DiffDockTab::Terminal(terminal)) =
+            app.diff_dock.diff_tabs.last()
+        else {
+            panic!("the changes dock opens a terminal");
+        };
+        terminal.clone()
+    });
+    crate::terminal::view::SharedTerminal::wait_attached(&terminal, bench.rig.cx);
+    let session = terminal.read_with(bench.rig.cx, |view, _| view.terminal.session_id.clone());
+    bench.rig.act(|app, window, cx| {
+        app.focus_diff_tab(app.diff_dock.diff_active_tab, window, cx);
+        window.refresh();
+    });
+    assert!(
+        bench.rig.act(|_, window, cx| {
+            terminal.read(cx).scroll_replay_point().is_some()
+                && terminal.read(cx).focus_handle(cx).is_focused(window)
+        }),
+        "the open dock holds the keyboard focus"
+    );
+    bench
+        .rig
+        .cx
+        .simulate_keystrokes("e c h o space d o c k enter");
+    bench.until(
+        &windows,
+        "the dock program prints the typed word",
+        |bench| {
+            bench
+                .server()
+                .host()
+                .text(&session)
+                .is_ok_and(|shown| shown.text.lines().any(|line| line.trim() == "dock"))
+        },
+    );
+    let process = bench
+        .server()
+        .host()
+        .inspect(&session)
+        .expect("the dock shell")
+        .manifest
+        .process
+        .expect("the dock shell process");
+    bench.rig.act(|app, window, cx| {
+        app.dismiss_diff_dock_panel(cx);
+        assert!(!app.diff_dock_visible());
+        app.open_diff_dock_panel(cwd.clone(), cx);
+        app.focus_diff_tab(app.diff_dock.diff_active_tab, window, cx);
+        window.refresh();
+    });
+    assert_eq!(
+        bench
+            .server()
+            .host()
+            .inspect(&session)
+            .expect("the reopened dock shell")
+            .manifest
+            .process,
+        Some(process),
+    );
+    bench
+        .rig
+        .cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string("echo pasted".to_owned()));
+    bench.rig.cx.dispatch_action(crate::TerminalPaste);
+    bench.until(&windows, "the pasted command reaches the dock", |bench| {
+        bench
+            .server()
+            .host()
+            .text(&session)
+            .is_ok_and(|shown| shown.text.contains("echo pasted"))
+    });
+    bench.rig.cx.simulate_keystrokes("enter");
+    bench.until(
+        &windows,
+        "the dock program prints the pasted word",
+        |bench| {
+            bench
+                .server()
+                .host()
+                .text(&session)
+                .is_ok_and(|shown| shown.text.lines().any(|line| line.trim() == "pasted"))
+        },
+    );
+    let dock = bench.rig.act(|app, window, cx| {
+        window.focus(&app.welcome_focus, cx);
+        terminal
+            .read(cx)
+            .scroll_replay_point()
+            .expect("the rendered dock terminal")
+    });
+    bench
+        .rig
+        .cx
+        .simulate_mouse_down(dock, gpui::MouseButton::Left, gpui::Modifiers::none());
+    bench
+        .rig
+        .cx
+        .simulate_mouse_up(dock, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(
+        bench
+            .rig
+            .act(|_, window, cx| { terminal.read(cx).focus_handle(cx).is_focused(window) })
+    );
+    crate::terminal::view::select_word(&terminal, bench.rig.cx, "pasted");
+    bench
+        .rig
+        .cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string("old clipboard".to_owned()));
+    bench
+        .rig
+        .cx
+        .simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-shift-c"
+        });
+    bench.until(
+        &windows,
+        "the copy shortcut copies the dock selection",
+        |bench| {
+            bench
+                .rig
+                .act(|app, _, cx| app.process_lua_config_frames(cx));
+            bench
+                .rig
+                .cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref()
+                == Some("pasted")
+        },
+    );
+    let pane_text = bench
+        .server()
+        .host()
+        .text(&other_pane)
+        .expect("the other pane");
+    assert!(!pane_text.text.contains("echo dock"));
+    assert!(!pane_text.text.contains("echo pasted"));
+    if !from_window {
+        bench
+            .rig
+            .act(|app, _, cx| app.open_workspace_folders(&[other.path().to_path_buf()], cx));
+    }
+    bench.until(&windows, "the window has another workspace", |bench| {
+        bench
+            .rig
+            .cx
+            .read(|cx| windows[0].read(cx).workspaces.len() == 2)
+    });
+    bench.rig.act(|app, window, cx| {
+        let index = app
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.cwd == cwd)
+            .expect("the workspace owning the dock");
+        app.remove_workspace(index, 0, Some(window), cx);
+    });
+    bench.until(
+        &windows,
+        "the closed workspace leaves no dock process",
+        |bench| {
+            bench
+                .server()
+                .host()
+                .list(None)
+                .iter()
+                .all(|row| row.manifest.session != session || !row.live)
+        },
+    );
+    bench.close(windows.to_vec());
+}
+
+#[gpui::test]
 fn a_folder_opened_in_the_window_reads_what_is_typed_under_the_id_of_the_server(
     cx: &mut TestAppContext,
 ) {

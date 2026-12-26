@@ -1731,6 +1731,9 @@ impl HostApi {
         let session = desk
             .lane
             .surface_session(workspace, surface)
+            .or_else(|| {
+                self.attached_unplaced_terminal(desk.lane, &desk.caller, attachment.as_ref()?)
+            })
             .ok_or_else(|| {
                 let place = (workspace, surface);
                 tell_where_it_moved(no_matching_surface(), desk.lane, place, attachment.as_ref())
@@ -1738,6 +1741,28 @@ impl HostApi {
         let generation =
             input_generation(&self.host, &session, attachment).ok_or_else(no_matching_surface)?;
         Ok((session, generation))
+    }
+
+    fn attached_unplaced_terminal(
+        &self,
+        lane: &Arc<dyn crate::worker_lane::WorkerLane>,
+        caller: &LaneCaller<'_>,
+        attachment: &paneflow_api::methods::host::SurfaceAttachment,
+    ) -> Option<SessionId> {
+        if !self.origin.is_local() || *caller.principal != Principal::Window {
+            return None;
+        }
+        let session = SessionId::parse(&attachment.session).ok()?;
+        let generation = self.host.current_generation(&session)?;
+        if generation.get() != attachment.generation
+            || lane.terminal_address(session.as_str()).is_some()
+        {
+            return None;
+        }
+        self.shared
+            .data
+            .attached(caller.client_id, &session, generation)
+            .then_some(session)
     }
 
     fn type_keys(
@@ -3018,7 +3043,16 @@ impl HostApi {
             };
             let session = host
                 .worker_lane()
-                .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
+                .and_then(|lane| {
+                    lane.surface_session(asked.workspace_id, asked.surface_id)
+                        .or_else(|| {
+                            self.attached_unplaced_terminal(
+                                lane,
+                                &call.principal.on_the_lane(call.client_id),
+                                asked.attachment.as_ref()?,
+                            )
+                        })
+                })
                 .ok_or_else(|| match host.worker_lane() {
                     Some(lane) => {
                         let place = (asked.workspace_id, asked.surface_id);
