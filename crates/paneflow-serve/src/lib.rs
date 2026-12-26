@@ -40,6 +40,7 @@ pub mod prompts;
 pub mod protocol;
 pub mod registry;
 pub mod script_backend;
+mod script_surfaces;
 pub mod server;
 pub mod server_copy;
 mod session_import;

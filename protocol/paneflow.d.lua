@@ -4,7 +4,7 @@
 paneflow = {}
 
 ---@class paneflow.ctx
----@field surface_id integer? The surface the script, handler or timer belongs to
+---@field surface_id integer? The surface the script, handler or timer belongs to, by the number paneflow ls, every event and every paneflow call give it
 ---@field pane_id integer? The pane that holds it
 ---@field slot_id integer? The place the pane takes in its tab, in the handler of a layout event
 ---@field tab_id integer? The tab that holds it
@@ -2522,7 +2522,7 @@ paneflow.data = {}
 ---@field ref? string Stream of the surface to open, named by the surface itself: 1 to 256 bytes of text. Leave it out for the bytes of a terminal
 ---@field session? string Session to stream; give this or surface_id
 ---@field subprotocol? string Subprotocol the data connection will use, such as paneflow.data.terminal.v1; when set, the ticket works only on a connection that uses it
----@field surface_id? integer Surface to stream. With ref, its id in the layout; without ref, a terminal's connection-local alias from surface.list
+---@field surface_id? integer Surface to stream. With ref, its id in the layout; without ref, it must be a terminal
 ---@field workspace_id? integer Workspace the surface must be in; a surface anywhere else is not_found
 
 ---@class paneflow.data.connect.result
@@ -3426,7 +3426,7 @@ paneflow.surface.focus = function(params) end
 ---@field surfaces table[]
 ---@field workspace integer
 
----List the surfaces of the shown workspace, or of one workspace, with their identity.
+---List the surfaces of the shown workspace, or of one workspace, with their identity. Each surface_id is the number the layout gives it. In init.lua and in client scripts, sessions the layout does not hold are left out; agent.snapshot still lists them. paneflow do keeps them, without a surface_id, and can call session.list.
 ---@param params paneflow.surface.list.params?
 ---@return paneflow.surface.list.result? result
 ---@return string? message
@@ -3468,7 +3468,7 @@ paneflow.surface.open = function(params) end
 ---@field owner? string
 ---@field surfaces table[]
 
----Take terminals or request them when their owner leaves. Use workspace_id with surface_id, with surface_ids or alone for all of them, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.
+---Take terminals or request them when their owner leaves. Use workspace_id with surface_id, with surface_ids or alone for all of them, a session, or surface_id alone. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.
 ---@param params paneflow.surface.own.params?
 ---@return paneflow.surface.own.result? result
 ---@return string? message
@@ -4065,7 +4065,7 @@ paneflow.terminal.process = function(params) end
 
 ---@class paneflow.terminal.resize.result
 
----Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one.
+---Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or surface_id alone. The reply names the current owner, when there is one.
 ---@param params paneflow.terminal.resize.params
 ---@return paneflow.terminal.resize.result? result
 ---@return string? message

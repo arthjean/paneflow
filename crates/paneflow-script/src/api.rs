@@ -104,8 +104,11 @@ pub fn prepare(
         };
         return Err(CallError::new(message, CallError::INVALID_PARAMS));
     }
-    for key in FILLED_FROM_CONTEXT {
-        let declared = info.declared.iter().any(|name| name == key);
+    let declares = |key: &str| info.declared.iter().any(|name| name == key);
+    let names_a_session =
+        declares("surface_id") && params.get("session").is_some_and(|value| !value.is_null());
+    for key in FILLED_FROM_CONTEXT.iter().filter(|_| !names_a_session) {
+        let declared = declares(key);
         let required = info.required.iter().any(|name| name == key);
         if !declared || required || params.get(*key).is_some_and(|value| !value.is_null()) {
             continue;
@@ -295,5 +298,19 @@ mod tests {
         };
         let error = prepare(&info("surface.focus"), Map::new(), &context).expect_err("required");
         assert_eq!(error.code, CallError::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_call_that_names_a_session_takes_no_surface_from_the_context() {
+        let context = PaneContext {
+            surface_id: Some(7),
+            workspace_id: Some(1),
+            ..PaneContext::default()
+        };
+        let session = "123e4567-e89b-42d3-a456-426614174000";
+        let given = serde_json::json!({"session": session, "parts": [{"text": "x"}]});
+        let asked = given.as_object().expect("an object").clone();
+        let sent = prepare(&info("terminal.input"), asked, &context).expect("prepared");
+        assert_eq!(sent, given);
     }
 }

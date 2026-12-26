@@ -1,12 +1,10 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use paneflow_api::methods::host::PERFORM_ACTIONS;
 use paneflow_api::methods::prompt::Request;
 use paneflow_api::methods::surface_type::CallSurface;
 use paneflow_api::{Catalog, Method, Owner, Principal};
-use paneflow_ipc_client::IpcTransport;
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, QueueTarget, Queued,
     SessionIds,
@@ -24,7 +22,6 @@ pub struct WorkerBackend {
     worker: Weak<Worker>,
     catalog: Option<Catalog>,
     callable: Option<Catalog>,
-    sessions: Mutex<HashMap<String, SessionIds>>,
 }
 
 impl WorkerBackend {
@@ -33,7 +30,6 @@ impl WorkerBackend {
             worker: Arc::downgrade(worker),
             catalog: paneflow_api::catalog().ok(),
             callable: paneflow_api::host_catalog().ok(),
-            sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -83,11 +79,13 @@ impl WorkerBackend {
     }
 
     fn call_host(&self, method: &str, params: Value) -> Result<Value, CallError> {
-        self.worker()?
-            .core
-            .transport()
-            .call(method, params)
-            .map_err(|message| wire_error(&message))
+        let worker = self.worker()?;
+        crate::script_surfaces::ask_the_host(&worker, method, params, |params| {
+            worker
+                .core
+                .call(method, params)
+                .map_err(|error| wire_error(&crate::core::wire_text(&error)))
+        })
     }
 
     fn call_worker(
@@ -125,35 +123,6 @@ impl WorkerBackend {
         crate::authority::authorize_call(&worker, acting, descriptor, params)
             .map(drop)
             .map_err(|error| CallError::new(error.message, error.code))
-    }
-
-    fn learn(&self) {
-        let Ok(listed) = self.call_host("surface.list", json!({})) else {
-            return;
-        };
-        for row in listed["surfaces"].as_array().into_iter().flatten() {
-            let Some(surface) = row["surface_id"].as_u64() else {
-                continue;
-            };
-            let Ok(status) = self.call_host("surface.status", json!({"surface_id": surface}))
-            else {
-                continue;
-            };
-            if let Some(session) = status["session"].as_str() {
-                self.sessions
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(
-                        session.to_string(),
-                        SessionIds {
-                            surface_id: Some(surface),
-                            pane_id: None,
-                            tab_id: row["tab_id"].as_u64(),
-                            workspace_id: row["workspace_id"].as_u64(),
-                        },
-                    );
-            }
-        }
     }
 }
 
@@ -349,21 +318,15 @@ impl Backend for WorkerBackend {
     }
 
     fn resolve_session(&self, session: &str) -> Option<SessionIds> {
-        let cached = self
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(session)
-            .cloned();
-        if cached.is_some() {
-            return cached;
-        }
-        self.learn();
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(session)
-            .cloned()
+        let layout = &self.worker().ok()?.layout;
+        let (_, surface) = layout.terminal_address(session)?;
+        let ids = layout.surface_ids(paneflow_layout::SurfaceId(surface))?;
+        Some(SessionIds {
+            surface_id: ids.surface_id,
+            pane_id: ids.pane_id,
+            tab_id: ids.tab_id,
+            workspace_id: ids.workspace_id,
+        })
     }
 
     fn window_attached(&self, grant: Option<&str>) -> bool {

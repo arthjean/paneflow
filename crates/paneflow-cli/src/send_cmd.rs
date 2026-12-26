@@ -95,10 +95,14 @@ pub(super) fn document_refusal(
         return Ok(None);
     }
     let described = client.try_call("surface.describe", pane.params())?;
+    refusal_of(pane, &described).map_err(IpcCallError::Failed)
+}
+
+pub(super) fn refusal_of(pane: &Pane, described: &Value) -> Result<Option<String>, String> {
     let Some(interfaces) = described["surface"]["ui"].as_array() else {
-        return Err(IpcCallError::Failed(format!(
+        return Err(format!(
             "surface.describe did not say what pane {pane} shows"
-        )));
+        ));
     };
     let interfaces = interfaces.iter().filter_map(Value::as_str);
     let host = described["surface"]["host"].as_str();

@@ -1,11 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::Duration;
-
-use serde_json::{json, Value};
-
-use crate::IpcTransport;
 
 pub const HOST_PROTOCOL_VERSION: u32 = 1;
 
@@ -62,107 +56,6 @@ pub fn answer_windows(first: Duration, patience: Duration) -> impl Iterator<Item
     })
 }
 
-type HostRequest = dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync;
-
-pub struct HostTransport {
-    send: Box<HostRequest>,
-    calls: AtomicU64,
-    listed_sessions: Mutex<Vec<(u64, String)>>,
-}
-
-impl HostTransport {
-    pub fn through(
-        send: impl Fn(&str, Value) -> Result<Value, String> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            send: Box::new(send),
-            calls: AtomicU64::new(0),
-            listed_sessions: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        let result = (self.send)(method, params)?;
-        if method == SURFACE_LIST {
-            *self.lock_listed_sessions() = listed_sessions(&result);
-        }
-        Ok(result)
-    }
-
-    fn lock_listed_sessions(&self) -> std::sync::MutexGuard<'_, Vec<(u64, String)>> {
-        self.listed_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn listed_session(&self, surface_id: u64) -> Option<String> {
-        self.lock_listed_sessions()
-            .iter()
-            .find(|(listed, _)| *listed == surface_id)
-            .map(|(_, session)| session.clone())
-    }
-
-    fn session_for(&self, surface_id: u64) -> Result<String, String> {
-        if let Some(session) = self.listed_session(surface_id) {
-            return Ok(session);
-        }
-        self.request(SURFACE_LIST, json!({}))?;
-        self.listed_session(surface_id)
-            .ok_or_else(|| format!("Surface not found: no pane {surface_id} on this host"))
-    }
-
-    pub fn calls(&self) -> u64 {
-        self.calls.load(Ordering::Relaxed)
-    }
-}
-
-const SURFACE_LIST: &str = "surface.list";
-
-fn listed_sessions(result: &Value) -> Vec<(u64, String)> {
-    result
-        .get("surfaces")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|surface| {
-            Some((
-                surface.get("surface_id")?.as_u64()?,
-                surface.get("session")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect()
-}
-
-fn addressed_surface(method: &str, params: &Value) -> Option<u64> {
-    if !method.starts_with("surface.") || method == SURFACE_LIST || params.get("session").is_some()
-    {
-        return None;
-    }
-    params.get("surface_id")?.as_u64()
-}
-
-impl IpcTransport for HostTransport {
-    fn call(&self, method: &str, mut params: Value) -> Result<Value, String> {
-        let Some(surface_id) = addressed_surface(method, &params) else {
-            return self.request(method, params);
-        };
-        let session = self.session_for(surface_id)?;
-        if let Some(object) = params.as_object_mut() {
-            object.insert("session".into(), Value::String(session.clone()));
-        }
-        self.request(method, params).map_err(|message| {
-            if message.starts_with(&format!("paneflow error {ERR_SESSION_NOT_FOUND}:")) {
-                format!(
-                    "Surface not found: pane {surface_id} (session {session}) has left this host"
-                )
-            } else {
-                message
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,38 +94,6 @@ mod tests {
             windows(Duration::ZERO, Duration::from_millis(300)),
             [SHORTEST_PROBE, Duration::from_millis(200)]
         );
-    }
-
-    #[test]
-    fn only_surface_calls_by_alias_are_readdressed_to_their_session() {
-        assert_eq!(
-            addressed_surface("surface.read", &json!({"surface_id": 2})),
-            Some(2)
-        );
-        assert_eq!(
-            addressed_surface("surface.read", &json!({"surface_id": 2, "session": "s"})),
-            None
-        );
-        assert_eq!(
-            addressed_surface("surface.list", &json!({"surface_id": 2})),
-            None
-        );
-        assert_eq!(
-            addressed_surface("fleet.list", &json!({"surface_id": 2})),
-            None
-        );
-        assert_eq!(addressed_surface("surface.read", &json!({})), None);
-    }
-
-    #[test]
-    fn a_surface_list_maps_each_alias_to_its_session() {
-        let listed = listed_sessions(&json!({"surfaces": [
-            {"surface_id": 1, "session": "a"},
-            {"surface_id": 2, "session": "b"},
-            {"surface_id": 3},
-        ]}));
-        assert_eq!(listed, vec![(1, "a".to_string()), (2, "b".to_string())]);
-        assert!(listed_sessions(&json!({})).is_empty());
     }
 
     #[test]

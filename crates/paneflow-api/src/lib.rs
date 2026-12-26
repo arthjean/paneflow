@@ -13,6 +13,7 @@ pub mod places;
 pub mod principal;
 pub mod retry;
 pub mod schema;
+pub mod surface_numbers;
 pub mod targets;
 pub mod time;
 

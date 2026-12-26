@@ -11,10 +11,6 @@ use serde_json::json;
 #[cfg(windows)]
 use paneflow_host::protocol::{METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
 #[cfg(windows)]
-use paneflow_ipc_client::IpcTransport;
-#[cfg(windows)]
-use paneflow_ipc_client::host_control::HostTransport;
-#[cfg(windows)]
 use paneflow_wire::client::{Control, Opened};
 
 fn host_executable() -> PathBuf {
@@ -669,22 +665,12 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     assert_eq!(frame["kind"], "ai.stop");
     assert_eq!(frame["event_source"], "interrupt");
 
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = std::sync::Arc::clone(&calls);
-    let through = endpoint.clone();
-    let transport = HostTransport::through(move |method, params| {
-        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        HostClient::connect(&through, &ClientHello::control("agent-transport"))
-            .and_then(|mut client| client.call(method, params))
-            .map_err(|error| error.to_string())
-    });
     for _ in 0..2 {
-        let status = transport
-            .call("host.status", json!({}))
+        let status = HostClient::connect(&endpoint, &ClientHello::control("agent-transport"))
+            .and_then(|mut client| client.call("host.status", json!({})))
             .expect("each call opens its own short-lived connection");
         assert_eq!(status["resources"]["live_runtimes"], 1);
     }
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
     let persisted: SessionSummary = serde_json::from_value(
         owner

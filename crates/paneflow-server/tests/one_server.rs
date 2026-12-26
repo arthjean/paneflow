@@ -840,6 +840,30 @@ fn server_with_a_terminal() -> (tempfile::TempDir, Server, String) {
     server_with_a_terminal_and_init(None)
 }
 
+fn surface_in_the_layout(lane: &mut Control, session: &str) -> u64 {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let listed = lane
+            .call("workspace.list", json!({}))
+            .expect("workspace.list answers");
+        let workspace = listed["payload"]["workspaces"][0]["workspace_id"].clone();
+        let view = lane
+            .call("workspace.view", json!({"workspace_id": workspace}))
+            .expect("workspace.view answers");
+        let shown = &view["payload"]["tabs"][0]["panes"][0]["surfaces"][0];
+        if shown["session"] == session
+            && let Some(surface) = shown["surface_id"].as_u64()
+        {
+            return surface;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no surface shows {session}: {listed} {view}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn server_with_a_terminal_and_init(init_lua: Option<&str>) -> (tempfile::TempDir, Server, String) {
     let home = tempfile::tempdir().expect("a home");
     if let Some(source) = init_lua {
@@ -974,12 +998,7 @@ fn a_lua_run_types_for_any_caller_and_performs_only_in_the_window_that_started_i
         .expect("whoami answers");
     assert_eq!(whoami["payload"]["principal"], "window", "{whoami}");
     init_loaded(&mut window);
-    let listed = window
-        .call("surface.list", json!({}))
-        .expect("surface.list answers");
-    let surface = listed["payload"]["surfaces"][0]["surface_id"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no surface in {listed}"));
+    let surface = surface_in_the_layout(&mut window, &session);
     let mut outside = control(home.path());
 
     for origin in ["key", "palette"] {
@@ -1108,12 +1127,7 @@ impl DeferredRig {
         let (home, server, session) = server_with_a_terminal_and_init(Some(DEFERRED_ACTIONS));
         let mut window = app_link(home.path());
         init_loaded(&mut window);
-        let listed = window
-            .call("surface.list", json!({}))
-            .expect("surface.list answers");
-        let surface = listed["payload"]["surfaces"][0]["surface_id"]
-            .as_u64()
-            .unwrap_or_else(|| panic!("no surface in {listed}"));
+        let surface = surface_in_the_layout(&mut window, &session);
         Self {
             home,
             server,

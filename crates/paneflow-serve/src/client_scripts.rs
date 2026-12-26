@@ -335,9 +335,16 @@ impl ScriptBackend {
                 paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
             ));
         }
-        self.speak(|| {
-            (self.voice)(method, params).map_err(|error| CallError::new(error.message, error.code))
-        })
+        let say = |params| {
+            self.speak(|| {
+                (self.voice)(method, params)
+                    .map_err(|error| CallError::new(error.message, error.code))
+            })
+        };
+        match self.worker.upgrade() {
+            Some(worker) => crate::script_surfaces::ask_the_host(&worker, method, params, say),
+            None => say(params),
+        }
     }
 
     fn speak(&self, ask: impl FnOnce() -> Result<Value, CallError>) -> Result<Value, CallError> {

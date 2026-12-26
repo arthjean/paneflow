@@ -22,6 +22,8 @@ mod repeated_creation;
 mod replaced_session;
 #[path = "workspace_view/round_trip.rs"]
 mod round_trip;
+#[path = "workspace_view/script_surfaces.rs"]
+mod script_surfaces;
 #[path = "workspace_view/set_aside.rs"]
 mod set_aside;
 #[path = "workspace_view/targets.rs"]

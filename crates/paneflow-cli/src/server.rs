@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
 use paneflow_api::methods::server::SERVER_STOP;
+use paneflow_api::surface_numbers::{
+    TerminalPlace, first_number_of_the_host, layout_surface_as_the_host_names_it,
+};
 use paneflow_config::schema::HostInstanceToken;
 use paneflow_host::ssh::Questions;
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
@@ -927,14 +930,15 @@ impl Server {
         }
     }
 
-    fn layout(&self) -> Result<Option<headless::WorkerLayout>, LinkError> {
+    fn layout(&self) -> Result<Result<headless::WorkerLayout, String>, LinkError> {
         match self.raw("layout.view", json!({})) {
             Ok(view) => Ok(view
                 .get("view")
                 .filter(|view| view.get("state").is_some())
-                .map(headless::worker_layout_of)),
+                .map(headless::worker_layout_of)
+                .ok_or_else(|| "it holds no state".to_string())),
             Err(error) if error.is_transport() => Err(error),
-            Err(_) => Ok(None),
+            Err(error) => Ok(Err(error_text(&error))),
         }
     }
 
@@ -946,10 +950,21 @@ impl Server {
     }
 
     fn decorated(&self, method: &str, params: Value) -> Result<Value, LinkError> {
-        let Some(layout) = self.layout()? else {
-            return self
-                .raw(method, params)
-                .map(|result| worker_state::with_projections(method, result, &self.projections()));
+        let layout = match self.layout()? {
+            Ok(layout) => layout,
+            Err(reason) => {
+                if let Some(surface) = first_number_of_the_host(method, &params) {
+                    return Err(LinkError::of_response(&json!({
+                        "code": "unavailable",
+                        "message": format!(
+                            "surface {surface} cannot be looked up, because the server gave no layout: {reason}. Where the call takes a session, name that instead"
+                        ),
+                    })));
+                }
+                return self.raw(method, params).map(|result| {
+                    worker_state::with_projections(method, result, &self.projections())
+                });
+            }
         };
         let requested = headless::requested_layout_surface(&params, &layout);
         let params = if paneflow_host::control::CONTROL_METHODS.contains(&method) {
@@ -959,10 +974,23 @@ impl Server {
                     "message": format!("surface {surface} not found, or it runs no terminal"),
                 }))
             })?
-        } else if names_a_session(method, &params) {
-            headless::name_sessions(params.clone(), &layout).unwrap_or(params)
         } else {
-            params
+            layout_surface_as_the_host_names_it(method, params, |surface| {
+                let held = layout
+                    .surfaces
+                    .iter()
+                    .find(|held| held.surface_id == surface)?;
+                Some(TerminalPlace {
+                    workspace: held.workspace_id,
+                    session: held.session.clone()?,
+                })
+            })
+            .map_err(|refused| {
+                LinkError::of_response(&json!({
+                    "code": "not_found",
+                    "message": refused.to_string(),
+                }))
+            })?
         };
         match method {
             "surface.list" => self.raw(method, params).map(|listed| {
@@ -998,19 +1026,6 @@ impl Server {
             _ => self.raw(method, params),
         }
     }
-}
-
-fn names_a_session(method: &str, params: &Value) -> bool {
-    const BY_SESSION: [&str; 7] = [
-        "client.key",
-        "client.keys",
-        "data.connect",
-        "surface.event",
-        "surface.own",
-        "surface.disown",
-        "terminal.resize",
-    ];
-    BY_SESSION.contains(&method) && params["workspace_id"].is_null() && params["ref"].is_null()
 }
 
 fn call_error(error: LinkError) -> IpcCallError {

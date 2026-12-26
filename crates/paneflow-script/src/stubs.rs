@@ -38,6 +38,27 @@ fn field_name(name: &str) -> String {
     }
 }
 
+const SAID_TO_DIRECT_CLIENTS_AND_IN_LUA: &[(&str, &str)] = &[
+    (
+        "without ref, a terminal's connection-local alias from surface.list",
+        "without ref, it must be a terminal",
+    ),
+    ("or a surface.list alias", "or surface_id alone"),
+];
+
+const ONLY_IN_LUA: &[(&str, &str)] = &[(
+    "surface.list",
+    "Each surface_id is the number the layout gives it. In init.lua and in client scripts, sessions the layout does not hold are left out; agent.snapshot still lists them. paneflow do keeps them, without a surface_id, and can call session.list.",
+)];
+
+fn in_lua(text: &str) -> String {
+    SAID_TO_DIRECT_CLIENTS_AND_IN_LUA
+        .iter()
+        .fold(one_line(text), |text, (direct, lua)| {
+            text.replace(direct, lua)
+        })
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -249,7 +270,7 @@ fn write_fields(out: &mut String, fields: &[Field]) {
             if field.about.is_empty() {
                 String::new()
             } else {
-                format!(" {}", field.about)
+                format!(" {}", in_lua(&field.about))
             }
         );
     }
@@ -316,7 +337,7 @@ fn method_names(descriptions: &[Value]) -> Vec<(&str, &Value)> {
 }
 
 const RUNTIME_STUBS: &str = r#"---@class paneflow.ctx
----@field surface_id integer? The surface the script, handler or timer belongs to
+---@field surface_id integer? The surface the script, handler or timer belongs to, by the number paneflow ls, every event and every paneflow call give it
 ---@field pane_id integer? The pane that holds it
 ---@field slot_id integer? The place the pane takes in its tab, in the handler of a layout event
 ---@field tab_id integer? The tab that holds it
@@ -746,10 +767,15 @@ pub fn lua_stubs(descriptions: &[Value], logged: &[Value], sent: &[Value]) -> St
         }
         let summary = description["summary"]
             .as_str()
-            .map(one_line)
+            .map(in_lua)
             .unwrap_or_default();
+        let only_in_lua = ONLY_IN_LUA
+            .iter()
+            .filter(|(method, _)| *method == name)
+            .map(|(_, note)| format!(" {note}"))
+            .collect::<String>();
         let any_required = params.iter().any(|field| !field.optional);
-        let _ = write!(out, "\n---{summary}\n");
+        let _ = write!(out, "\n---{summary}{only_in_lua}\n");
         let _ = writeln!(
             out,
             "---@param params {class}.params{}",

@@ -672,6 +672,22 @@ fn a_document_in_front_or_named_takes_no_input() {
         assert_eq!(code, 3, "{typed:?}: {out}{err}");
         assert!(err.contains("shows a document"), "{typed:?}: {err}");
     }
+    for write in [
+        "surface.send_text{ surface_id = N, text = 'lost' }",
+        "surface.send_keystroke{ surface_id = N, keystroke = 'x' }",
+        "terminal.input{ surface_id = N, parts = { { text = 'lost' } } }",
+    ] {
+        let write = write.replace('N', &opened["surface_id"].to_string());
+        let script = format!(
+            "local sent, why = paneflow.{write} return {{ sent = sent ~= nil, why = why }}"
+        );
+        let ran = ok(home.path(), &["do", "-e", &script]);
+        assert_eq!(ran["sent"], false, "{write}: {ran}");
+        assert!(
+            ran.to_string().contains("shows a document"),
+            "{write}: {ran}"
+        );
+    }
     let (code, out, err) = paneflow(home.path(), &["send", &document, "--broadcast", "lost"]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(out.contains("shows a document"), "{out}");
@@ -2311,6 +2327,87 @@ fn a_layout_command_never_takes_a_session_outside_the_layout_for_a_pane() {
     assert_eq!(outsider.live().len(), outsider.programs - 1);
     outsider.server.stop();
     drop(outsider.work);
+}
+
+#[test]
+fn a_script_types_in_the_pane_it_numbers_even_after_it_listed_the_host() {
+    let outsider = Outsider::sharing_a_number_with_a_pane();
+    let home = outsider.home.path();
+    let script = format!(
+        "assert(paneflow.surface.list()) \
+         assert(paneflow.terminal.input{{ surface_id = {0}, parts = {{ {{ text = 'for-the-pane' }} }} }}) \
+         return {{ size = assert(paneflow.terminal.size{{ surface_id = {0} }}) ~= nil }}",
+        outsider.surface
+    );
+    let ran = ok(home, &["do", "-e", &script]);
+    assert_eq!(ran["size"], true, "{ran}");
+    let read = |target: &str| ok_text(home, &["read", target]);
+    let by_session = format!("session:{}", outsider.session);
+    let pane = format!("surface:{}", outsider.surface);
+    let deadline = Instant::now() + SETTLE;
+    while !read(&pane).contains("for-the-pane") {
+        assert!(
+            Instant::now() < deadline,
+            "the pane never got the text; the session outside the layout shows: {}",
+            read(&by_session)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!read(&by_session).contains("for-the-pane"));
+    let script = format!(
+        "local owned, why = paneflow.surface.disown{{ surface_ids = {{ {}, {} }} }} \
+         return {{ refused = owned == nil, why = why }}",
+        outsider.surface,
+        outsider.surface + 1000
+    );
+    let ran = ok(home, &["do", "-e", &script]);
+    assert_eq!(ran["refused"], true, "{ran}");
+    let unknown = format!("surface {} not found", outsider.surface + 1000);
+    assert!(ran["why"].as_str().unwrap().contains(&unknown), "{ran}");
+    outsider.server.stop();
+    drop(outsider.work);
+}
+
+#[test]
+fn a_surface_number_is_refused_when_the_server_gives_no_layout() {
+    let home = configured_home(json!({}));
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host =
+        paneflow_host::SessionHost::open(home.path(), &endpoint, Default::default()).unwrap();
+    let server =
+        paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint).unwrap();
+    let created = host
+        .create(serde_json::from_value(json!({"shell": SHELL, "cwd": home.path()})).unwrap())
+        .unwrap();
+    let session = created.manifest.session;
+    let script = format!(
+        "local listed = assert(paneflow.surface.list()).surfaces \
+         assert(listed[1].session == '{session}') \
+         local function asked(method, params) \
+           local answer, why = paneflow.call(method, params) \
+           return {{ answered = answer ~= nil, why = why }} \
+         end \
+         return {{ \
+           read = asked('surface.read', {{ surface_id = 1 }}), \
+           size = asked('terminal.size', {{ surface_id = 1 }}), \
+           disown = asked('surface.disown', {{ surface_ids = {{ 1 }} }}), \
+           named = asked('terminal.size', {{ session = '{session}' }}), \
+         }}"
+    );
+    let ran = ok(home.path(), &["do", "-e", &script]);
+    for by_number in ["read", "size", "disown"] {
+        assert_eq!(ran[by_number]["answered"], false, "{by_number}: {ran}");
+        let why = ran[by_number]["why"].as_str().unwrap();
+        assert!(
+            why.contains("the server gave no layout"),
+            "{by_number}: {ran}"
+        );
+        assert!(why.contains("takes a session"), "{by_number}: {ran}");
+    }
+    assert_eq!(ran["named"]["answered"], true, "{ran}");
+    host.stop(&session, None).unwrap();
+    server.stop().unwrap();
+    host.retire();
 }
 
 #[test]

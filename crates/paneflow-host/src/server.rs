@@ -2780,22 +2780,26 @@ pub(crate) mod tests {
         server.stop().unwrap();
     }
 
-    fn host_transport(
-        endpoint: &Path,
-        client: &str,
-    ) -> paneflow_ipc_client::host_control::HostTransport {
-        let endpoint = endpoint.to_path_buf();
-        let client = client.to_owned();
-        paneflow_ipc_client::host_control::HostTransport::through(move |method, params| {
-            HostClient::connect(&endpoint, &ClientHello::control(&client))
-                .and_then(|mut host| host.call(method, params))
+    struct OneConnection(std::sync::Mutex<HostClient>);
+
+    impl paneflow_ipc_client::IpcTransport for OneConnection {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .call(method, params)
                 .map_err(|error| match error {
                     HostClientError::Rpc { code, message, .. } => {
                         format!("paneflow error {code}: {message}")
                     }
                     other => other.to_string(),
                 })
-        })
+        }
+    }
+
+    fn host_transport(endpoint: &Path, client: &str) -> OneConnection {
+        let host = HostClient::connect(endpoint, &ClientHello::control(client)).unwrap();
+        OneConnection(std::sync::Mutex::new(host))
     }
 
     fn line_client_answer(endpoint: &Path, frame: &[u8]) -> paneflow_wire::client::HttpResponse {
@@ -3776,7 +3780,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_headless_transport_reads_the_listed_surface_across_its_per_call_connections() {
+    fn a_client_reads_the_listed_surface_on_the_connection_that_listed_it() {
         use paneflow_ipc_client::IpcTransport;
 
         let (_home, host, server) = start();
@@ -3813,7 +3817,7 @@ pub(crate) mod tests {
 
         let read = transport
             .call("surface.read", json!({"surface_id": alias}))
-            .expect("a listed surface reads on the next per-call connection");
+            .expect("a listed surface reads on the connection that listed it");
         assert_eq!(read["session"], json!(second));
         let text = visible_text(read["text"].as_str().unwrap());
         assert!(text.contains("HEADLESS_SECOND"), "{text}");

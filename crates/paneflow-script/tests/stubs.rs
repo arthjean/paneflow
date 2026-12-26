@@ -105,3 +105,20 @@ fn every_event_has_a_class_with_an_example_and_a_script_hears_the_logged_ones_ty
     }
     assert!(stubs.contains("---@field cwd string\n---@field owner? table The process in the foreground when the folder was reported\n---@field type \"terminal.cwd_changed\"\n"));
 }
+
+#[test]
+fn a_script_is_never_told_to_name_a_surface_by_a_number_of_the_host() {
+    let stubs = paneflow_script::stubs::lua_stubs(
+        &descriptions(),
+        &logged_descriptions(),
+        &paneflow_api::published_events(),
+    );
+    let told: Vec<&str> = stubs
+        .lines()
+        .filter(|line| line.contains("alias"))
+        .collect();
+    assert!(told.is_empty(), "{told:#?}");
+    assert!(stubs.contains("sessions the layout does not hold are left out"));
+    let direct = paneflow_api::snapshot().unwrap().to_string();
+    assert!(direct.contains("connection-local alias from surface.list"));
+}

@@ -8,12 +8,14 @@ use clap::Args;
 use paneflow_api::Catalog;
 use paneflow_api::methods::config::InvokeContext;
 use paneflow_api::methods::target::TargetKind;
+use paneflow_api::surface_numbers::surface_typed_in;
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, Level, Options, Outcome, PaneContext,
     Runtime, SessionIds, Sink,
 };
 use serde_json::{Map, Value, json};
 
+use super::selector::Pane;
 use super::sliced_wait::{Budget, Clock, SystemClock};
 use super::{CliError, EXIT_RUNTIME, EXIT_TIMEOUT};
 
@@ -301,6 +303,18 @@ impl CliBackend {
         })
     }
 
+    fn refuse_a_document(&self, method: &str, params: &Value) -> Result<(), CallError> {
+        let Some(surface) = surface_typed_in(method, params) else {
+            return Ok(());
+        };
+        let described = self.send("surface.describe", json!({"surface_id": surface}))?;
+        match super::send_cmd::refusal_of(&Pane::of_layout(surface), &described) {
+            Ok(None) => Ok(()),
+            Ok(Some(refusal)) => Err(CallError::new(refusal, CallError::INVALID_PARAMS)),
+            Err(unknown) => Err(CallError::new(unknown, CallError::UNAVAILABLE)),
+        }
+    }
+
     fn context(&self, reachable: bool) -> PaneContext {
         if let Some(selected) = &self.selected {
             return selected.clone();
@@ -430,6 +444,7 @@ impl Backend for CliBackend {
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        self.refuse_a_document(method, &params)?;
         let result = self.send(method, params)?;
         self.learn_from_result(method, &result);
         Ok(result)
