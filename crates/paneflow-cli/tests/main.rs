@@ -17,6 +17,7 @@ mod cli_do;
 mod cli_events;
 mod cli_headless;
 mod cli_integrations_skill;
+mod cli_keymap;
 mod cli_layout_options;
 mod cli_mcp_tombstone;
 mod cli_navigation;

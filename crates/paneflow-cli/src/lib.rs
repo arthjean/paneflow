@@ -79,6 +79,7 @@ const VERBS: &[&str] = &[
     "api",
     "do",
     "actions",
+    "keymap",
     "config",
     "completion",
     "cp",
@@ -384,6 +385,8 @@ struct StopArgs {
 
 #[derive(Subcommand, Debug)]
 enum ReadCommand {
+    #[command(about = "Show what each shortcut does")]
+    Keymap(config_cmd::KeymapArgs),
     #[command(alias = "list_panes", about = "List the panes of the active workspace")]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
@@ -1186,6 +1189,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             print_json(&opened)?;
             Ok(EXIT_OK)
         }
+        Commands::Readout(ReadCommand::Keymap(args)) => config_cmd::keymap(client, args),
         Commands::Readout(ReadCommand::Ls {
             human,
             json: _,

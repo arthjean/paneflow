@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::Subcommand;
-use paneflow_api::methods::config::{ActionList, ConfigProblem, ConfigStatus, Severity};
+use clap::{Args, Subcommand};
+use paneflow_api::methods::config::{
+    ActionList, ClientKeymap, ConfigProblem, ConfigStatus, Severity,
+};
 use paneflow_script::{Level, Options, Runtime, Sink};
 use serde_json::{Value, json};
 
@@ -30,6 +32,64 @@ pub enum ConfigCommand {
         #[arg(long, help = "Print the validation result as JSON")]
         json: bool,
     },
+}
+
+#[derive(Args, Debug)]
+pub(super) struct KeymapArgs {
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Read the keymap request from a JSON file, or - for stdin"
+    )]
+    request: Option<PathBuf>,
+    #[arg(long, help = "Print the client.keymap result as JSON")]
+    json: bool,
+}
+
+pub(super) fn keymap(client: &super::server::Server, args: KeymapArgs) -> Result<i32, CliError> {
+    let params = if let Some(path) = args.request {
+        let request = if path.as_os_str() == "-" {
+            std::io::read_to_string(std::io::stdin().lock())
+        } else {
+            std::fs::read_to_string(&path)
+        }
+        .map_err(|error| CliError::runtime(format!("{}: {error}", path.display())))?;
+        serde_json::from_str::<Value>(&request)
+            .map_err(|error| CliError::runtime(format!("invalid keymap request: {error}")))?
+    } else {
+        json!({})
+    };
+    let value = super::run_cmd::call(client, "client.keymap", params)?;
+    if args.json {
+        super::print_json(&value)?;
+    } else {
+        print_keymap(decode(value)?);
+    }
+    Ok(EXIT_OK)
+}
+
+fn print_keymap(keymap: ClientKeymap) {
+    for entry in keymap.bindings {
+        let binding = entry.binding;
+        let args = binding
+            .args
+            .map_or_else(String::new, |args| format!(" {}", Value::Object(args)));
+        println!(
+            "{}\t{}{args}\t{}",
+            binding.key, binding.action, binding.source
+        );
+    }
+    for mode in keymap.modes {
+        let behavior = if mode.exclusive {
+            "exclusive"
+        } else {
+            "non-exclusive"
+        };
+        println!("Mode {} ({behavior})", mode.name);
+    }
+    for problem in keymap.diagnostics {
+        println!("{}", problem_line(&problem));
+    }
 }
 
 pub(super) fn problem_line(problem: &ConfigProblem) -> String {
