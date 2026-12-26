@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_plugin::protocol::{
-    API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, DATA_REVISION, DELEGATION_REVISION,
-    Hello, HostFrame, MAX_FRAME, PluginFrame, ReplyError, TicketResult, Welcome, read_control,
+    API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, CONTROL_PENDING_EVENTS,
+    CONTROL_PENDING_REQUESTS, DATA_REVISION, DELEGATION_REVISION, Hello, HostFrame, MAX_FRAME,
+    PluginFrame, ReplyError, SCOPED_REPLY_SEQ, TicketResult, Welcome, read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
 use serde_json::{Map, Value, json};
@@ -20,10 +21,10 @@ use super::data::Data;
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
-const MAX_PENDING: usize = 32;
+const MAX_PENDING: usize = CONTROL_PENDING_REQUESTS;
 const MAX_DELEGATED_REQUESTS: u8 = 8;
 const NO_API_GRANT: &str = "this plugin connection grants no server API permissions";
-const MAX_EVENTS_WITHOUT_ACK: usize = 256;
+const MAX_EVENTS_WITHOUT_ACK: usize = CONTROL_PENDING_EVENTS;
 const PING_EVERY: Duration = Duration::from_secs(15);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -38,6 +39,58 @@ struct State {
     welcome: Option<SyncSender<Result<Value, String>>>,
     surfaces: BTreeMap<String, Tracked>,
     closed: Option<Failure>,
+    scoped_window: Option<ScopedWindow>,
+}
+
+#[derive(Default)]
+struct ScopedWindow {
+    requests: HashSet<u64>,
+    events: HashMap<String, VecDeque<u64>>,
+    unacknowledged: usize,
+}
+
+impl ScopedWindow {
+    fn request(&mut self, id: u64) -> Result<(), ServeError> {
+        if self.requests.len() >= CONTROL_PENDING_REQUESTS {
+            return Err(ServeError::internal(
+                "too many plugin requests are in transit",
+            ));
+        }
+        self.requests.insert(id);
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        block: &str,
+        frame: &Value,
+        send: impl FnOnce(&Value) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.unacknowledged >= CONTROL_PENDING_EVENTS {
+            return Err("too many plugin events are in transit".into());
+        }
+        let seq = frame["seq"]
+            .as_u64()
+            .ok_or("plugin event has no sequence")?;
+        send(frame)?;
+        self.events.entry(block.into()).or_default().push_back(seq);
+        self.unacknowledged += 1;
+        Ok(())
+    }
+
+    fn ack(&mut self, block: &str, ack: u64) {
+        if let Some(sent) = self.events.get_mut(block)
+            && sent.back().is_some_and(|last| ack <= *last)
+        {
+            while sent.front().is_some_and(|seq| *seq <= ack) {
+                sent.pop_front();
+                self.unacknowledged -= 1;
+            }
+            if sent.is_empty() {
+                self.events.remove(block);
+            }
+        }
+    }
 }
 
 struct Pending {
@@ -121,6 +174,7 @@ pub(super) struct Connection {
     revision: AtomicU64,
     out: SyncSender<Vec<u8>>,
     state: Mutex<State>,
+    scoped: bool,
     session: Mutex<Option<StdioSession>>,
     data: Data,
     _scratch: tempfile::TempDir,
@@ -131,6 +185,7 @@ impl Connection {
         pipes: PipedSession,
         mut hello: Hello,
         scratch: tempfile::TempDir,
+        scoped: bool,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
     ) -> Result<(Arc<Self>, Welcome), String> {
         let data = Data::listen().map_err(|error| error.to_string())?;
@@ -148,8 +203,10 @@ impl Connection {
             out,
             state: Mutex::new(State {
                 welcome: Some(first),
+                scoped_window: scoped.then(ScopedWindow::default),
                 ..State::default()
             }),
+            scoped,
             session: Mutex::new(Some(session)),
             data,
             _scratch: scratch,
@@ -193,14 +250,32 @@ impl Connection {
     }
 
     fn send(&self, frame: &Value) -> Result<(), String> {
-        let bytes = serde_json::to_vec(frame).map_err(|error| error.to_string())?;
-        if bytes.len() > MAX_FRAME {
-            return Err("the plugin message is too large".into());
-        }
+        let bytes = encode_frame(frame)?;
         self.out.try_send(bytes).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => "the plugin's send queue is full".to_string(),
             mpsc::TrySendError::Disconnected(_) => "the plugin stopped reading".to_string(),
         })
+    }
+
+    fn scoped_reply(
+        &self,
+        block_id: &str,
+        id: u64,
+        result: Result<Value, String>,
+    ) -> Result<(), String> {
+        let (result, error) = match result {
+            Ok(value) => (Some(value), None),
+            Err(message) => (None, Some(message)),
+        };
+        let frame = json!({
+            "type": "block.event",
+            "block_id": block_id,
+            "seq": SCOPED_REPLY_SEQ,
+            "event": {"type": "api_response", "payload": ApiResponse { id, result, error }},
+        });
+        self.out
+            .send(encode_frame(&frame)?)
+            .map_err(|error| error.to_string())
     }
 
     pub fn data(&self) -> &Data {
@@ -235,6 +310,9 @@ impl Connection {
             if state.pending.len() >= MAX_PENDING {
                 return Err(ServeError::internal("too many plugin requests are pending"));
             }
+            if let Some(window) = state.scoped_window.as_mut() {
+                window.request(id)?;
+            }
             state.pending.insert(
                 id,
                 Pending {
@@ -262,30 +340,30 @@ impl Connection {
         }
         frame["id"] = json!(id);
         frame["timeout_ms"] = json!(timeout.as_millis());
-        let reply = self
-            .send(&frame)
-            .and_then(|()| match reply.recv_timeout(timeout) {
-                Ok(reply) => reply,
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err("the plugin stopped".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+        let sent = self.send(&frame);
+        let submitted = sent.is_ok();
+        let reply = sent.and_then(|()| match reply.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("the plugin stopped".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                {
+                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(pending) = state.pending.remove(&id)
+                        && let Some(block) = pending.block
+                        && state.stalled.len() < MAX_PENDING
                     {
-                        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(pending) = state.pending.remove(&id)
-                            && let Some(block) = pending.block
-                            && state.stalled.len() < MAX_PENDING
-                        {
-                            state.stalled.insert(id, (block, pending.began));
-                        }
+                        state.stalled.insert(id, (block, pending.began));
                     }
-                    let _ = self.send(&json!({"type": "cancel", "id": id, "cause": "abandoned"}));
-                    Err("the plugin did not answer before the deadline".into())
                 }
-            });
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending
-            .remove(&id);
+                let _ = self.send(&json!({"type": "cancel", "id": id, "cause": "abandoned"}));
+                Err("the plugin did not answer before the deadline".into())
+            }
+        });
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending.remove(&id);
+        if !submitted && let Some(window) = state.scoped_window.as_mut() {
+            window.requests.remove(&id);
+        }
         reply.map_err(ServeError::internal)
     }
 
@@ -294,6 +372,12 @@ impl Connection {
         if let Some(reason) = &state.closed {
             return Err(ServeError::internal(reason.message.clone()));
         }
+        let sent = state
+            .scoped_window
+            .as_ref()
+            .and_then(|window| window.events.get(&id))
+            .and_then(|events| events.back().copied())
+            .unwrap_or_default();
         let std::collections::btree_map::Entry::Vacant(slot) = state.surfaces.entry(id) else {
             return Err(ServeError::internal("this block is already running"));
         };
@@ -301,7 +385,10 @@ impl Connection {
             handle,
             seen: 0,
             ready: false,
-            outbox: Outbox::default(),
+            outbox: Outbox {
+                sent,
+                ..Outbox::default()
+            },
         });
         Ok(())
     }
@@ -358,22 +445,46 @@ impl Connection {
         if let Some(reason) = &state.closed {
             return Err(ServeError::internal(reason.message.clone()));
         }
-        let surface = state
-            .surfaces
+        let State {
+            surfaces,
+            scoped_window,
+            ..
+        } = &mut *state;
+        let surface = surfaces
             .get_mut(id)
             .ok_or_else(|| ServeError::internal("the plugin block is no longer running"))?;
-        surface.outbox.event(id, body, |frame| self.send(frame))
+        surface
+            .outbox
+            .event(id, body, |frame| self.send_event(scoped_window, id, frame))
+    }
+
+    fn send_event(
+        &self,
+        window: &mut Option<ScopedWindow>,
+        id: &str,
+        frame: &Value,
+    ) -> Result<(), String> {
+        match window {
+            Some(window) => window.event(id, frame, |frame| self.send(frame)),
+            None => self.send(frame),
+        }
     }
 
     pub fn owner(&self, id: &str, owner: Option<String>, reason: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.closed.is_none()
-            && let Some(surface) = state.surfaces.get_mut(id)
+        let State {
+            closed,
+            surfaces,
+            scoped_window,
+            ..
+        } = &mut *state;
+        if closed.is_none()
+            && let Some(surface) = surfaces.get_mut(id)
             && surface.ready
         {
-            let _ = surface
-                .outbox
-                .owner(id, owner, reason, |frame| self.send(frame));
+            let _ = surface.outbox.owner(id, owner, reason, |frame| {
+                self.send_event(scoped_window, id, frame)
+            });
         }
     }
 
@@ -410,17 +521,22 @@ impl Connection {
                 Some("checkpoint") => handle.changed(),
                 Some("api") => {
                     if let Some(request) = body["id"].as_u64().filter(|id| *id != 0) {
-                        let (result, error) = match self.describe(id, body) {
-                            Ok(result) => (Some(result), None),
-                            Err(error) => (None, Some(error)),
-                        };
-                        let _ = self.event(
-                            id,
-                            json!({
-                                "type": "api_response",
-                            "payload": ApiResponse {id: request, result, error}
-                            }),
-                        );
+                        let description = self.describe(id, body);
+                        if self.scoped {
+                            self.scoped_reply(id, request, description)?;
+                        } else {
+                            let (result, error) = match description {
+                                Ok(result) => (Some(result), None),
+                                Err(error) => (None, Some(error)),
+                            };
+                            let _ = self.event(
+                                id,
+                                json!({
+                                    "type": "api_response",
+                                "payload": ApiResponse {id: request, result, error}
+                                }),
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -618,6 +734,9 @@ impl Connection {
                 let pending = {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.stalled.remove(&id);
+                    if let Some(window) = state.scoped_window.as_mut() {
+                        window.requests.remove(&id);
+                    }
                     if state.ping.is_some_and(|(ping, _)| ping == id) {
                         state.ping = None;
                     }
@@ -665,6 +784,9 @@ impl Connection {
                     (frame["block_id"].as_str(), frame["seq"].as_u64())
                 {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(window) = state.scoped_window.as_mut() {
+                        window.ack(block, ack);
+                    }
                     if let Some(surface) = state.surfaces.get_mut(block)
                         && ack <= surface.outbox.sent
                     {
@@ -740,6 +862,7 @@ impl Connection {
         for (_, pending) in state.pending.drain() {
             let _ = pending.ready.send(Err(reason.message.clone()));
         }
+        state.scoped_window = None;
         state.closed = Some(reason);
     }
 
@@ -778,6 +901,14 @@ impl Connection {
             voluntary: true,
         });
     }
+}
+
+fn encode_frame(frame: &Value) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(frame).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_FRAME {
+        return Err("the plugin message is too large".into());
+    }
+    Ok(bytes)
 }
 
 fn write_frames(mut stdin: impl Write, frames: &Receiver<Vec<u8>>) -> std::io::Result<()> {
@@ -821,6 +952,43 @@ pub(super) fn fields(kind: &str, id: &str) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn scoped_window_releases_credit_only_as_frames_are_acknowledged() {
+        let mut window = ScopedWindow::default();
+        for id in 0..CONTROL_PENDING_REQUESTS as u64 {
+            window.request(id).unwrap();
+        }
+        assert!(window.request(100).is_err());
+        window.requests.remove(&0);
+        window.request(100).unwrap();
+
+        assert!(
+            window
+                .event("live", &json!({"seq": 1}), |_| Err("write failed".into()))
+                .is_err()
+        );
+        assert_eq!(window.unacknowledged, 0);
+        for seq in 1..=CONTROL_PENDING_EVENTS as u64 / 2 {
+            for block in ["closing", "live"] {
+                window
+                    .event(block, &json!({"seq": seq}), |_| Ok(()))
+                    .unwrap();
+            }
+        }
+        let next = CONTROL_PENDING_EVENTS as u64 / 2 + 1;
+        assert!(
+            window
+                .event("live", &json!({"seq": next}), |_| Ok(()))
+                .is_err()
+        );
+        window.ack("closing", 1);
+        window
+            .event("live", &json!({"seq": next}), |_| Ok(()))
+            .unwrap();
+        assert_eq!(window.unacknowledged, CONTROL_PENDING_EVENTS);
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

@@ -6,10 +6,12 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use mlua::{HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value, VmState};
 use paneflow_plugin::protocol::{Creator, Flavor};
+use paneflow_plugin::{CallScope, Context};
 
 use crate::profile::{CallbackEnd, Profile};
+use crate::runtime::CallError;
 
 const LOAD: Duration = Duration::from_secs(8);
 const NATIVE_LIMIT: Duration = Duration::from_secs(10);
@@ -50,11 +52,14 @@ struct Deadline {
 
 type Scope = Rc<Cell<Option<Deadline>>>;
 
+type ServerCall = (CallScope, Context);
+
 pub(super) struct Vm {
     pub lua: Lua,
     pub surfaces: Table,
     pub dark: Rc<Cell<bool>>,
     active: Scope,
+    server_call: Rc<RefCell<Option<ServerCall>>>,
     profile: Rc<Profile>,
     watchdog: Sender<Option<Instant>>,
     source: Source,
@@ -116,6 +121,18 @@ impl Vm {
             })
             .map_err(display)?;
         table.set("surface_type", register).map_err(display)?;
+        let server_call = Rc::new(RefCell::new(None));
+        let current = Rc::clone(&server_call);
+        let deadline = Rc::clone(&soft);
+        let call = lua
+            .create_function(move |lua, (method, args): (String, Value)| {
+                match describe_surface(&current, &deadline, &method, args) {
+                    Ok(result) => Ok(MultiValue::from_iter([crate::json::to_lua(lua, &result)?])),
+                    Err(error) => crate::api::failure(lua, &error),
+                }
+            })
+            .map_err(display)?;
+        table.set("call", call).map_err(display)?;
         let noop = lua
             .create_function(|_, _: mlua::MultiValue| Ok(()))
             .map_err(display)?;
@@ -148,6 +165,7 @@ impl Vm {
             surfaces,
             dark,
             active: soft,
+            server_call,
             profile,
             watchdog,
             source,
@@ -219,6 +237,10 @@ impl Vm {
             .collect()
     }
 
+    pub fn set_server_call(&self, call: Option<ServerCall>) {
+        self.server_call.replace(call);
+    }
+
     pub fn call<T>(
         &self,
         name: &str,
@@ -273,6 +295,47 @@ impl Vm {
             timed_out: false,
         })
     }
+}
+
+fn describe_surface(
+    server_call: &RefCell<Option<ServerCall>>,
+    deadline: &Scope,
+    method: &str,
+    args: Value,
+) -> Result<serde_json::Value, CallError> {
+    let active = server_call.borrow();
+    let (scope, context) = active.as_ref().ok_or_else(|| {
+        CallError::new(
+            "no authenticated surface call is active",
+            CallError::UNAVAILABLE,
+        )
+    })?;
+    if method != "surface.describe" {
+        return Err(CallError::new(
+            "only surface.describe of this block is available during the call",
+            CallError::METHOD_NOT_FOUND,
+        ));
+    }
+    if !matches!(args, Value::Nil) && !matches!(args, Value::Table(table) if table.is_empty()) {
+        return Err(CallError::new(
+            "surface.describe uses the current block and accepts no arguments",
+            CallError::INVALID_PARAMS,
+        ));
+    }
+    let active = deadline.take();
+    let remaining = active.as_ref().map_or(Duration::ZERO, |deadline| {
+        deadline.until.saturating_duration_since(Instant::now())
+    });
+    deadline.set(active);
+    if remaining.is_zero() {
+        return Err(CallError::new(
+            "the Lua callback has expired",
+            CallError::UNAVAILABLE,
+        ));
+    }
+    scope
+        .describe(context, remaining)
+        .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
 }
 
 fn method_schema(

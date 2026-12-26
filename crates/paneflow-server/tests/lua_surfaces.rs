@@ -529,6 +529,221 @@ fn a_lua_key_opens_a_prompt_and_copies_only_its_answer() {
 }
 
 #[test]
+fn a_lua_scope_receives_its_description_behind_ordinary_events() {
+    let (home, module) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'scoped',
+            draw = function() end,
+            close = function(self) self:emit('cleanup', {}) end,
+            methods = { inspect = function()
+                local result, reason = paneflow.call('surface.describe')
+                return result or { reason = reason }
+            end, queued = function() return 'queued' end },
+        }
+    "#,
+    );
+    let mut child = lua_helper(home.path(), &module);
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let frames = [
+        json!({"type":"hello","api_revision":4,"api_min_revision":3,"name":"event-fixture","paneflow_version":"test","state_dir":home.path(),"scratch_dir":home.path()}),
+        json!({"type":"block.create","id":1,"timeout_ms":5000,"block_id":"one","session_id":"fixture","creator":"scoped","flavor":"plain"}),
+        json!({"type":"block.call","id":2,"timeout_ms":5000,"block_id":"one","method":"inspect","args":{},"caller":{"client_id":"fixture","principal":{"kind":"local"}}}),
+    ];
+    for frame in frames {
+        writeln!(input, "{frame}").unwrap();
+    }
+    let mut line = String::new();
+    let action = loop {
+        line.clear();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert!(frame.get("error").is_none(), "{frame}");
+        if frame["type"] == "block.action" {
+            break frame;
+        }
+    };
+    assert_eq!(action["action"]["payload"]["method"], "surface.describe");
+    let call_id = action["action"]["payload"]["id"].as_u64().unwrap();
+    let event_credit = 256_u64;
+    let request_credit = 32_u64;
+    for seq in 1..=event_credit {
+        let frame = json!({
+            "type":"block.event", "block_id":"one", "seq":seq,
+            "event":{"type":"focus","payload":{"focused":seq % 2 == 0}}
+        });
+        writeln!(input, "{frame}").unwrap();
+    }
+    for id in 3..=request_credit {
+        let frame = json!({
+            "type":"block.call","id":id,"timeout_ms":5000,"block_id":"one","method":"queued","args":{}
+        });
+        writeln!(input, "{frame}").unwrap();
+    }
+    let close_id = request_credit + 1;
+    let frame = json!({"type":"block.close","id":close_id,"timeout_ms":5000,"block_id":"one"});
+    writeln!(input, "{frame}").unwrap();
+    let frame = json!({
+        "type":"block.event", "block_id":"one", "seq":0,
+        "event":{"type":"api_response","payload":{"id":call_id,"result":{"label":"Scoped fixture"}}}
+    });
+    writeln!(input, "{frame}").unwrap();
+    let later_id = close_id + 1;
+    let frame = json!({"type":"block.call","id":later_id,"timeout_ms":5000,"block_id":"one","method":"queued","args":{}});
+    writeln!(input, "{frame}").unwrap();
+    let frame = json!({
+        "type":"block.event", "block_id":"one", "seq":event_credit + 1,
+        "event":{"type":"focus","payload":{"focused":true}}
+    });
+    writeln!(input, "{frame}").unwrap();
+    let frame = json!({"type":"shutdown","grace_ms":5000});
+    writeln!(input, "{frame}").unwrap();
+    drop(input);
+    let frames: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert!(child.wait().unwrap().success());
+    let call = frames.iter().find(|frame| frame["id"] == 2).unwrap();
+    assert_eq!(
+        call["result"],
+        json!({"label":"Scoped fixture"}),
+        "{frames:?}"
+    );
+    let acknowledgements: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["type"] == "ack")
+        .map(|frame| frame["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(acknowledgements, (1..=event_credit + 1).collect::<Vec<_>>());
+    let calls: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["type"] == "reply")
+        .collect();
+    let ids: Vec<_> = calls
+        .iter()
+        .map(|frame| frame["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, (2..=later_id).collect::<Vec<_>>());
+    assert!(
+        calls[1..request_credit as usize - 1]
+            .iter()
+            .all(|frame| frame["result"] == "queued")
+    );
+    let cleanup = frames
+        .iter()
+        .position(|frame| frame["action"]["payload"]["name"] == "cleanup")
+        .unwrap();
+    let queued = frames
+        .iter()
+        .position(|frame| frame["id"] == request_credit)
+        .unwrap();
+    let closed = frames
+        .iter()
+        .position(|frame| frame["id"] == close_id)
+        .unwrap();
+    assert!(queued < cleanup && cleanup < closed, "{frames:?}");
+    assert!(
+        calls.last().unwrap()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown block one")
+    );
+}
+
+#[test]
+fn a_lua_module_can_only_describe_its_own_surface_during_a_call() {
+    let (home, _) = setup(
+        r#"
+        local function describe()
+            return paneflow.call('surface.describe')
+        end
+        paneflow.surface_type {
+            name = 'scoped',
+            create = function(self)
+                local value, reason
+                if paneflow.call then value, reason = describe() end
+                self.cache.creation = not value and reason or 'missing scope enforcement'
+            end,
+            draw = function(self, frame)
+                frame:print(1, 1, self.cache.outside or 'waiting for focus')
+            end,
+            on = { focus = function(self)
+                local value, reason = describe()
+                self.cache.outside = value and 'unexpected access' or reason
+            end },
+            methods = { inspect = { args = { other = 'number' }, run = function(self, args, caller)
+                local own = describe()
+                local general, general_reason = paneflow.call('server.status')
+                local other, other_reason = paneflow.call('surface.describe', { surface_id = args.other })
+                return {
+                    surface = own and own.surface,
+                    caller = caller,
+                    creation = self.cache.creation,
+                    general_refused = not general and type(general_reason) == 'string',
+                    other_refused = not other and type(other_reason) == 'string',
+                }
+            end } },
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut creator = connect(home.path());
+    let mut caller = connect(home.path());
+    assert_ne!(creator.client_id(), caller.client_id());
+    until("the scoped plugin", || {
+        list_plugin(&mut creator)["pid"].as_u64()
+    });
+    let (workspace, terminal) = workspace(&mut creator, home.path());
+    let surface = create(&mut creator, terminal, "scoped.plain");
+    let session_id = session(&mut creator, surface);
+    shown(&mut caller, &session_id, "waiting for focus");
+    call(
+        &mut creator,
+        "workspace.attach",
+        json!({"workspace_id": workspace}),
+    );
+    call(
+        &mut creator,
+        "surface.own",
+        json!({"session":session_id, "mode":"take", "preferred_size":{"cols":60,"rows":12,"cell":{"width":10,"height":20}}}),
+    );
+    let expected = call(
+        &mut caller,
+        "surface.describe",
+        json!({"surface_id": surface}),
+    );
+    let identity = call(&mut caller, "system.whoami", json!({}));
+    let result = call(
+        &mut caller,
+        "surface.call",
+        json!({"surface_id": surface, "method":"inspect", "args":{"other":terminal}}),
+    );
+    assert_eq!(result["caller"]["client_id"], caller.client_id());
+    assert_eq!(result["caller"]["principal"]["kind"], identity["principal"]);
+    assert_eq!(result["surface"], expected["surface"]);
+    assert_eq!(result["general_refused"], true);
+    assert_eq!(result["other_refused"], true);
+    assert_eq!(
+        result["creation"],
+        "no authenticated surface call is active"
+    );
+    let event = call(
+        &mut creator,
+        "surface.event",
+        json!({"workspace_id":workspace,"surface_id":surface,"event":{"type":"focus","payload":{"action":"in"}}}),
+    );
+    assert_eq!(event["sent"], true);
+    shown(
+        &mut caller,
+        &session_id,
+        "no authenticated surface call is active",
+    );
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_surface_reports_callbacks_events_styles_and_catalogued_actions() {
     let (home, _) = setup(
         r#"

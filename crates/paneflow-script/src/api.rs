@@ -128,7 +128,7 @@ pub fn prepare(
     Ok(params)
 }
 
-fn failure(lua: &Lua, error: &CallError) -> mlua::Result<MultiValue> {
+pub(crate) fn failure(lua: &Lua, error: &CallError) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_iter([
         LuaValue::Nil,
         LuaValue::String(lua.create_string(&error.message)?),

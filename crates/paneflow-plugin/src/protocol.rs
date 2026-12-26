@@ -14,6 +14,9 @@ pub const DELEGATION_REVISION: u64 = 4;
 pub const API_MAX: u64 = DELEGATION_REVISION;
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const DATA_TIMEOUT: Duration = Duration::from_secs(8);
+pub const CONTROL_PENDING_REQUESTS: usize = 32;
+pub const CONTROL_PENDING_EVENTS: usize = 256;
+pub const SCOPED_REPLY_SEQ: u64 = 0;
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Hello {

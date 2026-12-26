@@ -123,7 +123,9 @@ paneflow.args = {}
 ---@type paneflow.ctx
 paneflow.ctx = { origin = "cli" }
 
----Call any method by its full name.
+---Call a method by its full name. In a Lua surface method invoked by an authenticated client, only
+---surface.describe is available. It describes the current surface and accepts no parameters.
+---Other Lua surface callbacks have no server call scope.
 ---@param method string
 ---@param params table?
 ---@return table? result

@@ -51,7 +51,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<()>
 
 fn run_file(root: &Path, file: &Path) -> io::Result<()> {
     let source = vm::validated(root, file)?;
-    paneflow_plugin::run(LuaPlugin {
+    paneflow_plugin::run_with_scoped_calls(LuaPlugin {
         source,
         creators: Vec::new(),
         settings: Value::Null,

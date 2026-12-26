@@ -12,7 +12,7 @@ use paneflow_plugin::protocol::{
     BlockCreate, Channel, Closed, EndCode, Packet, StreamEvent, TerminalEvent, TerminalOpen,
     TerminalSize,
 };
-use paneflow_plugin::{Block, Context};
+use paneflow_plugin::{Block, CallScope, Context};
 use serde_json::{Map, Value, json};
 
 use super::frame::{ENTER, Frame, LEAVE};
@@ -28,7 +28,13 @@ const MAILBOX: usize = 64;
 type Reply<T> = SyncSender<Result<T, String>>;
 
 enum Request {
-    Method(String, Map<String, Value>, Option<Value>, Reply<Value>),
+    Method(
+        String,
+        Map<String, Value>,
+        Option<Value>,
+        Option<CallScope>,
+        Reply<Value>,
+    ),
     Event(Value),
     Save(PathBuf, Reply<()>),
     Attach(TerminalOpen, Channel),
@@ -90,13 +96,14 @@ impl Drop for Proxy {
 }
 
 impl Block for Proxy {
-    fn call_with_caller(
+    fn call_with_scope(
         &self,
         method: &str,
         args: Map<String, Value>,
         caller: Option<Value>,
+        scope: Option<CallScope>,
     ) -> Result<Value, String> {
-        self.request(|reply| Request::Method(method.into(), args, caller, reply))
+        self.request(|reply| Request::Method(method.into(), args, caller, scope, reply))
     }
 
     fn event(&self, event: Value) {
@@ -361,8 +368,8 @@ impl Actor {
 
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Method(name, args, caller, reply) => {
-                let result = self.method(&name, args, caller);
+            Request::Method(name, args, caller, scope, reply) => {
+                let result = self.method(&name, args, caller, scope);
                 let _ = reply.send(result);
             }
             Request::Save(dir, reply) => {
@@ -449,6 +456,7 @@ impl Actor {
         name: &str,
         args: Map<String, Value>,
         caller: Option<Value>,
+        scope: Option<CallScope>,
     ) -> Result<Value, String> {
         if self.faulted {
             return Err("the Lua surface stopped".into());
@@ -468,9 +476,12 @@ impl Actor {
             .map_err(|error| error.to_string())?;
         let caller = crate::json::to_lua(&self.vm.lua, &caller.unwrap_or(Value::Null))
             .map_err(|error| error.to_string())?;
+        self.vm
+            .set_server_call(scope.map(|scope| (scope, self.context.clone())));
         let result = self.vm.call(name, CALL, || {
             function.call((self.this.clone(), args, caller))
         });
+        self.vm.set_server_call(None);
         let payload = self.complete(result)?;
         self.changed();
         crate::json::to_json(&self.vm.lua, &payload)

@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value, json};
 
+use crate::delegation::{CallScope, Delegation};
 use crate::protocol::{
-    API_MAX, BlockCreate, Channel, Closed, Creator, DATA_REVISION, DataOpen, EndCode, Hello,
-    HostFrame, PluginFrame, ReplyError, StreamEvent, StreamKey, TerminalOpen, Welcome,
-    read_control, write_control,
+    API_MAX, BlockCreate, Channel, Closed, Creator, DATA_REVISION, DELEGATION_REVISION, DataOpen,
+    EndCode, Hello, HostFrame, PluginFrame, ReplyError, StreamEvent, StreamKey, TerminalOpen,
+    Welcome, read_control, write_control,
 };
 
 pub trait Plugin {
@@ -43,6 +44,16 @@ pub trait Block: Send + Sync + 'static {
         _caller: Option<Value>,
     ) -> Result<Value, String> {
         self.call(method, args)
+    }
+
+    fn call_with_scope(
+        &self,
+        method: &str,
+        args: Map<String, Value>,
+        caller: Option<Value>,
+        _scope: Option<CallScope>,
+    ) -> Result<Value, String> {
+        self.call_with_caller(method, args, caller)
     }
 
     fn event(&self, _event: Value) {}
@@ -98,7 +109,11 @@ impl Context {
         )
     }
 
-    fn action(&self, action: Value) -> io::Result<()> {
+    pub(crate) fn block_id(&self) -> &str {
+        &self.block_id
+    }
+
+    pub(crate) fn action(&self, action: Value) -> io::Result<()> {
         let mut output = lock(&self.output);
         let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         write_control(
@@ -112,13 +127,41 @@ impl Context {
     }
 }
 
-pub fn run(mut plugin: impl Plugin) -> io::Result<()> {
+pub fn run(plugin: impl Plugin) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut buffer = Vec::new();
+    run_frames(plugin, None, || read_frame(&mut input, &mut buffer))
+}
+
+pub fn run_with_scoped_calls(plugin: impl Plugin) -> io::Result<()> {
+    let delegation = Arc::new(Delegation::default());
+    let frames = delegation.read()?;
+    run_frames(plugin, Some(delegation), || {
+        frames.recv().unwrap_or(Ok(None))
+    })
+}
+
+pub(crate) fn read_frame(
+    input: &mut impl BufRead,
+    buffer: &mut Vec<u8>,
+) -> io::Result<Option<HostFrame>> {
+    if read_control(input, buffer)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(buffer)?))
+}
+
+fn run_frames(
+    mut plugin: impl Plugin,
+    delegation: Option<Arc<Delegation>>,
+    mut next: impl FnMut() -> io::Result<Option<HostFrame>>,
+) -> io::Result<()> {
     let mut first = true;
-    let mut runtime = Runtime::default();
-    while read_control(&mut input, &mut buffer)? != 0 {
-        let frame = serde_json::from_slice::<HostFrame>(&buffer)?;
+    let mut runtime = Runtime {
+        delegation,
+        ..Runtime::default()
+    };
+    while let Some(frame) = next()? {
         if first {
             first = false;
             let HostFrame::Hello(hello) = frame else {
@@ -137,6 +180,7 @@ struct Runtime {
     hello: Option<Hello>,
     output: Output,
     blocks: BTreeMap<String, Arc<dyn Block>>,
+    delegation: Option<Arc<Delegation>>,
 }
 
 impl Default for Runtime {
@@ -145,6 +189,7 @@ impl Default for Runtime {
             hello: None,
             output: Arc::new(Mutex::new(io::stdout())),
             blocks: BTreeMap::new(),
+            delegation: None,
         }
     }
 }
@@ -255,11 +300,27 @@ impl Runtime {
                 args,
                 caller,
                 ..
-            } => self.reply(
-                id,
-                self.get(&block_id)
-                    .and_then(|block| block.call_with_caller(&method, args, caller)),
-            )?,
+            } => {
+                let scope = self
+                    .delegation
+                    .as_ref()
+                    .filter(|_| {
+                        caller.is_some()
+                            && self.hello.as_ref().is_some_and(|hello| {
+                                hello.api_revision.min(API_MAX) >= DELEGATION_REVISION
+                            })
+                    })
+                    .map(|delegation| CallScope {
+                        id,
+                        block: block_id.clone(),
+                        delegation: Arc::clone(delegation),
+                    });
+                self.reply(
+                    id,
+                    self.get(&block_id)
+                        .and_then(|block| block.call_with_scope(&method, args, caller, scope)),
+                )?;
+            }
             HostFrame::Snapshot {
                 id, block_id, dir, ..
             } => self.reply(
@@ -309,6 +370,6 @@ impl Runtime {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
