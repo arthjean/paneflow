@@ -103,6 +103,17 @@ impl PaneFlowApp {
                 self.render_interface_style_select(ink, ui, cx),
             )
             .row(
+                &search::GLASS_PANES,
+                self.appearance_toggle_row(
+                    "glass-panes-toggle",
+                    &search::GLASS_PANES,
+                    self.cached_config.glass_panes_enabled(),
+                    "glass_panes",
+                    ink,
+                    cx,
+                ),
+            )
+            .row(
                 &search::BACKGROUND_STYLE,
                 self.render_background_style_select(ink, ui, cx),
             )
@@ -142,7 +153,16 @@ impl PaneFlowApp {
             .child(kit::section_head_with(ink, "Theme", None, reset))
             .child(div().h(px(kit::SECTION_HEAD_GAP)).flex_none())
             .child(kit::search_group(ink, theme_rows))
-            .child(div().h(px(kit::CARD_GAP)).flex_none())
+            .finish();
+        let interface_block = Block::new("Interface")
+            .top_gap(kit::section_gap(&mut first))
+            .found(interface_matched)
+            .gap(kit::SECTION_HEAD_GAP)
+            .child(kit::section_head(ink, "Interface", None))
+            .child(kit::search_group(ink, interface_rows))
+            .finish();
+        let palettes_block = Block::new("Palettes")
+            .top_gap(kit::section_gap(&mut first))
             .region(
                 "theme-palettes",
                 &palette_terms,
@@ -153,16 +173,6 @@ impl PaneFlowApp {
                     .child(self.render_theme_strip(PaletteAppearance::Light, active, ui, ink, cx))
                     .child(self.render_theme_strip(PaletteAppearance::Dark, active, ui, ink, cx)),
             )
-            .finish();
-        let interface_block = Block::new("Interface")
-            .top_gap(kit::section_gap(&mut first))
-            .found(interface_matched)
-            .child(kit::section(
-                ink,
-                "Interface",
-                None,
-                kit::search_group(ink, interface_rows),
-            ))
             .finish();
         let preferences_block = Block::new("Preferences")
             .top_gap(kit::section_gap(&mut first))
@@ -179,6 +189,7 @@ impl PaneFlowApp {
             .flex_col()
             .child(theme_block)
             .child(interface_block)
+            .child(palettes_block)
             .child(preferences_block)
     }
 

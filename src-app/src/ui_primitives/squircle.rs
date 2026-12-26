@@ -163,7 +163,7 @@ pub(crate) fn squircle_stroke_path(
     squircle_corners_stroke_path(bounds, Corners::all(radius), width)
 }
 
-fn squircle_corners_stroke_path(
+pub(crate) fn squircle_corners_stroke_path(
     bounds: Bounds<Pixels>,
     radii: Corners<Pixels>,
     width: Pixels,

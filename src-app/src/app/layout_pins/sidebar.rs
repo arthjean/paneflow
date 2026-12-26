@@ -975,6 +975,7 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
         app.update(cx, |app, cx| {
             let classic = paneflow_config::schema::InterfaceStyle::Classic;
             app.cached_config.interface_style = Some(classic);
+            app.cached_config.comfortable_density = Some(true);
             crate::ui_primitives::interface_style::set_interface_style(classic, cx);
             let ws_id = next_workspace_id_in(None);
             let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
@@ -984,6 +985,15 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
         });
     });
     cx.run_until_parked();
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        let pane = &app.active_workspace().unwrap().active_tab().shown_panes()[0];
+        assert_eq!(
+            pane.read(cx).card_frame(),
+            crate::layout::CardFrame::Card,
+            "a comfortable Classic pane draws a standalone card"
+        );
+    });
     let header = cx
         .debug_bounds("pane-tab-bar")
         .expect("the pane header is painted");

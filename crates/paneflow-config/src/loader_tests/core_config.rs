@@ -229,3 +229,24 @@ fn test_retired_all_screens_value_loads_as_primary_screen() {
         Some(crate::schema::NotifyWhenAgentWaiting::PrimaryScreen)
     );
 }
+
+#[test]
+fn old_glass_interface_style_resolves_to_an_independent_glass_switch() {
+    use crate::schema::{BackgroundStyle, InterfaceStyle};
+
+    for (json, glass) in [
+        (
+            r#"{"interface_style":"glass","background_style":"blended"}"#,
+            true,
+        ),
+        (
+            r#"{"interface_style":"glass","background_style":"blended","glass_panes":false}"#,
+            false,
+        ),
+    ] {
+        let config = try_parse_and_validate(json).unwrap();
+        assert_eq!(config.resolved_interface_style(), InterfaceStyle::Rounded);
+        assert_eq!(config.glass_panes_enabled(), glass);
+        assert_eq!(config.resolved_background_style(), BackgroundStyle::Blended);
+    }
+}

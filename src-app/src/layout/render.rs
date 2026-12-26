@@ -74,12 +74,11 @@ fn divider_hit_area(dir: SplitDirection, density: PaneDensity) -> gpui::Div {
 }
 
 fn compact_divider_line(dir: SplitDirection, density: PaneDensity) -> gpui::Div {
+    let theme = crate::theme::active_palette();
     let line = div()
         .relative()
         .flex_shrink_0()
-        .bg(crate::theme::active_palette()
-            .divider_color
-            .opacity(density.divider_line_alpha()));
+        .bg(crate::pane_group::pane_edge_color(&theme).opacity(density.divider_line_alpha()));
     match dir {
         SplitDirection::Horizontal => line.h(px(density.divider_px())).w_full(),
         SplitDirection::Vertical => line.w(px(density.divider_px())).h_full(),

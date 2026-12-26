@@ -37,9 +37,11 @@ pub(crate) const THEME_APPEARANCE: SettingCopy = SettingCopy {
 };
 pub(crate) const INTERFACE_STYLE: SettingCopy = SettingCopy {
     title: "Interface style",
-    description: "Classic lays the window out edge to edge, with pane and dock tabs in \
-                  the title bar and circular corners on a tight scale. Rounded floats the \
-                  panes as cards with continuous corners and generous radii.",
+    description: "Classic uses an edge-to-edge shell. Rounded uses an inset shell and continuous corners.",
+};
+pub(crate) const GLASS_PANES: SettingCopy = SettingCopy {
+    title: "Glass",
+    description: "Light the pane edges with either Themed or Blended backgrounds.",
 };
 pub(crate) const APP_ICON: SettingCopy = SettingCopy {
     title: "App icon",
@@ -277,6 +279,7 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
     &THEME_APPEARANCE,
     &INTERFACE_STYLE,
+    &GLASS_PANES,
     &BACKGROUND_STYLE,
     &REDUCE_MOTION,
     &COMFORTABLE_DENSITY,

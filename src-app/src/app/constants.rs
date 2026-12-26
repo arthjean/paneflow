@@ -20,7 +20,7 @@ pub(crate) const ROUNDED_PANE_HEADER_HEIGHT: f32 = 28.;
 pub(crate) const CHROME_ICON_SIZE: f32 = 12.;
 pub(crate) const SIDEBAR_HEADER_ICON_SIZE: f32 = 40. / 3.;
 pub(crate) const SIDEBAR_HEADER_ICON_OPACITY: f32 = 0.66;
-pub(crate) const CLASSIC_PANE_HEADER_HEIGHT: f32 = 44.;
+pub(crate) const FRAMED_PANE_HEADER_HEIGHT: f32 = 32.;
 pub(crate) const ROUNDED_PANE_TOP: f32 = PANEL_INSET + PANE_OUTER_GUTTER;
 pub(crate) const WINDOW_CONTROLS_CARD_RADIUS: Pixels = px(6.);
 pub(crate) const WINDOW_CONTROLS_CARD_BORDER: Pixels = px(1.);
@@ -28,7 +28,7 @@ pub(crate) const WINDOW_CONTROLS_CARD_BORDER: Pixels = px(1.);
 pub(crate) fn pane_header_height() -> f32 {
     crate::ui_primitives::interface_style::pick(
         ROUNDED_PANE_HEADER_HEIGHT,
-        CLASSIC_PANE_HEADER_HEIGHT,
+        FRAMED_PANE_HEADER_HEIGHT,
     )
 }
 

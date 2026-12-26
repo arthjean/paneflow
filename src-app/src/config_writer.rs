@@ -33,13 +33,14 @@ fn load_raw_config(path: &Path) -> Result<serde_json::Value, ()> {
             Err(())
         }
         Ok(Some(contents)) => {
-            let value: serde_json::Value = serde_json::from_str(&contents).map_err(|e| {
+            let mut value: serde_json::Value = serde_json::from_str(&contents).map_err(|e| {
                 log::warn!(
                     "config: invalid JSON at {}; refusing to overwrite: {e}",
                     path.display()
                 );
             })?;
-            if value.is_object() {
+            if let Some(root) = value.as_object_mut() {
+                paneflow_config::loader::normalize_glass_panes(root);
                 Ok(value)
             } else {
                 log::warn!(

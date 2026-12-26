@@ -37,6 +37,7 @@ fn test_serialization_roundtrip() {
         reduce_motion: None,
         comfortable_density: None,
         interface_style: None,
+        glass_panes: Some(true),
         app_icon: None,
         pane_buttons: PaneButtonsConfig {
             float: Some(false),

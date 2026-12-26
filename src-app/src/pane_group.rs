@@ -1,4 +1,7 @@
 use crate::ui_primitives::TooltipDelayExt;
+
+mod appearance;
+pub(crate) use appearance::pane_edge_color;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -227,7 +230,6 @@ const ACTION_GAP: f32 = 0.;
 const HEADER_GROUP: &str = "pane-header-group";
 const HEADER_HOVER_MS: u64 = 120;
 const PANE_DIM_FADE_MS: u64 = 130;
-const FOCUSED_PANE_BORDER_ALPHA: f32 = 0.24;
 const UNFOCUSED_PANE_TITLE_ALPHA: f32 = 0.65;
 const PANE_DIM_EPSILON: f32 = 0.002;
 const OVERLAY_MARGIN: f32 = 8.0;
@@ -2493,6 +2495,14 @@ impl Render for PaneGroup {
         let terminal_selected = matches!(self.surface(), PaneSurface::Terminal(_));
         let body = self.active_pane().render_content(cx);
         let theme = crate::theme::active_palette();
+        let card_shape = self.card_shape();
+        let appearance = appearance::PaneAppearance {
+            style: self.cached_config.resolved_interface_style(),
+            glass: self.cached_config.glass_panes_enabled(),
+            shape: card_shape,
+            light: theme.appearance == crate::theme::PaletteAppearance::Light,
+            floating: self.place.floating,
+        };
         let card_background = pane_card_background(&theme, self.backdrop, terminal_selected);
 
         let dim_target = if self.dimmed() {
@@ -2501,7 +2511,6 @@ impl Render for PaneGroup {
             0.0
         };
         let dim_fill = theme.background;
-        let card_shape = self.card_shape();
         let dim_from = self.dim_from;
         let dim_live = self.dim_alpha.clone();
         let dim_layer = (dim_target > PANE_DIM_EPSILON || self.dim_alpha.get() > PANE_DIM_EPSILON)
@@ -2509,7 +2518,8 @@ impl Render for PaneGroup {
                 let distance = (dim_target - dim_from).abs();
                 if self.dim_seq == 0 || distance <= f32::EPSILON {
                     dim_live.set(dim_target);
-                    return card_shape.overlay(dim_fill.opacity(dim_target));
+                    return appearance
+                        .shape_scope(|| card_shape.overlay(dim_fill.opacity(dim_target)));
                 }
                 let anim_id = SharedString::from(format!(
                     "pane-dim-{}-{}",
@@ -2529,7 +2539,10 @@ impl Render for PaneGroup {
                             let alpha =
                                 (dim_from + (dim_target - dim_from) * delta).clamp(0.0, 1.0);
                             dim_live.set(alpha);
-                            layer.child(card_shape.overlay(dim_fill.opacity(alpha)))
+                            layer.child(
+                                appearance
+                                    .shape_scope(|| card_shape.overlay(dim_fill.opacity(alpha))),
+                            )
                         },
                     )
                     .into_any_element()
@@ -2651,20 +2664,19 @@ impl Render for PaneGroup {
         self.sync_shimmer_clock(cx);
         let border_color = if has_attention {
             attention_color.opacity(0.7)
-        } else if self.split_focus == SplitFocus::Focused && !self.place.zoomed {
-            pane_colors().text_color.opacity(FOCUSED_PANE_BORDER_ALPHA)
         } else {
-            pane_colors().divider_color
+            pane_edge_color(&theme)
         };
         div()
             .flex()
             .flex_col()
             .size_full()
             .relative()
-            .overflow_hidden()
-            .child(card_shape.background(card_background, Some(border_color)))
+            .when(!appearance.has_glass_rim(), |pane| pane.overflow_hidden())
+            .child(appearance.background(card_background, border_color))
+            .children(appearance.glow(has_attention))
             .child(content)
-            .child(card_shape.border(card_background, border_color, has_attention))
+            .child(appearance.border(card_background, border_color, has_attention))
     }
 }
 

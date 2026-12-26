@@ -74,6 +74,7 @@ mod tests {
             reduce_motion: Some(false),
             comfortable_density: Some(true),
             interface_style: Some(InterfaceStyle::Classic),
+            glass_panes: Some(false),
             app_icon: Some(AppIcon::Dusk),
             pane_buttons: PaneButtonsConfig {
                 split_right: Some(true),

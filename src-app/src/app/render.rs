@@ -47,7 +47,6 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use crate::app::constants::ROUNDED_TITLE_ROW_HEIGHT;
         let ui = crate::theme::active_palette();
         let card = crate::window_chrome::title_bar::ControlsCard {
             background: backdrop.terminal_card(crate::theme::active_palette().background),
@@ -56,7 +55,7 @@ impl PaneFlowApp {
                 rounded_window_corners,
             ),
         };
-        let height = px(ROUNDED_TITLE_ROW_HEIGHT);
+        let height = px(crate::app::constants::ROUNDED_TITLE_ROW_HEIGHT);
         let trailing = self.title_bar.update(cx, |title_bar, cx| {
             title_bar.render_trailing_sized(height, Some(card), window, cx)
         });
@@ -127,11 +126,7 @@ impl PaneFlowApp {
     }
 
     fn rendered_pane_density(&mut self, window: &mut Window) -> crate::layout::PaneDensity {
-        let target = if self.flush_shell() {
-            crate::layout::PaneDensity::COMPACT
-        } else {
-            crate::layout::PaneDensity::from_config(&self.cached_config)
-        };
+        let target = crate::layout::PaneDensity::from_config(&self.cached_config);
         let now = std::time::Instant::now();
         if let Some(previous) = self.density_target
             && previous != target
@@ -719,7 +714,11 @@ impl Render for PaneFlowApp {
                 toolbar_clearance: dock_toolbar_clearance,
                 header_trailing_inset: dock_header_trailing_inset,
             },
-            density,
+            if flush_shell {
+                crate::layout::PaneDensity::COMPACT
+            } else {
+                density
+            },
             window,
             cx,
         );

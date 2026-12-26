@@ -336,7 +336,7 @@ impl PaneFlowApp {
     }
 
     fn apply_setting_effects(&mut self, nested: bool, key: &str, cx: &mut Context<Self>) {
-        if !nested && key == "background_style" {
+        if !nested && matches!(key, "background_style" | "glass_panes" | "interface_style") {
             for ws in &self.workspaces {
                 ws.propagate_config(&self.cached_config, cx);
             }

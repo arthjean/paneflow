@@ -143,8 +143,18 @@ pub fn parse_and_validate_with_path(json: &str, path: &Path) -> PaneFlowConfig {
     })
 }
 
+pub fn normalize_glass_panes(root: &mut Map<String, Value>) {
+    if root.get("interface_style").and_then(Value::as_str) == Some("glass") {
+        root.insert("interface_style".into(), Value::String("rounded".into()));
+        if root.get("glass_panes").is_none_or(Value::is_null) {
+            root.insert("glass_panes".into(), Value::Bool(true));
+        }
+    }
+}
+
 pub fn try_parse_and_validate(json: &str) -> Result<PaneFlowConfig, ConfigError> {
-    let root: Map<String, Value> = serde_json::from_str(json)?;
+    let mut root: Map<String, Value> = serde_json::from_str(json)?;
+    normalize_glass_panes(&mut root);
     match root.get("$schemaVersion") {
         Some(Value::String(version)) if version != "1.0.0" => {
             warn!("config schema version `{version}` is not recognized; loading leniently");

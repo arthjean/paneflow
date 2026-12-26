@@ -56,6 +56,8 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub interface_style: Option<InterfaceStyle>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub glass_panes: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub app_icon: Option<AppIcon>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub sidebar_show: SidebarShow,
@@ -514,6 +516,10 @@ impl PaneFlowConfig {
         self.comfortable_density.unwrap_or(true)
     }
 
+    pub fn glass_panes_enabled(&self) -> bool {
+        self.glass_panes.unwrap_or(false)
+    }
+
     pub fn resolved_interface_style(&self) -> InterfaceStyle {
         self.interface_style.unwrap_or_default()
     }
@@ -944,6 +950,25 @@ mod tests {
                 serde_json::to_value(style).unwrap(),
                 serde_json::Value::String(style.wire_str().to_string())
             );
+        }
+    }
+
+    #[test]
+    fn glass_panes_can_be_enabled_with_either_background() {
+        assert!(!PaneFlowConfig::default().glass_panes_enabled());
+        for (wire, expected) in [
+            ("themed", BackgroundStyle::Themed),
+            ("blended", BackgroundStyle::Blended),
+        ] {
+            for glass in [false, true] {
+                let config: PaneFlowConfig = serde_json::from_value(serde_json::json!({
+                    "background_style": wire,
+                    "glass_panes": glass,
+                }))
+                .unwrap();
+                assert_eq!(config.glass_panes_enabled(), glass);
+                assert_eq!(config.resolved_background_style(), expected);
+            }
         }
     }
 

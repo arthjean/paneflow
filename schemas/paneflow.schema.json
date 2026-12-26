@@ -417,9 +417,14 @@
     },
     "interface_style": {
       "type": ["string", "null"],
-      "description": "Layout and shape language of the interface. 'classic' lays the window out edge to edge, with the tabs of the top panes and of the dock in the title bar, and draws circular corners on a tight 6, 8, 12 and 14 px scale. 'rounded' floats the panes as cards under a full-width title bar and draws continuous corners (squircles) with generous radii, and circular corners on menus, select popups and settings cards. The former name 'paneflow' still selects 'rounded'. Hot-reloads.",
+      "description": "Classic uses the edge-to-edge shell. Rounded uses the inset shell and continuous corners. The former name 'paneflow' still selects 'rounded'. Hot-reloads.",
       "enum": ["classic", "rounded", null],
       "default": "classic"
+    },
+    "glass_panes": {
+      "type": ["boolean", "null"],
+      "description": "Add a glass rim to rounded pane cards with either background style. Hot-reloads.",
+      "default": false
     },
     "pane_buttons": {
       "type": ["object", "null"],
