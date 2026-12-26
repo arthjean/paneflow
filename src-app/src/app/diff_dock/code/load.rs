@@ -76,6 +76,8 @@ pub(crate) struct DiskText {
 }
 
 pub(crate) fn read_disk_text(path: &Path) -> Result<DiskText, CodeLoadError> {
+    let _shares = paneflow_git::shares::refuse_indirect_shares(path)
+        .map_err(|error| io_error(&std::io::Error::other(error)))?;
     let path_meta = std::fs::metadata(path).map_err(|err| io_error(&err))?;
     if !path_meta.is_file() {
         return Err(CodeLoadError::NotAFile);

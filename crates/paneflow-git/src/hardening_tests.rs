@@ -27,9 +27,11 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
-        let bench = Self {
-            dir: tempfile::tempdir().unwrap(),
-        };
+        Self::kept_in(tempfile::tempdir().unwrap())
+    }
+
+    fn kept_in(dir: tempfile::TempDir) -> Self {
+        let bench = Self { dir };
         std::fs::create_dir(bench.home()).unwrap();
         read_sandboxed_folders_from(&bench.home());
         bench

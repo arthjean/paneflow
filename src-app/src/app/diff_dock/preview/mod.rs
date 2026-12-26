@@ -134,6 +134,8 @@ pub(crate) enum OpenedFile {
 pub(crate) type FileOpenOutcome = Result<OpenedFile, CodeLoadError>;
 
 pub(crate) fn open_file_blocking(path: &Path, syntax: DiffSyntax) -> FileOpenOutcome {
+    let _shares = paneflow_git::shares::refuse_indirect_shares(path)
+        .map_err(|error| io_error(&std::io::Error::other(error)))?;
     let meta = std::fs::metadata(path).map_err(|err| io_error(&err))?;
     if meta.is_dir() {
         return Err(CodeLoadError::NotAFile);
@@ -176,7 +178,7 @@ fn open_large_text(path: &Path, size: u64) -> FileOpenOutcome {
 }
 
 pub(crate) fn read_head(path: &Path, limit: usize) -> Result<Vec<u8>, CodeLoadError> {
-    let file = paneflow_home::open_for_reading(path).map_err(|err| io_error(&err))?;
+    let file = crate::fs_probe::open_without_indirect_shares(path).map_err(|err| io_error(&err))?;
     let mut head = Vec::with_capacity(limit);
     file.take(limit as u64)
         .read_to_end(&mut head)

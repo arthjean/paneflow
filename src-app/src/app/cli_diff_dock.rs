@@ -252,7 +252,17 @@ impl PaneFlowApp {
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let existing: std::collections::HashSet<std::path::PathBuf> =
                     smol::unblock(move || {
-                        probes.into_iter().filter(|path| path.is_file()).collect()
+                        probes
+                            .into_iter()
+                            .filter(|path| {
+                                let Ok(_shares) =
+                                    paneflow_git::shares::refuse_indirect_shares(path)
+                                else {
+                                    return false;
+                                };
+                                path.is_file()
+                            })
+                            .collect()
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {

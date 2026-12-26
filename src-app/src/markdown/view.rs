@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::file_watch::{RecommendedWatcher, recommended_watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::future::Either;
@@ -11,7 +12,7 @@ use gpui::{
     MouseMoveEvent, ParentElement, Point, Render, ScrollHandle, SharedString, StrikethroughStyle,
     Styled, StyledText, TextRun, UnderlineStyle, Window, div, point, prelude::*, px,
 };
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher};
 use pulldown_cmark::{Alignment, HeadingLevel};
 
 use super::parser::{MAX_INPUT_BYTES, MdNode, ParseError, Span, parse_with_limit};
@@ -154,13 +155,22 @@ impl MarkdownView {
         let path = self.path.clone();
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let ((ast, error), restore_y) =
-                    smol::unblock(move || (load_from_disk(&path), state::lookup_offset_for(&path)))
-                        .await;
+                let opened = path.clone();
+                let (watch, (ast, error), restore_y) = smol::unblock(move || {
+                    (
+                        watch_file(&opened),
+                        load_from_disk(&opened),
+                        state::lookup_offset_for(&opened),
+                    )
+                })
+                .await;
                 cx.update(|cx| {
                     let _ = this.update(cx, |view: &mut Self, cx: &mut Context<Self>| {
                         view.apply_loaded(ast, error);
-                        view.start_watcher(cx);
+                        if let Some((watcher, name, events)) = watch {
+                            view._watcher = Some(watcher);
+                            Self::reload_when_changed(path, name, events, cx);
+                        }
                         view.pending_restore_y = restore_y;
                         view.maybe_apply_pending_restore(cx);
                         cx.notify();
@@ -451,56 +461,12 @@ impl MarkdownView {
         cx.notify();
     }
 
-    fn start_watcher(&mut self, cx: &mut Context<Self>) {
-        let Some(parent) = self.path.parent().map(|p| p.to_path_buf()) else {
-            log::warn!(
-                "markdown watcher: path {} has no parent directory; live reload disabled",
-                self.path.display()
-            );
-            return;
-        };
-        if !parent.exists() {
-            log::warn!(
-                "markdown watcher: parent dir {} does not exist; live reload disabled",
-                parent.display()
-            );
-            return;
-        }
-        let target_filename = match self.path.file_name() {
-            Some(name) => name.to_os_string(),
-            None => {
-                log::warn!(
-                    "markdown watcher: path {} has no file name; live reload disabled",
-                    self.path.display()
-                );
-                return;
-            }
-        };
-
-        let (tx, mut rx) = mpsc::unbounded::<notify::Result<notify::Event>>();
-        let mut watcher = match RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| {
-                let _ = tx.unbounded_send(res);
-            },
-            notify::Config::default(),
-        ) {
-            Ok(w) => w,
-            Err(e) => {
-                log::warn!("markdown watcher: failed to create watcher: {}", e);
-                return;
-            }
-        };
-        if let Err(e) = watcher.watch(&parent, RecursiveMode::NonRecursive) {
-            log::warn!(
-                "markdown watcher: failed to watch {}: {}",
-                parent.display(),
-                e
-            );
-            return;
-        }
-        self._watcher = Some(watcher);
-        let path = self.path.clone();
-
+    fn reload_when_changed(
+        path: PathBuf,
+        target_filename: std::ffi::OsString,
+        mut rx: MarkdownWatchEvents,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 while let Some(first) = rx.next().await {
@@ -556,6 +522,31 @@ impl Focusable for MarkdownView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+type MarkdownWatchEvents = mpsc::UnboundedReceiver<notify::Result<notify::Event>>;
+
+fn watch_file(
+    path: &std::path::Path,
+) -> Option<(RecommendedWatcher, std::ffi::OsString, MarkdownWatchEvents)> {
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_os_string();
+    let (tx, rx) = mpsc::unbounded::<notify::Result<notify::Event>>();
+    let mut watcher = recommended_watcher(move |result| {
+        let _ = tx.unbounded_send(result);
+    })
+    .inspect_err(|error| log::warn!("markdown watcher: failed to create watcher: {error}"))
+    .ok()?;
+    watcher
+        .watch(parent, RecursiveMode::NonRecursive)
+        .inspect_err(|error| {
+            log::warn!(
+                "markdown watcher: failed to watch {}: {error}",
+                parent.display()
+            );
+        })
+        .ok()?;
+    Some((watcher, name, rx))
 }
 
 impl Render for MarkdownView {
@@ -899,6 +890,10 @@ fn read_no_follow(path: &std::path::Path) -> ReadOutcome {
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
         };
 
+        let _shares = match paneflow_git::shares::refuse_indirect_shares(path) {
+            Ok(shares) => shares,
+            Err(error) => return ReadOutcome::Other(std::io::Error::other(error)),
+        };
         let file = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -1264,6 +1259,60 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn opening_markdown_through_a_local_parent_opens_no_indirect_share(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let share = paneflow_git::fixture::WatchedShare::open();
+        assert!(share.this_computer_serves_it());
+        let data = std::env::var_os("ProgramData").unwrap();
+        let folder = tempfile::tempdir_in(data).unwrap();
+        let parent = folder.path().join("parent");
+        std::os::windows::fs::symlink_file(share.path().replace('/', r"\"), &parent).unwrap();
+        let path = parent.join("notes.md");
+        let visits = share.visits_during(|| {
+            let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while view.read_with(cx, |view, _| view.error.as_deref() == Some("Loading...")) {
+                assert!(Instant::now() < deadline, "the preview never settled");
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(view.read_with(cx, |view, _| view.error.is_some()));
+        });
+        fs::remove_file(&parent).unwrap();
+        assert_eq!(visits, 0, "opening Markdown contacted an indirect share");
+    }
+
+    #[gpui::test]
+    fn a_markdown_view_shows_an_edit_made_after_opening(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.md");
+        fs::write(&path, "First version").unwrap();
+        let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path.clone(), cx));
+
+        for expected in ["First version", "Second version"] {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !view.read_with(cx, |view, _| {
+                view.rendered_text()
+                    .is_some_and(|text| text.trim_end() == expected)
+            }) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the preview never showed {expected}"
+                );
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if expected == "First version" {
+                fs::write(&path, "Second version").unwrap();
+            }
+        }
+    }
 
     #[gpui::test]
     fn markdown_search_types_into_the_shared_text_input(cx: &mut gpui::TestAppContext) {

@@ -119,7 +119,7 @@ pub(crate) fn list_archive(
     format: ArchiveFormat,
     guard: &ArchiveGuard<'_>,
 ) -> Result<ArchiveListing, ArchiveError> {
-    let mut file = paneflow_home::open_for_reading(path)
+    let mut file = crate::fs_probe::open_without_indirect_shares(path)
         .map_err(|err| ArchiveError::Io(io_error(&err).message()))?;
     let len = file
         .metadata()

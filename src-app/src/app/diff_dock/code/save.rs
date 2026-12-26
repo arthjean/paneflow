@@ -18,6 +18,7 @@ impl FileStamp {
     }
 
     pub(crate) fn read(path: &Path) -> Option<Self> {
+        let _shares = paneflow_git::shares::refuse_indirect_shares(path).ok()?;
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() {
             return None;

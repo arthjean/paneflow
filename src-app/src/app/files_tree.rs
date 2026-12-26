@@ -78,6 +78,7 @@ pub(crate) fn read_dir_sorted(root: &Path, dir: &Path) -> Vec<FileNode> {
 }
 
 pub(crate) fn read_dir_listing(root: &Path, dir: &Path) -> Option<Vec<FileNode>> {
+    let _shares = paneflow_git::shares::refuse_indirect_shares(root).ok()?;
     let gitignore = build_gitignore(root, dir);
     let entries = std::fs::read_dir(dir).ok()?;
     let mut nodes: Vec<FileNode> = entries
@@ -126,6 +127,9 @@ pub(crate) fn path_is_git_ignored(root: &Path, path: &Path, is_dir: bool) -> boo
     }) {
         return true;
     }
+    let Ok(_shares) = paneflow_git::shares::refuse_indirect_shares(root) else {
+        return false;
+    };
     build_gitignore(root, parent)
         .is_some_and(|gi| gi.matched_path_or_any_parents(path, is_dir).is_ignore())
 }
@@ -168,6 +172,37 @@ pub(crate) fn workspace_relative_path(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn listing_a_folder_opens_no_share_a_pane_links_its_ignore_rules_to() {
+        let share = paneflow_git::fixture::WatchedShare::open();
+        assert!(share.this_computer_serves_it());
+        let data = std::env::var_os("ProgramData").unwrap();
+        let folder = tempfile::tempdir_in(data).unwrap();
+        let ignore = folder.path().join(".gitignore");
+        std::os::windows::fs::symlink_file(share.path().replace('/', r"\"), &ignore).unwrap();
+        let visited = share.visits_during(|| {
+            read_dir_listing(folder.path(), folder.path()).unwrap();
+            assert!(!path_is_git_ignored(
+                folder.path(),
+                &folder.path().join("hidden.txt"),
+                false
+            ));
+        });
+        assert_eq!(visited, 0, "reading .gitignore opened a share");
+
+        std::fs::remove_file(&ignore).unwrap();
+        std::fs::write(folder.path().join("rules"), "hidden.txt\n").unwrap();
+        std::fs::write(folder.path().join("hidden.txt"), "contents").unwrap();
+        std::os::windows::fs::symlink_file(folder.path().join("rules"), ignore).unwrap();
+        assert!(
+            read_dir_listing(folder.path(), folder.path())
+                .unwrap()
+                .iter()
+                .any(|entry| { node_name(entry) == "hidden.txt" && entry.is_ignored })
+        );
+    }
 
     fn dir(p: &str) -> FileNode {
         FileNode {

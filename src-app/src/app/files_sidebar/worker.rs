@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
 use smol::channel::{Receiver, Sender};
 
 use super::model::{DirChange, ListingDiff};
 use crate::app::files_git::{self, GitStatuses};
 use crate::app::files_tree::{FileNode, FilesTreeState, read_dir_listing};
+use crate::file_watch::{RecommendedWatcher, recommended_watcher};
 
 const DEBOUNCE: Duration = Duration::from_millis(40);
 const MAX_LATENCY: Duration = Duration::from_millis(160);
@@ -117,6 +118,10 @@ impl Scanner {
     }
 
     fn resolve_real_root(&mut self) {
+        let Ok(_shares) = paneflow_git::shares::refuse_indirect_shares(&self.tree.root) else {
+            self.real_root = None;
+            return;
+        };
         self.real_root = std::fs::canonicalize(&self.tree.root)
             .ok()
             .map(crate::runtime_paths::strip_verbatim_prefix)
@@ -125,7 +130,7 @@ impl Scanner {
 
     fn start_watching(&mut self, events: Sender<Request>) {
         self.resolve_real_root();
-        self.watcher = notify::recommended_watcher(move |event| {
+        self.watcher = recommended_watcher(move |event| {
             let _ = events.try_send(Request::Changed(event));
         })
         .inspect_err(|error| log::warn!("files watcher unavailable: {error}"))

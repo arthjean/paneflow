@@ -116,6 +116,8 @@ pub(crate) enum ImageFailure {
 }
 
 pub(crate) fn decode(path: &Path, probe: ImageProbe) -> Result<DecodedImage, ImageFailure> {
+    let _shares =
+        paneflow_git::shares::refuse_indirect_shares(path).map_err(|_| ImageFailure::Unreadable)?;
     match probe.format {
         ImageFormatKind::Raster => decode_raster(path, probe.size),
         ImageFormatKind::Svg => decode_svg(path, probe.size),

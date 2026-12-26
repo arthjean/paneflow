@@ -546,9 +546,6 @@ impl CodeView {
 fn create_file_watcher(
     parent: PathBuf,
 ) -> Result<(RecommendedWatcher, WatchBridge, WatchEvents), String> {
-    if !parent.is_dir() {
-        return Err("the parent directory no longer exists".to_string());
-    }
     let (tx, rx) = mpsc::unbounded::<notify::Result<notify::Event>>();
     let bridge: WatchBridge = Arc::new(Mutex::new(Some(tx)));
     let notify_side = Arc::clone(&bridge);

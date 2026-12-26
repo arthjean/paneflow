@@ -1,136 +1,37 @@
-use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{
-    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE,
-};
-use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES,
-};
-
 use super::*;
+use crate::fixture::WatchedShare;
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 
 #[path = "users_settings_tests.rs"]
 mod users_settings;
 
-struct WatchedShare {
-    name: String,
-    visits: Arc<AtomicUsize>,
-    closed: Arc<AtomicBool>,
-    watcher: Option<std::thread::JoinHandle<()>>,
-    _turn: Option<std::fs::File>,
+fn bench_outside_the_profile_that_file_indexers_follow() -> Bench {
+    let shared_by_every_user = std::env::var_os("ProgramData").unwrap();
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("paneflow-share-");
+    Bench::kept_in(folder.tempdir_in(shared_by_every_user).unwrap())
 }
 
-const FIRST_FILE_OF_A_GIT_DIRECTORY: &str = "HEAD";
+struct LinkPaneflowNeverOpens {
+    share: WatchedShare,
+}
 
-fn listen(local: &str) -> OwnedHandle {
-    let local = std::ffi::OsStr::new(local);
-    let local: Vec<u16> = local.encode_wide().chain(Some(0)).collect();
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            local.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_NOWAIT,
-            PIPE_UNLIMITED_INSTANCES,
-            4096,
-            4096,
-            0,
-            std::ptr::null(),
+impl LinkPaneflowNeverOpens {
+    fn in_the_folder_of(bench: &Bench) -> Self {
+        let share = WatchedShare::open();
+        link_to(&share.path(), &bench.at("never-opened-by-paneflow"));
+        Self { share }
+    }
+
+    fn who_else_may_have_come(&self) -> String {
+        format!(
+            "another program of this computer followed a link Paneflow never opens {} times",
+            self.share.visits()
         )
-    };
-    assert_ne!(
-        pipe,
-        INVALID_HANDLE_VALUE,
-        "{}",
-        std::io::Error::last_os_error()
-    );
-    unsafe { OwnedHandle::from_raw_handle(pipe) }
-}
-
-fn a_client_came_to(pipe: &OwnedHandle) -> bool {
-    unsafe {
-        ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) != 0
-            || [ERROR_PIPE_CONNECTED, ERROR_NO_DATA].contains(&GetLastError())
-    }
-}
-
-impl WatchedShare {
-    fn open() -> Self {
-        Self::watching(&[], None)
-    }
-
-    fn open_with_the_first_file_of_a_git_directory() -> Self {
-        let turn = std::env::temp_dir().join("paneflow-share-head.lock");
-        let turn = std::fs::File::create(turn).unwrap();
-        turn.lock().unwrap();
-        Self::watching(&[FIRST_FILE_OF_A_GIT_DIRECTORY], Some(turn))
-    }
-
-    fn watching(shared_names: &[&str], turn: Option<std::fs::File>) -> Self {
-        static OPENED: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "paneflow-share-{}-{}",
-            std::process::id(),
-            OPENED.fetch_add(1, Ordering::Relaxed)
-        );
-        let pipes: Vec<_> = std::iter::once(name.as_str())
-            .chain(shared_names.iter().copied())
-            .map(|entry| listen(&format!(r"\\.\pipe\{entry}")))
-            .collect();
-        let visits = Arc::new(AtomicUsize::new(0));
-        let closed = Arc::new(AtomicBool::new(false));
-        let (seen, ended) = (Arc::clone(&visits), Arc::clone(&closed));
-        let watcher = std::thread::spawn(move || {
-            while !ended.load(Ordering::Relaxed) {
-                for pipe in &pipes {
-                    if a_client_came_to(pipe) {
-                        seen.fetch_add(1, Ordering::Relaxed);
-                        unsafe { DisconnectNamedPipe(pipe.as_raw_handle()) };
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
-        Self {
-            name,
-            visits,
-            closed,
-            watcher: Some(watcher),
-            _turn: turn,
-        }
-    }
-
-    fn path(&self) -> String {
-        format!("//127.0.0.1/pipe/{}", self.name)
-    }
-
-    fn visits_during(&self, run: impl FnOnce()) -> usize {
-        std::thread::sleep(Duration::from_millis(50));
-        let before = self.visits.load(Ordering::Relaxed);
-        run();
-        std::thread::sleep(Duration::from_millis(50));
-        self.visits.load(Ordering::Relaxed) - before
-    }
-
-    fn this_computer_serves_it(&self) -> bool {
-        self.visits_during(|| {
-            let _ = std::fs::File::open(self.path());
-        }) > 0
-    }
-}
-
-impl Drop for WatchedShare {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Relaxed);
-        if let Some(watcher) = self.watcher.take() {
-            let _ = watcher.join();
-        }
     }
 }
 
@@ -274,15 +175,17 @@ const TRAPS: [Trap; 11] = [
 
 #[test]
 fn git_never_visits_a_share_named_in_a_restricted_folder() {
-    let share = WatchedShare::open_with_the_first_file_of_a_git_directory();
+    let share = WatchedShare::with_child("HEAD");
     if !share.this_computer_serves_it() {
         eprintln!("skipped: this computer does not serve its own shares");
         return;
     }
+    let watched_folder = bench_outside_the_profile_that_file_indexers_follow();
+    let untouched = LinkPaneflowNeverOpens::in_the_folder_of(&watched_folder);
     let mut visited = Vec::new();
     for (trap, plant, act) in TRAPS {
         let visits_when = |restricted: bool| {
-            let bench = Bench::new();
+            let bench = bench_outside_the_profile_that_file_indexers_follow();
             let _root = scoped_root(bench.at("worktrees"));
             let repo = bench.at("repo");
             fixture::committed_repo(&repo, &[("a.txt", "a\n")]);
@@ -296,8 +199,10 @@ fn git_never_visits_a_share_named_in_a_restricted_folder() {
     }
     let expected = TRAPS.map(|(trap, _, _)| (trap, true, false));
     assert_eq!(
-        visited, expected,
-        "(trap, visited, visited when restricted)"
+        visited,
+        expected,
+        "(trap, visited, visited when restricted), {}",
+        untouched.who_else_may_have_come()
     );
 }
 

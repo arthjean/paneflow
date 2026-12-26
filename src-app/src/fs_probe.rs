@@ -3,6 +3,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) use paneflow_launch::cwd::run_bounded;
 
+pub(crate) fn open_without_indirect_shares(path: &Path) -> std::io::Result<std::fs::File> {
+    let _shares =
+        paneflow_git::shares::refuse_indirect_shares(path).map_err(std::io::Error::other)?;
+    paneflow_home::open_for_reading(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DirProbe {
     Dir,
@@ -20,7 +26,13 @@ pub(crate) async fn probe_dirs(
         .into_iter()
         .map(|path| {
             let probed = path.clone();
-            (path, smol::unblock(move || is_dir(&probed)))
+            let probe = smol::unblock(move || {
+                let Ok(_shares) = paneflow_git::shares::refuse_indirect_shares(&probed) else {
+                    return false;
+                };
+                is_dir(&probed)
+            });
+            (path, probe)
         })
         .collect();
     let mut states = Vec::with_capacity(probes.len());

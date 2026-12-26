@@ -35,6 +35,7 @@ mod editor;
 use paneflow_launch::env_expand;
 mod external_open;
 mod file_icons;
+mod file_watch;
 mod fonts;
 mod frame_policy;
 mod fs_probe;
@@ -258,7 +259,7 @@ struct PaneFlowApp {
     floating_windows: app::floating_panes::FloatingWindows,
     pane_grid_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     title_bar_menu_open: Option<Point<Pixels>>,
-    git_watcher: Option<notify::RecommendedWatcher>,
+    git_watcher: Option<file_watch::RecommendedWatcher>,
     git_watch_counts: std::collections::HashMap<std::path::PathBuf, usize>,
     git_probed_at: std::collections::HashMap<String, std::time::Instant>,
     devices: settings::tabs::devices::Devices,

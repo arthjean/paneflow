@@ -8,7 +8,7 @@ description = "Paneflow's single git boundary: the git CLI builder, its probe is
 publish = false
 
 [features]
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "windows-sys/Win32_System_Pipes"]
 
 [dependencies]
 dirs.workspace = true

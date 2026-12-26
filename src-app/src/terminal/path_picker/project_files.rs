@@ -24,6 +24,7 @@ pub(crate) struct ProjectMatch {
 }
 
 pub(crate) fn walk_project_files(root: &Path, cancelled: &AtomicBool) -> Option<ProjectFiles> {
+    let _shares = paneflow_git::shares::refuse_indirect_shares(root).ok()?;
     let sealed = Mutex::new(HashSet::new());
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)

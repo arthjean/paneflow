@@ -29,6 +29,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::file_watch::RecommendedWatcher;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::future::Either;
@@ -40,7 +41,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, UTF16Selection, WeakEntity, Window, actions,
     anchored, deferred, div, point, px, size,
 };
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher};
 use paneflow_textdiff::{Block, BlockKind, BlockTracker, ComparisonPolicy, split_lines};
 use ropey::Rope;
 

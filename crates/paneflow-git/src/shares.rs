@@ -20,6 +20,14 @@ pub struct SharesRefused {
     _on_this_thread: NoNetworkShares,
 }
 
+pub fn refuse_indirect_shares(path: &Path) -> Result<Option<SharesRefused>, String> {
+    if cfg!(windows) && !is_on_a_share(path) {
+        refused_here().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn refused_where_a_pane_writes(folder: &Path) -> Result<Option<SharesRefused>, String> {
     if cfg!(windows)
         && (NoNetworkShares::already_on_this_thread()

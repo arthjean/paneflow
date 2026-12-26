@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 
 use crate::command::{GitProfile, git};
 
+#[cfg(windows)]
+mod watched_share;
+#[cfg(windows)]
+pub use watched_share::WatchedShare;
+
 const FIXTURE_DEADLINE: Duration = Duration::from_secs(60);
 
 const FIXTURE_STDOUT_CAP: u64 = 16 * 1024 * 1024;

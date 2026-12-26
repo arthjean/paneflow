@@ -185,8 +185,8 @@ pub(crate) fn index_file(
     cancel: &AtomicBool,
     mut progress: impl FnMut(),
 ) -> Result<(), IndexError> {
-    let mut file =
-        paneflow_home::open_for_reading(path).map_err(|err| IndexError::Io(io_error(&err)))?;
+    let mut file = crate::fs_probe::open_without_indirect_shares(path)
+        .map_err(|err| IndexError::Io(io_error(&err)))?;
     let meta = file
         .metadata()
         .map_err(|err| IndexError::Io(io_error(&err)))?;
@@ -247,7 +247,8 @@ pub(crate) fn expand_tabs(line: &str) -> String {
 }
 
 pub(crate) fn read_bytes(path: &Path, range: Range<u64>) -> Result<Vec<u8>, CodeLoadError> {
-    let mut file = paneflow_home::open_for_reading(path).map_err(|err| io_error(&err))?;
+    let mut file =
+        crate::fs_probe::open_without_indirect_shares(path).map_err(|err| io_error(&err))?;
     file.seek(SeekFrom::Start(range.start))
         .map_err(|err| io_error(&err))?;
     let len = range.end.saturating_sub(range.start);

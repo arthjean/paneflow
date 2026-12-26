@@ -1,6 +1,8 @@
 use super::*;
 use notify::Watcher;
 
+use crate::file_watch::{RecommendedWatcher, recommended_watcher};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GitEventDebounce {
     quiet: std::time::Duration,
@@ -254,13 +256,13 @@ impl PaneFlowApp {
     pub(in crate::app) fn start_git_watcher(
         workspaces: &[crate::workspace::Workspace],
     ) -> (
-        Option<notify::RecommendedWatcher>,
+        Option<RecommendedWatcher>,
         GitEvents,
         std::collections::HashMap<std::path::PathBuf, usize>,
     ) {
         let (git_event_tx, git_event_rx) = smol::channel::unbounded();
         let mut git_watcher =
-            match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            match recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let _ = git_event_tx.try_send(event);
             }) {
                 Ok(w) => Some(w),

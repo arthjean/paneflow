@@ -237,15 +237,17 @@ fn settings_a_pane_swaps_for_a_link_to_a_share_open_no_share() {
         eprintln!("skipped: this computer does not serve its own shares");
         return;
     }
-    let bench = Bench::new();
+    let bench = bench_outside_the_profile_that_file_indexers_follow();
+    let untouched = LinkPaneflowNeverOpens::in_the_folder_of(&bench);
     let repo = bench.at("repo");
     fixture::committed_repo(&repo, COMMITTED);
     write(&repo, "plain", "[user]\n\tname = Of the user\n");
     let (plain, shared) = (repo.join("plain"), repo.join("shared"));
-    link_to(plain.to_str().unwrap(), &shared);
+    link_to(&share.path(), &shared);
     link_to(shared.to_str().unwrap(), &bench.at("gitconfig"));
     let file = bench.at("gitconfig").display().to_string();
     use_settings(&bench, &[("GIT_CONFIG_GLOBAL", file)]);
+    let ordinary = share.visits_during(|| status(&repo));
     bench.give_to_a_sandbox(&repo);
     let done = Arc::new(AtomicBool::new(false));
     let is_done = Arc::clone(&done);
@@ -267,8 +269,9 @@ fn settings_a_pane_swaps_for_a_link_to_a_share_open_no_share() {
     done.store(true, Ordering::Relaxed);
     let swaps = pane.join().unwrap();
 
+    assert!(ordinary > 0);
     assert!(swaps > 100, "{swaps}");
-    assert_eq!(visits, 0);
+    assert_eq!(visits, 0, "{}", untouched.who_else_may_have_come());
 }
 
 #[test]

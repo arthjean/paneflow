@@ -100,6 +100,9 @@ fn key_for_path(path: &Path) -> String {
 }
 
 fn normalized_state_path(path: &Path) -> PathBuf {
+    let Ok(_shares) = paneflow_git::shares::refuse_indirect_shares(path) else {
+        return absolutize_lexical(path);
+    };
     if std::fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
