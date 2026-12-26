@@ -788,6 +788,12 @@ enum Commands {
             help = "Only events about this layout workspace id"
         )]
         workspace_id: Option<u64>,
+        #[arg(
+            long,
+            conflicts_with = "workspace_id",
+            help = "Also follow live client events from the server"
+        )]
+        all: bool,
     },
     #[command(about = "Stream lifecycle events from the running instance as JSONL (EP-002)")]
     Watch {
@@ -1071,9 +1077,10 @@ pub fn run() -> i32 {
         types,
         since,
         workspace_id,
+        all,
     } = command
     {
-        return match events_cmd::run(&types, since, workspace_id, json) {
+        return match events_cmd::run(&types, since, workspace_id, all, json) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -1324,7 +1331,8 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             types,
             since,
             workspace_id,
-        } => events_cmd::run(&types, since, workspace_id, json),
+            all,
+        } => events_cmd::run(&types, since, workspace_id, all, json),
     }
 }
 

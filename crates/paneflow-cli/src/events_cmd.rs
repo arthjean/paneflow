@@ -1,5 +1,9 @@
 use std::time::Duration;
 
+use paneflow_api::methods::events::{
+    CLIENT_CHANGED, CLIENT_CONNECTED, CLIENT_CONNECTION_CHANGED, CLIENT_DISCONNECTED,
+    CLIENT_JOINED, CLIENT_LEFT, CLIENT_PERFORMED,
+};
 use paneflow_serve::controller::EventRequest;
 use serde_json::{Value, json};
 
@@ -36,6 +40,16 @@ pub(super) fn request(
 }
 
 pub(super) fn human_line(event: &Value) -> String {
+    if let Some(data) = event.get("data").filter(|_| event.get("seq").is_none()) {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let client = data["client_id"]
+            .as_str()
+            .or(data["client"]["client_id"].as_str());
+        return match client {
+            Some(id) => format!("{kind} client_id={id}"),
+            None => kind.to_string(),
+        };
+    }
     let mut line = format!(
         "{} {}",
         event["seq"].as_u64().unwrap_or_default(),
@@ -79,18 +93,40 @@ pub(super) fn run(
     types: &[String],
     since: Option<u64>,
     workspace: Option<u64>,
+    all: bool,
     json_out: bool,
 ) -> Result<i32, CliError> {
     let server = super::server::server()?;
-    let header = server.follow(
-        "events.follow",
-        follow_params(&request(types, since, workspace)),
-    )?;
+    let follow = |since| {
+        if all {
+            server.call("workspace.attach_all", json!({"event_scope": "all"}))?;
+        }
+        server.follow(
+            "events.follow",
+            follow_params(&request(types, since, workspace)),
+        )
+    };
+    let header = follow(since)?;
+    let requested = request(types, None, workspace);
+    let includes = |kind: &str| {
+        all && matches!(
+            kind,
+            CLIENT_JOINED
+                | CLIENT_CHANGED
+                | CLIENT_LEFT
+                | CLIENT_CONNECTED
+                | CLIENT_CONNECTION_CHANGED
+                | CLIENT_DISCONNECTED
+                | CLIENT_PERFORMED
+        ) && (requested.types.is_empty() || requested.types.iter().any(|entry| entry == kind))
+    };
     let mut epoch = header["epoch"].as_str().unwrap_or_default().to_string();
     let _ = ctrlc::set_handler(|| std::process::exit(EXIT_OK));
     loop {
-        match server.next_frame("events.follow", FRAME_WAIT) {
-            super::server::Frame::Data(event) if event["seq"].is_u64() => {
+        match server.next_frame_including("events.follow", FRAME_WAIT, includes) {
+            super::server::Frame::Data(event)
+                if event["seq"].is_u64() || event["type"].as_str().is_some_and(includes) =>
+            {
                 if json_out {
                     println!("{event}");
                 } else {
@@ -99,10 +135,7 @@ pub(super) fn run(
             }
             super::server::Frame::Data(_) | super::server::Frame::Quiet => {}
             super::server::Frame::Restarted => {
-                let header = server.follow(
-                    "events.follow",
-                    follow_params(&request(types, None, workspace)),
-                )?;
+                let header = follow(None)?;
                 let now = header["epoch"].as_str().unwrap_or_default().to_string();
                 if now != epoch {
                     println!(

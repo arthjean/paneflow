@@ -848,6 +848,15 @@ impl Server {
     }
 
     pub(super) fn next_frame(&self, stream: &str, wait: Duration) -> Frame {
+        self.next_frame_including(stream, wait, |_| false)
+    }
+
+    pub(super) fn next_frame_including(
+        &self,
+        stream: &str,
+        wait: Duration,
+        includes: impl Fn(&str) -> bool,
+    ) -> Frame {
         let deadline = Instant::now() + wait;
         let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
@@ -860,6 +869,12 @@ impl Server {
                     if let Some(frame) = followed_frame(payload) {
                         return frame;
                     }
+                }
+                Ok(LinkEvent::Event {
+                    event_type,
+                    payload,
+                }) if includes(&event_type) => {
+                    return Frame::Data(json!({"type": event_type, "data": payload}));
                 }
                 Ok(LinkEvent::Followed { method, .. }) if method == stream => {
                     return Frame::Restarted;

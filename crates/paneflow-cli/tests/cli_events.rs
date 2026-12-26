@@ -6,7 +6,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
-use serde_json::Value;
+use paneflow_wire::link::{Link, LinkHello};
+use serde_json::{Value, json};
 
 use crate::support;
 use support::{InProcessServer, ServerProcess};
@@ -118,6 +119,59 @@ fn paneflow_events_prints_filtered_events_from_the_server() {
     assert_eq!(closed["seq"].as_u64(), Some(live[1]));
     assert_eq!(closed["pane_id"], 1);
 
+    worker.stop();
+}
+
+#[test]
+fn t151_events_all_adds_live_client_notifications_to_the_numbered_log() {
+    let home = tempfile::tempdir().unwrap();
+    let worker = InProcessServer::start(home.path());
+    let first = publish(&worker, &[layout_event("pane.created", 4)])[0];
+    let since = (first - 1).to_string();
+    let args = [
+        "--json",
+        "--since",
+        &since,
+        "--types",
+        "pane.*,client_joined",
+    ];
+    let regular = Follower::spawn(home.path(), &args);
+    assert_eq!(regular.json()["seq"], first);
+    let all = Follower::spawn(home.path(), &[&args[..], &["--all"]].concat());
+    assert_eq!(all.json()["seq"], first);
+
+    let assert_joined = |worker: &InProcessServer| {
+        let observed = Link::open(
+            worker.endpoint().as_path(),
+            LinkHello::new("cli", "t151-observed", "test"),
+            |_, _| {},
+        )
+        .unwrap();
+        observed
+            .call("system.whoami", json!({}), LINE_WAIT)
+            .unwrap();
+        let joined = all.json();
+        let client = observed.client_id();
+        assert!(!client.is_empty());
+        assert_eq!(joined["type"], "client_joined", "{joined}");
+        assert_eq!(joined["data"]["client"]["client_id"], client, "{joined}");
+        assert!(joined.get("seq").is_none(), "{joined}");
+    };
+    assert_joined(&worker);
+
+    let second = publish(&worker, &[layout_event("pane.closed", 4)])[0];
+    for follower in [&all, &regular] {
+        let closed = follower.json();
+        assert_eq!(closed["type"], "pane.closed", "{closed}");
+        assert_eq!(closed["seq"], second);
+    }
+    drop(regular);
+    worker.stop();
+    let worker = InProcessServer::start(home.path());
+    let restarted = all.json();
+    assert_eq!(restarted["type"], "restarted", "{restarted}");
+    assert_joined(&worker);
+    drop(all);
     worker.stop();
 }
 
