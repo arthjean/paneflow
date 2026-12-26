@@ -15,6 +15,7 @@ use crate::support::{self, Client};
 
 mod availability;
 mod hung;
+mod plugins;
 mod saved;
 
 const WAIT: Duration = Duration::from_secs(60);

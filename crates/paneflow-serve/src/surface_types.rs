@@ -47,8 +47,21 @@ use saving::{SavedSession, UnreadSession};
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
 const DEADLINE: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Debug)]
+pub struct SurfaceCaller {
+    pub client_id: Option<String>,
+    pub principal: paneflow_api::Principal,
+}
+
+pub(crate) struct SurfaceOrigin {
+    pub workspace: Option<u64>,
+    pub caller: Option<SurfaceCaller>,
+}
+
 pub struct Starting {
     pub surface: u64,
+    pub workspace: Option<u64>,
+    pub caller: Option<SurfaceCaller>,
     pub definition: SurfaceDefinition,
     pub saved: Option<paneflow_home::held::Folder>,
     pub handle: SurfaceHandle,
@@ -59,6 +72,15 @@ pub trait RunningSurface: Send + Sync {
         Err(ServeError::internal(format!(
             "the surface declares {method} and does not answer it"
         )))
+    }
+
+    fn call_with_caller(
+        &self,
+        method: &str,
+        args: Map<String, Value>,
+        _caller: Option<SurfaceCaller>,
+    ) -> Result<Value, ServeError> {
+        self.call(method, args)
     }
 
     fn event(&self, _event: &SurfaceEvent) -> Result<bool, ServeError> {
@@ -456,6 +478,52 @@ impl Worker {
     ) -> Result<(), String> {
         let name = self.surfaces.register(driver)?;
         self.surfaces.try_the_failed_ones_again(&name);
+        self.announce_surface_types();
+        if !self.settle_surfaces() {
+            self.show_availability();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn register_plugin_surface_types(
+        self: &Arc<Self>,
+        drivers: Vec<Arc<dyn SurfaceDriver>>,
+    ) -> Result<(), String> {
+        let mut entries = Vec::new();
+        let mut names = BTreeSet::new();
+        for driver in drivers {
+            let described = Arc::new(driver.describe());
+            check(&described)?;
+            if !names.insert(described.name.clone()) {
+                return Err(format!(
+                    "the plugin declares {} more than once",
+                    described.name
+                ));
+            }
+            entries.push(Arc::new(Registered {
+                described,
+                driver,
+                outage: None,
+                slots: Arc::default(),
+            }));
+        }
+        {
+            let mut types = self.surfaces.types();
+            for entry in &types.registered {
+                if names.contains(&entry.described.name) {
+                    return Err(format!(
+                        "there is already a surface type {}",
+                        entry.described.name
+                    ));
+                }
+            }
+            types.generation += entries.len() as u64;
+            types.changed.extend(names.iter().cloned());
+            types.registered.extend(entries);
+        }
+        for name in names {
+            self.surfaces.try_the_failed_ones_again(&name);
+        }
         self.announce_surface_types();
         if !self.settle_surfaces() {
             self.show_availability();

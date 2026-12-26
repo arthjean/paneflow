@@ -681,6 +681,11 @@ impl ConfigRuntime {
         if generation.is_some() {
             let declared = std::mem::take(&mut report.hosts);
             report.problems.extend(self.declare_hosts(worker, declared));
+            report.problems.extend(
+                worker
+                    .plugins
+                    .declare(worker, std::mem::take(&mut report.plugins)),
+            );
         }
         {
             let mut active = self.lock();

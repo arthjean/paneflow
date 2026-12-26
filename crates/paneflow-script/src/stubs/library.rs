@@ -268,6 +268,19 @@ function paneflow.set(name, value) end
 ---@return boolean?
 function paneflow.host(host) end
 
+---@class paneflow.plugin.options
+---@field name string
+---@field command string[] The absolute program path followed by its arguments.
+---@field env? table<string, string>
+---@field settings? table
+---@field enabled? boolean
+---@field auto_update? boolean
+
+---Declare a program plugin while init.lua loads. An invalid entry is left out and reported with its line.
+---@param plugin paneflow.plugin.options
+---@return true?
+function paneflow.plugin(plugin) end
+
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"
 ---@field prefix string?

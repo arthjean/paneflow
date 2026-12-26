@@ -101,6 +101,7 @@ impl RunningWorker {
         self.worker.save_everything();
         self.worker.layout.close();
         self.worker.stop_surfaces();
+        self.worker.plugins.stop();
         self.worker.config.stop(crate::bootstrap::DRAIN_WAIT);
         if let Some(waker) = self.pump_waker.take() {
             waker.wake();
@@ -227,6 +228,7 @@ pub(crate) fn assemble(
             launching.reload_settle,
             launching.lua_memory_limit,
         )),
+        plugins: crate::plugins::Plugins::default(),
         prompts: crate::prompts::PromptBroker::default(),
         agent_limit: Default::default(),
         action_runs: Default::default(),

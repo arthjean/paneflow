@@ -186,7 +186,7 @@ fn open(home: &Path, types: &[&Ledger]) -> support::Server {
     server
 }
 
-fn new_home() -> tempfile::TempDir {
+pub(super) fn new_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     std::fs::write(
@@ -197,11 +197,11 @@ fn new_home() -> tempfile::TempDir {
     home
 }
 
-fn client(home: &Path) -> Client {
+pub(super) fn client(home: &Path) -> Client {
     Client::connect(&paneflow_home::host_endpoint_path(home), "saved").unwrap()
 }
 
-fn terminal(home: &Path, client: &mut Client) -> (u64, u64) {
+pub(super) fn terminal(home: &Path, client: &mut Client) -> (u64, u64) {
     ok(
         client,
         "workspace.create",

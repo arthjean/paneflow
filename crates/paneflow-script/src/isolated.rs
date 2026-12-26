@@ -273,6 +273,7 @@ pub(crate) fn shielded(lua: &Lua, function: &Function) -> mlua::Result<Function>
 pub(crate) fn install_refusals(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
     for (name, message) in [
         ("host", "hosts are declared in the server's init.lua"),
+        ("plugin", "plugins are declared in the server's init.lua"),
         ("set", "settings are set in the server's init.lua"),
     ] {
         paneflow.set(

@@ -34,6 +34,7 @@ pub mod launcher;
 pub mod layout_authority;
 mod navigation;
 pub mod notifications;
+mod plugins;
 mod program_feeds;
 pub mod prompts;
 pub mod protocol;

@@ -14,6 +14,7 @@ mod layout;
 mod library;
 mod lock;
 mod options;
+pub mod plugins;
 mod profile;
 pub mod runtime;
 pub mod serve;

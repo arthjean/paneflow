@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use super::availability::{FailedStart, not_running, unavailable};
 use super::bounded::{Presence, RUNS_AT_ONCE, Slot, Slots, Waited};
 use super::streams::OpenStreams;
-use super::{Registered, RunningSurface, Starting, Surfaces};
+use super::{Registered, RunningSurface, Starting, SurfaceCaller, SurfaceOrigin, Surfaces};
 use crate::layout_authority::{ConnectionId, WantedSurface};
 use crate::registry::ServeError;
 use crate::server::Worker;
@@ -83,10 +83,11 @@ impl Running {
         &self,
         method: String,
         args: Map<String, Value>,
+        caller: Option<SurfaceCaller>,
     ) -> Result<Value, ServeError> {
         let what = format!("the method {method}");
         self.ask(&self.calls, &what, move |surface| {
-            surface.call(&method, args)
+            surface.call_with_caller(&method, args, caller)
         })
     }
 
@@ -609,6 +610,7 @@ impl Worker {
         self: &Arc<Self>,
         registered: &Arc<Registered>,
         surface: u64,
+        origin: SurfaceOrigin,
         definition: SurfaceDefinition,
     ) -> Result<(), ServeError> {
         let attempt = {
@@ -621,7 +623,7 @@ impl Worker {
             live.insert(surface, instance);
             attempt
         };
-        self.start_surface(registered, surface, definition, &attempt, || {
+        self.start_surface(registered, surface, origin, definition, &attempt, || {
             let presence = self
                 .surfaces
                 .present
@@ -647,6 +649,7 @@ impl Worker {
         self: &Arc<Self>,
         registered: &Arc<Registered>,
         surface: u64,
+        origin: SurfaceOrigin,
         definition: SurfaceDefinition,
         attempt: &Arc<()>,
         take: impl FnOnce() -> Result<(Presence, Option<Slot>), ServeError>,
@@ -677,6 +680,8 @@ impl Worker {
                     move || {
                         let surface = driver.start(Starting {
                             surface,
+                            workspace: origin.workspace,
+                            caller: origin.caller,
                             definition,
                             saved,
                             handle,
@@ -810,10 +815,17 @@ impl Worker {
                 let (Some(slot), Some(worker)) = (free, place.worker.upgrade()) else {
                     return;
                 };
-                let started =
-                    worker.start_surface(&registered, surface, wanted.definition, &attempt, || {
-                        Ok((presence, Some(slot)))
-                    });
+                let started = worker.start_surface(
+                    &registered,
+                    surface,
+                    SurfaceOrigin {
+                        workspace: wanted.ids.workspace_id,
+                        caller: None,
+                    },
+                    wanted.definition,
+                    &attempt,
+                    || Ok((presence, Some(slot))),
+                );
                 if let Err(error) = started {
                     log::warn!(
                         "paneflow-serve: surface {surface} did not start: {}",

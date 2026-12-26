@@ -32196,6 +32196,13 @@
               "name": {
                 "type": "string"
               },
+              "plugin": {
+                "description": "The configured plugin that offers the type, when a plugin provides it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "process": {
                 "description": "Whether a surface of this type is a process the server runs. Without one, the type says when the surface ends",
                 "type": "boolean"

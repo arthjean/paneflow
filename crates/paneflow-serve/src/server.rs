@@ -47,6 +47,7 @@ pub struct Worker {
     pub events: EventLog,
     pub(crate) held_reports: Mutex<HeldReports>,
     pub config: Arc<crate::config_runtime::ConfigRuntime>,
+    pub(crate) plugins: crate::plugins::Plugins,
     pub prompts: crate::prompts::PromptBroker,
     pub agent_limit: crate::agent_asks::AgentRateLimit,
     pub action_runs: crate::action_runs::ActionRuns,

@@ -108,7 +108,7 @@ impl SurfaceDriver for Files {
                 methods: methods(),
                 ..SurfaceApi::default()
             },
-            availability: None,
+            ..SurfaceType::default()
         }
     }
 

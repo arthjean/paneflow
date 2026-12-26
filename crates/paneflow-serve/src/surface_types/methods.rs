@@ -21,7 +21,7 @@ use paneflow_wire::OrderHold;
 use serde_json::{Map, Value};
 
 use super::availability::{not_running, unavailable};
-use super::{Facts, Registered};
+use super::{Facts, Registered, SurfaceCaller, SurfaceOrigin};
 use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
 use crate::server::{Worker, to_value};
@@ -299,6 +299,7 @@ pub(crate) fn create(
     if let Some(host) = call.params.host.take() {
         return create_there(worker, &host, call.params, (&state, &destination));
     }
+    let caller = caller(worker, &call);
     let (known, mut definition) = defined(worker, call.params, call.authority)?;
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = (None, None);
@@ -329,7 +330,15 @@ pub(crate) fn create(
     }
     let op = placement(worker, &state, surface, definition.clone(), &destination)?;
     if !known.described.process
-        && let Err(error) = worker.start_before_placing(&known, surface.get(), definition)
+        && let Err(error) = worker.start_before_placing(
+            &known,
+            surface.get(),
+            SurfaceOrigin {
+                workspace: Some(destination.workspace(&state)?.get()),
+                caller,
+            },
+            definition,
+        )
     {
         worker.surfaces.forget(surface.get());
         return Err(error);
@@ -663,7 +672,15 @@ pub(crate) fn api_call(worker: &Arc<Worker>, params: &Value) -> Option<(&'static
     Some((method, Value::Object(args)))
 }
 
+fn caller<P>(worker: &Worker, call: &Call<'_, P>) -> Option<SurfaceCaller> {
+    (call.connection != crate::layout_authority::ConnectionId::INTERNAL).then(|| SurfaceCaller {
+        client_id: worker.client_of(call.connection),
+        principal: call.authority.principal.clone(),
+    })
+}
+
 pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<Value, ServeError> {
+    let caller = caller(worker, &call);
     let params = call.params;
     let asked = asked(worker, &params)?;
     if !asked.known.driver.answers_a_sandboxed_pane() {
@@ -675,5 +692,5 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
     worker
         .surfaces
         .ready(params.surface_id, &asked.shown.facts.type_name)?
-        .call(params.method, asked.args)
+        .call(params.method, asked.args, caller)
 }

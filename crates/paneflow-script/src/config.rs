@@ -1825,6 +1825,7 @@ pub struct LoadReport {
     pub required: Vec<PathBuf>,
     pub settings: Vec<crate::settings::DeclaredSetting>,
     pub hosts: crate::hosts::DeclaredHosts,
+    pub plugins: Vec<crate::plugins::Declaration>,
 }
 
 impl LoadReport {
@@ -1856,6 +1857,7 @@ pub(crate) fn report(shared: &Shared, error: Option<String>) -> LoadReport {
         required: shared.required.borrow().clone(),
         settings: shared.settings.declared(),
         hosts: shared.hosts.declared(),
+        plugins: shared.plugins.borrow().clone(),
     }
 }
 

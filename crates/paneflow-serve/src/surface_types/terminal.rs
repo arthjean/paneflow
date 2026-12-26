@@ -175,7 +175,7 @@ impl SurfaceDriver for Terminal {
                 methods: methods(),
                 events: events(),
             },
-            availability: None,
+            ..SurfaceType::default()
         }
     }
 

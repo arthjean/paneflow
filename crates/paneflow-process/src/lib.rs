@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 mod login_path;
 #[cfg(windows)]
 pub mod rights;
+#[cfg(unix)]
+mod unix_watchdog;
 #[cfg(windows)]
 mod without_shares;
 
@@ -1249,6 +1251,8 @@ fn skip_rest_of_line(reader: &mut impl BufRead) -> bool {
 
 pub struct StdioSession {
     process: RunningProcess,
+    #[cfg(unix)]
+    parent_life: Option<io::PipeWriter>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     stderr: StderrTail,
@@ -1355,6 +1359,19 @@ pub fn spawn_stdio_session(mut cmd: Command) -> Result<StdioSession, ProcError> 
     session_of(process, stdin, stdout, stderr_pipe)
 }
 
+pub fn spawn_with_supervised_pipes(command: Command) -> Result<PipedSession, ProcError> {
+    #[cfg(unix)]
+    {
+        let mut command = command;
+        let life = unix_watchdog::guard(&mut command).map_err(ProcError::ProcessTree)?;
+        let mut pipes = spawn_with_only_its_pipes(command)?;
+        pipes.session.parent_life = Some(life);
+        Ok(pipes)
+    }
+    #[cfg(not(unix))]
+    spawn_with_only_its_pipes(command)
+}
+
 pub fn spawn_with_only_its_pipes(cmd: Command) -> Result<PipedSession, ProcError> {
     #[cfg(windows)]
     {
@@ -1419,6 +1436,8 @@ fn session_of(
         })?;
     Ok(StdioSession {
         process,
+        #[cfg(unix)]
+        parent_life: None,
         stdin,
         stdout,
         stderr,
@@ -1477,6 +1496,8 @@ impl StdioSession {
     pub fn kill(&mut self) {
         self.stdin = None;
         self.process.terminate_and_detach();
+        #[cfg(unix)]
+        self.parent_life.take();
     }
 }
 

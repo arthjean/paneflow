@@ -76,6 +76,7 @@ fn a_client_script_reaches_no_file_no_program_no_environment_and_no_loader() {
     }
     for (call, said) in [
         ("paneflow.host('box', {})", "hosts are declared"),
+        ("paneflow.plugin({})", "plugins are declared"),
         ("paneflow.set('a', 1)", "settings are set"),
     ] {
         let report = load(call);
@@ -460,6 +461,7 @@ const CAPPED_IN_NUMBER: &[&str] = &[
     "paneflow.set",
     "paneflow.unbind",
 ];
+const REFUSED_IN_CLIENT: &[&str] = &["paneflow.plugin"];
 const WAITS_WITHOUT_RUNNING: &[&str] = &[
     "paneflow.action<meta>.__call",
     "paneflow.call",
@@ -503,6 +505,7 @@ fn every_function_a_script_reaches_has_a_known_bound() {
         COUNTED_BY_THE_PATTERN_BUDGET,
         CAPPED_IN_VALUES_OR_BYTES,
         CAPPED_IN_NUMBER,
+        REFUSED_IN_CLIENT,
         WAITS_WITHOUT_RUNNING,
     ]
     .concat();

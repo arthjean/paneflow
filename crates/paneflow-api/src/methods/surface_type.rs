@@ -122,6 +122,11 @@ pub struct SurfaceType {
     pub api: SurfaceApi,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
+        description = "The configured plugin that offers the type, when a plugin provides it"
+    )]
+    pub plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
         description = "Why the type can make no surface now; absent while it can. Its surfaces keep their place and come back with it"
     )]
     pub availability: Option<Availability>,

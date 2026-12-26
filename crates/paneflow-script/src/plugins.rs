@@ -1,0 +1,186 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use mlua::{Lua, Table, Value as LuaValue};
+use paneflow_api::methods::config::Severity;
+use serde_json::Value;
+
+use crate::config::{at_load, loaded_error, source_of};
+use crate::runtime::shared;
+
+const WHAT: &str = "paneflow.plugin";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub name: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub settings: Option<Value>,
+    pub enabled: bool,
+    pub source: String,
+}
+
+fn name_is_valid(name: &str) -> bool {
+    let edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let bytes = name.as_bytes();
+    if bytes.len() > 64
+        || !bytes.first().copied().is_some_and(edge)
+        || !bytes.last().copied().is_some_and(edge)
+        || !bytes
+            .iter()
+            .copied()
+            .all(|byte| edge(byte) || b".-_".contains(&byte))
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    !matches!(stem, "con" | "aux" | "nul" | "prn")
+        && !["com", "lpt"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+fn string(value: LuaValue, member: &str) -> Result<String, String> {
+    let LuaValue::String(value) = value else {
+        return Err(format!("{member} must be a string"));
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| format!("{member} must be UTF-8"))?;
+    if value.contains('\0') {
+        return Err(format!("{member} contains a NUL byte"));
+    }
+    Ok(value.to_string())
+}
+
+fn table(value: LuaValue, member: &str) -> Result<Table, String> {
+    match value {
+        LuaValue::Table(value) => Ok(value),
+        _ => Err(format!("{member} must be a table")),
+    }
+}
+
+fn read(table: &Table, member: &str) -> Result<LuaValue, String> {
+    table
+        .raw_get(member)
+        .map_err(|_| format!("{member} cannot be read"))
+}
+
+fn enabled(spec: &Table) -> Result<bool, String> {
+    match read(spec, "enabled")? {
+        LuaValue::Nil => Ok(true),
+        LuaValue::Boolean(value) => Ok(value),
+        _ => Err("enabled must be a boolean".into()),
+    }
+}
+
+fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, String> {
+    let spec = table(value, "the plugin declaration")?;
+    for entry in spec.clone().pairs::<LuaValue, LuaValue>() {
+        let (key, _) = entry.map_err(|error| error.to_string())?;
+        let key = string(key, "a plugin member name")?;
+        if !matches!(
+            key.as_str(),
+            "name" | "command" | "env" | "settings" | "enabled" | "auto_update"
+        ) {
+            return Err(format!("unknown member {key:?}"));
+        }
+    }
+    let name = string(read(&spec, "name")?, "name")?;
+    if !name_is_valid(&name) {
+        return Err(format!("{name:?} cannot name a plugin"));
+    }
+    let command = table(read(&spec, "command")?, "command")?;
+    let length = command.raw_len();
+    if length == 0 || command.clone().pairs::<LuaValue, LuaValue>().count() != length {
+        return Err("command must be a nonempty list of strings".into());
+    }
+    let mut command = command
+        .sequence_values::<LuaValue>()
+        .map(|value| {
+            value
+                .map_err(|error| error.to_string())
+                .and_then(|value| string(value, "a command item"))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
+    let program = PathBuf::from(command.next().ok_or("command needs a program")?);
+    if !program.is_absolute() {
+        return Err(format!(
+            "the program {} must be an absolute path",
+            program.display()
+        ));
+    }
+    if !program.is_file() {
+        return Err(format!(
+            "the program {} is not a regular file",
+            program.display()
+        ));
+    }
+    let mut env = BTreeMap::new();
+    let entries = read(&spec, "env")?;
+    if !matches!(entries, LuaValue::Nil) {
+        for entry in table(entries, "env")?.pairs::<LuaValue, LuaValue>() {
+            let (key, value) = entry.map_err(|error| error.to_string())?;
+            let key = string(key, "an environment variable name")?;
+            if key.is_empty() || key.contains('=') {
+                return Err("env has an invalid variable name".into());
+            }
+            env.insert(key, string(value, "an environment variable value")?);
+        }
+    }
+    let settings = match read(&spec, "settings")? {
+        LuaValue::Nil => None,
+        value @ LuaValue::Table(_) => Some(crate::json::to_json(lua, &value)?),
+        _ => return Err("settings must be a table".into()),
+    };
+    if !matches!(
+        read(&spec, "auto_update")?,
+        LuaValue::Nil | LuaValue::Boolean(_)
+    ) {
+        return Err("auto_update must be a boolean".into());
+    }
+    Ok(Declaration {
+        name,
+        program,
+        args: command.collect(),
+        env,
+        settings,
+        enabled: enabled(&spec)?,
+        source,
+    })
+}
+
+pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
+    paneflow.set("plugin", lua.create_function(declare)?)
+}
+
+fn declare(lua: &Lua, value: LuaValue) -> mlua::Result<LuaValue> {
+    let shared = shared(lua)?;
+    if !shared.serving || !at_load(&shared) {
+        return Err(loaded_error(lua, WHAT));
+    }
+    let source = source_of(lua);
+    let result = parse(lua, value, source.clone()).and_then(|declaration| {
+        let mut plugins = shared.plugins.borrow_mut();
+        if let Some(first) = plugins.iter().find(|other| other.name == declaration.name) {
+            return Err(format!(
+                "{} is already declared at {}",
+                declaration.name, first.source
+            ));
+        }
+        plugins.push(declaration);
+        Ok(())
+    });
+    Ok(match result {
+        Ok(()) => LuaValue::Boolean(true),
+        Err(error) => {
+            shared
+                .config
+                .report(Severity::Warning, &source, format!("{WHAT}: {error}"));
+            LuaValue::Nil
+        }
+    })
+}

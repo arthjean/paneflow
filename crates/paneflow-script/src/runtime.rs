@@ -293,6 +293,7 @@ pub(crate) struct Shared {
     pub profile: crate::profile::Profile,
     pub settings: crate::settings::Settings,
     pub hosts: crate::hosts::Hosts,
+    pub plugins: RefCell<Vec<crate::plugins::Declaration>>,
     pub confined: Option<crate::isolated::Confined>,
 }
 
@@ -465,6 +466,7 @@ impl Runtime {
             profile: crate::profile::Profile::default(),
             settings: crate::settings::Settings::default(),
             hosts: crate::hosts::Hosts::default(),
+            plugins: RefCell::default(),
             confined: options.isolated.then(crate::isolated::Confined::default),
         });
         lua.set_app_data(shared.clone());
@@ -500,6 +502,7 @@ impl Runtime {
                 crate::profile::install(&lua, &paneflow)?;
                 crate::settings::install(&lua, &paneflow)?;
                 crate::hosts::install(&lua, &paneflow)?;
+                crate::plugins::install(&lua, &paneflow)?;
                 crate::exec::install(&lua, &paneflow, &guard)?;
                 install_stop(&lua, &paneflow)?;
             }
