@@ -37,6 +37,7 @@ paneflow-agents.workspace = true
 paneflow-api.workspace = true
 paneflow-bootstrap.workspace = true
 paneflow-config.workspace = true
+paneflow-files.workspace = true
 paneflow-git.workspace = true
 paneflow-home.workspace = true
 paneflow-host.workspace = true

@@ -5932,6 +5932,7 @@ dependencies = [
  "paneflow-api",
  "paneflow-bootstrap",
  "paneflow-config",
+ "paneflow-files",
  "paneflow-git",
  "paneflow-home",
  "paneflow-host",

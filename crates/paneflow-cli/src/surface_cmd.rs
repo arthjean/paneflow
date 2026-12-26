@@ -19,6 +19,7 @@ pub(super) enum SurfaceCommand {
         about = "Create a surface of any type in a new pane and print its ids as JSON",
         long_about = "Create a surface of any type in a new pane and print its ids as JSON.\n\nExample:\n  paneflow surface create document.markdown --options '{\"path\":\"/home/me/notes.md\"}' --split v"
     )]
+    #[command(visible_alias = "new")]
     Create {
         #[arg(help = "Full name of the variant, such as terminal.shell")]
         variant: String,
@@ -108,6 +109,7 @@ pub(super) enum SurfaceCommand {
         target: String,
     },
     #[command(about = "Print where a surface is, its type, and its methods and events as JSON")]
+    #[command(visible_alias = "inspect")]
     Describe {
         #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
@@ -162,7 +164,7 @@ fn variant_lines(listed: &Value) -> String {
         .collect()
 }
 
-fn saved_host(client: &impl IpcTransport, label: &str) -> Result<String, CliError> {
+pub(super) fn saved_host(client: &impl IpcTransport, label: &str) -> Result<String, CliError> {
     let saved = client
         .call("hosts.list", json!({}))
         .map_err(CliError::runtime)?;
@@ -179,8 +181,7 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
     };
     let (method, params) = match command {
         SurfaceCommand::Types { json } => {
-            let listed = client
-                .call("surface_type.list", json!({}))
+            let listed = IpcTransport::call(client, "surface_type.list", json!({}))
                 .map_err(CliError::runtime)?;
             if !json {
                 print!("{}", variant_lines(&listed));
@@ -274,7 +275,7 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             ("surface.call", params)
         }
     };
-    let answer = client.call(method, params).map_err(CliError::runtime)?;
+    let answer = IpcTransport::call(client, method, params).map_err(CliError::runtime)?;
     super::print_json(&answer)?;
     Ok(EXIT_OK)
 }

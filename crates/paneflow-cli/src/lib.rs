@@ -16,6 +16,7 @@ mod ask_cmd;
 mod client_cmd;
 mod config_cmd;
 mod control_cmds;
+mod copy_cmd;
 mod do_cmd;
 mod events_cmd;
 #[cfg(target_os = "linux")]
@@ -35,6 +36,7 @@ mod headless;
 mod host_cmd;
 mod hosts_cmd;
 pub mod launch;
+mod layout_cmd;
 mod pair_cmd;
 mod poll_profile;
 mod read_cmds;
@@ -42,6 +44,7 @@ mod remote_install;
 mod resolve_cmd;
 mod resume_cmd;
 pub(crate) mod router;
+mod run_cmd;
 mod selector;
 mod send_cmd;
 mod serve_cmd;
@@ -65,6 +68,7 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_RUNTIME: i32 = 1;
 pub const EXIT_TARGET: i32 = 3;
 pub const EXIT_TIMEOUT: i32 = 4;
+pub const EXIT_UNREACHABLE: i32 = 69;
 
 const TARGET_HELP: &str = "Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout";
 
@@ -73,9 +77,12 @@ const VERBS: &[&str] = &[
     "do",
     "actions",
     "config",
+    "cp",
+    "capture",
     "ls",
     "open",
     "read",
+    "run",
     "search",
     "ps",
     "ports",
@@ -84,12 +91,16 @@ const VERBS: &[&str] = &[
     "select",
     "split",
     "surface",
+    "block",
     "send",
     "ask",
     "up",
     "wait",
     "watch",
     "focus",
+    "move",
+    "swap",
+    "zoom",
     "key",
     "flow",
     "forward",
@@ -358,6 +369,24 @@ struct StopArgs {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
+    Capture(layout_cmd::CaptureArgs),
+    #[command(about = "Move a pane beside another pane")]
+    Move(layout_cmd::MoveArgs),
+    #[command(about = "Exchange the positions of two panes")]
+    Swap(layout_cmd::SwapArgs),
+    #[command(about = "Zoom a pane or restore the split layout")]
+    Zoom(layout_cmd::ZoomArgs),
+    #[command(
+        about = "Copy files between this machine and a saved server",
+        after_help = "  paneflow cp -r ./site studio:/srv/\n  paneflow cp -r studio:/srv/site ./backup"
+    )]
+    Cp(copy_cmd::CopyArgs),
+    #[command(
+        about = "Run a program in a terminal",
+        after_help = "  paneflow run -- cargo check\n  paneflow run --wait --json -- cargo test\n  paneflow run --split below --ratio 30 -- sleep 30"
+    )]
+    Run(run_cmd::RunArgs),
     #[command(subcommand, about = "Manage server-owned port and socket forwards")]
     Forward(forward_cmd::ForwardCommand),
     #[command(subcommand, about = "List, add, remove, or check saved servers")]
@@ -564,6 +593,8 @@ enum Commands {
         about = "Create a surface of any type, or call what its type offers"
     )]
     Surface(surface_cmd::SurfaceCommand),
+    #[command(subcommand, about = "Inspect and control blocks in the workspace")]
+    Block(layout_cmd::BlockCommand),
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
@@ -614,12 +645,7 @@ enum Commands {
     )]
     Ask(ask_cmd::AskArgs),
     #[command(about = "Give a targeted surface the keyboard focus")]
-    Focus {
-        #[arg(
-            help = TARGET_HELP
-        )]
-        target: String,
-    },
+    Focus(layout_cmd::FocusArgs),
     #[command(
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
         long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
@@ -874,6 +900,22 @@ pub fn run() -> i32 {
         return EXIT_OK;
     };
 
+    let distinct_connection_error = matches!(
+        &command,
+        Commands::Run(_)
+            | Commands::Cp(_)
+            | Commands::Capture(_)
+            | Commands::Move(_)
+            | Commands::Swap(_)
+            | Commands::Zoom(_)
+            | Commands::Block(_)
+    );
+    let connection_error = |mut error: CliError| {
+        if distinct_connection_error && error.code == EXIT_RUNTIME {
+            error.code = EXIT_UNREACHABLE;
+        }
+        error
+    };
     if let Some(target) = cli.server {
         if matches!(
             command,
@@ -895,9 +937,14 @@ pub fn run() -> i32 {
             eprintln!("paneflow: -S cannot target a local-only command");
             return EXIT_TARGET;
         }
-        if let Err(error) = server::select(&target) {
+        let connection_code = if distinct_connection_error {
+            EXIT_UNREACHABLE
+        } else {
+            EXIT_TARGET
+        };
+        if let Err(error) = server::select(&target, connection_code) {
             eprintln!("paneflow: {}", error.message);
-            return error.code;
+            return connection_error(error).code;
         }
     }
 
@@ -1028,7 +1075,13 @@ pub fn run() -> i32 {
 
     let result = match command {
         Commands::Server(command) => server::run(command),
-        command => server::server().and_then(|client| dispatch(command, client)),
+        command => (if distinct_connection_error {
+            server::server_for_command()
+        } else {
+            server::server()
+        })
+        .map_err(connection_error)
+        .and_then(|client| dispatch(command, client)),
     };
 
     match result {
@@ -1044,6 +1097,12 @@ const CLIENT_NAME: &str = "paneflow-cli";
 
 fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
     match command {
+        Commands::Capture(args) => layout_cmd::capture(client, args),
+        Commands::Move(args) => layout_cmd::move_pane(client, args),
+        Commands::Swap(args) => layout_cmd::swap(client, args),
+        Commands::Zoom(args) => layout_cmd::zoom(client, args),
+        Commands::Cp(args) => copy_cmd::run(client, args),
+        Commands::Run(args) => run_cmd::run(client, args),
         Commands::Forward(command) => forward_cmd::run(client, command),
         Commands::Open {
             paths,
@@ -1147,6 +1206,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Select { workspace } => control_cmds::select(client, &workspace),
         Commands::Resolve(args) => resolve_cmd::run(client, args),
         Commands::Surface(command) => surface_cmd::run(client, command),
+        Commands::Block(command) => layout_cmd::block(client, command),
         Commands::Split { direction, target } => {
             control_cmds::split(client, direction.as_ipc(), target.as_deref())
         }
@@ -1173,7 +1233,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             },
             report_file.as_deref(),
         ),
-        Commands::Focus { target } => control_cmds::focus(client, &target),
+        Commands::Focus(args) => layout_cmd::focus(client, args),
         Commands::Key {
             target,
             keystroke,

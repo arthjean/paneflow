@@ -67,14 +67,18 @@ pub fn split(
     Ok(EXIT_OK)
 }
 
-pub fn focus(client: &impl IpcTransport, target: &str) -> Result<i32, CliError> {
+pub fn focus(client: &impl IpcTransport, target: &str, human: bool) -> Result<i32, CliError> {
     let surface_id = resolve_in_layout(client, target)?;
     let result = super::reject_legacy_error(
         client
             .call("surface.focus", json!({ "surface_id": surface_id }))
             .map_err(CliError::runtime)?,
     )?;
-    super::print_json(&result)?;
+    if human {
+        println!("Focused surface {surface_id}.");
+    } else {
+        super::print_json(&result)?;
+    }
     Ok(EXIT_OK)
 }
 
@@ -124,7 +128,7 @@ mod tests {
     #[test]
     fn focus_resolves_selector_then_calls_surface_focus() {
         let fake = RoutedTransport::new(json!({ "focused": true }));
-        assert_eq!(focus(&fake, "backend").expect("ok"), EXIT_OK);
+        assert_eq!(focus(&fake, "backend", false).expect("ok"), EXIT_OK);
         let calls = fake.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "surface.focus");
@@ -134,7 +138,7 @@ mod tests {
     #[test]
     fn focus_ambiguous_prefix_is_target_error_without_ipc_mutation() {
         let fake = RoutedTransport::new(json!({ "focused": true }));
-        let err = focus(&fake, "zzz").expect_err("no match");
+        let err = focus(&fake, "zzz", false).expect_err("no match");
         assert_eq!(err.code, crate::EXIT_TARGET);
         assert!(
             fake.calls.borrow().is_empty(),

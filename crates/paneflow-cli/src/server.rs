@@ -572,20 +572,30 @@ pub(super) fn check(client: &Server, host: &Host) -> String {
     }
 }
 
-fn resolve_address(target: &str) -> Result<Server, CliError> {
+fn resolve_address(target: &str, connection_code: i32) -> Result<Server, CliError> {
     if let Some(path) = honored_server(
         Some(target),
         paneflow_home::reserved_host_endpoint().as_deref(),
     ) {
-        return open(path.as_path())
-            .map_err(|error| CliError::target(format!("{target}: {}", error_text(&error))));
+        return open(path.as_path()).map_err(|error| CliError {
+            code: connection_code,
+            message: format!("{target}: {}", error_text(&error)),
+        });
     }
-    dial(target).map_err(|error| CliError::target(format!("{target}: {error}")))
+    dial(target).map_err(|error| CliError {
+        code: connection_code,
+        message: format!("{target}: {error}"),
+    })
 }
 
-fn resolve(target: &str, start: bool, inherited: bool) -> Result<Server, CliError> {
+fn resolve(
+    target: &str,
+    start: bool,
+    inherited: bool,
+    connection_code: i32,
+) -> Result<Server, CliError> {
     if target.contains("://") {
-        return match resolve_address(target) {
+        return match resolve_address(target, connection_code) {
             Err(_) if inherited => local(start),
             result => result,
         };
@@ -602,19 +612,22 @@ fn resolve(target: &str, start: bool, inherited: bool) -> Result<Server, CliErro
     match saved(&host) {
         Ok((server, _, _)) => Ok(server),
         Err(_) if inherited && !host.id.starts_with(PAIRED_PREFIX) => Ok(client),
-        Err(error) => Err(error),
+        Err(error) => Err(CliError {
+            code: connection_code,
+            message: error.message,
+        }),
     }
 }
 
-pub(super) fn select(target: &str) -> Result<(), CliError> {
+pub(super) fn select(target: &str, connection_code: i32) -> Result<(), CliError> {
     SERVER
-        .set(Ok(resolve(target, true, false)?))
+        .set(Ok(resolve(target, true, false, connection_code)?))
         .map_err(|_| CliError::runtime("server already selected"))
 }
 
 fn connect(start: bool) -> Result<Server, CliError> {
     match std::env::var(paneflow_home::SERVER_ENV) {
-        Ok(target) => resolve(&target, start, true),
+        Ok(target) => resolve(&target, start, true, EXIT_TARGET),
         Err(_) => local(start),
     }
 }
@@ -622,8 +635,21 @@ fn connect(start: bool) -> Result<Server, CliError> {
 static SERVER: OnceLock<Result<Server, (i32, String)>> = OnceLock::new();
 
 pub(super) fn server() -> Result<&'static Server, CliError> {
+    selected_server(|| connect(true))
+}
+
+pub(super) fn server_for_command() -> Result<&'static Server, CliError> {
+    selected_server(|| match std::env::var(paneflow_home::SERVER_ENV) {
+        Ok(target) if !target.is_empty() => resolve(&target, true, false, super::EXIT_UNREACHABLE),
+        _ => local(true),
+    })
+}
+
+fn selected_server(
+    connect: impl FnOnce() -> Result<Server, CliError>,
+) -> Result<&'static Server, CliError> {
     SERVER
-        .get_or_init(|| connect(true).map_err(|error| (error.code, error.message)))
+        .get_or_init(|| connect().map_err(|error| (error.code, error.message)))
         .as_ref()
         .map_err(|(code, message)| CliError {
             code: *code,

@@ -27,6 +27,8 @@ pub enum ConfigCommand {
             help = "The file to check, init.lua of the Paneflow home by default"
         )]
         path: Option<PathBuf>,
+        #[arg(long, help = "Print the validation result as JSON")]
+        json: bool,
     },
 }
 
@@ -82,7 +84,7 @@ pub(super) fn run(command: ConfigCommand) -> Result<i32, CliError> {
             let status: ConfigStatus = decode(value)?;
             Ok(if status.ok { EXIT_OK } else { EXIT_RUNTIME })
         }
-        ConfigCommand::Check { path } => check(path),
+        ConfigCommand::Check { path, json } => check(path, json),
     }
 }
 
@@ -98,7 +100,7 @@ impl Sink for CheckSink {
     }
 }
 
-fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
+fn check(path: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
     let chosen = match path {
         Some(_) => None,
         None => paneflow_home::requested_config()
@@ -154,10 +156,17 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
         },
     };
     paneflow_serve::config_runtime::check_settings(&mut report);
-    for problem in &report.problems {
-        println!("{}", problem_line(problem));
+    let ok = report.ok && !report.has_errors();
+    if json {
+        super::print_json(&json!({"path":path,"ok":ok,"problems":report.problems,
+            "actions":report.actions.len(),"bindings":report.keymap.bindings.len(),
+            "handlers":report.handlers,"timers":report.timers}))?;
+    } else {
+        for problem in &report.problems {
+            println!("{}", problem_line(problem));
+        }
     }
-    if report.ok && !report.has_errors() {
+    if !json && ok {
         println!(
             "{}: ok ({} actions, {} bindings, {} handlers, {} timers)",
             path.display(),
@@ -166,10 +175,8 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
             report.handlers,
             report.timers
         );
-        Ok(EXIT_OK)
-    } else {
-        Ok(EXIT_RUNTIME)
     }
+    Ok(if ok { EXIT_OK } else { EXIT_RUNTIME })
 }
 
 pub(super) fn actions(json_output: bool) -> Result<i32, CliError> {
@@ -228,14 +235,14 @@ mod tests {
             "paneflow.action{ name = 'Bad', title = 'x', run = function() end }",
         )
         .unwrap();
-        assert_eq!(check(Some(broken.clone())).unwrap(), EXIT_RUNTIME);
+        assert_eq!(check(Some(broken.clone()), false).unwrap(), EXIT_RUNTIME);
         std::fs::write(&broken, "paneflow.action{ name = 'x' title = 'y' }").unwrap();
-        assert_eq!(check(Some(broken.clone())).unwrap(), EXIT_RUNTIME);
+        assert_eq!(check(Some(broken.clone()), false).unwrap(), EXIT_RUNTIME);
         std::fs::write(
             &broken,
             "paneflow.action{ name = 'good', title = 'Good', run = function() end }\npaneflow.bind('ctrl-alt-g', 'good')",
         )
         .unwrap();
-        assert_eq!(check(Some(broken)).unwrap(), EXIT_OK);
+        assert_eq!(check(Some(broken), false).unwrap(), EXIT_OK);
     }
 }

@@ -108,6 +108,347 @@ fn printed_line(home: &Path, target: &str, wanted: &str) {
     }
 }
 
+fn shell_args(script: &str) -> [&str; 3] {
+    [SHELL, if cfg!(windows) { "/C" } else { "-c" }, script]
+}
+
+#[test]
+fn run_wait_returns_the_program_status_and_capture_reads_its_output() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    let mut launch = vec![
+        "run",
+        "--wait",
+        "--timeout",
+        "30s",
+        "--json",
+        "--keep-open",
+        "--",
+    ];
+    launch.extend(shell_args(if cfg!(windows) {
+        "echo capture-marker & exit /b 17"
+    } else {
+        "echo capture-marker; exit 17"
+    }));
+    let (status, out, err) = paneflow(home.path(), &launch);
+    assert_eq!(status, 17, "{out}{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["exit_code"], 17);
+    let surface = report["surface_id"].as_u64().unwrap();
+    let params = json!({"surface_id":surface}).to_string();
+    assert_eq!(
+        ok(
+            home.path(),
+            &["api", "call", "surface.describe", "--args", &params]
+        )["surface"]["surface_id"],
+        surface
+    );
+    let mut launch = vec!["run", "--json", "--"];
+    launch.extend(if cfg!(windows) {
+        [SHELL, "/K", "echo capture-marker"]
+    } else {
+        [SHELL, "-c", "echo capture-marker; exec /bin/sh -i"]
+    });
+    let surface = ok(home.path(), &launch)["surface_id"].to_string();
+    printed_line(home.path(), &surface, "capture-marker");
+    assert!(
+        ok_text(home.path(), &["capture", "-b", &surface, "--trim"]).contains("capture-marker")
+    );
+    let html = ok(
+        home.path(),
+        &[
+            "block", "capture", &surface, "--format", "html", "--unwrap", "--json",
+        ],
+    );
+    assert_eq!(html["format"], "html");
+    assert!(html["content"].as_str().unwrap().contains("capture-marker"));
+
+    let mut launch = vec!["run", "--wait", "--timeout", "30s", "--"];
+    launch.extend(shell_args("exit 0"));
+    assert!(ok_text(home.path(), &launch).contains("exited with code 0"));
+
+    assert_eq!(paneflow(home.path(), &["run", "--wait"]).0, 2);
+    assert_eq!(
+        paneflow(home.path(), &["capture", "missing-surface-t69"]).0,
+        3
+    );
+    let mut launch = vec!["run", "--wait", "--timeout", "100ms", "--"];
+    launch.extend(shell_args(if cfg!(windows) {
+        "ping -n 10 127.0.0.1"
+    } else {
+        "sleep 10"
+    }));
+    let (timeout, out, err) = paneflow(home.path(), &launch);
+    assert_eq!(timeout, 4, "{out}{err}");
+    server.stop();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", listener.local_addr().unwrap());
+    drop(listener);
+    assert_eq!(paneflow(home.path(), &["-S", &address, "capture"]).0, 69);
+    let inherited = command(home.path(), &["capture"])
+        .env(paneflow_home::SERVER_ENV, address)
+        .output()
+        .unwrap();
+    assert_eq!(inherited.status.code(), Some(69));
+}
+
+#[test]
+fn cp_copies_a_directory_to_a_saved_server_and_back() {
+    let local = configured_home(json!({}));
+    let local_server = start_remote_server(local.path());
+    ok(local.path(), &["new", "--name", "source"]);
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let remote = configured_home(
+        json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{address}")]}}),
+    );
+    let remote_server = start_remote_server(remote.path());
+    ok(
+        remote.path(),
+        &[
+            "new",
+            "--name",
+            "destination",
+            "--cwd",
+            remote.path().to_str().unwrap(),
+        ],
+    );
+    ok(
+        local.path(),
+        &["hosts", "add", "studio", &format!("ws://{address}")],
+    );
+
+    let source = local.path().join("project dir");
+    std::fs::create_dir_all(source.join("nested")).unwrap();
+    std::fs::write(source.join("nested/data.bin"), [0, 0xf0, 0x7f, 4]).unwrap();
+    std::fs::create_dir(source.join("empty")).unwrap();
+    let remote_folder = tempfile::tempdir_in(remote.path()).unwrap();
+    let remote_path = remote_folder.path().join("incoming");
+    let remote_target = format!("studio:{}", remote_path.display());
+    let (status, out, err) = paneflow(
+        local.path(),
+        &[
+            "cp",
+            "--recursive",
+            "--json",
+            "--progress",
+            "--session",
+            "destination",
+            source.to_str().unwrap(),
+            &remote_target,
+        ],
+    );
+    assert_eq!(status, 0, "{out}{err}");
+    assert!(err.contains("Sending 4 entries"), "{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["placed"], 4, "{report}");
+    assert_eq!(
+        std::fs::read(remote_path.join("nested/data.bin")).unwrap(),
+        [0, 0xf0, 0x7f, 4]
+    );
+    assert!(remote_path.join("empty").is_dir());
+
+    let copied = local.path().join("copied back");
+    let folder_name = remote_folder.path().file_name().unwrap().to_str().unwrap();
+    let remote_target = format!("studio:{folder_name}/incoming");
+    let text = ok_text(
+        local.path(),
+        &[
+            "cp",
+            "-r",
+            "--session",
+            "destination",
+            &remote_target,
+            copied.to_str().unwrap(),
+        ],
+    );
+    assert!(text.contains("Copied 4 entries"), "{text}");
+    assert_eq!(
+        std::fs::read(copied.join("nested/data.bin")).unwrap(),
+        [0, 0xf0, 0x7f, 4]
+    );
+    assert!(copied.join("empty").is_dir());
+    local_server.stop();
+    remote_server.stop();
+}
+
+#[test]
+fn layout_commands_and_events_offer_text_and_json_at_the_cli() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "layout-tests"]);
+    let mut next = vec![
+        "run",
+        "--json",
+        "--keep-open",
+        "--split",
+        "right",
+        "--ratio",
+        "30",
+        "--label",
+        "layout-b",
+        "--",
+    ];
+    next.extend(shell_args("exit 0"));
+    let second = ok(home.path(), &next)["surface_id"].to_string();
+    next[8] = "layout-c";
+    let third = ok(home.path(), &next)["surface_id"].to_string();
+
+    assert!(ok_text(home.path(), &["focus", &second, "--human"]).contains(&second));
+    assert!(ok(home.path(), &["focus", &third, "--json"]).is_object());
+    assert!(ok_text(home.path(), &["zoom", &second, "--on"]).contains("Zoomed"));
+    assert_eq!(
+        ok(home.path(), &["zoom", &second, "--off", "--json"])["zoomed"],
+        false
+    );
+    let describe = |target: &str| {
+        let args = json!({"surface_id":target.parse::<u64>().unwrap()}).to_string();
+        ok(
+            home.path(),
+            &["api", "call", "surface.describe", "--args", &args],
+        )["surface"]
+            .clone()
+    };
+    let third_details = describe(&third);
+    let window = third_details["tab_id"].to_string();
+    let params = json!({"workspace_id":third_details["workspace_id"]}).to_string();
+    let panes = || {
+        let view = ok(
+            home.path(),
+            &["api", "call", "workspace.view", "--args", &params],
+        );
+        view["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["tab_id"] == third_details["tab_id"])
+            .unwrap()["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pane| pane["surface"]["surface_id"].to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut wanted = panes();
+    let positions = [second.as_str(), third.as_str()]
+        .map(|surface| wanted.iter().position(|id| id == surface).unwrap());
+    wanted.swap(positions[0], positions[1]);
+    assert!(ok_text(home.path(), &["swap", &second, &third]).contains("Swapped"));
+    assert_eq!(panes(), wanted);
+    assert!(
+        ok(
+            home.path(),
+            &[
+                "block",
+                "swap",
+                &second,
+                &third,
+                "--session",
+                "layout-tests",
+                "--window",
+                &window,
+                "--json"
+            ]
+        )["revision"]
+            .is_u64()
+    );
+    assert!(
+        ok_text(
+            home.path(),
+            &["move", &second, &third, "--split", "below", "--ratio", "25"]
+        )
+        .contains("Moved")
+    );
+    let order = panes();
+    assert!(
+        order.iter().position(|id| id == &third).unwrap()
+            < order.iter().position(|id| id == &second).unwrap()
+    );
+    assert!(
+        ok(
+            home.path(),
+            &[
+                "block", "move", &second, &third, "--split", "above", "--json"
+            ]
+        )["revision"]
+            .is_u64()
+    );
+    let order = panes();
+    assert!(
+        order.iter().position(|id| id == &second).unwrap()
+            < order.iter().position(|id| id == &third).unwrap()
+    );
+    let focused = ok(
+        home.path(),
+        &[
+            "block",
+            "focus",
+            "--session",
+            "layout-tests",
+            "--window",
+            &window,
+            "--direction",
+            "next",
+            "--wrap",
+            "--json",
+        ],
+    );
+    assert_eq!(focused["changed"], true);
+    assert_eq!(focused["tab_id"], third_details["tab_id"]);
+
+    for json in [false, true] {
+        let mut args = vec!["events", "--since", "0", "--types", "pane.created"];
+        if json {
+            args.push("--json");
+        }
+        let mut child = spawned(home.path(), &args);
+        let result = lines(&mut child).recv_timeout(SETTLE);
+        let _ = child.kill();
+        let _ = child.wait();
+        let line = result.unwrap();
+        if json {
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["type"],
+                "pane.created"
+            );
+        } else {
+            assert!(line.contains("pane.created"), "{line}");
+        }
+    }
+    server.stop();
+}
+
+#[test]
+fn config_check_reports_an_invalid_file_without_connecting() {
+    let home = configured_home(json!({}));
+    let path = home.path().join("init.lua");
+    std::fs::write(&path, "local value = )\n").unwrap();
+    let check = |args: &[&str]| {
+        command(home.path(), args)
+            .env(paneflow_home::SERVER_ENV, "ws://127.0.0.1:0")
+            .output()
+            .unwrap()
+    };
+    let text = check(&["config", "check"]);
+    assert_eq!(text.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("init.lua:1: error:"));
+    let json = check(&["config", "check", "--json"]);
+    assert_eq!(json.status.code(), Some(1));
+    let result: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["problems"][0]["line"], 1);
+    std::fs::write(&path, "local value = 2\n").unwrap();
+    let valid = check(&["config", "check", "--json"]);
+    assert_eq!(valid.status.code(), Some(0));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&valid.stdout).unwrap()["ok"],
+        true
+    );
+}
+
 #[test]
 fn open_puts_a_relative_markdown_file_beside_the_named_pane() {
     let home = configured_home(json!({}));

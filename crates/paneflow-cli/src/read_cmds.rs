@@ -70,14 +70,12 @@ pub enum WholeFormat {
 
 impl WholeFormat {
     fn args(self) -> Value {
-        let mut args = match self {
+        match self {
             Self::Text => json!({"format": "text", "trim": true, "unwrap": true}),
             Self::Html => json!({"format": "html", "trim": true, "unwrap": true}),
             Self::Vt => json!({"format": "vt", "trim": true, "unwrap": true}),
             Self::Replay => json!({"replay": true}),
-        };
-        args["max_bytes"] = json!(MAX_CHUNK_BYTES);
-        args
+        }
     }
 }
 
@@ -102,6 +100,15 @@ fn whole_output(
     pane: &Pane,
     format: WholeFormat,
 ) -> Result<String, CliError> {
+    formatted_output(client, pane, format.args())
+}
+
+pub(super) fn formatted_output(
+    client: &impl IpcTransport,
+    pane: &Pane,
+    mut options: Value,
+) -> Result<String, CliError> {
+    options["max_bytes"] = json!(MAX_CHUNK_BYTES);
     let ask = |method: &str, args: Value| {
         let answer = match pane {
             Pane::Layout(_) => client.call(
@@ -119,7 +126,7 @@ fn whole_output(
     let malformed =
         |error: serde_json::Error| CliError::runtime(format!("malformed terminal output: {error}"));
     let first: FormattedScreen =
-        serde_json::from_value(ask("format", format.args())?).map_err(malformed)?;
+        serde_json::from_value(ask("format", options)?).map_err(malformed)?;
     let mut whole = first.content;
     let mut done = first.eof;
     while !done {
