@@ -12,6 +12,13 @@ pub(super) enum ApiCommand {
     List {
         #[arg(long, help = "Print the full method entries of /api/help as JSON")]
         json: bool,
+        #[arg(
+            short,
+            long,
+            conflicts_with = "json",
+            help = "Print names only, one per line"
+        )]
+        quiet: bool,
         #[arg(long, help = "List the events the server sends instead of the methods")]
         events: bool,
     },
@@ -107,7 +114,7 @@ pub(crate) fn running_list_rows() -> Result<Vec<Value>, CliError> {
     Ok(methods_of(&help_document_of(server)?))
 }
 
-fn list(json_output: bool, events: bool) -> Result<i32, CliError> {
+fn list(json_output: bool, quiet: bool, events: bool) -> Result<i32, CliError> {
     let help = help_document()?;
     let rows = if events {
         events_of(&help)
@@ -119,6 +126,12 @@ fn list(json_output: bool, events: bool) -> Result<i32, CliError> {
             "{}",
             serde_json::to_string_pretty(&rows).unwrap_or_default()
         );
+        return Ok(EXIT_OK);
+    }
+    if quiet {
+        for name in rows.iter().filter_map(|row| row["name"].as_str()) {
+            println!("{name}");
+        }
         return Ok(EXIT_OK);
     }
     let width = rows
@@ -532,7 +545,11 @@ fn linked_catalog() -> Result<Catalog, CliError> {
 
 pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
     match command {
-        ApiCommand::List { json, events } => list(json, events),
+        ApiCommand::List {
+            json,
+            quiet,
+            events,
+        } => list(json, quiet, events),
         ApiCommand::Describe { method, json } => describe(&method, json),
         ApiCommand::Call {
             method,

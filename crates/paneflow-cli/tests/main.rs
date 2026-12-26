@@ -12,6 +12,7 @@ mod cli_api;
 mod cli_completion;
 mod cli_controller;
 mod cli_delivery;
+mod cli_discovery;
 mod cli_do;
 mod cli_events;
 mod cli_headless;

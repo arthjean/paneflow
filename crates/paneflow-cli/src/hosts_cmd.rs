@@ -4,15 +4,30 @@ use serde_json::json;
 
 use super::{CliError, EXIT_OK, print_json, server};
 
+#[derive(Args, Debug)]
+pub(super) struct HostsArgs {
+    #[arg(long, help = "Print saved servers as JSON")]
+    json: bool,
+    #[command(subcommand)]
+    command: Option<HostsCommand>,
+}
+
 #[derive(Subcommand, Debug)]
-pub(super) enum HostsCommand {
+enum HostsCommand {
     #[command(about = "List saved servers and their addresses in connection order")]
+    List {
+        #[arg(long, help = "Print saved servers as JSON")]
+        json: bool,
+    },
+    #[command(about = "List saved servers as JSON")]
     Ls,
     #[command(about = "Save a server with one or more addresses in connection order")]
     Add {
         label: String,
         #[arg(required = true, value_name = "ADDRESS")]
         addresses: Vec<String>,
+        #[arg(long, value_name = "NAME", help = "Set the saved server's icon")]
+        icon: Option<String>,
     },
     #[command(about = "Edit a saved server by label")]
     Edit {
@@ -50,13 +65,26 @@ pub(super) struct EditOptions {
     icon: Option<String>,
 }
 
-pub(super) fn run(command: HostsCommand, client: &server::Server) -> Result<i32, CliError> {
-    match command {
-        HostsCommand::Ls => print_json(&client.call("hosts.list", json!({}))?)?,
-        HostsCommand::Add { label, addresses } => print_json(&client.call(
-            "hosts.put",
-            json!({"host": {"label": label, "endpoints": addresses}}),
-        )?)?,
+pub(super) fn run(args: HostsArgs, client: &server::Server) -> Result<i32, CliError> {
+    match args.command.unwrap_or(HostsCommand::List { json: false }) {
+        HostsCommand::Ls => list(client, true)?,
+        HostsCommand::List { json } => list(client, args.json || json)?,
+        HostsCommand::Add {
+            label,
+            addresses,
+            icon,
+        } => {
+            let params = PutParams {
+                host: HostInput {
+                    id: None,
+                    label,
+                    endpoints: addresses,
+                    icon,
+                    added_from: None,
+                },
+            };
+            print_json(&client.call("hosts.put", json!(params))?)?;
+        }
         HostsCommand::Edit { label, changes } => {
             let host = server::find_host(client.hosts()?, &label)?;
             let params = PutParams {
@@ -102,4 +130,15 @@ pub(super) fn run(command: HostsCommand, client: &server::Server) -> Result<i32,
         }
     }
     Ok(EXIT_OK)
+}
+
+fn list(client: &server::Server, json_output: bool) -> Result<(), CliError> {
+    if json_output {
+        return print_json(&client.call("hosts.list", json!({}))?);
+    }
+    let list = client.hosts()?;
+    for host in list.hosts {
+        println!("{}  {}", host.label, host.endpoints.join(", "));
+    }
+    Ok(())
 }

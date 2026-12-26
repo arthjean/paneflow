@@ -58,7 +58,10 @@ fn integration_is_read_only(args: &[String]) -> bool {
 
 pub fn open_home(args: &[String]) {
     if matches!(args, [_, verb, rest @ ..] if verb == "integrations" && integration_is_read_only(rest))
-        || verb_after_server_options(args) == Some("terminfo")
+        || matches!(
+            verb_after_server_options(args),
+            Some("terminfo" | "version" | "--version" | "-v")
+        )
     {
         return;
     }

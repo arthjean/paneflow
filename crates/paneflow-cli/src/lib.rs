@@ -18,6 +18,7 @@ mod completion_cmd;
 mod config_cmd;
 mod control_cmds;
 mod copy_cmd;
+mod discovery_cmd;
 mod do_cmd;
 mod events_cmd;
 #[cfg(target_os = "linux")]
@@ -110,6 +111,8 @@ const VERBS: &[&str] = &[
     "host",
     "client",
     "hosts",
+    "whoami",
+    "version",
     "terminfo",
     "resolve",
     "pair",
@@ -535,8 +538,18 @@ enum Commands {
     Run(run_cmd::RunArgs),
     #[command(subcommand, about = "Manage server-owned port and socket forwards")]
     Forward(forward_cmd::ForwardCommand),
-    #[command(subcommand, about = "List, add, remove, or check saved servers")]
-    Hosts(hosts_cmd::HostsCommand),
+    #[command(about = "List, add, remove, or check saved servers")]
+    Hosts(hosts_cmd::HostsArgs),
+    #[command(about = "Show how the selected server identified this process")]
+    Whoami {
+        #[arg(long, help = "Print the identity and server information as JSON")]
+        json: bool,
+    },
+    #[command(about = "Print the CLI version and supported API revisions")]
+    Version {
+        #[arg(long, help = "Print version information as JSON")]
+        json: bool,
+    },
     #[command(
         about = "Pair a device with this server, or this computer with another server",
         long_about = pair_cmd::ABOUT,
@@ -922,6 +935,15 @@ pub fn run() -> i32 {
     match &command {
         Commands::Completion { shell } => return completion_cmd::emit(*shell),
         Commands::Complete { words } => return completion_cmd::complete(words),
+        Commands::Version { json } => {
+            return match discovery_cmd::version(*json) {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("paneflow: {}", error.message);
+                    error.code
+                }
+            };
+        }
         _ => {}
     }
     server::set_no_prompt(cli.no_prompt);
@@ -1337,6 +1359,8 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Host(command) => host_cmd::run(command),
         Commands::Terminfo(command) => terminfo_cmd::run(command),
         Commands::Hosts(command) => hosts_cmd::run(command, client),
+        Commands::Whoami { json } => discovery_cmd::whoami(client, json),
+        Commands::Version { json } => discovery_cmd::version(json),
         Commands::Pair(args) => pair_cmd::run(args, client),
         Commands::Client(command) => client_cmd::run(command),
         Commands::Session(command) => session_cmd::session(client, command),
