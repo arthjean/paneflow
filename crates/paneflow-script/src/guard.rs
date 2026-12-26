@@ -124,7 +124,6 @@ fn clean(lua: &Lua, value: LuaValue) -> mlua::Result<(LuaValue, bool)> {
 }
 
 pub fn install(lua: &Lua) -> mlua::Result<(Function, Function)> {
-    let clean = lua.create_function(clean)?;
     let check_deadline = if crate::runtime::shared(lua)?.serving {
         Some(lua.create_function(|lua, ()| {
             let shared = crate::runtime::shared(lua)?;
@@ -139,6 +138,14 @@ pub fn install(lua: &Lua) -> mlua::Result<(Function, Function)> {
     } else {
         None
     };
+    install_with_deadline(lua, check_deadline)
+}
+
+pub(crate) fn install_with_deadline(
+    lua: &Lua,
+    check_deadline: Option<Function>,
+) -> mlua::Result<(Function, Function)> {
+    let clean = lua.create_function(clean)?;
     lua.load(GUARD_SOURCE)
         .set_name(format!("={}", crate::error::INTERNAL_CHUNK))
         .call((clean, check_deadline))

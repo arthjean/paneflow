@@ -13,6 +13,7 @@ pub mod json;
 mod layout;
 mod library;
 mod lock;
+pub mod lua_plugin;
 mod options;
 pub mod plugins;
 mod profile;

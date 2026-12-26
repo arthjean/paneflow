@@ -269,20 +269,85 @@ function paneflow.set(name, value) end
 function paneflow.host(host) end
 
 ---@class paneflow.plugin.options
----@field name string
----@field command string[] The absolute program path followed by its arguments.
+---@field name string? Omit for a Lua module to use its filename.
+---@field command string[]? The absolute program path followed by its arguments.
+---@field module string? The Lua source file or module name below the configuration root.
 ---@field env? table<string, string>
 ---@field settings? table
 ---@field enabled? boolean
 ---@field auto_update? boolean
 
----Declare a program plugin while init.lua loads. An invalid entry is left out and reported with its line.
+---Declare a program or Lua module while init.lua loads. An invalid entry is left out and reported with its line.
 ---@overload fun(plugin: paneflow.plugin.options): true?
 paneflow.plugin = {}
 
 ---Restart a plugin declared in the local server configuration.
 ---@param name string
 function paneflow.plugin.restart(name) end
+
+---@class paneflow.surface_type.spec
+---@field name string
+---@field title string?
+---@field description string?
+---@field create fun(self: paneflow.surface_instance, start: { restored: boolean })?
+---@field close fun(self: paneflow.surface_instance)?
+---@field key fun(self: paneflow.surface_instance, event: table)?
+---@field on table<string, fun(self: paneflow.surface_instance, event: table)>?
+---@field draw fun(self: paneflow.surface_instance, frame: paneflow.tui.frame)
+---@field methods table?
+---@field events table?
+
+---@class paneflow.surface_instance
+---@field id string
+---@field state table Data written to the surface checkpoint.
+---@field cache table Data for the current run.
+---@field options table
+---@field every fun(self: paneflow.surface_instance, seconds: number, handler: function): paneflow.surface_timer
+---@field after fun(self: paneflow.surface_instance, seconds: number, handler: function): paneflow.surface_timer
+---@field redraw fun(self: paneflow.surface_instance)
+---@field emit fun(self: paneflow.surface_instance, name: string, payload: any)
+---@field set_title fun(self: paneflow.surface_instance, title: string)
+---@field close fun(self: paneflow.surface_instance)
+
+---@class paneflow.surface_timer
+---@field stop fun(self: paneflow.surface_timer)
+
+---Declare a terminal-drawn surface while init.lua or a Lua plugin module loads.
+---@param spec paneflow.surface_type.spec
+---@return boolean
+function paneflow.surface_type(spec) end
+
+---@class paneflow.tui.frame
+---@field width integer
+---@field height integer
+---@field print fun(self: paneflow.tui.frame, x: integer, y: integer, text: string, style: any?): integer
+---@field print_right fun(self: paneflow.tui.frame, y: integer, text: string, style: any?)
+---@field fill fun(self: paneflow.tui.frame, text: string, style: any?)
+---@field apply fun(self: paneflow.tui.frame, style: any)
+---@field cut_top fun(self: paneflow.tui.frame, rows: integer): paneflow.tui.frame, paneflow.tui.frame
+---@field cut_bottom fun(self: paneflow.tui.frame, rows: integer): paneflow.tui.frame, paneflow.tui.frame
+---@field cut_left fun(self: paneflow.tui.frame, columns: integer): paneflow.tui.frame, paneflow.tui.frame
+---@field cut_right fun(self: paneflow.tui.frame, columns: integer): paneflow.tui.frame, paneflow.tui.frame
+---@field list fun(self: paneflow.tui.frame, spec: table): any
+---@field row fun(self: paneflow.tui.frame, y: integer, values: string[])
+---@field hints fun(self: paneflow.tui.frame, hints: table[]): any
+---@field field fun(self: paneflow.tui.frame, field: any)
+---@field text_view fun(self: paneflow.tui.frame, view: any)
+
+---Terminal drawing helpers available inside a Lua surface module.
+paneflow.tui = {}
+
+---@param spec table
+---@return any
+function paneflow.tui.style(spec) end
+
+---@param spec table?
+---@return any
+function paneflow.tui.field(spec) end
+
+---@param spec table
+---@return any
+function paneflow.tui.text_view(spec) end
 
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"

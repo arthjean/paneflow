@@ -19,6 +19,7 @@ pub struct Declaration {
     pub settings: Option<Value>,
     pub enabled: bool,
     pub source: String,
+    pub lua_source: Option<PathBuf>,
 }
 
 fn name_is_valid(name: &str) -> bool {
@@ -83,10 +84,16 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         let key = string(key, "a plugin member name")?;
         if !matches!(
             key.as_str(),
-            "name" | "command" | "env" | "settings" | "enabled" | "auto_update"
+            "name" | "command" | "module" | "env" | "settings" | "enabled" | "auto_update"
         ) {
             return Err(format!("unknown member {key:?}"));
         }
+    }
+    if let module @ LuaValue::String(_) = read(&spec, "module")? {
+        return lua_module(lua, &spec, string(module, "module")?, source);
+    }
+    if read(&spec, "module")? != LuaValue::Nil {
+        return Err("module must be a string".into());
     }
     let name = string(read(&spec, "name")?, "name")?;
     if !name_is_valid(&name) {
@@ -150,6 +157,92 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         settings,
         enabled: enabled(&spec)?,
         source,
+        lua_source: None,
+    })
+}
+
+fn lua_module(
+    lua: &Lua,
+    spec: &Table,
+    module: String,
+    source: String,
+) -> Result<Declaration, String> {
+    if read(spec, "command")? != LuaValue::Nil || read(spec, "env")? != LuaValue::Nil {
+        return Err("a Lua module cannot also specify a command or environment".into());
+    }
+    let shared = shared(lua).map_err(|error| error.to_string())?;
+    let root = shared.config_root.as_ref().ok_or("no configuration root")?;
+    let raw = PathBuf::from(&module);
+    let relative = if raw.extension().is_some_and(|ext| ext == "lua") || raw.is_absolute() {
+        raw
+    } else {
+        let mut path = PathBuf::new();
+        for part in module.split('.') {
+            if part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            {
+                return Err("invalid Lua module name".into());
+            }
+            path.push(part);
+        }
+        path.set_extension("lua");
+        path
+    };
+    let file = [root.join("lua").join(&relative), root.join(&relative)]
+        .into_iter()
+        .find(|file| file.is_file())
+        .ok_or("the Lua module file was not found")?;
+    let name = match read(spec, "name")? {
+        LuaValue::Nil => file
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("name is required")?
+            .to_string(),
+        value => string(value, "name")?,
+    };
+    let settings = match read(spec, "settings")? {
+        LuaValue::Nil => None,
+        value @ LuaValue::Table(_) => Some(crate::json::to_json(lua, &value)?),
+        _ => return Err("settings must be a table".into()),
+    };
+    lua_declaration(name, root, &file, settings, enabled(spec)?, source)
+}
+
+fn lua_declaration(
+    name: String,
+    root: &std::path::Path,
+    file: &std::path::Path,
+    settings: Option<Value>,
+    enabled: bool,
+    source: String,
+) -> Result<Declaration, String> {
+    if !name_is_valid(&name) {
+        return Err(format!("{name:?} cannot name a plugin"));
+    }
+    let validated =
+        crate::lua_plugin::validated_source(root, file).map_err(|error| error.to_string())?;
+    let root = validated.0.to_str().ok_or("the Lua root must be UTF-8")?;
+    let file = validated.1.to_str().ok_or("the Lua path must be UTF-8")?;
+    Ok(Declaration {
+        name,
+        program: std::env::current_exe().map_err(|error| error.to_string())?,
+        args: [
+            "__internal",
+            crate::lua_plugin::COMMAND,
+            "--root",
+            root,
+            "--file",
+            file,
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        env: BTreeMap::new(),
+        settings,
+        enabled,
+        source,
+        lua_source: Some(validated.1),
     })
 }
 
@@ -161,7 +254,39 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, (_table, value): (Table, LuaValue)| declare(lua, value))?,
     )?;
     table.set_metatable(Some(metatable))?;
-    paneflow.set("plugin", table)
+    paneflow.set("plugin", table)?;
+    paneflow.set("surface_type", lua.create_function(inline_surface)?)?;
+    if shared(lua)?.serving {
+        crate::lua_plugin::install_tui(
+            lua,
+            paneflow,
+            std::rc::Rc::new(std::cell::Cell::new(true)),
+        )?;
+    }
+    Ok(())
+}
+
+fn inline_surface(lua: &Lua, spec: Table) -> mlua::Result<bool> {
+    let shared = shared(lua)?;
+    if !shared.serving || !at_load(&shared) {
+        return Err(loaded_error(lua, "paneflow.surface_type"));
+    }
+    let _: String = spec.raw_get("name")?;
+    let root = shared
+        .config_root
+        .as_ref()
+        .ok_or_else(|| mlua::Error::runtime("no configuration root"))?;
+    let file = paneflow_home::init_lua_to_load(root).map_err(mlua::Error::runtime)?;
+    let mut plugins = shared.plugins.borrow_mut();
+    if !plugins
+        .iter()
+        .any(|declaration| declaration.name == "lua-init")
+    {
+        let entry = lua_declaration("lua-init".into(), root, &file, None, true, source_of(lua))
+            .map_err(mlua::Error::runtime)?;
+        plugins.push(entry);
+    }
+    Ok(true)
 }
 
 pub(crate) fn install_restart(

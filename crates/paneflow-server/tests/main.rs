@@ -32,6 +32,7 @@ mod hostile_scripts;
 mod lifecycle;
 #[path = "../../paneflow-host/tests/linux_kernel_matrix.rs"]
 mod linux_kernel_matrix;
+mod lua_surfaces;
 mod machines;
 mod mouse_selection;
 mod msi_upgrade;

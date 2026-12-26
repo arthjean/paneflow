@@ -69,6 +69,7 @@ struct Entry {
     warned: BTreeSet<String>,
     blocked: Blocks,
     program_stamp: Option<(SystemTime, u64)>,
+    observed_lua_stamp: Option<(SystemTime, u64)>,
     next_file_check: Instant,
 }
 
@@ -95,6 +96,7 @@ impl Entry {
             warned: BTreeSet::new(),
             blocked: Arc::default(),
             program_stamp: None,
+            observed_lua_stamp: None,
             next_file_check: Instant::now(),
         }
     }
@@ -108,7 +110,11 @@ impl Entry {
 }
 
 fn stamp(declaration: &Declaration) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(&declaration.program).ok()?;
+    let path = declaration
+        .lua_source
+        .as_ref()
+        .unwrap_or(&declaration.program);
+    let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -118,6 +124,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
         && a.env == b.env
         && a.settings == b.settings
         && a.enabled == b.enabled
+        && a.lua_source == b.lua_source
 }
 
 fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
@@ -358,6 +365,10 @@ impl Plugins {
         reset: bool,
     ) -> Result<(), String> {
         let name = &declaration.name;
+        let lua_stamp = declaration
+            .lua_source
+            .is_some()
+            .then(|| stamp(&declaration));
         let blocked = self
             .entries()
             .get(name)
@@ -368,6 +379,9 @@ impl Plugins {
             let entry = rows
                 .entry(name.clone())
                 .or_insert_with(|| Entry::new(declaration.clone()));
+            if let Some(stamp) = lua_stamp {
+                entry.observed_lua_stamp = stamp;
+            }
             if entry.link.is_none() {
                 let mut starting = Availability::starting();
                 starting.reason = "plugin_starting".into();
@@ -439,6 +453,7 @@ impl Plugins {
                     entry.retry = None;
                     entry.launched_at = Instant::now();
                     entry.program_stamp = stamp(&declaration);
+                    entry.observed_lua_stamp = lua_stamp.flatten();
                     entry.declaration = declaration;
                     entry.warned.clear();
                     if reset {
@@ -568,6 +583,12 @@ impl Plugins {
         for notice in notices {
             self.deliver_notice(worker, notice, &mut reasons);
         }
+        for declaration in self.changed_lua_sources(now) {
+            if worker.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = self.start(worker, declaration, true);
+        }
         let active: Vec<_> = self
             .entries()
             .iter()
@@ -603,7 +624,7 @@ impl Plugins {
             let Some(entry) = rows.get_mut(name) else {
                 return false;
             };
-            if now < entry.next_file_check {
+            if entry.declaration.lua_source.is_some() || now < entry.next_file_check {
                 return false;
             }
             entry.next_file_check = now + Duration::from_secs(1);
@@ -616,6 +637,28 @@ impl Plugins {
         };
         let updated = entry.program_stamp != current;
         std::mem::replace(&mut entry.status.update_pending, updated) != updated
+    }
+
+    fn changed_lua_sources(&self, now: Instant) -> Vec<Declaration> {
+        let candidates: Vec<_> = self
+            .entries()
+            .values_mut()
+            .filter(|entry| {
+                entry.declaration.enabled
+                    && entry.declaration.lua_source.is_some()
+                    && now >= entry.next_file_check
+            })
+            .map(|entry| {
+                entry.next_file_check = now + Duration::from_secs(1);
+                (entry.declaration.clone(), entry.observed_lua_stamp)
+            })
+            .collect();
+        candidates
+            .into_iter()
+            .filter_map(|(declaration, previous)| {
+                (stamp(&declaration) != previous).then_some(declaration)
+            })
+            .collect()
     }
 
     fn health(&self, worker: &Arc<Worker>, name: &str, link: &Connection, now: Instant) -> bool {
@@ -752,6 +795,7 @@ mod tests {
             settings: None,
             enabled: true,
             source: String::new(),
+            lua_source: None,
         });
         entry.program_stamp = stamp(&entry.declaration);
         let plugins = Plugins::default();
@@ -774,6 +818,7 @@ mod tests {
             settings: None,
             enabled: true,
             source: String::new(),
+            lua_source: None,
         };
         let mut entry = Entry::new(declaration);
         let now = Instant::now();

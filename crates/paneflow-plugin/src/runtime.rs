@@ -13,6 +13,10 @@ use crate::protocol::{
 };
 
 pub trait Plugin {
+    fn initialize(&mut self, _hello: &Hello) -> Result<(), String> {
+        Ok(())
+    }
+
     fn creators(&self) -> Vec<Creator>;
 
     fn version(&self) -> Option<String> {
@@ -30,6 +34,15 @@ pub trait Plugin {
 pub trait Block: Send + Sync + 'static {
     fn call(&self, method: &str, _args: Map<String, Value>) -> Result<Value, String> {
         Err(format!("unknown method {method}"))
+    }
+
+    fn call_with_caller(
+        &self,
+        method: &str,
+        args: Map<String, Value>,
+        _caller: Option<Value>,
+    ) -> Result<Value, String> {
+        self.call(method, args)
     }
 
     fn event(&self, _event: Value) {}
@@ -70,6 +83,17 @@ impl Context {
         self.action(json!({"type": "checkpoint"}))
     }
 
+    pub fn fault(&self, message: impl Into<String>) -> io::Result<()> {
+        write_control(
+            &mut *lock(&self.output),
+            &PluginFrame::Fault {
+                block_id: self.block_id.clone(),
+                message: message.into(),
+                stack: None,
+            },
+        )
+    }
+
     fn action(&self, action: Value) -> io::Result<()> {
         let mut output = lock(&self.output);
         let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
@@ -96,7 +120,7 @@ pub fn run(mut plugin: impl Plugin) -> io::Result<()> {
             let HostFrame::Hello(hello) = frame else {
                 return Err(io::Error::other("expected hello"));
             };
-            runtime.welcome(hello, &plugin)?;
+            runtime.welcome(hello, &mut plugin)?;
         } else if !runtime.handle(frame, &mut plugin)? {
             break;
         }
@@ -140,11 +164,12 @@ impl Runtime {
         self.send(PluginFrame::Reply { id, result, error })
     }
 
-    fn welcome(&mut self, hello: Hello, plugin: &impl Plugin) -> io::Result<()> {
+    fn welcome(&mut self, hello: Hello, plugin: &mut impl Plugin) -> io::Result<()> {
         let revision = hello.api_revision.min(API_MAX);
         if revision < DATA_REVISION.max(hello.api_min_revision) {
             return Err(io::Error::other("no shared protocol revision"));
         }
+        plugin.initialize(&hello).map_err(io::Error::other)?;
         self.hello = Some(hello);
         self.send(PluginFrame::Welcome(Welcome {
             api_revision: revision,
@@ -209,11 +234,12 @@ impl Runtime {
                 block_id,
                 method,
                 args,
+                caller,
                 ..
             } => self.reply(
                 id,
                 self.get(&block_id)
-                    .and_then(|block| block.call(&method, args)),
+                    .and_then(|block| block.call_with_caller(&method, args, caller)),
             )?,
             HostFrame::Snapshot {
                 id, block_id, dir, ..

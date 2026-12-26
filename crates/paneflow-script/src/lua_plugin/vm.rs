@@ -1,0 +1,495 @@
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use paneflow_plugin::protocol::{Creator, Flavor};
+
+const LOAD: Duration = Duration::from_secs(8);
+const NATIVE_LIMIT: Duration = Duration::from_secs(10);
+const MEMORY: usize = 32 * 1024 * 1024;
+const HOOK_STEPS: u32 = 4096;
+
+#[derive(Clone)]
+pub(super) struct Source {
+    pub root: PathBuf,
+    pub file: PathBuf,
+    contents: Arc<OnceLock<Vec<u8>>>,
+}
+
+impl Source {
+    fn contents(&self) -> std::io::Result<&[u8]> {
+        let contents = match self.contents.get() {
+            Some(contents) => contents,
+            None => {
+                let bytes = std::fs::read(&self.file)?;
+                self.contents.get_or_init(|| bytes)
+            }
+        };
+        Ok(contents)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Failure {
+    pub message: String,
+    pub timed_out: bool,
+}
+
+#[derive(Clone)]
+struct Deadline {
+    until: Instant,
+    error: Rc<RefCell<Option<String>>>,
+}
+
+type Scope = Rc<Cell<Option<Deadline>>>;
+
+pub(super) struct Vm {
+    pub lua: Lua,
+    pub surfaces: Table,
+    pub dark: Rc<Cell<bool>>,
+    active: Scope,
+    watchdog: Sender<Option<Instant>>,
+    source: Source,
+}
+
+impl Vm {
+    pub fn load(source: Source, settings: &serde_json::Value) -> Result<Self, String> {
+        let soft: Scope = Rc::default();
+        let lua = Lua::new_with(
+            StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH | StdLib::COROUTINE,
+            LuaOptions::default(),
+        )
+        .map_err(display)?;
+        lua.set_memory_limit(MEMORY).map_err(display)?;
+        let surfaces = lua.create_table().map_err(display)?;
+        let watchdog = watchdog().map_err(|error| error.to_string())?;
+        let hook = Rc::clone(&soft);
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(HOOK_STEPS),
+            move |lua, debug| {
+                enforce(&hook, || {
+                    debug
+                        .source()
+                        .short_src
+                        .zip(debug.current_line())
+                        .map_or_else(
+                            || crate::error::location(lua),
+                            |(file, line)| format!("{file}:{line}: "),
+                        )
+                })?;
+                Ok(VmState::Continue)
+            },
+        )
+        .map_err(display)?;
+        let checked = Rc::clone(&soft);
+        let checked = lua
+            .create_function(move |lua, ()| enforce(&checked, || crate::error::location(lua)))
+            .map_err(display)?;
+        crate::guard::install_with_deadline(&lua, Some(checked)).map_err(display)?;
+        let globals = lua.globals();
+        for name in ["load", "dofile", "loadfile", "collectgarbage", "print"] {
+            globals.set(name, Value::Nil).map_err(display)?;
+        }
+        let table = lua.create_table().map_err(display)?;
+        let declared = surfaces.clone();
+        let register = lua
+            .create_function(move |_, spec: Table| {
+                let name: String = spec.raw_get("name")?;
+                if name.is_empty()
+                    || name.contains('.')
+                    || declared.raw_get::<Value>(name.as_str())? != Value::Nil
+                {
+                    return Err(mlua::Error::runtime(format!(
+                        "invalid or repeated surface name {name:?}"
+                    )));
+                }
+                declared.raw_set(name, spec)?;
+                Ok(true)
+            })
+            .map_err(display)?;
+        table.set("surface_type", register).map_err(display)?;
+        let noop = lua
+            .create_function(|_, _: mlua::MultiValue| Ok(()))
+            .map_err(display)?;
+        for name in ["bind", "action", "on", "plugin", "profile"] {
+            table.set(name, noop.clone()).map_err(display)?;
+        }
+        let dark = Rc::new(Cell::new(true));
+        super::install_tui(&lua, &table, Rc::clone(&dark)).map_err(display)?;
+        globals.set("paneflow", table).map_err(display)?;
+        globals
+            .set(
+                "settings",
+                crate::json::to_lua(&lua, settings).map_err(display)?,
+            )
+            .map_err(display)?;
+        install_require(&lua, source.root.clone()).map_err(display)?;
+        let vm = Self {
+            lua,
+            surfaces,
+            dark,
+            active: soft,
+            watchdog,
+            source,
+        };
+        vm.operation(LOAD, LOAD, || {
+            let bytes = vm.source.contents().map_err(mlua::Error::external)?;
+            vm.lua
+                .load(bytes)
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .set_name(format!("@{}", vm.source.file.display()))
+                .exec()
+        })
+        .map_err(|error| error.message)?;
+        Ok(vm)
+    }
+
+    pub fn creators(&self) -> Result<Vec<Creator>, String> {
+        self.surfaces
+            .pairs::<String, Table>()
+            .map(|entry| {
+                let (name, spec) = entry.map_err(display)?;
+                let mut methods = BTreeMap::new();
+                if let Some(declared) = spec.raw_get::<Option<Table>>("methods").map_err(display)? {
+                    for method in declared.pairs::<String, Value>() {
+                        let (name, body) = method.map_err(display)?;
+                        methods.insert(name, method_schema(&self.lua, &spec, body)?);
+                    }
+                }
+                let mut events = BTreeMap::new();
+                if let Some(declared) = spec.raw_get::<Option<Table>>("events").map_err(display)? {
+                    for event in declared.pairs::<String, Value>() {
+                        let (name, event) = event.map_err(display)?;
+                        let properties = match event {
+                            Value::Table(event) => event.raw_get("fields").map_err(display)?,
+                            _ => Value::Nil,
+                        };
+                        let schema = if properties == Value::Nil {
+                            serde_json::Value::Bool(true)
+                        } else {
+                            crate::config::argument_schema(&self.lua, properties)?
+                        };
+                        events.insert(name, schema);
+                    }
+                }
+                Ok(Creator {
+                    name,
+                    title: spec
+                        .raw_get::<Option<String>>("title")
+                        .map_err(display)?
+                        .unwrap_or_default(),
+                    description: spec
+                        .raw_get::<Option<String>>("description")
+                        .map_err(display)?
+                        .unwrap_or_default(),
+                    flavors: vec![Flavor {
+                        name: "plain".into(),
+                        ui: vec!["terminal".into()],
+                        ..Flavor::default()
+                    }],
+                    api: paneflow_plugin::protocol::CreatorApi { methods, events },
+                    data_streams: false,
+                })
+            })
+            .collect()
+    }
+
+    pub fn call<T>(
+        &self,
+        duration: Duration,
+        call: impl FnOnce() -> mlua::Result<T>,
+    ) -> Result<T, Failure> {
+        self.operation(duration, NATIVE_LIMIT, call)
+    }
+
+    fn operation<T>(
+        &self,
+        limit: Duration,
+        hard: Duration,
+        call: impl FnOnce() -> mlua::Result<T>,
+    ) -> Result<T, Failure> {
+        let start = Instant::now();
+        let error = Rc::new(RefCell::new(None));
+        self.active.set(Some(Deadline {
+            until: start + limit,
+            error: Rc::clone(&error),
+        }));
+        let _ = self.watchdog.send(Some(start + hard));
+        let result = call();
+        let _ = self.watchdog.send(None);
+        self.active.set(None);
+        if let Some(message) = error.borrow_mut().take() {
+            return Err(Failure {
+                message,
+                timed_out: true,
+            });
+        }
+        if start.elapsed() >= limit {
+            return Err(Failure {
+                message: format!(
+                    "{}:1: callback exceeded its deadline",
+                    self.source.file.display()
+                ),
+                timed_out: true,
+            });
+        }
+        result.map_err(|error| Failure {
+            message: display(error),
+            timed_out: false,
+        })
+    }
+}
+
+fn method_schema(
+    lua: &Lua,
+    creator: &Table,
+    declared: Value,
+) -> Result<paneflow_plugin::protocol::Method, String> {
+    let mut method = paneflow_plugin::protocol::Method {
+        description: String::new(),
+        input_schema: serde_json::Value::Bool(true),
+        output_schema: serde_json::Value::Bool(true),
+        actions: Vec::new(),
+    };
+    match declared {
+        Value::Function(_) => {}
+        Value::Table(spec) => {
+            let _: mlua::Function = spec.raw_get("run").map_err(display)?;
+            method.description = spec
+                .raw_get::<Option<String>>("description")
+                .map_err(display)?
+                .unwrap_or_default();
+            let args = spec.raw_get("args").map_err(display)?;
+            if args != Value::Nil {
+                method.input_schema = crate::config::argument_schema(lua, args)?;
+            }
+            if let Some(actions) = spec.raw_get::<Option<Table>>("actions").map_err(display)? {
+                method.actions = actions
+                    .sequence_values::<Value>()
+                    .map(|action| {
+                        let action = action.map_err(display)?;
+                        let (name, action) = match action {
+                            Value::String(name) => {
+                                let name = name.to_string_lossy();
+                                let known: Table = creator.raw_get("actions").map_err(display)?;
+                                let action: Table =
+                                    known.raw_get(name.as_str()).map_err(display)?;
+                                (name, action)
+                            }
+                            Value::Table(action) => {
+                                (action.raw_get("name").map_err(display)?, action)
+                            }
+                            _ => return Err("a surface action must be a name or a table".into()),
+                        };
+                        let mut shape = crate::json::to_json(lua, &Value::Table(action))?;
+                        shape
+                            .as_object_mut()
+                            .ok_or("a surface action must have named fields")?
+                            .insert("name".into(), serde_json::Value::String(name));
+                        Ok(shape)
+                    })
+                    .collect::<Result<_, String>>()?;
+            }
+        }
+        _ => return Err("a surface method must be a function or a table with run".into()),
+    }
+    Ok(method)
+}
+
+fn display(error: mlua::Error) -> String {
+    crate::error::describe(&error)
+}
+
+fn enforce(scope: &Scope, location: impl FnOnce() -> String) -> mlua::Result<()> {
+    let active = scope.take();
+    let result = if let Some(active) = &active
+        && Instant::now() >= active.until
+    {
+        let message = active
+            .error
+            .borrow_mut()
+            .get_or_insert_with(|| format!("{}callback exceeded its deadline", location()))
+            .clone();
+        Err(mlua::Error::runtime(message))
+    } else {
+        Ok(())
+    };
+    scope.set(active);
+    result
+}
+
+fn watchdog() -> std::io::Result<Sender<Option<Instant>>> {
+    let (due, watched) = mpsc::channel::<Option<Instant>>();
+    std::thread::Builder::new()
+        .name("paneflow-lua-watchdog".into())
+        .spawn(move || {
+            let mut until = None::<Instant>;
+            loop {
+                let notification = match until {
+                    Some(until) => {
+                        watched.recv_timeout(until.saturating_duration_since(Instant::now()))
+                    }
+                    None => watched.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match notification {
+                    Ok(deadline) => until = deadline,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {
+                        eprintln!("A Lua surface callback did not return.");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        })?;
+    Ok(due)
+}
+
+fn install_require(lua: &Lua, root: PathBuf) -> mlua::Result<()> {
+    let modules = lua.create_table()?;
+    let loading = lua.create_table()?;
+    lua.globals().set(
+        "require",
+        lua.create_function(move |lua, name: String| {
+            let cached: Value = modules.raw_get(name.as_str())?;
+            if cached != Value::Nil {
+                return Ok(cached);
+            }
+            if loading
+                .raw_get::<Option<bool>>(name.as_str())?
+                .unwrap_or(false)
+            {
+                return Err(mlua::Error::runtime(format!("cyclic Lua module {name:?}")));
+            }
+            let mut relative = PathBuf::new();
+            for part in name.split('.') {
+                if part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                {
+                    return Err(mlua::Error::runtime(format!("invalid Lua module {name:?}")));
+                }
+                relative.push(part);
+            }
+            relative.set_extension("lua");
+            let file = [root.join("lua").join(&relative), root.join(relative)]
+                .into_iter()
+                .find_map(|candidate| {
+                    candidate
+                        .canonicalize()
+                        .ok()
+                        .filter(|file| file.starts_with(&root) && file.is_file())
+                })
+                .ok_or_else(|| {
+                    mlua::Error::runtime(format!("Lua module {name:?} was not found"))
+                })?;
+            let bytes = std::fs::read(&file).map_err(mlua::Error::external)?;
+            loading.raw_set(name.as_str(), true)?;
+            let value = lua
+                .load(bytes)
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .set_name(format!("@{}", file.display()))
+                .eval::<Value>();
+            loading.raw_set(name.as_str(), Value::Nil)?;
+            let value = match value? {
+                Value::Nil => Value::Boolean(true),
+                other => other,
+            };
+            modules.raw_set(name.as_str(), value.clone())?;
+            Ok(value)
+        })?,
+    )
+}
+
+pub(super) fn validated(root: &Path, file: &Path) -> std::io::Result<Source> {
+    let root = root.canonicalize()?;
+    let file = file.canonicalize()?;
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err(std::io::Error::other(
+            "the Lua plugin file is outside the configuration root",
+        ));
+    }
+    Ok(Source {
+        root,
+        file,
+        contents: Arc::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn load(contents: &str) -> (tempfile::TempDir, Vm) {
+        let home = tempfile::tempdir().expect("temporary configuration root");
+        let file = home.path().join("block.lua");
+        std::fs::write(&file, contents).expect("Lua source");
+        let source = validated(home.path(), &file).expect("configuration path");
+        let vm = Vm::load(source, &serde_json::Value::Null).expect("Lua VM");
+        (home, vm)
+    }
+
+    #[test]
+    fn a_deadline_survives_a_protected_lua_call_and_preserves_its_source() {
+        let (_home, vm) = load("function protected() pcall(function() while true do end end) end");
+        let function: mlua::Function = vm
+            .lua
+            .globals()
+            .get("protected")
+            .expect("protected function");
+        let result = vm.call(Duration::from_millis(10), || function.call::<()>(()));
+        let failure = result.expect_err("the callback must stop");
+        assert!(failure.timed_out);
+        assert!(
+            failure.message.contains("block.lua:1"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn an_unreturned_native_callback_ends_the_process() {
+        const CHILD: &str = "PANEFLOW_LUA_TEST_NATIVE_WATCH";
+        const TEST: &str = "lua_plugin::vm::tests::an_unreturned_native_callback_ends_the_process";
+        if std::env::var_os(CHILD).is_some() {
+            let (_home, vm) = load("function blocked() hold() end");
+            let hold = vm
+                .lua
+                .create_function(|_, ()| {
+                    std::thread::sleep(Duration::from_secs(30));
+                    Ok(())
+                })
+                .expect("native test callback");
+            vm.lua.globals().set("hold", hold).expect("native callback");
+            let function: mlua::Function = vm.lua.globals().get("blocked").expect("Lua function");
+            let _ = vm.call(Duration::from_secs(1), || function.call::<()>(()));
+            std::process::exit(2);
+        }
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("the fixture process starts");
+        let limit = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(status) = child.try_wait().expect("fixture status") {
+                assert_eq!(status.code(), Some(1), "{status}");
+                break;
+            }
+            if Instant::now() >= limit {
+                child.kill().expect("stop timed out fixture");
+                let _ = child.wait();
+                panic!("the native watchdog did not end its process");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

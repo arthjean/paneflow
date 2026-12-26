@@ -437,6 +437,10 @@ fn type_schema(kind: &str) -> Option<Value> {
     }
 }
 
+pub(crate) fn argument_schema(lua: &Lua, value: LuaValue) -> Result<Value, String> {
+    argument_spec(lua, value).map(|spec| spec.schema)
+}
+
 fn argument_spec(lua: &Lua, value: LuaValue) -> Result<ArgumentSpec, String> {
     let table = match value {
         LuaValue::Nil => {

@@ -324,6 +324,18 @@ fn main() {
     }
     let mut raw = argv.into_iter().skip(1);
     let first = raw.next();
+    if first.as_deref().is_some_and(|first| first == "__internal")
+        && raw
+            .next()
+            .as_deref()
+            .is_some_and(|second| second == paneflow_script::lua_plugin::COMMAND)
+    {
+        if let Err(error) = paneflow_script::lua_plugin::run(raw) {
+            eprintln!("{error}");
+            std::process::exit(EXIT_USAGE);
+        }
+        return;
+    }
     if first
         .as_ref()
         .is_some_and(|first| first == client_scripts::SCRIPT_SUBCOMMAND)
