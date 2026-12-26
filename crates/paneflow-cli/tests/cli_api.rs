@@ -42,6 +42,117 @@ fn help(server: &InProcessServer) -> Value {
     .expect("the help is JSON")
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn apple_diagnostics_report_local_readability_without_altering_files() {
+    let home = tempfile::tempdir().unwrap();
+    let server = InProcessServer::start(home.path());
+    let file = home.path().join("readable.txt");
+    let missing = home.path().join("missing.txt");
+    std::fs::write(&file, b"sample").unwrap();
+    let call = |method: &str, args: Value| {
+        paneflow(
+            home.path(),
+            &["api", "call", method, "--args", &args.to_string()],
+        )
+    };
+    let read = |method, args| {
+        let output = call(method, args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let grant = "server.apple.grant_file_access";
+    assert_eq!(
+        read("server.apple.privacy_status", json!({})),
+        json!({"services":[]})
+    );
+    assert_eq!(read(grant, json!({"files":[]})), json!({"files":[]}));
+    let reply = read(
+        grant,
+        json!({"files":[
+            {"path": file, "token": "ignored"},
+            {"path": missing},
+            {"path": "relative.txt"},
+            {"path": home.path()},
+        ]}),
+    );
+    let files = reply["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    assert_eq!(files[0], json!({"path":file,"access":"readable"}));
+    assert_eq!(files[3], json!({"path":home.path(),"access":"readable"}));
+    for (index, path) in [(1, json!(missing)), (2, json!("relative.txt"))] {
+        assert_eq!(files[index]["path"], path);
+        assert_eq!(files[index]["access"], "denied");
+        assert!(
+            files[index]["message"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        );
+    }
+    let oversized = call(grant, json!({"files":vec![json!({"path":file}); 257]}));
+    assert_eq!(oversized.status.code(), Some(1));
+    assert!(stderr(&oversized).contains("256"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"sample");
+    assert!(!missing.exists());
+    server.stop();
+}
+
+#[test]
+fn apple_diagnostics_refuse_a_paired_remote_window() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use interprocess::local_socket::traits::Listener as _;
+    use paneflow_host::server::{RemoteAccess, bind_owner_only, remote_front_door};
+
+    let home = tempfile::tempdir().unwrap();
+    let server = InProcessServer::start(home.path());
+    let remote = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(remote.path());
+    let door = remote_front_door(
+        Arc::clone(&server.host),
+        Arc::new(AtomicBool::new(false)),
+        RemoteAccess::authenticated_app("fixture-device".into()),
+    );
+    let listener = bind_owner_only(&endpoint, "paneflow-apple-diagnostics").unwrap();
+    let serving = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let stream = listener.accept().unwrap();
+            door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
+        }
+    });
+    let call = |method, payload| {
+        paneflow_wire::client::call_once(
+            &endpoint,
+            &json!({"api_revision": paneflow_api::history::API_REVISION, "method": method, "payload": payload}),
+            Duration::from_secs(10),
+        )
+        .unwrap()
+        .json()
+        .unwrap()
+    };
+    let described = call("server.status", json!({}));
+    assert_eq!(
+        described["payload"]["pid"],
+        std::process::id(),
+        "{described}"
+    );
+    for (method, params) in [
+        ("server.apple.privacy_status", json!({})),
+        ("server.apple.grant_file_access", json!({"files":[]})),
+    ] {
+        let answer = call(method, params);
+        assert_eq!(answer["error"]["code"], "refused", "{method}: {answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Local control")
+        );
+    }
+    serving.join().unwrap();
+    server.stop();
+}
+
 #[test]
 fn server_status_reads_the_running_process_without_starting_one() {
     let home = tempfile::tempdir().unwrap();

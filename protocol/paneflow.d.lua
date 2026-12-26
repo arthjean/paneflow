@@ -2953,6 +2953,35 @@ paneflow.prompt.wait = function(params) end
 ---@class paneflow.server
 paneflow.server = {}
 
+---@class paneflow.server.apple
+paneflow.server.apple = {}
+
+---@class paneflow.server.apple.grant_file_access.params
+---@field files table[]
+
+---@class paneflow.server.apple.grant_file_access.result
+---@field files table[]
+
+---Check whether the server can read local paths. Local control only.
+---@param params paneflow.server.apple.grant_file_access.params
+---@return paneflow.server.apple.grant_file_access.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.apple.grant_file_access = function(params) end
+
+---@class paneflow.server.apple.privacy_status.params
+
+---@class paneflow.server.apple.privacy_status.result
+---@field responsible_path? string
+---@field services table[]
+
+---Report Apple privacy services. The service list is empty on Windows and Linux. Local control only.
+---@param params paneflow.server.apple.privacy_status.params?
+---@return paneflow.server.apple.privacy_status.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.apple.privacy_status = function(params) end
+
 ---@class paneflow.server.pairing
 paneflow.server.pairing = {}
 

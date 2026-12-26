@@ -86,6 +86,7 @@ macro_rules! method {
 }
 
 pub mod announcements;
+pub mod apple_privacy;
 pub mod availability;
 pub mod clients;
 pub mod closing;
@@ -313,6 +314,8 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<hosts::HostsPut>(),
         Descriptor::of::<hosts::HostsPatch>(),
         Descriptor::of::<hosts::HostsRemove>(),
+        Descriptor::of::<apple_privacy::GrantFileAccess>(),
+        Descriptor::of::<apple_privacy::ReadPrivacyStatus>(),
         Descriptor::of::<host::DataConnect>(),
         Descriptor::of::<surface::Event>(),
         Descriptor::of::<session::SurfaceOwn>(),

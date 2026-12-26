@@ -24757,6 +24757,200 @@
       "summary": "Remove a saved server by ID. Paired servers require local control."
     },
     {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "files": [
+              {
+                "path": "/tmp/note.txt"
+              }
+            ]
+          },
+          "result": {
+            "files": [
+              {
+                "access": "readable",
+                "path": "/tmp/note.txt"
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.apple.grant_file_access",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "FileAccessRequest": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "An absolute local path",
+                "type": "string"
+              },
+              "token": {
+                "description": "Optional Apple access token. Ignored outside macOS.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/$defs/FileAccessRequest"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "GrantFileAccessParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$defs": {
+          "FileAccess": {
+            "enum": [
+              "readable",
+              "granted",
+              "denied"
+            ],
+            "type": "string"
+          },
+          "FileAccessResult": {
+            "properties": {
+              "access": {
+                "$ref": "#/$defs/FileAccess"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "access"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/$defs/FileAccessResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "GrantFileAccessOutput",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Check whether the server can read local paths. Local control only."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "services": []
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.apple.privacy_status",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$defs": {
+          "PrivacyServiceStatus": {
+            "properties": {
+              "service": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/PrivacyStatus"
+              }
+            },
+            "required": [
+              "service",
+              "status"
+            ],
+            "type": "object"
+          },
+          "PrivacyStatus": {
+            "enum": [
+              "granted",
+              "denied",
+              "not_determined",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "responsible_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "services": {
+            "description": "An empty list outside macOS",
+            "items": {
+              "$ref": "#/$defs/PrivacyServiceStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "services"
+        ],
+        "title": "PrivacyStatusOutput",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Report Apple privacy services. The service list is empty on Windows and Linux. Local control only."
+    },
+    {
       "audience": "anyone",
       "examples": [
         {

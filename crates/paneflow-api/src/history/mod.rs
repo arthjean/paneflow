@@ -1,5 +1,6 @@
 mod announcements;
 mod answered_pings;
+mod apple_diagnostics;
 mod arrangement;
 mod availability;
 mod client_scripts;
@@ -57,7 +58,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = host_edits::REVISION;
+pub const API_REVISION: u32 = apple_diagnostics::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -305,6 +306,7 @@ impl History {
                 layout_guards::revision(),
                 key_actions::revision(),
                 host_edits::revision(),
+                apple_diagnostics::revision(),
             ],
         }
     }

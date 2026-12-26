@@ -3389,6 +3389,12 @@ impl HostApi {
             return self.stop(call.principal, params);
         }
         let local_owner = self.origin.is_local() && principal.is_outside_every_pane();
+        if super::apple_privacy::handles(method) {
+            if !matches!(self.origin, Origin::Local) || !principal.is_outside_every_pane() {
+                return Err(local_control_required(method));
+            }
+            return super::apple_privacy::call(method, params);
+        }
         if method.starts_with("server.tailscale.") {
             if !matches!(self.origin, Origin::Local) || !principal.is_outside_every_pane() {
                 return Err(ApiError::new(ErrorCode::Refused, "Local control required."));

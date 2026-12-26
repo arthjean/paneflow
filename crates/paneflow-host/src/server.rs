@@ -40,6 +40,7 @@ use paneflow_peer::{Membership, PeerRead};
 
 pub(crate) mod api_lane;
 pub use api_lane::{DeclaredHosts, RemoteAccess, remote_front_door};
+mod apple_privacy;
 mod identity;
 pub(crate) mod in_process;
 pub(crate) mod network;

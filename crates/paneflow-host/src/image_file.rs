@@ -11,6 +11,11 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const PNG_CHUNK_FRAME: usize = 12;
 const PNG_HEADER_BYTES: usize = 13;
 
+#[cfg(windows)]
+pub(crate) fn plain_windows_path(path: &[u8]) -> Result<PathBuf> {
+    platform::local_path(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Medium {
     File,
