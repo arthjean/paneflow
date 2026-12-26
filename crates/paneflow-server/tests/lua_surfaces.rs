@@ -1,4 +1,6 @@
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::{API_MIN_REVISION, API_REVISION};
@@ -116,6 +118,74 @@ fn setup(contents: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     )
     .unwrap();
     (home, module)
+}
+
+#[test]
+fn the_internal_lua_helper_negotiates_and_serves_calls_over_standard_streams() {
+    let (home, module) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'control_only',
+            create = function(self) self.state.label = settings.label end,
+            methods = { read = function(self, args) return self.state.label .. args.suffix end },
+            draw = function() end,
+        }
+    "#,
+    );
+    let mut command = Command::new(server_executable());
+    command
+        .args(["__internal", paneflow_script::lua_plugin::COMMAND, "--root"])
+        .arg(home.path())
+        .arg("--file")
+        .arg(module)
+        .current_dir(home.path())
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        command.env("SystemRoot", root);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let frames = [
+        json!({"type":"hello", "api_revision":4, "api_min_revision":3, "name":"control-fixture", "paneflow_version":"test", "state_dir":home.path(), "scratch_dir":home.path(), "settings":{"label":"control"}}),
+        json!({"type":"block.create", "id":1, "timeout_ms":1000, "block_id":"one", "session_id":"test", "creator":"control_only", "flavor":"plain", "options":{}}),
+        json!({"type":"block.call", "id":2, "timeout_ms":1000, "block_id":"one", "method":"read", "args":{"suffix":" through stdin"}}),
+        json!({"type":"block.close", "id":3, "timeout_ms":1000, "block_id":"one"}),
+        json!({"type":"shutdown", "grace_ms":1000}),
+    ];
+    let written = frames
+        .iter()
+        .try_for_each(|frame| writeln!(input, "{frame}"));
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    written.unwrap();
+    let responses: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(responses[0]["type"], "welcome");
+    assert_eq!(responses[0]["creators"][0]["name"], "control_only");
+    let replies: Vec<_> = responses
+        .iter()
+        .filter(|frame| frame["type"] == "reply")
+        .collect();
+    assert_eq!(replies.len(), 3);
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["id"], index + 1);
+        assert!(reply.get("error").is_none(), "{reply}");
+    }
+    assert_eq!(replies[1]["result"], "control through stdin");
+    assert_eq!(responses.last().unwrap()["type"], "stopping");
 }
 
 #[test]
