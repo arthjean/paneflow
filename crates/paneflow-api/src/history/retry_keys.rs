@@ -24,8 +24,9 @@ mod tests {
         };
         for method in crate::retry::METHODS {
             let keyless = history.method_since(method);
-            assert_eq!(since(method, json!("k")), REVISION, "{method}");
-            assert_eq!(since(method, json!(1)), REVISION, "{method}");
+            let keyed = REVISION.max(keyless);
+            assert_eq!(since(method, json!("k")), keyed, "{method}");
+            assert_eq!(since(method, json!(1)), keyed, "{method}");
             assert_eq!(since(method, json!(null)), keyless, "{method}");
             assert_eq!(since(method, json!("")), keyless, "{method}");
         }

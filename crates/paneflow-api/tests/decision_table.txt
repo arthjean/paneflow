@@ -320,6 +320,10 @@ server.status host window allowed:instance allowed:instance none
 server.status host pane allowed:instance allowed:instance none
 server.status host external allowed:instance allowed:instance none
 server.status host unverified refused:unverified_caller refused:unverified_caller none
+server.plugin_restart host window allowed:instance allowed:instance none
+server.plugin_restart host pane allowed:instance allowed:instance none
+server.plugin_restart host external allowed:instance allowed:instance none
+server.plugin_restart host unverified refused:unverified_caller refused:unverified_caller none
 server.stop host window allowed:instance allowed:instance none
 server.stop host pane allowed:instance allowed:instance none
 server.stop host external allowed:instance allowed:instance none
@@ -396,6 +400,11 @@ keymap.list worker window allowed:instance allowed:instance none
 keymap.list worker pane allowed:instance allowed:instance none
 keymap.list worker external allowed:instance allowed:instance none
 keymap.list worker unverified refused:unverified_caller refused:unverified_caller none
+session.reconnect worker window allowed:instance allowed:instance none
+session.reconnect worker pane refused:principal_refused refused:principal_refused none
+session.reconnect worker external refused:principal_refused refused:principal_refused none
+session.reconnect worker unverified refused:unverified_caller refused:unverified_caller none
+session.reconnect worker worker refused:principal_refused refused:principal_refused none
 prompt.request worker window allowed:instance allowed:instance none
 prompt.request worker pane allowed:instance allowed:instance none
 prompt.request worker external allowed:instance allowed:instance none
@@ -420,6 +429,10 @@ surface_type.list worker window allowed:instance allowed:instance none
 surface_type.list worker pane allowed:instance allowed:instance none
 surface_type.list worker external allowed:instance allowed:instance none
 surface_type.list worker unverified refused:unverified_caller refused:unverified_caller none
+surface.open worker window allowed:instance allowed:instance none
+surface.open worker pane allowed:instance allowed:instance none
+surface.open worker external allowed:instance allowed:instance none
+surface.open worker unverified refused:unverified_caller refused:unverified_caller none
 surface.create worker window allowed:instance allowed:instance none
 surface.create worker pane allowed:instance allowed:instance none
 surface.create worker external allowed:instance allowed:instance none
