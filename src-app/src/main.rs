@@ -350,6 +350,7 @@ struct PaneFlowApp {
     pub(crate) sidebar_customize_menu_open: bool,
     title_bar_customize_menu: Option<Point<Pixels>>,
     pub(crate) activity: std::cell::RefCell<crate::app::activity::ActivityView>,
+    pub(crate) status_alerts: crate::app::status_alerts::StatusAlerts,
     pub(crate) sidebar_space_menu_open: bool,
     tab_menu_open: Option<TabContextMenu>,
     detached_menu: Option<crate::app::sidebar::detached::DetachedMenu>,

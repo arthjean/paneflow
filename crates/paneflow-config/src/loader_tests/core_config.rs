@@ -225,7 +225,7 @@ fn test_retired_all_screens_value_loads_as_primary_screen() {
         config
             .agent_panel
             .expect("agent_panel block")
-            .resolved_notify_when_agent_waiting(),
-        crate::schema::NotifyWhenAgentWaiting::PrimaryScreen
+            .notify_when_agent_waiting,
+        Some(crate::schema::NotifyWhenAgentWaiting::PrimaryScreen)
     );
 }

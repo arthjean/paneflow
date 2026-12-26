@@ -70,12 +70,7 @@ impl PaneFlowApp {
                     return;
                 };
                 if let (None, Some(path)) = read_stop_summary(params) {
-                    Self::schedule_transcript_turn_end(
-                        Some((workspace_id, session_key)),
-                        path,
-                        None,
-                        cx,
-                    );
+                    Self::schedule_transcript_turn_end((workspace_id, session_key), path, cx);
                 }
             }
             _ => {}

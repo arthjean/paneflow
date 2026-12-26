@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 
 use gpui::{App, Context, Entity, Window};
+use paneflow_config::schema::NotificationsConfig;
 use paneflow_host::pane_facts::ProgramRecord;
 
 use crate::PaneFlowApp;
+use crate::app::status_alerts::status_shown;
 use crate::pane_state::{PaneState, Receipt, SeenRecords};
 use crate::terminal::TerminalView;
 
@@ -69,20 +71,30 @@ pub(crate) fn now_ms() -> u64 {
         })
 }
 
-pub(crate) fn headline(
-    records: &[ProgramRecord],
+pub(crate) fn headline<'a>(
+    records: &'a [ProgramRecord],
+    notifications: &NotificationsConfig,
     seen: impl Fn(&ProgramRecord) -> bool,
     kept: impl Fn(&ProgramRecord) -> bool,
-) -> Option<(&ProgramRecord, PaneState)> {
-    records
+) -> Option<(&'a ProgramRecord, PaneState)> {
+    let needs_you = records
         .iter()
         .filter_map(|record| {
             let state = PaneState::of_record(&record.state);
             let hidden = state == PaneState::Idle
+                || !status_shown(notifications, state)
                 || (state.stays_until_seen() && seen(record) && !kept(record));
             (!hidden).then_some((record, state))
         })
-        .max_by_key(|(record, state)| (*state, record.updated_at_ms))
+        .max_by_key(|(record, state)| (*state, record.updated_at_ms));
+    needs_you.or_else(|| {
+        records
+            .iter()
+            .filter(|record| PaneState::of_record(&record.state) <= PaneState::Done)
+            .max_by_key(|record| record.updated_at_ms)
+            .filter(|_| notifications.idle_in_activity_enabled())
+            .map(|record| (record, PaneState::Idle))
+    })
 }
 
 pub(crate) fn detail_of(record: &ProgramRecord, state: PaneState) -> String {
@@ -107,7 +119,7 @@ pub(crate) struct ActivityView {
 
 impl PaneFlowApp {
     pub(crate) fn activity_view_open(&self) -> bool {
-        self.activity.borrow().open
+        self.activity.borrow().open && self.cached_config.notifications.tab_activity_enabled()
     }
 
     pub(crate) fn focused_terminal(&self, cx: &App) -> Option<Entity<TerminalView>> {
@@ -118,6 +130,10 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn activity_rows(&self, cx: &App) -> Vec<ActivityRow> {
+        let notifications = &self.cached_config.notifications;
+        if !notifications.tab_activity_enabled() {
+            return Vec::new();
+        }
         let seen = cx.try_global::<SeenRecords>();
         let activity = self.activity.borrow();
         let prefer_generated = crate::pane_text::prefer_generated_titles(cx);
@@ -131,6 +147,7 @@ impl PaneFlowApp {
                     let session = state.session_id.as_str();
                     let Some((record, row_state)) = headline(
                         &state.pane_facts.program_records,
+                        notifications,
                         |record| seen.is_some_and(|seen| seen.is_seen(session, record)),
                         |record| activity.kept.contains(&Receipt::of(session, record)),
                     ) else {
@@ -177,9 +194,11 @@ impl PaneFlowApp {
             let live = self.live_receipts(cx);
             let mut activity = self.activity.borrow_mut();
             activity.kept.retain(|receipt| live.contains(receipt));
-            activity
-                .kept
-                .extend(rows.iter().map(|row| row.receipt.clone()));
+            activity.kept.extend(
+                rows.iter()
+                    .filter(|row| row.state != PaneState::Idle)
+                    .map(|row| row.receipt.clone()),
+            );
         }
         rows
     }
@@ -241,17 +260,39 @@ mod tests {
             record("b", "working", 3),
             record("c", "working", 5),
         ];
-        let (headline, state) = headline(&records, |_| false, |_| false).expect("a row");
-        assert_eq!((headline.id.as_str(), state), ("c", PaneState::Working));
+        let named = |notifications: &NotificationsConfig| {
+            headline(&records, notifications, |_| false, |_| false)
+                .map(|(record, state)| (record.id.clone(), state))
+        };
+        assert_eq!(
+            named(&NotificationsConfig::default()),
+            Some(("c".to_string(), PaneState::Working))
+        );
+        assert_eq!(
+            named(&NotificationsConfig {
+                status_working: Some(false),
+                ..Default::default()
+            }),
+            Some(("a".to_string(), PaneState::Done)),
+            "a status turned off never leads"
+        );
     }
 
     #[test]
-    fn a_seen_result_has_no_headline_unless_kept_and_idle_never_has_one() {
+    fn a_seen_result_is_idle_unless_kept_and_idle_panes_follow_their_switch() {
         let records = [record("a", "done", 9), record("b", "idle", 12)];
-        assert!(headline(&records, |_| true, |_| false).is_none());
-        let (kept, state) = headline(&records, |_| true, |_| true).expect("kept");
+        let shown = NotificationsConfig::default();
+        let hidden = NotificationsConfig {
+            idle_in_activity: Some(false),
+            ..Default::default()
+        };
+        assert!(headline(&records, &hidden, |_| true, |_| false).is_none());
+        let (idle, state) = headline(&records, &shown, |_| true, |_| false).expect("idle");
+        assert_eq!((idle.id.as_str(), state), ("b", PaneState::Idle));
+        let (kept, state) = headline(&records, &hidden, |_| true, |_| true).expect("kept");
         assert_eq!((kept.id.as_str(), state), ("a", PaneState::Done));
-        assert!(headline(&[record("b", "idle", 1)], |_| false, |_| true).is_none());
+        assert!(headline(&records[1..], &hidden, |_| false, |_| true).is_none());
+        assert!(headline(&[], &shown, |_| false, |_| false).is_none());
     }
 
     #[test]

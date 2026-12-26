@@ -993,6 +993,7 @@ fn styled_select_menu(id: ElementId, ui: crate::theme::ColorPalette) -> SelectMe
             .min_h_0()
             .overflow_y_scroll(),
         entries: Vec::new(),
+        preview: None,
     }
 }
 
@@ -1066,6 +1067,7 @@ fn styled_select_option(
 }
 
 type SelectHandler = std::rc::Rc<dyn Fn(&(), &mut gpui::Window, &mut gpui::App)>;
+type SelectPreview = std::rc::Rc<dyn Fn(usize, &mut gpui::App)>;
 
 enum SelectEntry {
     Element(AnyElement),
@@ -1080,6 +1082,7 @@ pub struct SelectMenu {
     shell: Stateful<Div>,
     list: Stateful<Div>,
     entries: Vec<SelectEntry>,
+    preview: Option<SelectPreview>,
 }
 
 impl SelectMenu {
@@ -1090,6 +1093,11 @@ impl SelectMenu {
     ) -> Self {
         self.entries
             .push(SelectEntry::Option(row, std::rc::Rc::new(on_select)));
+        self
+    }
+
+    pub(crate) fn on_preview(mut self, preview: impl Fn(usize, &mut gpui::App) + 'static) -> Self {
+        self.preview = Some(std::rc::Rc::new(preview));
         self
     }
 }
@@ -1142,6 +1150,7 @@ struct SelectKeyboard {
     focus: gpui::FocusHandle,
     restore: Option<gpui::FocusHandle>,
     highlighted: Option<usize>,
+    previewed: Option<usize>,
     scroll: gpui::ScrollHandle,
 }
 
@@ -1155,8 +1164,24 @@ impl SelectKeyboard {
             focus,
             restore,
             highlighted: None,
+            previewed: None,
             scroll: gpui::ScrollHandle::new(),
         }
+    }
+}
+
+fn preview_select_option(
+    state: &gpui::Entity<SelectKeyboard>,
+    preview: Option<&SelectPreview>,
+    index: usize,
+    cx: &mut gpui::App,
+) {
+    let Some(preview) = preview else {
+        return;
+    };
+    let changed = state.update(cx, |state, _| state.previewed.replace(index) != Some(index));
+    if changed {
+        preview(index, cx);
     }
 }
 
@@ -1178,6 +1203,7 @@ impl RenderOnce for SelectMenu {
             shell,
             list,
             entries,
+            preview,
             ..
         } = self;
         if !entries
@@ -1213,12 +1239,19 @@ impl RenderOnce for SelectMenu {
                     let index = handlers.len();
                     let click_state = state.clone();
                     let click_handler = handler.clone();
+                    let hover_state = state.clone();
+                    let hover_preview = preview.clone();
                     option_children.push(children.len());
                     handlers.push(handler);
                     children.push(
                         placed_option(row, index, count)
                             .when(highlighted == Some(index), |row| {
                                 row.bg(highlight).rounded(action_menu::ROW_RADIUS)
+                            })
+                            .when_some(hover_preview, |row, preview| {
+                                row.on_mouse_move(move |_, _, cx| {
+                                    preview_select_option(&hover_state, Some(&preview), index, cx);
+                                })
                             })
                             .on_activate(move |_, window, cx| {
                                 restore_select_focus(&click_state, window, cx);
@@ -1250,6 +1283,7 @@ impl RenderOnce for SelectMenu {
                             state.scroll.scroll_to_item(child);
                             cx.notify();
                         });
+                        preview_select_option(&key_state, preview.as_ref(), index, cx);
                         cx.stop_propagation();
                     }
                     SelectKey::Choose(index) => {

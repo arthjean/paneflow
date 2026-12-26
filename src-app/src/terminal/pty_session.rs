@@ -212,6 +212,8 @@ pub struct TerminalState {
     pub(super) shell_quoting: ShellQuoting,
     pub(super) pending_clipboard_ops: Vec<String>,
     pub(super) pending_notifications: Vec<ProgramNotification>,
+    pub(super) bell_rang: bool,
+    pub(super) progress_started: bool,
     pub(super) pending_host_notices: Vec<String>,
     pub(super) host_notices_over: Vec<&'static str>,
     pub(super) return_to_bottom: Option<UserScroll>,
@@ -551,6 +553,8 @@ impl TerminalState {
             shell_quoting,
             pending_clipboard_ops: Vec::new(),
             pending_notifications: Vec::new(),
+            bell_rang: false,
+            progress_started: false,
             pending_host_notices: Vec::new(),
             host_notices_over: Vec::new(),
             return_to_bottom: None,
@@ -616,6 +620,7 @@ impl TerminalState {
             self.progress = None;
             self.progress_reported_at = None;
         } else {
+            self.progress_started |= self.progress.is_none();
             self.progress = Some(neutral_progress(report));
             self.progress_reported_at = Some(now);
         }
@@ -692,6 +697,10 @@ impl TerminalState {
                     }
                     self.pending_notifications.push(notification);
                 }
+            }
+            GhosttyUiEvent::Bell(events) => {
+                events.acknowledge_bell();
+                self.bell_rang = true;
             }
             GhosttyUiEvent::Clipboard(events) => {
                 for copy in events.take_clipboard() {

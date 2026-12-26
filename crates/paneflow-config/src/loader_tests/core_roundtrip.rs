@@ -66,6 +66,7 @@ fn test_serialization_roundtrip() {
         telemetry: None,
         terminal: None,
         agent_panel: None,
+        notifications: crate::schema::NotificationsConfig::default(),
         agents: None,
         usage: None,
         external_editor: None,

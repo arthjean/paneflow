@@ -104,6 +104,8 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub agent_panel: Option<AgentPanelConfig>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub notifications: super::NotificationsConfig,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub agents: Option<AgentsConfig>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub usage: Option<UsageConfig>,
@@ -830,7 +832,7 @@ where
     Ok(Some(style))
 }
 
-fn lenient_value_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(super) fn lenient_value_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: DeserializeOwned + Default,

@@ -62,16 +62,32 @@ const NAV_GROUPS: &[NavGroup] = &[
                 section: SettingsSection::General,
                 label: "General",
                 icon: "icons/settings/nav/general.svg",
+                keywords: &["window", "decorations", "mode", "permissions", "bypass"],
+            },
+            NavItem {
+                section: SettingsSection::Notifications,
+                label: "Notifications",
+                icon: "icons/settings/nav/notifications.svg",
                 keywords: &[
-                    "window",
-                    "decorations",
-                    "mode",
-                    "permissions",
-                    "bypass",
-                    "notifications",
-                    "native",
-                    "toast",
+                    "alert",
+                    "banner",
                     "bell",
+                    "count",
+                    "dot",
+                    "idle",
+                    "mute",
+                    "native",
+                    "needs attention",
+                    "osc 777",
+                    "osc 7501",
+                    "permission",
+                    "question",
+                    "silence",
+                    "spinner",
+                    "toast",
+                    "unread",
+                    "volume",
+                    "waiting",
                 ],
             },
             NavItem {
@@ -250,6 +266,7 @@ fn first_matching_section(query: &str, shortcuts: &[ShortcutEntry]) -> Option<Se
 pub(crate) fn section_title(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::General => "General",
+        SettingsSection::Notifications => "Notifications",
         SettingsSection::Appearance => "Themes",
         SettingsSection::Shortcuts => "Shortcuts",
         SettingsSection::Terminal => "Terminal",
@@ -606,6 +623,7 @@ impl PaneFlowApp {
         }
         let body = match section {
             SettingsSection::General => self.render_general_content(window, cx).into_any_element(),
+            SettingsSection::Notifications => self.render_notifications_content(cx),
             SettingsSection::Appearance => self
                 .render_appearance_content(window, cx)
                 .into_any_element(),

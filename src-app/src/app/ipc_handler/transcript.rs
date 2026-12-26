@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) struct TranscriptTurnEndNotification {
-    pub(super) agent: TerminalAgent,
-    pub(super) title: String,
-    pub(super) space: Option<String>,
-    pub(super) config: PaneFlowConfig,
-    pub(super) seen: bool,
-}
-
 fn read_last_result(params: &serde_json::Value) -> Option<String> {
     let hook = params.get("hook_payload");
     let raw = ["last_result", "summary", "result"].iter().find_map(|k| {
@@ -97,31 +89,15 @@ fn extract_last_result_capped(path: &std::path::Path, cap: u64) -> Option<String
 
 impl PaneFlowApp {
     pub(super) fn schedule_transcript_turn_end(
-        update_target: Option<(u64, u32)>,
+        (ws_id, session_key): (u64, u32),
         path: std::path::PathBuf,
-        notification: Option<TranscriptTurnEndNotification>,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let extracted =
                     smol::unblock(move || extract_last_result_from_transcript(&path)).await;
-                if let Some(notification) = notification {
-                    cx.update(|cx| {
-                        desktop_notifications::fire_desktop_notification(
-                            DesktopNotification::turn_finished(
-                                notification.agent,
-                                &notification.title,
-                                extracted.as_deref(),
-                                notification.space.as_deref(),
-                            ),
-                            &notification.config,
-                            notification.seen,
-                            cx,
-                        );
-                    });
-                }
-                let (Some((ws_id, session_key)), Some(text)) = (update_target, extracted) else {
+                let Some(text) = extracted else {
                     return;
                 };
                 cx.update(|cx| {

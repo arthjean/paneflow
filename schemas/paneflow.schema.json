@@ -921,13 +921,111 @@
     },
     "agent_panel": {
       "type": ["object", "null"],
-      "description": "Agents-view notification settings.",
+      "description": "Retired notification switch, read only while notifications.system_notifications is unset.",
       "additionalProperties": false,
       "properties": {
         "notify_when_agent_waiting": {
           "type": ["string", "null"],
           "enum": ["PrimaryScreen", "AllScreens", "Never", null],
           "default": "Never"
+        }
+      }
+    },
+    "notifications": {
+      "type": ["object", "null"],
+      "description": "Sounds, status dots, system notifications and the taskbar badge. Set from Settings > Notifications.",
+      "additionalProperties": false,
+      "properties": {
+        "mute_all": {
+          "type": ["boolean", "null"],
+          "description": "Silence every sound: the terminal bell, status changes, terminal notifications and previews.",
+          "default": false
+        },
+        "volume": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Volume of every Paneflow sound, from 0 to 1.",
+          "default": 1
+        },
+        "terminal_bell": {
+          "type": ["boolean", "null"],
+          "description": "Play a bell when a program rings the terminal bell.",
+          "default": true
+        },
+        "status_working": {
+          "type": ["boolean", "null"],
+          "description": "Show when a program is busy or reports progress. Turning this off hides it in tabs and Activity, and stops its sound.",
+          "default": true
+        },
+        "status_blocked": {
+          "type": ["boolean", "null"],
+          "description": "Show when a program needs you to respond. Turning this off hides it in tabs and Activity, and stops its sound and notifications.",
+          "default": true
+        },
+        "status_error": {
+          "type": ["boolean", "null"],
+          "description": "Show when a program reports that something went wrong. Turning this off hides it in tabs and Activity, and stops its sound and notifications.",
+          "default": true
+        },
+        "status_done": {
+          "type": ["boolean", "null"],
+          "description": "Show when a program finishes a task. Turning this off hides it in tabs and Activity, and stops its sound and notifications.",
+          "default": true
+        },
+        "sound_working": {
+          "type": ["string", "null"],
+          "enum": ["none", "attention", "warning", "error", "success", "ready", "loading", "tap", null],
+          "description": "Sound played when a program in a background tab starts working.",
+          "default": "loading"
+        },
+        "sound_blocked": {
+          "type": ["string", "null"],
+          "enum": ["none", "attention", "warning", "error", "success", "ready", "loading", "tap", null],
+          "description": "Sound played when a program in a background tab needs input.",
+          "default": "attention"
+        },
+        "sound_error": {
+          "type": ["string", "null"],
+          "enum": ["none", "attention", "warning", "error", "success", "ready", "loading", "tap", null],
+          "description": "Sound played when a program in a background tab fails.",
+          "default": "error"
+        },
+        "sound_done": {
+          "type": ["string", "null"],
+          "enum": ["none", "attention", "warning", "error", "success", "ready", "loading", "tap", null],
+          "description": "Sound played when a program in a background tab finishes.",
+          "default": "success"
+        },
+        "tab_activity": {
+          "type": ["boolean", "null"],
+          "description": "Show dots on tabs when a program in them is working, needs attention, fails or finishes. Turning this off also turns off Activity.",
+          "default": true
+        },
+        "idle_in_activity": {
+          "type": ["boolean", "null"],
+          "description": "Keep tabs whose programs report that they are idle in Activity, even after you have seen them.",
+          "default": true
+        },
+        "animate_blocked_tabs": {
+          "type": ["boolean", "null"],
+          "description": "Bounce the icon of a tab that needs you. The dot always shows.",
+          "default": true
+        },
+        "system_notifications": {
+          "type": ["boolean", "null"],
+          "description": "Send a notification when a program needs you, fails or finishes while Paneflow is in the background. Click it to open the tab. When unset, agent_panel.notify_when_agent_waiting set to Never keeps it off.",
+          "default": true
+        },
+        "taskbar_badge": {
+          "type": ["boolean", "null"],
+          "description": "Show on the Paneflow taskbar button or Dock icon how many tabs have a program that is blocked, failed or finished that you have not seen.",
+          "default": true
+        },
+        "terminal_notifications": {
+          "type": ["boolean", "null"],
+          "description": "Let programs send notifications with OSC 9 or OSC 777.",
+          "default": true
         }
       }
     },

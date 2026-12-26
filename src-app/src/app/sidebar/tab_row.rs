@@ -2,6 +2,7 @@ use super::*;
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
+use crate::ui_primitives::interface_style::{self, Shape};
 
 pub(super) fn tab_row_status_slot_width() -> f32 {
     (SIDEBAR_LANE_GLYPH_SIZE + SIDEBAR_GLYPH_EDGE_SPACE)
@@ -98,6 +99,24 @@ impl PaneFlowApp {
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let style = match interface_style::shape() {
+            Shape::Rounded => Shape::Classic,
+            style => style,
+        };
+        interface_style::scoped(style, || {
+            self.build_tab_row(ws_idx, tab_idx, cursor, ui, cx)
+        })
+    }
+
+    fn build_tab_row(
+        &self,
+        ws_idx: usize,
+        tab_idx: usize,
+        cursor: bool,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let row_style = interface_style::shape();
         let ws = &self.workspaces[ws_idx];
         let ws_id = ws.id;
         let tab = &ws.tabs()[tab_idx];
@@ -119,7 +138,12 @@ impl PaneFlowApp {
         let focused_pane = panes
             .first()
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
-        let tab_state = crate::pane_state::of_tab(tab, cx);
+        let notifications = self.cached_config.notifications;
+        let tab_state = if notifications.tab_activity_enabled() {
+            crate::pane_state::of_tab(tab, cx)
+        } else {
+            crate::pane_state::PaneState::Idle
+        };
         let alert = match tab_state {
             crate::pane_state::PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
             crate::pane_state::PaneState::Error => Some(pane_fan::FanAlert::Errored),
@@ -154,6 +178,7 @@ impl PaneFlowApp {
                         .then(crate::app::constants::status_working_color),
                     dot_ring: if light { gpui::white() } else { ui.background },
                     on_screen: is_active_tab && is_active_workspace,
+                    animated: notifications.animate_blocked_tabs_enabled(),
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
                     lifted: self.sidebar_tab_drag.is_lifted(
                         tab_id,
@@ -353,15 +378,17 @@ impl PaneFlowApp {
         let muted_mark = tab.muted && !working;
         let row = sidebar_row_skin(row_shell, tab_group, shape, resting_bg, None)
             .animated_hover_element(move |row, reveal| {
-                let close_button = sidebar_hover_revealed_glyph_button(
-                    SharedString::from(format!("tab-close-{tab_id}")),
-                    "icons/close.svg",
-                    "Close tab".into(),
-                    reveal,
-                    SIDEBAR_GLYPH_EDGE_SPACE,
-                    ui,
-                    close_tab,
-                );
+                let close_button = interface_style::scoped(row_style, || {
+                    sidebar_hover_revealed_glyph_button(
+                        SharedString::from(format!("tab-close-{tab_id}")),
+                        "icons/close.svg",
+                        "Close tab".into(),
+                        reveal,
+                        SIDEBAR_GLYPH_EDGE_SPACE,
+                        ui,
+                        close_tab,
+                    )
+                });
                 let trailing = if working || muted_mark {
                     let rest = if working {
                         lane::render_working_dots(text_color, 1. - reveal)
@@ -400,20 +427,22 @@ impl PaneFlowApp {
                     }
                 };
                 let hovered = hovered_bg.filter(|_| reveal > 0.);
-                row.extend(
-                    hovered
-                        .map(|fill| sidebar_row_hover_fill(shape, fill, reveal))
-                        .into_iter()
-                        .chain(hovered.map(|_| {
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .opacity(reveal)
-                                .child(sidebar_hover_edge(ui))
-                                .into_any_element()
-                        }))
-                        .chain([title_row]),
-                );
+                interface_style::scoped(row_style, || {
+                    row.extend(
+                        hovered
+                            .map(|fill| sidebar_row_hover_fill(shape, fill, reveal))
+                            .into_iter()
+                            .chain(hovered.map(|_| {
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .opacity(reveal)
+                                    .child(sidebar_hover_edge(ui))
+                                    .into_any_element()
+                            }))
+                            .chain([title_row]),
+                    )
+                });
             })
             .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
             .when(picked > 0., |row| {
@@ -445,7 +474,9 @@ impl PaneFlowApp {
                     .animated_toggle(raised, move |card, lift| {
                         card.style().opacity(lift);
                         if lift > 0. {
-                            card.extend([sidebar_raised_row(ui).into_any_element()]);
+                            let raised =
+                                interface_style::scoped(row_style, || sidebar_raised_row(ui));
+                            card.extend([raised.into_any_element()]);
                         }
                     })
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),

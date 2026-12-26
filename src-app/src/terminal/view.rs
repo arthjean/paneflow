@@ -32,6 +32,7 @@ mod host_attach;
 mod program_resume_restart;
 
 const RENDER_WAKEUP_IMMEDIATELY: bool = true;
+const PROGRESS_KNOWN_ON_ATTACH: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg(debug_assertions)]
 pub(crate) fn probe_enabled() -> bool {
@@ -1691,6 +1692,8 @@ pub enum TerminalEvent {
         title: String,
         body: String,
     },
+    BellRang,
+    ProgressStarted,
     AgentSessionChanged,
 }
 
@@ -2032,6 +2035,14 @@ fn spawn_event_pump_task(
                                     title: notification.title,
                                     body: notification.body,
                                 });
+                            }
+                            if std::mem::take(&mut view.terminal.bell_rang) {
+                                cx.emit(TerminalEvent::BellRang);
+                            }
+                            if std::mem::take(&mut view.terminal.progress_started)
+                                && view.attach_started_at.elapsed() >= PROGRESS_KNOWN_ON_ATTACH
+                            {
+                                cx.emit(TerminalEvent::ProgressStarted);
                             }
 
                             if !view.terminal.remote

@@ -504,6 +504,7 @@ pub(super) struct FanStyle {
     pub(super) dot_ring: Hsla,
     pub(super) on_screen: bool,
     pub(super) flagged: bool,
+    pub(super) animated: bool,
     pub(super) lifted: bool,
 }
 
@@ -555,7 +556,7 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
     if moving {
         want_frame();
     }
-    let animate = !reduce_motion && hops_allowed() && !style.on_screen;
+    let animate = style.animated && !reduce_motion && hops_allowed() && !style.on_screen;
     let bounce = if animate && ordered.iter().any(|pane| pane.alert.is_some()) {
         mark_hop_drawn();
         let elapsed = animation_clock::animation_epoch().elapsed();
@@ -707,6 +708,7 @@ mod tests {
             dot_ring: gpui::black(),
             on_screen,
             flagged: true,
+            animated: true,
             lifted: false,
         }
     }
@@ -784,6 +786,25 @@ mod tests {
         let (fan, dot, hops) = draw_fan(cx, vec![pane(true, false); 2]);
         assert!(fan.is_some());
         assert!(dot.is_none());
+        assert!(!hops);
+    }
+
+    #[gpui::test]
+    fn with_the_animation_switch_off_an_alerted_pane_keeps_its_dot_and_holds_still(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        begin_sidebar_frame(true);
+        let still = FanStyle {
+            animated: false,
+            ..test_style(false)
+        };
+        let blocked = FanPane {
+            alert: Some(FanAlert::NeedsInput),
+            ..pane(false, false)
+        };
+        let (_, dot, hops) =
+            draw_fan_with(cx, vec![blocked], still, "sidebar-pane-fan-needs-input-dot");
+        assert!(dot.is_some());
         assert!(!hops);
     }
 

@@ -208,6 +208,8 @@ fn redraw_group_on_change(
         | TerminalEvent::FontZoomChanged
         | TerminalEvent::FleetSearchRequested { .. }
         | TerminalEvent::ProgramNotification { .. }
+        | TerminalEvent::BellRang
+        | TerminalEvent::ProgressStarted
         | TerminalEvent::AgentSessionChanged
         | TerminalEvent::ShellPromptReady => {}
     })

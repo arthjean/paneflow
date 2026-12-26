@@ -36,6 +36,7 @@ members = [
     "crates/paneflow-serve",
     "crates/paneflow-server",
     "crates/paneflow-shim",
+    "crates/paneflow-sound",
     "crates/paneflow-telemetry",
     "crates/paneflow-terminal-ghostty",
     "crates/paneflow-textdiff",
@@ -108,6 +109,7 @@ paneflow-serve = { path = "crates/paneflow-serve" }
 paneflow-process = { path = "crates/paneflow-process" }
 paneflow-script = { path = "crates/paneflow-script" }
 paneflow-scroll = { path = "crates/paneflow-scroll" }
+paneflow-sound = { path = "crates/paneflow-sound" }
 paneflow-telemetry = { path = "crates/paneflow-telemetry" }
 paneflow-textdiff = { path = "crates/paneflow-textdiff" }
 paneflow-wire = { path = "crates/paneflow-wire" }
@@ -139,6 +141,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.dev.package.paneflow-sound]
+opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3

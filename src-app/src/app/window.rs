@@ -3,6 +3,7 @@ use crate::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SettingsSection {
     General,
+    Notifications,
     Appearance,
     Shortcuts,
     Terminal,
@@ -95,6 +96,7 @@ pub(crate) enum GeneralDropdown {
     InterfaceStyle,
     BackgroundStyle,
     Appearance,
+    StatusSound(crate::pane_state::PaneState),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -254,9 +256,33 @@ impl PaneFlowApp {
     }
 }
 
+fn open_the_tab_of_a_clicked_notification(
+    view: &Entity<PaneFlowApp>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let view = view.downgrade();
+    let main_window = window.window_handle();
+    crate::agents::notifications::install(
+        move |surface_id, cx| {
+            let opened = main_window.update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |app, cx| {
+                    app.open_surface_from_a_toast(surface_id, window, cx);
+                })
+            });
+            if let Err(error) = opened {
+                log::warn!("a notification click found no window to open: {error}");
+            }
+        },
+        cx,
+    );
+}
+
 pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<PaneFlowApp> {
     let view = cx.new(PaneFlowApp::new);
     startup_trace::mark("app_state_built");
+    open_the_tab_of_a_clicked_notification(&view, window, cx);
     view.update(cx, |_, cx| {
         PaneFlowApp::watch_server_revision(window, cx);
         let weak = cx.weak_entity();

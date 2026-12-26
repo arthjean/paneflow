@@ -96,6 +96,15 @@ impl<'a> Desk<'a> {
         self.cx.read(|cx| terminal.read(cx).surface_id())
     }
 
+    fn hide_idle_processes(&mut self) {
+        let app = self.app.clone();
+        self.cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.cached_config.notifications.idle_in_activity = Some(false);
+            });
+        });
+    }
+
     fn rows(&mut self) -> Vec<ActivityRow> {
         let app = self.app.clone();
         self.cx.update(|_, cx| app.read(cx).activity_rows(cx))
@@ -273,6 +282,7 @@ fn pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows(cx: &m
         return;
     }
     let mut desk = Desk::mount(cx, &[("alpha", 3)]);
+    desk.hide_idle_processes();
     let now = now_ms();
     let idle = desk.report(0, 2, vec![record("", "idle", now, "")]);
     desk.select(0, 0);
@@ -480,6 +490,11 @@ fn pin_a_pane_with_only_idle_records_has_no_activity_row(cx: &mut TestAppContext
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
     let surface = desk.surface(0, 0);
     desk.report(0, 0, vec![record("a", "idle", now_ms(), "")]);
+    assert!(
+        desk.rows().iter().any(|row| row.surface_id == surface),
+        "idle processes are listed until their switch is off"
+    );
+    desk.hide_idle_processes();
     desk.open_activity();
     assert!(desk.rows().iter().all(|row| row.surface_id != surface));
     assert!(desk.painted("activity-empty".to_string()).is_some());

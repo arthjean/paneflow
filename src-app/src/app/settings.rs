@@ -2,6 +2,20 @@ use gpui::{AppContext, Context, KeyDownEvent, ScrollHandle, Window};
 
 use crate::{PaneFlowApp, SettingsSection, config_writer, keybindings};
 
+fn notifications_with(
+    held: paneflow_config::schema::NotificationsConfig,
+    key: &str,
+    value: serde_json::Value,
+) -> serde_json::Value {
+    let mut block = match serde_json::to_value(held) {
+        Ok(serde_json::Value::Object(block)) => block,
+        _ => serde_json::Map::new(),
+    };
+    block.retain(|_, held| !held.is_null());
+    block.insert(key.to_string(), value);
+    serde_json::Value::Object(block)
+}
+
 impl PaneFlowApp {
     pub(crate) fn open_settings_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(SettingsSection::General, window, cx);
@@ -399,37 +413,14 @@ impl PaneFlowApp {
         self.show_toast("Shell updated. New terminals will use it.", cx);
     }
 
-    pub(crate) fn persist_agent_panel_setting(
+    pub(crate) fn persist_notification_setting(
         &mut self,
-        key: &'static str,
+        key: &str,
         value: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
-        match config_writer::with_agent_panel_field(&self.cached_config, key, value.clone()) {
-            Ok(next) => {
-                self.cached_config = next;
-                crate::config_snapshot::publish(&self.cached_config, cx);
-            }
-            Err(_) => {
-                self.show_toast(format!("Could not save setting: agent_panel.{key}"), cx);
-                return;
-            }
-        }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let ok =
-                smol::unblock(move || config_writer::save_agent_panel_field_checked(key, value))
-                    .await;
-            if !ok {
-                log::warn!(
-                    "settings: failed to persist agent_panel.{key}; choice is in-memory only this session"
-                );
-                let _ = this.update(cx, |this, cx| {
-                    this.show_toast(format!("Could not save agent panel setting: {key}"), cx);
-                });
-            }
-        })
-        .detach();
+        let notifications = notifications_with(self.cached_config.notifications, key, value);
+        self.persist_setting(false, "notifications", notifications, cx);
     }
 
     pub(crate) fn handle_settings_key_down(
@@ -829,6 +820,29 @@ pub(crate) fn reconcile_telemetry(old: Option<bool>, new: Option<bool>) -> Telem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notification_setting_joins_the_chosen_ones_without_writing_the_defaults() {
+        let held = paneflow_config::schema::NotificationsConfig {
+            volume: Some(0.7),
+            terminal_bell: Some(true),
+            ..Default::default()
+        };
+        let block = notifications_with(held, "terminal_bell", serde_json::json!(false));
+        assert_eq!(
+            block,
+            serde_json::json!({"volume": 0.7, "terminal_bell": false})
+        );
+        let next = crate::config_writer::with_field(
+            &paneflow_config::schema::PaneFlowConfig::default(),
+            false,
+            "notifications",
+            block,
+        )
+        .expect("a kept block");
+        assert_eq!(next.notifications.volume(), 0.7);
+        assert!(!next.notifications.terminal_bell_enabled());
+    }
 
     #[test]
     fn a_background_style_reaches_memory_only_after_its_latest_save_is_written() {

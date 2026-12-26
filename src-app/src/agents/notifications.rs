@@ -2,13 +2,14 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
 use gpui::{App, WindowId};
-use paneflow_config::schema::{AgentPanelConfig, NotifyWhenAgentWaiting, PaneFlowConfig};
 
-use crate::agent_launcher::TerminalAgent;
 #[cfg(target_os = "windows")]
 use crate::windows_app_identity::PANEFLOW_WINDOWS_AUMID;
 
-const NOTIFICATION_DETAIL_CAP_CHARS: usize = 512;
+#[cfg(target_os = "linux")]
+mod linux;
+
+const TAG_PREFIX: &str = "paneflow";
 
 #[cfg(target_os = "windows")]
 const PANEFLOW_WINDOWS_NOTIFICATION_ICON_ASSET: &str = "icons/paneflow.png";
@@ -49,15 +50,140 @@ pub(crate) fn is_window_active(window_id: WindowId) -> bool {
         .contains(&window_id)
 }
 
-#[cfg(test)]
-thread_local! {
-    static OFFERED: std::cell::RefCell<Vec<(String, bool)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Toast {
+    pub(crate) tag: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) urgent: bool,
+}
+
+pub(crate) fn surface_tag(surface_id: u64) -> String {
+    format!("{TAG_PREFIX}-{}-{surface_id}", std::process::id())
+}
+
+fn surface_of_tag(tag: &str) -> Option<u64> {
+    let (process, surface) = tag
+        .strip_prefix(TAG_PREFIX)?
+        .strip_prefix('-')?
+        .split_once('-')?;
+    (process.parse() == Ok(std::process::id()))
+        .then(|| surface.parse().ok())
+        .flatten()
 }
 
 #[cfg(test)]
-pub(crate) fn take_offered_notifications() -> Vec<(String, bool)> {
+thread_local! {
+    static OFFERED: std::cell::RefCell<Vec<Toast>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ON_SCREEN: std::cell::RefCell<Vec<Toast>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_offered_toasts() -> Vec<Toast> {
     OFFERED.with(|offered| std::mem::take(&mut *offered.borrow_mut()))
+}
+
+#[cfg(test)]
+pub(crate) fn toasts_on_screen() -> Vec<Toast> {
+    ON_SCREEN.with(|shown| shown.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) fn show(toast: Toast, _cx: &App) {
+    OFFERED.with(|offered| offered.borrow_mut().push(toast.clone()));
+    ON_SCREEN.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        shown.retain(|held| held.tag != toast.tag);
+        shown.push(toast);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn withdraw(tag: &str, _cx: &App) {
+    ON_SCREEN.with(|shown| shown.borrow_mut().retain(|held| held.tag != tag));
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+pub(crate) fn show(toast: Toast, _cx: &App) {
+    linux::show(toast);
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+pub(crate) fn withdraw(tag: &str, _cx: &App) {
+    linux::withdraw(tag.to_string());
+}
+
+#[cfg(all(not(test), not(target_os = "linux")))]
+pub(crate) fn show(toast: Toast, cx: &App) {
+    if can_reach_the_system() {
+        cx.show_system_notification(gpui::SystemNotification {
+            tag: toast.tag.into(),
+            title: toast.title.into(),
+            body: toast.body.into(),
+            actions: Vec::new(),
+        });
+    }
+}
+
+#[cfg(all(not(test), not(target_os = "linux")))]
+pub(crate) fn withdraw(tag: &str, cx: &App) {
+    if can_reach_the_system() {
+        cx.dismiss_system_notification(tag).detach();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn can_reach_the_system() -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn can_reach_the_system() -> bool {
+    match *MACOS_NOTIFICATION_ROUTE {
+        MacNotificationRoute::UserNotifications => true,
+        MacNotificationRoute::NoAppBundle => {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| {
+                log::warn!(
+                    "paneflow: desktop notifications are off because this process does not run from an app bundle; macOS only delivers them to a bundled app"
+                );
+            });
+            false
+        }
+    }
+}
+
+pub(crate) fn install(mut open_surface: impl FnMut(u64, &mut App) + 'static, cx: &mut App) {
+    #[cfg(target_os = "windows")]
+    {
+        cx.set_app_identity(PANEFLOW_WINDOWS_AUMID, "Paneflow");
+        cx.background_executor()
+            .spawn(async {
+                if let Err(error) = smol::unblock(ensure_windows_app_user_model_id_registered).await
+                {
+                    log::warn!("paneflow: Windows notification identity setup failed: {error}");
+                }
+            })
+            .detach();
+    }
+    #[cfg(target_os = "linux")]
+    cx.spawn(async move |cx| {
+        let clicked = linux::clicked_tags();
+        while let Ok(tag) = clicked.recv().await {
+            if let Some(surface_id) = surface_of_tag(&tag) {
+                cx.update(|cx| open_surface(surface_id, cx));
+            }
+        }
+    })
+    .detach();
+    #[cfg(not(target_os = "linux"))]
+    if can_reach_the_system() {
+        cx.on_system_notification_response(move |response, cx| {
+            if let Some(surface_id) = surface_of_tag(&response.tag) {
+                open_surface(surface_id, cx);
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -66,205 +192,6 @@ pub(crate) fn forget_active_windows() {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clear();
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DesktopNotificationUrgency {
-    Normal,
-    Critical,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DesktopNotification {
-    summary: String,
-    body: String,
-    urgency: DesktopNotificationUrgency,
-}
-
-impl DesktopNotification {
-    pub(crate) fn turn_finished(
-        agent: TerminalAgent,
-        workspace_title: &str,
-        session_summary: Option<&str>,
-        space: Option<&str>,
-    ) -> Self {
-        Self::turn_finished_for(
-            agent.display_name(),
-            workspace_title,
-            session_summary,
-            space,
-        )
-    }
-
-    pub(crate) fn turn_finished_for(
-        runtime_label: &str,
-        workspace_title: &str,
-        session_summary: Option<&str>,
-        space: Option<&str>,
-    ) -> Self {
-        Self {
-            summary: format!("{runtime_label} finished"),
-            body: notification_context_body(workspace_title, session_summary, space),
-            urgency: DesktopNotificationUrgency::Normal,
-        }
-    }
-
-    pub(crate) fn needs_input_for(
-        runtime_label: &str,
-        workspace_title: &str,
-        pane_title: Option<&str>,
-        message: Option<&str>,
-        space: Option<&str>,
-    ) -> Self {
-        Self::attention_for(
-            &format!("{runtime_label} needs input"),
-            workspace_title,
-            pane_title,
-            message,
-            space,
-        )
-    }
-
-    pub(crate) fn failed_for(
-        runtime_label: &str,
-        workspace_title: &str,
-        pane_title: Option<&str>,
-        message: Option<&str>,
-        space: Option<&str>,
-    ) -> Self {
-        Self::attention_for(
-            &format!("{runtime_label} failed"),
-            workspace_title,
-            pane_title,
-            message,
-            space,
-        )
-    }
-
-    fn attention_for(
-        headline: &str,
-        workspace_title: &str,
-        pane_title: Option<&str>,
-        message: Option<&str>,
-        space: Option<&str>,
-    ) -> Self {
-        let workspace = notification_detail(workspace_title);
-        let pane = pane_title
-            .and_then(notification_detail)
-            .filter(|pane| Some(pane) != workspace.as_ref());
-        Self {
-            summary: match (pane, workspace) {
-                (Some(pane), Some(workspace)) => format!("{headline} in {pane} ({workspace})"),
-                (Some(origin), None) | (None, Some(origin)) => format!("{headline} in {origin}"),
-                (None, None) => headline.to_string(),
-            },
-            body: attention_notification_body(workspace_title, message, space),
-            urgency: DesktopNotificationUrgency::Critical,
-        }
-    }
-
-    pub(crate) fn agent_exited(
-        agent: TerminalAgent,
-        workspace_title: &str,
-        exit_code: i32,
-        space: Option<&str>,
-    ) -> Self {
-        Self {
-            summary: format!("{} exited unexpectedly", agent.display_name()),
-            body: agent_exit_notification_body(workspace_title, exit_code, space),
-            urgency: DesktopNotificationUrgency::Critical,
-        }
-    }
-}
-
-pub(crate) fn program_notification(
-    title: String,
-    body: String,
-    pane_title: &str,
-) -> DesktopNotification {
-    let summary = if title.trim().is_empty() {
-        sanitize_notification_message(pane_title)
-    } else {
-        title
-    };
-    DesktopNotification {
-        summary: if summary.trim().is_empty() {
-            "Terminal".to_owned()
-        } else {
-            summary
-        },
-        body,
-        urgency: DesktopNotificationUrgency::Normal,
-    }
-}
-
-pub(crate) fn fire_desktop_notification(
-    notification: DesktopNotification,
-    config: &PaneFlowConfig,
-    seen: bool,
-    cx: &App,
-) {
-    fire_desktop_notification_for_session(notification, config, seen, None, cx);
-}
-
-pub(crate) fn fire_desktop_notification_for_session(
-    notification: DesktopNotification,
-    config: &PaneFlowConfig,
-    seen: bool,
-    session_key: Option<u64>,
-    cx: &App,
-) {
-    #[cfg(test)]
-    OFFERED.with(|offered| {
-        offered
-            .borrow_mut()
-            .push((notification.summary.clone(), seen))
-    });
-    let gate = config.agent_panel.as_ref().map_or(
-        NotifyWhenAgentWaiting::Never,
-        AgentPanelConfig::resolved_notify_when_agent_waiting,
-    );
-    if !should_fire_desktop_notification(gate, seen) {
-        return;
-    }
-    deliver_desktop_notification(notification, session_key, cx);
-}
-
-#[cfg(target_os = "macos")]
-fn deliver_desktop_notification(
-    notification: DesktopNotification,
-    _session_key: Option<u64>,
-    cx: &App,
-) {
-    match *MACOS_NOTIFICATION_ROUTE {
-        MacNotificationRoute::UserNotifications => {
-            cx.show_system_notification(user_notification(notification));
-        }
-        MacNotificationRoute::NoAppBundle => {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| {
-                log::warn!(
-                    "paneflow: desktop notifications are off because this process does not run from an app bundle; macOS only delivers them to a bundled app"
-                );
-            });
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn deliver_desktop_notification(
-    notification: DesktopNotification,
-    session_key: Option<u64>,
-    cx: &App,
-) {
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = smol::unblock(move || show_desktop_notification(notification)).await
-            {
-                report_delivery_failure(session_key, &error);
-            }
-        })
-        .detach();
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -316,121 +243,8 @@ fn main_bundle_identity() -> (Option<String>, Option<std::path::PathBuf>) {
     (identifier, bundle.path())
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn user_notification(notification: DesktopNotification) -> gpui::SystemNotification {
-    static NEXT_TAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = NEXT_TAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    gpui::SystemNotification {
-        tag: format!("paneflow-{}-{serial}", std::process::id()).into(),
-        title: notification.summary.into(),
-        body: notification.body.into(),
-        actions: Vec::new(),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-static NOTIFIER_FAILURES_REPORTED: LazyLock<Mutex<HashSet<u64>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
-#[cfg(not(target_os = "macos"))]
-fn report_delivery_failure(session_key: Option<u64>, error: &str) {
-    if let Some(key) = session_key {
-        let mut reported = NOTIFIER_FAILURES_REPORTED
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if !reported.insert(key) {
-            return;
-        }
-    }
-    log::warn!("paneflow: the desktop notifier refused a notification: {error}");
-}
-
-pub(crate) fn should_fire_desktop_notification(gate: NotifyWhenAgentWaiting, seen: bool) -> bool {
-    match gate {
-        NotifyWhenAgentWaiting::Never => false,
-        NotifyWhenAgentWaiting::PrimaryScreen => !seen,
-    }
-}
-
 pub(crate) fn sanitize_notification_message(raw: &str) -> String {
     crate::markdown::strip_bidi_zero_width(raw.chars().take(512).collect())
-}
-
-fn notification_detail(raw: &str) -> Option<String> {
-    let clean: String = crate::markdown::strip_bidi_zero_width(
-        raw.chars().take(NOTIFICATION_DETAIL_CAP_CHARS).collect(),
-    )
-    .trim()
-    .to_string();
-    (!clean.is_empty()).then_some(clean)
-}
-
-fn notification_context_body(
-    workspace_title: &str,
-    session_summary: Option<&str>,
-    space: Option<&str>,
-) -> String {
-    let context = session_summary
-        .and_then(notification_detail)
-        .or_else(|| notification_detail(workspace_title));
-    match (space.and_then(notification_detail), context) {
-        (Some(space), Some(context)) => format!("{space} · {context}"),
-        (Some(origin), None) | (None, Some(origin)) => origin,
-        (None, None) => "Paneflow".to_string(),
-    }
-}
-
-pub(crate) fn attention_notification_body(
-    workspace_title: &str,
-    message: Option<&str>,
-    space: Option<&str>,
-) -> String {
-    notification_context_body(workspace_title, message, space)
-}
-
-pub(crate) fn agent_exit_notification_body(
-    workspace_title: &str,
-    exit_code: i32,
-    space: Option<&str>,
-) -> String {
-    format!(
-        "{}: exited with code {exit_code}",
-        notification_context_body(workspace_title, None, space)
-    )
-}
-
-#[cfg(not(target_os = "macos"))]
-fn show_desktop_notification(notification: DesktopNotification) -> Result<(), String> {
-    let mut builder = notify_rust::Notification::new();
-    builder
-        .summary(&notification.summary)
-        .body(&notification.body)
-        .appname("Paneflow")
-        .icon("paneflow")
-        .timeout(std::time::Duration::from_secs(8));
-
-    #[cfg(any(all(unix, not(target_os = "macos")), target_os = "windows"))]
-    builder.urgency(notification_urgency_for_platform(notification.urgency));
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    builder.hint(notify_rust::Hint::DesktopEntry("paneflow".to_string()));
-
-    #[cfg(target_os = "windows")]
-    {
-        let _ = crate::windows_app_identity::ensure_process_app_user_model_id();
-        let _ = ensure_windows_app_user_model_id_registered();
-        builder.app_id(PANEFLOW_WINDOWS_AUMID);
-    }
-
-    builder.show().map(|_| ()).map_err(|err| err.to_string())
-}
-
-#[cfg(any(all(unix, not(target_os = "macos")), target_os = "windows"))]
-fn notification_urgency_for_platform(urgency: DesktopNotificationUrgency) -> notify_rust::Urgency {
-    match urgency {
-        DesktopNotificationUrgency::Normal => notify_rust::Urgency::Normal,
-        DesktopNotificationUrgency::Critical => notify_rust::Urgency::Critical,
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -526,21 +340,12 @@ mod tests {
     }
 
     #[test]
-    fn a_user_notification_keeps_its_text_and_never_reuses_a_tag() {
-        let first = user_notification(program_notification(
-            "Build".to_owned(),
-            "blocked".to_owned(),
-            "pane",
-        ));
-        let second = user_notification(program_notification(
-            "Build".to_owned(),
-            "blocked".to_owned(),
-            "pane",
-        ));
-        assert_eq!(first.title.as_ref(), "Build");
-        assert_eq!(first.body.as_ref(), "blocked");
-        assert!(first.actions.is_empty());
-        assert_ne!(first.tag, second.tag);
+    fn a_tag_names_one_surface_of_this_process_only() {
+        assert_eq!(surface_of_tag(&surface_tag(7)), Some(7));
+        let another_process = format!("{TAG_PREFIX}-{}-7", std::process::id().wrapping_add(1));
+        for foreign in [another_process.as_str(), "paneflow-7", "other-1-7", ""] {
+            assert_eq!(surface_of_tag(foreign), None, "{foreign:?}");
+        }
     }
 
     #[test]
@@ -564,7 +369,7 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         for (cfg, table) in &targets {
-            let excludes_macos = cfg == r#"cfg(not(target_os = "macos"))"#;
+            let excludes_macos = cfg == r#"cfg(target_os = "linux")"#;
             for name in applescript_crates {
                 if declares(table.get("dependencies"), name) {
                     assert!(
@@ -609,22 +414,6 @@ mod tests {
     }
 
     #[test]
-    fn notification_gate_honors_never_and_the_pane_under_the_users_eye() {
-        assert!(!should_fire_desktop_notification(
-            NotifyWhenAgentWaiting::Never,
-            false
-        ));
-        assert!(
-            !should_fire_desktop_notification(NotifyWhenAgentWaiting::PrimaryScreen, true),
-            "the pane on screen never notifies"
-        );
-        assert!(
-            should_fire_desktop_notification(NotifyWhenAgentWaiting::PrimaryScreen, false),
-            "a pane in another workspace, tab or an inactive window notifies"
-        );
-    }
-
-    #[test]
     fn notification_message_is_bounded_and_bidi_stripped() {
         let spoofed = "Allow \u{202E}?fr- mr\u{202C} ?";
         let clean = sanitize_notification_message(spoofed);
@@ -638,129 +427,5 @@ mod tests {
             512,
             "char-bounded, multibyte-safe"
         );
-    }
-
-    #[test]
-    fn notification_bodies_are_specific_and_non_empty() {
-        assert_eq!(
-            attention_notification_body("backend", Some("Allow `cargo test`?"), None),
-            "Allow `cargo test`?"
-        );
-        assert_eq!(
-            attention_notification_body("backend", None, None),
-            "backend"
-        );
-        assert_eq!(
-            attention_notification_body("backend", Some("   "), None),
-            "backend"
-        );
-        assert_eq!(
-            agent_exit_notification_body("api", 1, None),
-            "api: exited with code 1"
-        );
-        assert_eq!(
-            notification_context_body("workspace", Some("Finished the release draft"), None),
-            "Finished the release draft"
-        );
-    }
-
-    #[test]
-    fn a_notification_names_the_space_of_its_agent() {
-        assert_eq!(
-            attention_notification_body("backend", Some("Approve edit?"), Some("Work")),
-            "Work · Approve edit?"
-        );
-        assert_eq!(
-            DesktopNotification::turn_finished_for("Codex", "backend", None, Some("Work")).body,
-            "Work · backend"
-        );
-        assert_eq!(
-            agent_exit_notification_body("api", 1, Some("Perso")),
-            "Perso · api: exited with code 1"
-        );
-        assert_eq!(notification_context_body("", None, Some("Work")), "Work");
-        assert_eq!(
-            notification_context_body("backend", None, Some("Wo\u{202E}rk")),
-            "Work · backend"
-        );
-    }
-
-    #[test]
-    fn desktop_notification_constructors_set_title_body_and_urgency() {
-        let finished = DesktopNotification::turn_finished(
-            TerminalAgent::Codex,
-            "backend",
-            Some("Tests pass"),
-            None,
-        );
-        assert_eq!(finished.summary, "Codex finished");
-        assert_eq!(finished.body, "Tests pass");
-        assert_eq!(finished.urgency, DesktopNotificationUrgency::Normal);
-
-        let finished_without_summary =
-            DesktopNotification::turn_finished(TerminalAgent::Codex, "backend", None, None);
-        assert_eq!(finished_without_summary.summary, "Codex finished");
-        assert_eq!(finished_without_summary.body, "backend");
-
-        let attention = DesktopNotification::needs_input_for(
-            TerminalAgent::ClaudeCode.display_name(),
-            "backend",
-            None,
-            Some("Approve edit?"),
-            None,
-        );
-        assert_eq!(attention.summary, "Claude Code needs input in backend");
-        assert_eq!(attention.body, "Approve edit?");
-        assert_eq!(attention.urgency, DesktopNotificationUrgency::Critical);
-
-        let attention_without_message = DesktopNotification::needs_input_for(
-            TerminalAgent::ClaudeCode.display_name(),
-            "",
-            None,
-            None,
-            None,
-        );
-        assert_eq!(attention_without_message.summary, "Claude Code needs input");
-        assert_eq!(attention_without_message.body, "Paneflow");
-    }
-
-    #[test]
-    fn a_blocked_agent_notification_names_its_pane_and_its_workspace() {
-        let attention = DesktopNotification::needs_input_for(
-            "Claude Code",
-            "backend",
-            Some("api-tests"),
-            None,
-            None,
-        );
-        assert_eq!(
-            attention.summary,
-            "Claude Code needs input in api-tests (backend)"
-        );
-        assert_eq!(attention.body, "backend");
-
-        let same_name =
-            DesktopNotification::needs_input_for("Codex", "backend", Some("backend"), None, None);
-        assert_eq!(same_name.summary, "Codex needs input in backend");
-
-        let pane_only = DesktopNotification::needs_input_for("Codex", " ", Some("api"), None, None);
-        assert_eq!(pane_only.summary, "Codex needs input in api");
-    }
-
-    #[test]
-    fn a_program_declared_blocker_is_stripped_of_bidi_controls_and_names_its_pane() {
-        let attention = DesktopNotification::needs_input_for(
-            "Codex",
-            "back\u{2066}end",
-            Some("ap\u{202E}i"),
-            Some("Apply \u{202E}nalp\u{2069} the plan?"),
-            None,
-        );
-
-        assert_eq!(attention.summary, "Codex needs input in api (backend)");
-        assert_eq!(attention.body, "Apply nalp the plan?");
-        for text in [&attention.summary, &attention.body] {
-            assert!(!text.contains('\u{202E}') && !text.contains('\u{2066}'));
-        }
     }
 }

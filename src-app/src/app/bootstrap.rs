@@ -442,6 +442,7 @@ impl PaneFlowApp {
             sidebar_customize_menu_open: false,
             title_bar_customize_menu: None,
             activity: std::cell::RefCell::default(),
+            status_alerts: Default::default(),
             sidebar_space_menu_open: false,
             tab_menu_open: None,
             detached_menu: None,

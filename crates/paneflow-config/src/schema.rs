@@ -4,6 +4,7 @@ mod config;
 mod identity;
 mod language_servers;
 mod layout;
+mod notifications;
 mod program_resume;
 mod session;
 mod shells;
@@ -16,6 +17,7 @@ pub use config::*;
 pub use identity::*;
 pub use language_servers::*;
 pub use layout::*;
+pub use notifications::*;
 pub use program_resume::*;
 pub use session::*;
 pub use shells::*;
@@ -187,6 +189,25 @@ mod tests {
             agent_panel: Some(AgentPanelConfig {
                 notify_when_agent_waiting: Some(NotifyWhenAgentWaiting::PrimaryScreen),
             }),
+            notifications: NotificationsConfig {
+                mute_all: Some(false),
+                volume: Some(0.5),
+                terminal_bell: Some(true),
+                status_working: Some(true),
+                status_blocked: Some(true),
+                status_error: Some(true),
+                status_done: Some(true),
+                sound_working: Some(NotificationSound::Loading),
+                sound_blocked: Some(NotificationSound::Attention),
+                sound_error: Some(NotificationSound::Error),
+                sound_done: Some(NotificationSound::Success),
+                tab_activity: Some(true),
+                idle_in_activity: Some(true),
+                animate_blocked_tabs: Some(true),
+                system_notifications: Some(true),
+                taskbar_badge: Some(true),
+                terminal_notifications: Some(true),
+            },
             agents: Some(AgentsConfig {
                 restore_conversations: Some(true),
                 claude_preassign_session_id: Some(false),
@@ -279,6 +300,11 @@ mod tests {
             object_keys(&serialized["agent_panel"]),
             object_keys(&schema["properties"]["agent_panel"]["properties"]),
             "AgentPanelConfig and public JSON Schema drifted"
+        );
+        assert_eq!(
+            object_keys(&serialized["notifications"]),
+            object_keys(&schema["properties"]["notifications"]["properties"]),
+            "NotificationsConfig and public JSON Schema drifted"
         );
         assert_eq!(
             object_keys(&serialized["agents"]),
@@ -622,26 +648,22 @@ mod tests {
     }
 
     #[test]
-    fn agent_panel_notifications_are_opt_in_by_default() {
+    fn the_retired_agent_notification_switch_still_reads_its_values() {
         let cfg: AgentPanelConfig = serde_json::from_str(r#"{}"#).unwrap();
         assert!(cfg.notify_when_agent_waiting.is_none());
-        assert_eq!(
-            cfg.resolved_notify_when_agent_waiting(),
-            NotifyWhenAgentWaiting::Never
-        );
 
         let cfg: AgentPanelConfig =
             serde_json::from_str(r#"{"notify_when_agent_waiting": "Bogus"}"#).unwrap();
         assert_eq!(
-            cfg.resolved_notify_when_agent_waiting(),
-            NotifyWhenAgentWaiting::Never
+            cfg.notify_when_agent_waiting,
+            Some(NotifyWhenAgentWaiting::Never)
         );
 
         let cfg: AgentPanelConfig =
             serde_json::from_str(r#"{"notify_when_agent_waiting": "PrimaryScreen"}"#).unwrap();
         assert_eq!(
-            cfg.resolved_notify_when_agent_waiting(),
-            NotifyWhenAgentWaiting::PrimaryScreen
+            cfg.notify_when_agent_waiting,
+            Some(NotifyWhenAgentWaiting::PrimaryScreen)
         );
     }
 

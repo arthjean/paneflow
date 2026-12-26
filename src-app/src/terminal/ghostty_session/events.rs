@@ -7,6 +7,7 @@ pub(crate) enum GhosttyUiEvent {
     WorkingDirectory(Arc<UiEventState>),
     Progress(Arc<UiEventState>),
     Notification(Arc<UiEventState>),
+    Bell(Arc<UiEventState>),
     Clipboard(Arc<UiEventState>),
     ServiceOutputReady(Arc<UiEventState>),
     ChildExited {
@@ -111,6 +112,7 @@ impl NotificationSlot {
 pub(crate) struct UiEventState {
     wakeup_queued: AtomicBool,
     service_output_queued: AtomicBool,
+    bell_queued: AtomicBool,
     title: Mutex<CoalescedSlot<String>>,
     working_directory: Mutex<CoalescedSlot<ProgramFolder>>,
     progress: Mutex<CoalescedSlot<ghostty::ProgramProgress>>,
@@ -175,6 +177,10 @@ impl UiEventState {
         self.wakeup_queued.store(false, Ordering::Release);
     }
 
+    pub(in crate::terminal) fn acknowledge_bell(&self) {
+        self.bell_queued.store(false, Ordering::Release);
+    }
+
     pub(in crate::terminal) fn acknowledge_service_output(&self) {
         self.service_output_queued.store(false, Ordering::Release);
     }
@@ -229,6 +235,14 @@ pub(super) fn queue_service_output_ready(inner: &SessionInner) {
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::ServiceOutputReady(inner.ui_events.clone()));
+    }
+}
+
+fn queue_bell(inner: &SessionInner) {
+    if !inner.ui_events.bell_queued.swap(true, Ordering::AcqRel) {
+        let _ = inner
+            .events_tx
+            .unbounded_send(GhosttyUiEvent::Bell(inner.ui_events.clone()));
     }
 }
 
@@ -504,7 +518,7 @@ pub(super) fn handle_engine_events_to(
                     unknown_sequence_line(kind, &content, truncated)
                 );
             }
-            ghostty::BackendEvent::Bell => {}
+            ghostty::BackendEvent::Bell => queue_bell(inner),
             ghostty::BackendEvent::CallbackPanicked => {
                 return Err("Ghostty callback panicked at the FFI boundary".into());
             }
@@ -556,6 +570,30 @@ mod tests {
             1,
             "identical program notifications are merged: {notifications:?}"
         );
+    }
+
+    #[test]
+    fn a_program_bell_reaches_the_pane_once_until_it_is_heard() {
+        let (session, _pending, mut events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let bells = |events_rx: &mut futures::channel::mpsc::UnboundedReceiver<GhosttyUiEvent>| {
+            let mut bells = 0;
+            while let Ok(event) = events_rx.try_recv() {
+                if let GhosttyUiEvent::Bell(state) = event {
+                    state.acknowledge_bell();
+                    bells += 1;
+                }
+            }
+            bells
+        };
+        queue_bell(&session.inner);
+        queue_bell(&session.inner);
+        assert_eq!(bells(&mut events_rx), 1);
+
+        let mut terminal = effects_terminal();
+        terminal.feed(b"\x07").expect("a bell parses");
+        let _ = handle_engine_events_to(&session.inner, &mut terminal, &mut |_| Ok(()));
+        assert_eq!(bells(&mut events_rx), 1);
     }
 
     #[test]

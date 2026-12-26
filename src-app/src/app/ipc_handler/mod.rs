@@ -3,17 +3,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity};
-use paneflow_config::schema::{PaneFlowConfig, TerminalSurfaceProfile};
+use paneflow_config::schema::TerminalSurfaceProfile;
 use paneflow_ipc_client::ai_hook::{
     AiToolName, LifecycleEventSource, METHOD_SESSION_START, METHOD_STOP,
 };
 
-use crate::agent_launcher::TerminalAgent;
-use crate::agents::notifications::{self as desktop_notifications, DesktopNotification};
 use crate::ai_types::AgentSession;
-pub(crate) use crate::app::notifications::{
-    fire_agent_exit_notification, fire_worker_notification,
-};
 use crate::layout::LayoutTree;
 use crate::layout::SplitDirection;
 use crate::pane_group::PaneGroup;

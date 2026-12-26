@@ -502,7 +502,11 @@ impl PaneFlowApp {
             .into_iter()
             .take(slots)
             .filter_map(|action| match action {
-                SidebarHeaderAction::Activity => Some(self.render_sidebar_activity_button(ui, cx)),
+                SidebarHeaderAction::Activity => self
+                    .cached_config
+                    .notifications
+                    .tab_activity_enabled()
+                    .then(|| self.render_sidebar_activity_button(ui, cx)),
                 SidebarHeaderAction::CommandPalette => {
                     Some(self.render_sidebar_command_palette_button(ui, cx))
                 }

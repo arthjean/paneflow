@@ -5836,6 +5836,7 @@ dependencies = [
  "paneflow-program-resume",
  "paneflow-scroll",
  "paneflow-serve",
+ "paneflow-sound",
  "paneflow-telemetry",
  "paneflow-terminal-ghostty",
  "paneflow-textdiff",
@@ -6414,6 +6415,15 @@ dependencies = [
  "paneflow-agent-config",
  "same-file",
  "tempfile",
+]
+
+[[package]]
+name = "paneflow-sound"
+version = "0.20.0"
+dependencies = [
+ "libloading",
+ "log",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

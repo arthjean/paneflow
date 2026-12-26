@@ -1,6 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use gpui::App;
+use paneflow_config::schema::NotificationsConfig;
 use paneflow_host::pane_facts::ProgramRecord;
 use serde::{Deserialize, Serialize};
 
@@ -186,6 +187,7 @@ impl SeenRecords {
 pub(crate) fn state_of(
     records: &[ProgramRecord],
     progress: bool,
+    shown: impl Fn(PaneState) -> bool,
     seen: impl Fn(&ProgramRecord) -> bool,
 ) -> PaneState {
     records
@@ -199,21 +201,28 @@ pub(crate) fn state_of(
             }
         })
         .chain(progress.then_some(PaneState::Working))
+        .filter(|state| shown(*state))
         .max()
         .unwrap_or_default()
 }
 
-pub(crate) fn of_terminal_with(terminal: &TerminalState, seen: Option<&SeenRecords>) -> PaneState {
+pub(crate) fn of_terminal_with(
+    terminal: &TerminalState,
+    notifications: &NotificationsConfig,
+    seen: Option<&SeenRecords>,
+) -> PaneState {
     let session_id = terminal.session_id.as_str();
     state_of(
         &terminal.pane_facts.program_records,
         terminal.progress.is_some(),
+        |state| crate::app::status_alerts::status_shown(notifications, state),
         |record| seen.is_some_and(|seen| seen.is_seen(session_id, record)),
     )
 }
 
 pub(crate) fn of_terminal(terminal: &TerminalState, cx: &App) -> PaneState {
-    of_terminal_with(terminal, cx.try_global::<SeenRecords>())
+    let notifications = crate::config_snapshot::current(cx).notifications;
+    of_terminal_with(terminal, &notifications, cx.try_global::<SeenRecords>())
 }
 
 pub(crate) fn of_pane(pane: &PaneGroup, cx: &App) -> PaneState {

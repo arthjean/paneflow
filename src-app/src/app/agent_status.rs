@@ -1,39 +1,6 @@
 use crate::PaneFlowApp;
 
-pub(crate) fn completion_was_seen(
-    visible: Option<&std::collections::HashSet<u64>>,
-    surface_id: Option<u64>,
-) -> bool {
-    match surface_id {
-        Some(id) => visible.is_some_and(|visible| visible.contains(&id)),
-        None => visible.is_some(),
-    }
-}
-
 impl PaneFlowApp {
-    pub(crate) fn surfaces_under_user_eye(
-        &self,
-        workspace_id: u64,
-        cx: &gpui::App,
-    ) -> Option<std::collections::HashSet<u64>> {
-        if !crate::agents::notifications::window_active() {
-            return None;
-        }
-        if self.active_workspace()?.id != workspace_id {
-            return None;
-        }
-        let main_active = cx.windows().into_iter().any(|window| {
-            window.downcast::<PaneFlowApp>().is_some()
-                && crate::agents::notifications::is_window_active(window.window_id())
-        });
-        let visible: std::collections::HashSet<_> = self
-            .viewed_terminals(main_active, cx)
-            .iter()
-            .map(|terminal| terminal.read(cx).surface_id())
-            .collect();
-        (!visible.is_empty()).then_some(visible)
-    }
-
     pub(super) fn workspace_id_for_surface(&self, surface_id: u64, cx: &gpui::App) -> Option<u64> {
         self.workspaces
             .iter()
@@ -45,30 +12,5 @@ impl PaneFlowApp {
                 })
             })
             .map(|ws| ws.id)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_turn_is_only_seen_when_its_own_pane_is_the_one_on_screen() {
-        let watched = std::collections::HashSet::from([7u64]);
-
-        assert!(completion_was_seen(Some(&watched), Some(7)));
-        assert!(!completion_was_seen(Some(&watched), Some(8)));
-        assert!(!completion_was_seen(None, Some(7)));
-    }
-
-    #[test]
-    fn an_unresolved_surface_falls_back_to_its_workspace() {
-        let watched = std::collections::HashSet::from([7u64]);
-        assert!(completion_was_seen(Some(&watched), None));
-        assert!(completion_was_seen(
-            Some(&std::collections::HashSet::new()),
-            None
-        ));
-        assert!(!completion_was_seen(None, None));
     }
 }

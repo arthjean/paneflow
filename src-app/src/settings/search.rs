@@ -31,10 +31,6 @@ pub(crate) const FLOATING_TASKBAR_CORNER: SettingCopy = SettingCopy {
     title: "Floating taskbar corner",
     description: "The corner minimized floating windows line up in. Drag one to move them to another corner.",
 };
-pub(crate) const NATIVE_NOTIFICATIONS: SettingCopy = SettingCopy {
-    title: "Native OS notifications",
-    description: "Alert you when an agent needs attention or finishes while Paneflow is unfocused.",
-};
 pub(crate) const THEME_APPEARANCE: SettingCopy = SettingCopy {
     title: "Appearance",
     description: "Follow the system light or dark mode, or force one.",
@@ -157,11 +153,121 @@ pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
     description: "Edits any file and runs networked commands without asking. No protection \
                   against prompt injection.",
 };
+pub(crate) const TERMINAL_BELL: SettingCopy = SettingCopy {
+    title: "Terminal Bell",
+    description: "Play a bell when a program rings the terminal bell.",
+};
+pub(crate) const SOUND_VOLUME: SettingCopy = SettingCopy {
+    title: "Volume",
+    description: "Volume of every sound Paneflow plays.",
+};
+pub(crate) const MUTE_ALL_SOUNDS: SettingCopy = SettingCopy {
+    title: "Mute all sounds",
+    description: "Silence every sound Paneflow plays, the terminal bell included. \
+                  Notifications and badges still show.",
+};
+pub(crate) const STATUS_WORKING: SettingCopy = SettingCopy {
+    title: "Working",
+    description: "Shown when a program is busy or reports progress. Turning this off hides it \
+                  in tabs and Activity, and stops its sound.",
+};
+pub(crate) const STATUS_BLOCKED: SettingCopy = SettingCopy {
+    title: "Blocked",
+    description: "Shown when a program needs you to respond. Turning this off hides it in tabs \
+                  and Activity, and stops its sound and notifications.",
+};
+pub(crate) const STATUS_ERROR: SettingCopy = SettingCopy {
+    title: "Error",
+    description: "Shown when a program reports that something went wrong. Turning this off \
+                  hides it in tabs and Activity, and stops its sound and notifications.",
+};
+pub(crate) const STATUS_DONE: SettingCopy = SettingCopy {
+    title: "Done",
+    description: "Shown when a program finishes a task. Turning this off hides it in tabs and \
+                  Activity, and stops its sound and notifications.",
+};
+pub(crate) const SOUND_WORKING: SettingCopy = SettingCopy {
+    title: "Working sound",
+    description: "Sound played when a program in a background tab starts working.",
+};
+pub(crate) const SOUND_BLOCKED: SettingCopy = SettingCopy {
+    title: "Blocked sound",
+    description: "Sound played when a program in a background tab needs input.",
+};
+pub(crate) const SOUND_ERROR: SettingCopy = SettingCopy {
+    title: "Error sound",
+    description: "Sound played when a program in a background tab fails.",
+};
+pub(crate) const SOUND_DONE: SettingCopy = SettingCopy {
+    title: "Done sound",
+    description: "Sound played when a program in a background tab finishes.",
+};
+pub(crate) const TAB_ACTIVITY: SettingCopy = SettingCopy {
+    title: "Show activity in tabs",
+    description: "Show dots on tabs when a program in them is working, needs attention, fails \
+                  or finishes. Turning this off also turns off Activity.",
+};
+pub(crate) const IDLE_IN_ACTIVITY: SettingCopy = SettingCopy {
+    title: "Include idle processes in activity",
+    description: "Keep tabs whose programs report that they're idle in Activity, even after \
+                  you've seen them.",
+};
+pub(crate) const ANIMATE_BLOCKED_TABS: SettingCopy = SettingCopy {
+    title: "Animate blocked tabs",
+    description: "Bounce the icon of a tab that needs you. The badge always shows.",
+};
+pub(crate) const SYSTEM_NOTIFICATIONS: SettingCopy = SettingCopy {
+    title: "Show system notifications",
+    description: "Send a notification when a program needs you, fails or finishes while \
+                  Paneflow is in the background. Click it to open the tab.",
+};
+pub(crate) const TASKBAR_BADGE: SettingCopy = SettingCopy {
+    title: if cfg!(target_os = "windows") {
+        "Badge taskbar icon"
+    } else if cfg!(target_os = "macos") {
+        "Badge Dock icon"
+    } else {
+        "Badge app icon"
+    },
+    description: if cfg!(target_os = "windows") {
+        "Show on Paneflow's taskbar button how many tabs have a program that's \
+                  blocked, failed or finished that you haven't seen."
+    } else if cfg!(target_os = "macos") {
+        "Show on Paneflow's Dock icon how many tabs have a program that's blocked, \
+                  failed or finished that you haven't seen."
+    } else {
+        "Show on Paneflow's icon how many tabs have a program that's blocked, failed \
+                  or finished that you haven't seen."
+    },
+};
+pub(crate) const TERMINAL_NOTIFICATIONS: SettingCopy = SettingCopy {
+    title: "Terminal notifications",
+    description: "Programs can send notifications with OSC 9 or OSC 777.",
+};
+const NOTIFICATIONS_COPIES: &[&SettingCopy] = &[
+    &TERMINAL_BELL,
+    &SOUND_VOLUME,
+    &MUTE_ALL_SOUNDS,
+    &STATUS_WORKING,
+    &STATUS_BLOCKED,
+    &STATUS_ERROR,
+    &STATUS_DONE,
+    &SOUND_WORKING,
+    &SOUND_BLOCKED,
+    &SOUND_ERROR,
+    &SOUND_DONE,
+    &TAB_ACTIVITY,
+    &IDLE_IN_ACTIVITY,
+    &ANIMATE_BLOCKED_TABS,
+    &SYSTEM_NOTIFICATIONS,
+    &TASKBAR_BADGE,
+    &TERMINAL_NOTIFICATIONS,
+];
+const NOTIFICATIONS_HEADERS: &[&str] = &["General", "Program Status", "System Notifications"];
 const GENERAL_COPIES: &[&SettingCopy] = &[
     &DEFAULT_EDITOR,
     &ON_QUIT,
     &FLOATING_TASKBAR_CORNER,
-    &NATIVE_NOTIFICATIONS,
     &APP_ICON,
 ];
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
@@ -207,13 +313,7 @@ const USAGE_COPIES: &[&SettingCopy] = &[
 ];
 const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS];
 
-const GENERAL_HEADERS: &[&str] = &[
-    "Installation",
-    "Updates",
-    "App",
-    "Defaults",
-    "Notifications",
-];
+const GENERAL_HEADERS: &[&str] = &["Installation", "Updates", "App", "Defaults"];
 const APPEARANCE_HEADERS: &[&str] = &[
     "Theme",
     "Interface",
@@ -257,6 +357,7 @@ const WORKTREES_HEADERS: &[&str] = &[
 fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
     match section {
         SettingsSection::General => GENERAL_COPIES,
+        SettingsSection::Notifications => NOTIFICATIONS_COPIES,
         SettingsSection::Appearance => APPEARANCE_COPIES,
         SettingsSection::Terminal => TERMINAL_COPIES,
         SettingsSection::Shells => &[&DEFAULT_SHELL],
@@ -272,6 +373,7 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
 fn section_headers(section: SettingsSection) -> &'static [&'static str] {
     match section {
         SettingsSection::General => GENERAL_HEADERS,
+        SettingsSection::Notifications => NOTIFICATIONS_HEADERS,
         SettingsSection::Appearance => APPEARANCE_HEADERS,
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Shells => &["Startup Command", "Shells"],

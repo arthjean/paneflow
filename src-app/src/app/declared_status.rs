@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::AppContext as _;
 use gpui::{Context, Entity, SharedString};
@@ -11,15 +11,7 @@ use crate::terminal::TerminalView;
 use crate::workspace::Workspace;
 use paneflow_agents::host_row::{HostAgentRow, host_observed_agent};
 
-pub(crate) const NOTIFICATION_INTERVAL: Duration = Duration::from_secs(10);
-
 const CHIP_MAX_CHARS: usize = 48;
-
-const UNNAMED_PROGRAM: &str = "A program";
-
-const BLOCKED_WITHOUT_MESSAGE: &str = "Needs input";
-
-const ERROR_WITHOUT_MESSAGE: &str = "Failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeclaredState {
@@ -102,7 +94,11 @@ fn kind_label(kind: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn is_hidden_control(c: char) -> bool {
+    paneflow_host::program_status::is_format_character(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -114,44 +110,6 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 pub(crate) fn declared_attention(status: Option<&DeclaredStatus>) -> Option<AttentionLevel> {
     DeclaredState::of(status?)?.attention()
-}
-
-pub(crate) fn blocked_notification_text(
-    status: &DeclaredStatus,
-    pane_title: &str,
-) -> (String, String) {
-    let program = one_line(&status.app).unwrap_or_else(|| UNNAMED_PROGRAM.to_string());
-    let summary = match one_line(pane_title) {
-        Some(pane) => format!("{program} needs input in {pane}"),
-        None => format!("{program} needs input"),
-    };
-    let body = one_line(&status.message).unwrap_or_else(|| BLOCKED_WITHOUT_MESSAGE.to_string());
-    (summary, body)
-}
-
-fn error_notification_text(status: &DeclaredStatus, pane_title: &str) -> (String, String) {
-    let program = one_line(&status.app).unwrap_or_else(|| UNNAMED_PROGRAM.to_string());
-    let summary = match one_line(pane_title) {
-        Some(pane) => format!("{program} failed in {pane}"),
-        None => format!("{program} failed"),
-    };
-    let body = one_line(&status.message).unwrap_or_else(|| ERROR_WITHOUT_MESSAGE.to_string());
-    (summary, body)
-}
-
-fn attention_notification_text(
-    status: &DeclaredStatus,
-    pane_title: &str,
-) -> Option<(String, String)> {
-    match DeclaredState::of(status)? {
-        DeclaredState::Blocked => Some(blocked_notification_text(status, pane_title)),
-        DeclaredState::Error => Some(error_notification_text(status, pane_title)),
-        DeclaredState::Idle | DeclaredState::Working | DeclaredState::Done => None,
-    }
-}
-
-fn declared_attention_seen(visible: Option<&HashSet<u64>>, surface_id: u64, muted: bool) -> bool {
-    crate::app::agent_status::completion_was_seen(visible, Some(surface_id)) || muted
 }
 
 pub(crate) fn surface_has_agent(
@@ -166,52 +124,6 @@ pub(crate) fn surface_has_agent(
             .any(|session| session.surface_id == Some(surface_id))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum NotificationKind {
-    Finished,
-    NeedsInput,
-    Errored,
-}
-
-impl NotificationKind {
-    fn of(state: DeclaredState) -> Option<Self> {
-        match state {
-            DeclaredState::Blocked => Some(Self::NeedsInput),
-            DeclaredState::Error => Some(Self::Errored),
-            DeclaredState::Idle | DeclaredState::Working | DeclaredState::Done => None,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct NotificationLimiter {
-    last: HashMap<(u64, NotificationKind), Instant>,
-}
-
-impl NotificationLimiter {
-    pub(crate) fn allow(&mut self, surface_id: u64, kind: NotificationKind, now: Instant) -> bool {
-        let last = self.last.entry((surface_id, kind));
-        match last {
-            std::collections::hash_map::Entry::Occupied(mut held)
-                if now.saturating_duration_since(*held.get()) >= NOTIFICATION_INTERVAL =>
-            {
-                held.insert(now);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(_) => false,
-            std::collections::hash_map::Entry::Vacant(free) => {
-                free.insert(now);
-                true
-            }
-        }
-    }
-
-    fn retain(&mut self, live: &HashSet<u64>) {
-        self.last
-            .retain(|(surface_id, _), _| live.contains(surface_id));
-    }
-}
-
 #[derive(Debug)]
 struct Watched {
     state: Option<DeclaredState>,
@@ -224,25 +136,15 @@ pub(crate) struct DeclaredWatch {
 }
 
 impl DeclaredWatch {
-    pub(crate) fn observe(
-        &mut self,
-        surface_id: u64,
-        state: Option<DeclaredState>,
-        notifiable: bool,
-        now: Instant,
-    ) -> Option<NotificationKind> {
+    pub(crate) fn observe(&mut self, surface_id: u64, state: Option<DeclaredState>, now: Instant) {
         let watched = self.surfaces.entry(surface_id).or_insert(Watched {
             state: None,
             since: now,
         });
-        let entered = watched.state != state;
-        if entered {
+        if watched.state != state {
             watched.state = state;
             watched.since = now;
         }
-        state
-            .and_then(NotificationKind::of)
-            .filter(|_| entered && notifiable)
     }
 
     pub(crate) fn since(&self, surface_id: u64) -> Option<Instant> {
@@ -327,10 +229,14 @@ pub(crate) fn read_the_full_command(
 }
 
 impl PaneFlowApp {
-    pub(crate) fn refresh_declared_status(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_declared_status(
+        &mut self,
+        hearing: crate::app::status_alerts::Hearing,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
         let mut live = HashSet::new();
-        let mut attention = Vec::new();
+        let mut reported = Vec::new();
         let prefer_generated_titles = crate::pane_text::prefer_generated_titles(cx);
         let mut row_text_changed = false;
         for ws_idx in 0..self.workspaces.len() {
@@ -348,18 +254,10 @@ impl PaneFlowApp {
                         .declared_status
                         .as_ref()
                         .and_then(DeclaredState::of);
-                    let agentless = !surface_has_agent(&self.workspaces[ws_idx], surface_id, row);
-                    if let Some(kind) = self
-                        .host_agents
+                    self.host_agents
                         .declared_watch
-                        .observe(surface_id, state, agentless, now)
-                        && self
-                            .host_agents
-                            .notification_limiter
-                            .allow(surface_id, kind, now)
-                    {
-                        attention.push((ws_idx, surface_id, terminal.clone()));
-                    }
+                        .observe(surface_id, state, now);
+                    reported.push((surface_id, published.pane_facts.program_records.clone()));
                     let held = PaneHostFacts::of(&terminal.read(cx).terminal);
                     if held != published {
                         let text_before = crate::pane_text::of_terminal(
@@ -384,41 +282,8 @@ impl PaneFlowApp {
             cx.notify();
         }
         self.host_agents.declared_watch.retain(&live);
-        self.host_agents.notification_limiter.retain(&live);
-        for (ws_idx, surface_id, terminal) in attention {
-            self.notify_declared_attention(ws_idx, surface_id, &terminal, cx);
-        }
-    }
-
-    fn notify_declared_attention(
-        &self,
-        ws_idx: usize,
-        surface_id: u64,
-        terminal: &Entity<TerminalView>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(status) = terminal.read(cx).terminal.declared_status.clone() else {
-            return;
-        };
-        let Some(workspace) = self.workspaces.get(ws_idx) else {
-            return;
-        };
-        let pane_title = crate::pane::Pane::terminal_surface_title(terminal, cx);
-        let Some((summary, body)) = attention_notification_text(&status, &pane_title) else {
-            return;
-        };
-        let seen = declared_attention_seen(
-            self.surfaces_under_user_eye(workspace.id, cx).as_ref(),
-            surface_id,
-            workspace.surface_is_muted(surface_id, cx),
-        );
-        crate::agents::notifications::fire_desktop_notification_for_session(
-            crate::agents::notifications::program_notification(summary, body, &pane_title),
-            &self.cached_config,
-            seen,
-            Some(surface_id),
-            cx,
-        );
+        self.take_program_status(&reported, &live, hearing, cx);
+        self.sync_taskbar_badge(cx);
     }
 
     pub(crate) fn declared_since(&self, surface_id: u64) -> Option<Instant> {
@@ -604,231 +469,17 @@ mod tests {
     }
 
     #[test]
-    fn the_blocked_notification_names_the_pane_and_carries_the_clean_message() {
-        let mut blocked = status("blocked");
-        blocked.app = "terraform".to_string();
-        blocked.message = "Apply \u{202E}the plan?".to_string();
-
-        assert_eq!(
-            blocked_notification_text(&blocked, "infra\u{2066}"),
-            (
-                "terraform needs input in infra".to_string(),
-                "Apply the plan?".to_string()
-            )
-        );
-        assert_eq!(
-            blocked_notification_text(&status("blocked"), ""),
-            (
-                "A program needs input".to_string(),
-                BLOCKED_WITHOUT_MESSAGE.to_string()
-            )
-        );
-    }
-
-    fn sent(
-        watch: &mut DeclaredWatch,
-        limiter: &mut NotificationLimiter,
-        surface_id: u64,
-        state: DeclaredState,
-        now: Instant,
-    ) -> bool {
-        watch
-            .observe(surface_id, Some(state), true, now)
-            .is_some_and(|kind| limiter.allow(surface_id, kind, now))
-    }
-
-    #[test]
-    fn a_blocked_entry_notifies_once_and_the_watch_forgets_a_removed_record() {
+    fn the_watch_dates_each_state_and_forgets_a_removed_record() {
         let mut watch = DeclaredWatch::default();
         let start = Instant::now();
-        assert_eq!(
-            watch.observe(7, Some(DeclaredState::Working), true, start),
-            None
-        );
-        assert_eq!(
-            watch.observe(7, Some(DeclaredState::Blocked), true, start),
-            Some(NotificationKind::NeedsInput)
-        );
-        assert_eq!(
-            watch.observe(7, Some(DeclaredState::Blocked), true, start),
-            None,
-            "a status that does not change never notifies again"
-        );
+        let later = start + std::time::Duration::from_secs(1);
+        watch.observe(7, Some(DeclaredState::Blocked), start);
+        watch.observe(7, Some(DeclaredState::Blocked), later);
         assert_eq!(watch.since(7), Some(start));
-
-        let later = start + Duration::from_secs(1);
-        assert_eq!(watch.observe(7, None, true, later), None);
-        assert_eq!(
-            watch.since(7),
-            None,
-            "a removed record no longer raises attention"
-        );
-    }
-
-    #[test]
-    fn two_notifications_of_one_kind_for_one_pane_three_seconds_apart_send_one() {
-        let mut limiter = NotificationLimiter::default();
-        let start = Instant::now();
-        let three_seconds = start + Duration::from_secs(3);
-
-        assert!(limiter.allow(1, NotificationKind::Finished, start));
-        assert!(!limiter.allow(1, NotificationKind::Finished, three_seconds));
-        assert!(limiter.allow(1, NotificationKind::Finished, start + NOTIFICATION_INTERVAL));
-        assert!(
-            limiter.allow(2, NotificationKind::Finished, three_seconds),
-            "another pane keeps its own budget"
-        );
-    }
-
-    #[test]
-    fn a_finished_and_a_needs_input_for_one_pane_three_seconds_apart_both_show() {
-        let mut limiter = NotificationLimiter::default();
-        let start = Instant::now();
-
-        assert!(limiter.allow(1, NotificationKind::Finished, start));
-        assert!(limiter.allow(
-            1,
-            NotificationKind::NeedsInput,
-            start + Duration::from_secs(3)
-        ));
-        assert!(limiter.allow(1, NotificationKind::Errored, start + Duration::from_secs(3)));
-    }
-
-    #[test]
-    fn a_hundred_alternations_in_one_second_send_one_notification_and_keep_the_final_state() {
-        let mut watch = DeclaredWatch::default();
-        let mut limiter = NotificationLimiter::default();
-        let start = Instant::now();
-        let mut count = 0;
-        let mut last = None;
-        for flip in 0..200_u64 {
-            let state = if flip % 2 == 0 {
-                DeclaredState::Blocked
-            } else {
-                DeclaredState::Working
-            };
-            last = Some(state);
-            let now = start + Duration::from_millis(flip * 5);
-            count += usize::from(sent(&mut watch, &mut limiter, 3, state, now));
-        }
-        assert_eq!(count, 1);
-        assert_eq!(
-            watch.surfaces.get(&3).and_then(|watched| watched.state),
-            last,
-            "attention reads the final state"
-        );
-    }
-
-    #[test]
-    fn an_agent_pane_is_tracked_but_never_notified_by_the_program_path() {
-        let now = Instant::now();
-        for state in [
-            DeclaredState::Idle,
-            DeclaredState::Working,
-            DeclaredState::Blocked,
-            DeclaredState::Done,
-            DeclaredState::Error,
-        ] {
-            let mut watch = DeclaredWatch::default();
-            assert_eq!(watch.observe(5, Some(state), false, now), None, "{state:?}");
-            assert_eq!(watch.since(5), Some(now));
-        }
-    }
-
-    #[test]
-    fn only_blocked_and_error_notify_when_a_program_enters_them() {
-        for (state, kind) in [
-            (DeclaredState::Idle, None),
-            (DeclaredState::Working, None),
-            (DeclaredState::Blocked, Some(NotificationKind::NeedsInput)),
-            (DeclaredState::Done, None),
-            (DeclaredState::Error, Some(NotificationKind::Errored)),
-        ] {
-            let mut watch = DeclaredWatch::default();
-            assert_eq!(
-                watch.observe(1, Some(state), true, Instant::now()),
-                kind,
-                "{state:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_error_notification_says_the_program_failed_and_names_the_pane() {
-        let mut failed = status("error");
-        failed.app = "car\u{202E}go".to_string();
-        failed.message = "3 tests \u{2066}failed\nsee log".to_string();
-        assert_eq!(
-            attention_notification_text(&failed, "build"),
-            Some((
-                "cargo failed in build".to_string(),
-                "3 tests failed".to_string()
-            ))
-        );
-        assert_eq!(
-            attention_notification_text(&status("error"), ""),
-            Some((
-                "A program failed".to_string(),
-                ERROR_WITHOUT_MESSAGE.to_string()
-            ))
-        );
-
-        let mut blocked = status("blocked");
-        blocked.app = "terraform".to_string();
-        blocked.message = "Apply the plan?".to_string();
-        assert_eq!(
-            attention_notification_text(&blocked, "infra"),
-            Some(blocked_notification_text(&blocked, "infra"))
-        );
-        for wire in ["working", "idle", "done", "bogus"] {
-            assert_eq!(attention_notification_text(&status(wire), "build"), None);
-        }
-    }
-
-    #[test]
-    fn a_declared_notification_is_held_when_its_pane_is_seen_muted_or_disabled() {
-        use crate::agents::notifications::should_fire_desktop_notification;
-        use paneflow_config::schema::NotifyWhenAgentWaiting;
-
-        let watching_it = HashSet::from([9_u64]);
-        let watching_another = HashSet::from([8_u64]);
-        let cases: &[(Option<&HashSet<u64>>, bool, bool)] = &[
-            (Some(&watching_it), false, false),
-            (Some(&watching_another), true, false),
-            (Some(&watching_another), false, true),
-            (None, false, true),
-            (None, true, false),
-        ];
-        for (visible, muted, fires) in cases {
-            let seen = declared_attention_seen(*visible, 9, *muted);
-            assert_eq!(
-                should_fire_desktop_notification(NotifyWhenAgentWaiting::PrimaryScreen, seen),
-                *fires,
-                "{visible:?} muted={muted}"
-            );
-            assert!(
-                !should_fire_desktop_notification(NotifyWhenAgentWaiting::Never, seen),
-                "notify_when_agent_waiting = Never holds every declared notification"
-            );
-        }
-    }
-
-    #[test]
-    fn fifty_errors_in_one_second_send_one_notification_and_keep_the_error() {
-        let mut watch = DeclaredWatch::default();
-        let mut limiter = NotificationLimiter::default();
-        let start = Instant::now();
-        let mut count = 0;
-        for step in 0..50_u64 {
-            let now = start + Duration::from_millis(step * 20);
-            watch.observe(6, Some(DeclaredState::Working), true, now);
-            count += usize::from(sent(&mut watch, &mut limiter, 6, DeclaredState::Error, now));
-        }
-        assert_eq!(count, 1);
-        assert_eq!(
-            declared_attention(Some(&status("error"))),
-            Some(AttentionLevel::Error)
-        );
+        watch.observe(7, Some(DeclaredState::Working), later);
+        assert_eq!(watch.since(7), Some(later));
+        watch.observe(7, None, later);
+        assert_eq!(watch.since(7), None);
     }
 
     #[test]
@@ -837,10 +488,6 @@ mod tests {
         blocked.app = "\u{2060}cargo\u{FEFF}".to_string();
         blocked.message = "\u{061C}\u{FEFF}\u{2060}\u{2064}\u{202E}\u{200D}".to_string();
 
-        let (summary, body) = blocked_notification_text(&blocked, "");
-
-        assert_eq!(summary, "cargo needs input");
-        assert_eq!(body, BLOCKED_WITHOUT_MESSAGE);
         assert_eq!(
             declared_chip(Some(&blocked)),
             DeclaredChip::Show {

@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, IntoElement, ParentElement, SharedString, Styled,
     Window, div, prelude::*, px,
 };
-use paneflow_config::schema::{NotifyWhenAgentWaiting, OnQuit, TaskbarCorner};
+use paneflow_config::schema::{OnQuit, TaskbarCorner};
 use serde_json::Value;
 
 use crate::GeneralDropdown;
@@ -184,7 +184,6 @@ impl PaneFlowApp {
             .child(self.render_update_section(ink, cx))
             .child(app_section)
             .child(defaults_section)
-            .child(self.render_notifications_section(ink, cx))
     }
 
     fn render_installation_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
@@ -277,48 +276,6 @@ impl PaneFlowApp {
                 None,
                 check,
                 kit::separated(ink, [info_row(ink, "Status", status)]),
-            ))
-            .finish()
-    }
-
-    fn render_notifications_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
-        let enabled = self.cached_config.agent_panel.as_ref().is_some_and(|p| {
-            p.resolved_notify_when_agent_waiting() != NotifyWhenAgentWaiting::Never
-        });
-        let target = if enabled {
-            Value::String("Never".to_string())
-        } else {
-            Value::String("PrimaryScreen".to_string())
-        };
-        let switch = kit::switch(
-            "row-native-notifications",
-            search::NATIVE_NOTIFICATIONS.title,
-            enabled,
-            ink,
-        )
-        .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-            this.persist_agent_panel_setting("notify_when_agent_waiting", target.clone(), cx);
-        }));
-        let (matched, rows) = SearchCard::new()
-            .row(
-                &search::NATIVE_NOTIFICATIONS,
-                kit::row(
-                    ink,
-                    None,
-                    Text::new(search::NATIVE_NOTIFICATIONS.title),
-                    Some(switch.into_any_element()),
-                ),
-            )
-            .into_rows();
-
-        Block::new("Notifications")
-            .top_gap(kit::SECTION_GAP)
-            .found(matched)
-            .child(kit::section(
-                ink,
-                "Notifications",
-                None,
-                kit::search_group(ink, rows),
             ))
             .finish()
     }

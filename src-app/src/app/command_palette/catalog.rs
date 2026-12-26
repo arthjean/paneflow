@@ -490,8 +490,9 @@ fn action_values(entries: &[(&str, &'static str)]) -> Vec<ScopeValue> {
         .collect()
 }
 
-const SETTINGS_PAGES: [(&str, SettingsSection); 11] = [
+const SETTINGS_PAGES: [(&str, SettingsSection); 12] = [
     ("General", SettingsSection::General),
+    ("Notifications", SettingsSection::Notifications),
     ("Themes", SettingsSection::Appearance),
     ("Terminal", SettingsSection::Terminal),
     ("Shells", SettingsSection::Shells),
@@ -1622,21 +1623,28 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Scope(Scope::OnQuit),
     },
     Command {
-        label: "Native OS notifications",
+        label: "Show system notifications",
         icon: Some("icons/palette/notification-01.svg"),
-        keywords: "alert agent waiting",
+        keywords: "native alert agent waiting toast",
         needs: Needs::Always,
         section: Section::Agents,
         kind: Kind::Toggle {
-            read: |app| {
-                app.cached_config.agent_panel.as_ref().is_some_and(|panel| {
-                    panel.resolved_notify_when_agent_waiting()
-                        != paneflow_config::schema::NotifyWhenAgentWaiting::Never
-                })
-            },
+            read: |app| app.cached_config.system_notifications_enabled(),
             write: |app, next, cx| {
-                let value = if next { "PrimaryScreen" } else { "Never" };
-                app.persist_agent_panel_setting("notify_when_agent_waiting", json!(value), cx);
+                app.persist_notification_setting("system_notifications", json!(next), cx);
+            },
+        },
+    },
+    Command {
+        label: "Mute all sounds",
+        icon: Some("icons/volume-x.svg"),
+        keywords: "silence quiet volume bell notifications",
+        needs: Needs::Always,
+        section: Section::Paneflow,
+        kind: Kind::Toggle {
+            read: |app| app.cached_config.notifications.mute_all.unwrap_or(false),
+            write: |app, next, cx| {
+                app.persist_notification_setting("mute_all", json!(next), cx);
             },
         },
     },

@@ -3,6 +3,7 @@ pub mod appearance;
 pub mod devices;
 pub mod editor;
 pub mod general;
+pub mod notifications;
 pub mod shells;
 pub mod shortcuts;
 pub mod space_accounts;

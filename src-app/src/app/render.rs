@@ -238,6 +238,8 @@ impl Render for PaneFlowApp {
         startup_trace::on_app_render(window);
         self.lua_config.window = Some(window.window_handle());
         self.settle_key_modes(cx);
+        self.status_alerts.badge.follow(window);
+        self.sync_taskbar_badge(cx);
         let sidebar_view = self.sidebar_view(cx);
         self.watch_worker_boot(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
@@ -513,6 +515,7 @@ impl Render for PaneFlowApp {
         #[cfg(any(target_os = "macos", test))]
         self.sync_native_menu(window, cx);
         self.mark_viewed_records_seen(window.is_window_active(), cx);
+        self.withdraw_viewed_toasts(cx);
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
                 palette.restore_focus.capture_once(window, cx);

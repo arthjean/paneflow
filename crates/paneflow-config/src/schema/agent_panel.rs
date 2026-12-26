@@ -36,12 +36,6 @@ impl<'de> Deserialize<'de> for NotifyWhenAgentWaiting {
     }
 }
 
-impl AgentPanelConfig {
-    pub fn resolved_notify_when_agent_waiting(&self) -> NotifyWhenAgentWaiting {
-        self.notify_when_agent_waiting.unwrap_or_default()
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AgentsConfig {

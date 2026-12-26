@@ -486,24 +486,13 @@ impl PaneFlowApp {
                 self.tree_file_dropped(terminal, path.clone(), root.clone(), *window, cx);
             }
             terminal::TerminalEvent::ProgramNotification { title, body } => {
-                let surface_id = terminal.read(cx).surface_id();
-                let ws_id = self.workspace_id_for_surface(surface_id, cx);
-                let seen = ws_id
-                    .and_then(|ws_id| self.surfaces_under_user_eye(ws_id, cx))
-                    .is_some_and(|visible| visible.contains(&surface_id))
-                    || ws_id.is_some_and(|ws_id| self.surface_is_muted(ws_id, surface_id, cx));
-                let pane_title = terminal.read(cx).terminal.title.clone();
-                crate::agents::notifications::fire_desktop_notification_for_session(
-                    crate::agents::notifications::program_notification(
-                        title.clone(),
-                        body.clone(),
-                        &pane_title,
-                    ),
-                    &self.cached_config,
-                    seen,
-                    Some(surface_id),
-                    cx,
-                );
+                self.show_terminal_notification(&terminal, title, body, cx);
+            }
+            terminal::TerminalEvent::BellRang => {
+                self.ring_terminal_bell(terminal.read(cx).surface_id(), cx);
+            }
+            terminal::TerminalEvent::ProgressStarted => {
+                self.progress_started(&terminal, cx);
             }
             terminal::TerminalEvent::ShellPromptReady => {
                 let child_pid = terminal.read(cx).terminal.child_pid;

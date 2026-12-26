@@ -126,6 +126,7 @@ ignore = "0.4"
 
 minisign-verify = "0.2.5"
 paneflow-minisign.workspace = true
+paneflow-sound.workspace = true
 
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 memchr = "2.8"
@@ -133,15 +134,13 @@ memchr = "2.8"
 [features]
 default = []
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-notify-rust = "4"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", features = ["wayland", "x11"] }
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867" }
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31.14", features = ["dlopen", "system"] }
 wayland-protocols = { version = "0.32.12", features = ["client", "staging"] }
+notify-rust = "4"
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "21"
@@ -188,6 +187,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

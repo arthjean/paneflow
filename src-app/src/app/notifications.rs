@@ -4,8 +4,6 @@ use gpui::{
     prelude::*, px, svg,
 };
 
-use crate::agent_launcher::TerminalAgent;
-use crate::agents::notifications::{self as desktop_notifications, DesktopNotification};
 use crate::app::constants::{
     CLOSED_TAB_TOAST_MS, TOAST_ENTER_MS, TOAST_EXIT_MS, TOAST_HOLD_MS, TOAST_RADIUS,
 };
@@ -554,43 +552,6 @@ fn toast_message_reads_like_error(message: &str) -> bool {
     ]
     .iter()
     .any(|needle| message.contains(needle))
-}
-
-pub(crate) fn fire_worker_notification(
-    notification: DesktopNotification,
-    config: &paneflow_config::schema::PaneFlowConfig,
-    seen: bool,
-    session_key: Option<u64>,
-    cx: &gpui::App,
-) {
-    desktop_notifications::fire_desktop_notification_for_session(
-        notification,
-        config,
-        seen,
-        session_key,
-        cx,
-    );
-}
-
-pub(crate) fn fire_agent_exit_notification(
-    agent: TerminalAgent,
-    workspace: &crate::workspace::Workspace,
-    exit_code: i32,
-    config: &paneflow_config::schema::PaneFlowConfig,
-    seen: bool,
-    cx: &gpui::App,
-) {
-    desktop_notifications::fire_desktop_notification(
-        DesktopNotification::agent_exited(
-            agent,
-            &workspace.title,
-            exit_code,
-            crate::app::spaces::declared_space_label(config, workspace),
-        ),
-        config,
-        seen,
-        cx,
-    );
 }
 
 #[cfg(test)]

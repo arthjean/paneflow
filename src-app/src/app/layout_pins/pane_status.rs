@@ -352,26 +352,22 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
                     "session": session,
                     "live": true,
                     "facts": {"program_records": [record("", "done", at)]},
-                    "notify": {"kind": "finished", "runtime_label": "Claude Code"},
                 }),
                 cx,
             );
         });
-        crate::agents::notifications::take_offered_notifications()
+        crate::agents::notifications::take_offered_toasts()
     };
 
     crate::agents::notifications::forget_active_windows();
-    crate::agents::notifications::take_offered_notifications();
+    crate::agents::notifications::take_offered_toasts();
     let offered = finished(&mut rig, "a", 40);
     assert_eq!(
         offered.len(),
         1,
-        "the limiter lets the first finish through"
-    );
-    assert!(
-        !offered[0].1,
         "no Paneflow window is active, so the notification fires: {offered:?}"
     );
+    assert_eq!(offered[0].title, "A program - Done");
 
     open_second_tab(&mut rig);
     rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
@@ -379,7 +375,7 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
     let offered = finished(&mut rig, "a", 41);
     crate::agents::notifications::forget_active_windows();
     assert!(
-        offered.iter().all(|(_, seen)| *seen),
+        offered.is_empty(),
         "a pane under the user's eye never fires a Finished notification: {offered:?}"
     );
 }
@@ -428,7 +424,7 @@ fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut 
 
     worker.apply_core_snapshot(&[running]);
     crate::agents::notifications::forget_active_windows();
-    crate::agents::notifications::take_offered_notifications();
+    crate::agents::notifications::take_offered_toasts();
     let frames: Vec<Value> = worker
         .apply_core_snapshot(&[failed])
         .iter()
@@ -440,9 +436,177 @@ fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut 
         }
     });
 
-    let offered = crate::agents::notifications::take_offered_notifications();
+    let offered = crate::agents::notifications::take_offered_toasts();
     assert_eq!(offered.len(), 1, "{offered:?} from {frames:#?}");
     assert!(frames.iter().any(|frame| frame["kind"] == "ai.exit"));
+}
+
+fn heard(rig: &mut Rig<'_>, name: &str, wire: &str, at: u64) -> Vec<paneflow_sound::Cue> {
+    crate::app::status_alerts::take_played_cues();
+    report(rig, name, vec![record("", wire, at)]);
+    crate::app::status_alerts::take_played_cues()
+}
+
+#[gpui::test]
+fn pin_a_status_sounds_in_a_background_tab_and_stays_silent_when_viewed_muted_or_off(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_status_sounds_in_a_background_tab_and_stays_silent_when_viewed_muted_or_off,
+    ) {
+        return;
+    }
+    use paneflow_sound::Cue;
+
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    let window_id = rig
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    crate::agents::notifications::set_window_active(window_id, true);
+    crate::agents::notifications::take_offered_toasts();
+
+    assert_eq!(heard(&mut rig, "a", "working", 1), [Cue::Loading]);
+    assert_eq!(heard(&mut rig, "a", "blocked", 2), [Cue::Attention]);
+    assert_eq!(heard(&mut rig, "a", "error", 3), [Cue::Error]);
+    assert_eq!(heard(&mut rig, "a", "done", 4), [Cue::Finished { step: 0 }]);
+    assert_eq!(heard(&mut rig, "a", "done", 5), [Cue::Finished { step: 1 }]);
+    assert_eq!(heard(&mut rig, "a", "done", 5), []);
+    assert!(
+        crate::agents::notifications::take_offered_toasts().is_empty(),
+        "an active window sends no status notification"
+    );
+
+    rig.act(|app, _, cx| app.toggle_tab_muted(0, 0, cx));
+    assert_eq!(heard(&mut rig, "a", "error", 6), []);
+    let surface = rig.surface_id("a");
+    rig.act(|app, _, cx| app.ring_terminal_bell(surface, cx));
+    assert_eq!(
+        crate::app::status_alerts::take_played_cues(),
+        [],
+        "a muted tab rings no bell"
+    );
+    rig.act(|app, _, cx| app.toggle_tab_muted(0, 0, cx));
+    assert_eq!(
+        heard(&mut rig, "a", "error", 7),
+        [],
+        "a status kept quiet never plays late"
+    );
+
+    rig.act(|app, _, _| app.cached_config.notifications.status_error = Some(false));
+    assert_eq!(heard(&mut rig, "a", "done", 8), [Cue::Finished { step: 2 }]);
+    assert_eq!(heard(&mut rig, "a", "error", 9), []);
+
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    assert_eq!(heard(&mut rig, "a", "blocked", 10), []);
+    rig.act(|app, _, cx| app.ring_terminal_bell(surface, cx));
+    assert_eq!(
+        crate::app::status_alerts::take_played_cues(),
+        [Cue::TerminalBell],
+        "the bell rings even in the viewed tab"
+    );
+    crate::agents::notifications::forget_active_windows();
+}
+
+#[gpui::test]
+fn pin_a_status_notification_is_replaced_withdrawn_and_opens_its_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_status_notification_is_replaced_withdrawn_and_opens_its_tab)
+    {
+        return;
+    }
+    use crate::agents::notifications::toasts_on_screen;
+
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    open_second_tab(&mut rig);
+    crate::agents::notifications::forget_active_windows();
+    let titles = || {
+        toasts_on_screen()
+            .into_iter()
+            .map(|toast| toast.title)
+            .collect::<Vec<_>>()
+    };
+
+    report(&mut rig, "a", vec![record("", "blocked", 1)]);
+    assert_eq!(titles(), ["A program - Waiting for you"]);
+    assert_eq!(rig.act(|app, _, cx| app.tabs_that_need_you(cx)), 1);
+    report(&mut rig, "a", vec![record("", "error", 2)]);
+    assert_eq!(titles(), ["A program - Failed"]);
+    report(&mut rig, "a", vec![record("", "working", 3)]);
+    assert!(titles().is_empty(), "the program no longer waits");
+    assert_eq!(rig.act(|app, _, cx| app.tabs_that_need_you(cx)), 0);
+
+    report(&mut rig, "a", vec![record("", "done", 4)]);
+    assert_eq!(titles(), ["A program - Done"]);
+    let surface = rig.surface_id("a");
+    rig.act(|app, window, cx| app.open_surface_from_a_toast(surface, window, cx));
+    assert_eq!(rig.act(|app, _, _| app.workspaces[0].active_tab_idx()), 0);
+
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 1, window, cx));
+    report(&mut rig, "a", vec![record("", "blocked", 5)]);
+    assert_eq!(titles(), ["A program - Waiting for you"]);
+    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
+    let window_id = rig
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    crate::agents::notifications::set_window_active(window_id, true);
+    rig.act(|app, _, cx| app.withdraw_viewed_toasts(cx));
+    assert!(
+        titles().is_empty(),
+        "a viewed tab takes its notification away"
+    );
+    crate::agents::notifications::forget_active_windows();
+}
+
+#[gpui::test]
+fn pin_the_notifications_page_previews_a_sound_and_saves_the_choice(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_notifications_page_previews_a_sound_and_saves_the_choice)
+    {
+        return;
+    }
+    use crate::app::status_alerts::take_played_cues;
+    use paneflow_config::schema::NotificationSound;
+    use paneflow_sound::Cue;
+
+    let mut rig = Rig::mount_rendered(cx);
+    rig.workspace("alpha");
+    rig.act(|app, window, cx| {
+        app.open_settings_at(crate::SettingsSection::Notifications, window, cx);
+        app.general_dropdown = Some(crate::GeneralDropdown::StatusSound(
+            crate::pane_state::PaneState::Done,
+        ));
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    take_played_cues();
+    rig.cx.simulate_keystrokes("down");
+    assert_eq!(take_played_cues(), [], "None is silent");
+    rig.cx.simulate_keystrokes("down");
+    assert_eq!(take_played_cues(), [Cue::Attention]);
+    rig.cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        take_played_cues(),
+        [Cue::Warning, Cue::Warning],
+        "choosing a sound plays it again"
+    );
+    rig.act(|app, _, _| {
+        assert!(app.general_dropdown.is_none());
+        assert_eq!(
+            app.cached_config.notifications.done_sound(),
+            NotificationSound::Warning
+        );
+    });
+
+    rig.act(|app, _, cx| {
+        app.persist_notification_setting("mute_all", json!(true), cx);
+        app.preview_sound(NotificationSound::Error);
+    });
+    assert_eq!(
+        take_played_cues(),
+        [],
+        "muted sounds have no preview either"
+    );
 }
 
 #[gpui::test]

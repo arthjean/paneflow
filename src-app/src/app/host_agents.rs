@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use crate::PaneFlowApp;
 use crate::agent_launcher::TerminalAgent;
-use crate::app::declared_status::NotificationKind;
+use crate::app::status_alerts::Hearing;
+use crate::pane_state::PaneState;
 use crate::terminal::host_link::LaunchedProgram;
 
 const FRAME_QUEUE_SLOTS: usize = 512;
@@ -43,7 +44,6 @@ pub(crate) struct HostAgentView {
     disconnect_reason: Option<String>,
     applied_snapshot: Option<(paneflow_serve::snapshot_digest::SnapshotDigest, Vec<String>)>,
     pub(crate) declared_watch: crate::app::declared_status::DeclaredWatch,
-    pub(crate) notification_limiter: crate::app::declared_status::NotificationLimiter,
     #[cfg(test)]
     pub(crate) state_reads: u64,
 }
@@ -110,6 +110,25 @@ pub(crate) struct WorkerNotification {
 }
 
 impl WorkerNotification {
+    fn state(&self) -> PaneState {
+        match self.kind {
+            WorkerNotificationKind::Finished => PaneState::Done,
+            WorkerNotificationKind::NeedsInput => PaneState::Blocked,
+            WorkerNotificationKind::Errored => PaneState::Error,
+        }
+    }
+
+    fn already_projected(&self, row: Option<&HostAgentRow>) -> bool {
+        row.is_some_and(|row| {
+            row.activity_source == paneflow_agents::host_row::ActivitySource::Declared
+                && row
+                    .pane_facts
+                    .program_records
+                    .iter()
+                    .any(|record| PaneState::of_record(&record.state) == self.state())
+        })
+    }
+
     pub(crate) fn from_frame(frame: &Value) -> Option<Self> {
         let notify = frame.get("notify")?;
         let kind = match notify.get("kind").and_then(Value::as_str)? {
@@ -372,7 +391,7 @@ impl PaneFlowApp {
             return;
         }
         row.declared_status = declared;
-        self.refresh_declared_status(cx);
+        self.refresh_declared_status(Hearing::Announced, cx);
         cx.notify();
     }
 
@@ -449,10 +468,15 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         crate::work_counters::count(&crate::work_counters::HOST_AGENT_SNAPSHOTS_APPLIED);
+        let hearing = if self.host_agents.connected && self.host_agents.bootstrapped {
+            Hearing::Announced
+        } else {
+            Hearing::AlreadyKnown
+        };
         let changed = self.host_agents.replace_snapshot(&entries, capabilities);
         self.apply_host_observed_agents(cx);
         self.seed_attached_sessions_from_host(cx);
-        self.refresh_declared_status(cx);
+        self.refresh_declared_status(hearing, cx);
         self.refresh_owned_sessions(cx);
         if changed {
             cx.notify();
@@ -558,7 +582,7 @@ impl PaneFlowApp {
         if self.seed_session_surface(&row, workspace_id, surface_id) {
             self.sync_attention(cx);
         }
-        self.refresh_declared_status(cx);
+        self.refresh_declared_status(Hearing::AlreadyKnown, cx);
     }
 
     pub(crate) fn surface_for_session(
@@ -603,23 +627,20 @@ impl PaneFlowApp {
             cx.notify();
             return;
         };
-        let previous_state = self
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.id == workspace_id)
-            .and_then(|workspace| {
-                workspace
-                    .agent_sessions
-                    .values()
-                    .find(|session| session.surface_id == Some(surface_id))
-            })
-            .map(|session| session.state);
         if let Some(row) = row.as_ref() {
             self.seed_session_surface(row, workspace_id, surface_id);
         }
-        self.refresh_declared_status(cx);
-        if let Some(decision) = WorkerNotification::from_frame(frame) {
-            self.deliver_worker_notification(&decision, workspace_id, surface_id, cx);
+        self.refresh_declared_status(Hearing::Announced, cx);
+        if let Some(decision) = WorkerNotification::from_frame(frame)
+            && !decision.already_projected(row.as_ref())
+        {
+            self.announce_worker_status(
+                surface_id,
+                decision.state(),
+                &decision.runtime_label,
+                decision.body.as_deref(),
+                cx,
+            );
         }
         let Some(kind) = frame.get("kind").and_then(Value::as_str).map(str::to_owned) else {
             self.sync_attention(cx);
@@ -631,102 +652,17 @@ impl PaneFlowApp {
         }
         let next_state = row.as_ref().and_then(|row| row.state);
         if next_state == Some(AgentState::Errored)
-            && previous_state != Some(AgentState::Errored)
             && let Some(exit_code) = frame
                 .get("exit_code")
                 .and_then(Value::as_i64)
                 .and_then(|code| i32::try_from(code).ok())
             && let Some(row) = row.as_ref()
             && let Some(tool) = row.tool
-            && let Some(workspace) = self
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.id == workspace_id)
         {
-            crate::app::ipc_handler::fire_agent_exit_notification(
-                tool,
-                workspace,
-                exit_code,
-                &self.cached_config,
-                crate::app::agent_status::completion_was_seen(
-                    self.surfaces_under_user_eye(workspace_id, cx).as_ref(),
-                    Some(surface_id),
-                ) || workspace.surface_is_muted(surface_id, cx),
-                cx,
-            );
+            self.announce_agent_exit(tool, surface_id, exit_code, cx);
         }
         self.sync_attention(cx);
         cx.notify();
-    }
-
-    fn deliver_worker_notification(
-        &mut self,
-        decision: &WorkerNotification,
-        workspace_id: u64,
-        surface_id: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let kind = match decision.kind {
-            WorkerNotificationKind::Finished => NotificationKind::Finished,
-            WorkerNotificationKind::NeedsInput => NotificationKind::NeedsInput,
-            WorkerNotificationKind::Errored => NotificationKind::Errored,
-        };
-        if !self
-            .host_agents
-            .notification_limiter
-            .allow(surface_id, kind, std::time::Instant::now())
-        {
-            return;
-        }
-        let visible = self.surfaces_under_user_eye(workspace_id, cx);
-        let pane_title = self.surface_pane_title(surface_id, cx);
-        let config = self.cached_config.clone();
-        let Some(workspace) = self
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.id == workspace_id)
-        else {
-            return;
-        };
-        let seen =
-            crate::app::agent_status::completion_was_seen(visible.as_ref(), Some(surface_id))
-                || workspace.surface_is_muted(surface_id, cx);
-        let space = crate::app::spaces::declared_space_label(&config, workspace);
-        let notification = match decision.kind {
-            WorkerNotificationKind::Finished => {
-                crate::agents::notifications::DesktopNotification::turn_finished_for(
-                    &decision.runtime_label,
-                    &workspace.title,
-                    decision.body.as_deref(),
-                    space,
-                )
-            }
-            WorkerNotificationKind::NeedsInput => {
-                crate::agents::notifications::DesktopNotification::needs_input_for(
-                    &decision.runtime_label,
-                    &workspace.title,
-                    pane_title.as_deref(),
-                    decision.body.as_deref(),
-                    space,
-                )
-            }
-            WorkerNotificationKind::Errored => {
-                crate::agents::notifications::DesktopNotification::failed_for(
-                    &decision.runtime_label,
-                    &workspace.title,
-                    pane_title.as_deref(),
-                    decision.body.as_deref(),
-                    space,
-                )
-            }
-        };
-        crate::app::ipc_handler::fire_worker_notification(
-            notification,
-            &config,
-            seen,
-            Some(surface_id),
-            cx,
-        );
     }
 
     pub(crate) fn surface_pane_title(&self, surface_id: u64, cx: &gpui::App) -> Option<String> {
@@ -1017,6 +953,17 @@ mod tests {
         assert_eq!(finished.kind, WorkerNotificationKind::Finished);
         assert_eq!(finished.runtime_label, "Claude Code");
         assert_eq!(finished.body.as_deref(), Some("2 files changed"));
+
+        let session = SessionId::new();
+        let declared = row_from_event(
+            &session,
+            &json!({
+                "activity_source": "declared",
+                "facts": {"program_records": [{"id": "", "state": "done", "updated_at_ms": 1}]},
+            }),
+        );
+        assert!(finished.already_projected(declared.as_ref()));
+        assert!(!finished.already_projected(None));
 
         let asking = WorkerNotification::from_frame(&json!({
             "notify": {"kind": "needs_input", "runtime_label": "Codex", "body": null},

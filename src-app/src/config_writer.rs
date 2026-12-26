@@ -304,25 +304,6 @@ fn apply_terminal_field(json: &mut serde_json::Value, key: &str, value: serde_js
     }
 }
 
-fn apply_agent_panel_field(json: &mut serde_json::Value, key: &str, value: serde_json::Value) {
-    let Some(root) = json.as_object_mut() else {
-        return;
-    };
-    let agent_panel = root
-        .entry("agent_panel")
-        .or_insert_with(|| serde_json::json!({}));
-    if !agent_panel.is_object() {
-        *agent_panel = serde_json::json!({});
-    }
-    if let Some(obj) = agent_panel.as_object_mut() {
-        if value.is_null() {
-            obj.remove(key);
-        } else {
-            obj.insert(key.to_string(), value);
-        }
-    }
-}
-
 fn config_json(
     config: &paneflow_config::schema::PaneFlowConfig,
     key: &str,
@@ -396,22 +377,6 @@ pub fn with_field(
         format!("/{key}")
     };
     kept_or_error(config_from_json(json, key)?, &pointer, &requested, key)
-}
-
-pub fn with_agent_panel_field(
-    config: &paneflow_config::schema::PaneFlowConfig,
-    key: &str,
-    value: serde_json::Value,
-) -> Result<paneflow_config::schema::PaneFlowConfig, String> {
-    let mut json = config_json(config, key)?;
-    let requested = value.clone();
-    apply_agent_panel_field(&mut json, key, value);
-    kept_or_error(
-        config_from_json(json, key)?,
-        &format!("/agent_panel/{key}"),
-        &requested,
-        key,
-    )
 }
 
 pub fn with_commands(
@@ -554,21 +519,6 @@ fn save_ordered_at(
     SettingWrite::Written
 }
 
-pub fn save_agent_panel_field_checked(key: &str, value: serde_json::Value) -> bool {
-    let Some(path) = paneflow_config::loader::config_path() else {
-        log::warn!("config: cannot determine config path, not saving");
-        return false;
-    };
-    let Ok(_guard) = config_write_guard(&path) else {
-        return false;
-    };
-    let Ok(mut json) = load_raw_config(&path) else {
-        return false;
-    };
-    apply_agent_panel_field(&mut json, key, value);
-    write_config_checked(&path, &json)
-}
-
 pub fn save_commands_checked(commands: Vec<paneflow_config::schema::CommandDefinition>) -> bool {
     let Some(path) = paneflow_config::loader::config_path() else {
         log::warn!("config: cannot determine config path, not saving");
@@ -596,10 +546,9 @@ pub fn save_commands_checked(commands: Vec<paneflow_config::schema::CommandDefin
 #[cfg(test)]
 mod tests {
     use super::{
-        SettingWrite, apply_agent_panel_field, apply_terminal_field, load_raw_config,
-        merge_shortcut, reset_backup_path, reset_shortcuts_at, restore_default_binding,
-        save_background_style_ordered_at, save_setting_ordered_at, unbind_action, with_field,
-        write_config_checked,
+        SettingWrite, apply_terminal_field, load_raw_config, merge_shortcut, reset_backup_path,
+        reset_shortcuts_at, restore_default_binding, save_background_style_ordered_at,
+        save_setting_ordered_at, unbind_action, with_field, write_config_checked,
     };
     use paneflow_config::schema::{BackgroundStyle, PaneFlowConfig};
     use serde_json::{Value, json};
@@ -1008,32 +957,6 @@ mod tests {
         assert_eq!(j["theme"], json!("One Dark"));
         assert_eq!(j["font_size"], json!(14.0));
         assert_eq!(j["terminal"]["scrollback_lines"], json!(5000));
-    }
-
-    #[test]
-    fn upserts_into_agent_panel_preserving_siblings() {
-        let mut j = json!({
-            "agent_panel": {
-                "max_content_width": 760,
-                "notify_when_agent_waiting": "PrimaryScreen"
-            }
-        });
-        apply_agent_panel_field(&mut j, "notify_when_agent_waiting", json!("Never"));
-        assert_eq!(j["agent_panel"]["max_content_width"], json!(760));
-        assert_eq!(
-            j["agent_panel"]["notify_when_agent_waiting"],
-            json!("Never")
-        );
-    }
-
-    #[test]
-    fn replaces_non_object_agent_panel_value() {
-        let mut j = json!({"agent_panel": "garbage"});
-        apply_agent_panel_field(&mut j, "notify_when_agent_waiting", json!("Never"));
-        assert_eq!(
-            j["agent_panel"]["notify_when_agent_waiting"],
-            json!("Never")
-        );
     }
 
     fn link_to(target: &std::path::Path, link: &std::path::Path) {

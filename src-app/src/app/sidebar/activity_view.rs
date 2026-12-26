@@ -33,7 +33,12 @@ pub(super) fn activity_groups(rows: &[ActivityRow]) -> Vec<(PaneState, Vec<&Acti
     ACTIVITY_GROUPS
         .into_iter()
         .filter_map(|state| {
-            let members: Vec<&ActivityRow> = rows.iter().filter(|row| row.state == state).collect();
+            let members: Vec<&ActivityRow> = rows
+                .iter()
+                .filter(|row| {
+                    row.state == state || (state == PaneState::Done && row.state == PaneState::Idle)
+                })
+                .collect();
             (!members.is_empty()).then_some((state, members))
         })
         .collect()
