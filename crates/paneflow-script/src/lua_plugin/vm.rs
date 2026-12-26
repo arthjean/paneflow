@@ -152,6 +152,17 @@ impl Vm {
             )
             .map_err(display)?;
         table.set("wait", wait).map_err(display)?;
+        let current = Rc::clone(&server_call);
+        let deadline = Rc::clone(&soft);
+        let invoke = lua
+            .create_function(move |lua, (name, args): (String, Value)| {
+                match invoke_config_action(lua, &current, &deadline, name, args) {
+                    Ok(result) => Ok(MultiValue::from_iter([crate::json::to_lua(lua, &result)?])),
+                    Err(error) => crate::api::failure(lua, &error),
+                }
+            })
+            .map_err(display)?;
+        table.set("invoke", invoke).map_err(display)?;
         let noop = lua
             .create_function(|_, _: mlua::MultiValue| Ok(()))
             .map_err(display)?;
@@ -408,6 +419,46 @@ fn callback_remaining(deadline: &Scope) -> Duration {
     });
     deadline.set(active);
     remaining
+}
+
+fn invoke_config_action(
+    lua: &Lua,
+    server_call: &RefCell<Option<ServerCall>>,
+    deadline: &Scope,
+    name: String,
+    args: Value,
+) -> Result<serde_json::Value, CallError> {
+    let active = server_call.borrow();
+    let (scope, context) = active.as_ref().ok_or_else(|| {
+        CallError::new(
+            "no authenticated surface call is active",
+            CallError::UNAVAILABLE,
+        )
+    })?;
+    let args = match args {
+        Value::Nil => serde_json::Map::new(),
+        Value::Table(table) if table.is_empty() => serde_json::Map::new(),
+        args => match crate::json::to_json(lua, &args) {
+            Ok(serde_json::Value::Object(args)) => args,
+            _ => {
+                return Err(CallError::new(
+                    "action arguments must be a table of named fields",
+                    CallError::INVALID_PARAMS,
+                ));
+            }
+        },
+    };
+    let remaining = callback_remaining(deadline);
+    if remaining.as_millis() == 0 {
+        return Err(CallError::new(
+            "the Lua callback has expired",
+            CallError::UNAVAILABLE,
+        ));
+    }
+    scope
+        .invoke_action(context, name, args, remaining)
+        .map(|mut reply| reply["result"].take())
+        .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
 }
 
 fn method_schema(

@@ -127,6 +127,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
         && a.settings == b.settings
         && a.enabled == b.enabled
         && a.lua_source == b.lua_source
+        && a.invoke_actions == b.invoke_actions
 }
 
 fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
@@ -815,6 +816,7 @@ mod tests {
             auto_update: false,
             source: String::new(),
             lua_source: None,
+            invoke_actions: Default::default(),
         });
         entry.program_stamp = stamp(&entry.declaration);
         let plugins = Plugins::default();
@@ -842,6 +844,7 @@ mod tests {
             auto_update: false,
             source: String::new(),
             lua_source: None,
+            invoke_actions: Default::default(),
         };
         let mut entry = Entry::new(declaration);
         let now = Instant::now();

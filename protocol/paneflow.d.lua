@@ -198,6 +198,8 @@ function paneflow.log(level, message) end
 paneflow.action = {}
 
 ---Run an action with arguments inside an action or a script; nil and a message when it fails.
+---A Lua surface method can only invoke configuration actions explicitly listed in its plugin
+---declaration. It acts through the authenticated window, and the wait ends with the callback or surface.
 ---@param name string
 ---@param args table?
 ---@return any value
@@ -651,6 +653,7 @@ function paneflow.host(host) end
 ---@field module string? The Lua source file or module name below the configuration root.
 ---@field env? table<string, string>
 ---@field settings? table
+---@field invoke_actions? string[] Configuration actions this Lua module may invoke during an authenticated window's surface method.
 ---@field enabled? boolean
 ---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 

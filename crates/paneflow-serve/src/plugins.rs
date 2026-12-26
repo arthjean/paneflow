@@ -1,3 +1,4 @@
+mod action;
 mod control;
 mod data;
 mod lifecycle;
@@ -163,6 +164,7 @@ fn launch(
         hello,
         scratch,
         declaration.lua_source.is_some(),
+        declaration.invoke_actions.clone(),
         starting,
     )?;
     let drivers = welcome

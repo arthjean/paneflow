@@ -141,6 +141,26 @@ impl CallScope {
         )
     }
 
+    pub fn invoke_action(
+        &self,
+        context: &Context,
+        name: String,
+        args: serde_json::Map<String, Value>,
+        remaining: Duration,
+    ) -> Result<Value, String> {
+        let wait_ms = u64::try_from(remaining.as_millis()).map_err(|error| error.to_string())?;
+        self.request(
+            context,
+            "action.invoke",
+            serde_json::Map::from_iter([
+                ("name".into(), json!(name)),
+                ("args".into(), Value::Object(args)),
+                ("wait_ms".into(), json!(wait_ms)),
+            ]),
+            remaining,
+        )
+    }
+
     fn request(
         &self,
         context: &Context,

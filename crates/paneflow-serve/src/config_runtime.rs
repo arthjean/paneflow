@@ -15,6 +15,7 @@ use paneflow_api::methods::config::{
     KeymapConfig, Severity,
 };
 use paneflow_api::methods::events::{EventData, EventIds, KeymapChange};
+use paneflow_script::action_lifetime::ActionLifetime;
 use paneflow_script::config::KeyPress;
 use paneflow_script::config::problem_from_message;
 use paneflow_script::hosts::DeclaredHosts;
@@ -833,6 +834,25 @@ impl ConfigRuntime {
         key_revision: Option<u64>,
         done: ActionDone,
     ) -> Result<(), ServeError> {
+        self.begin_invocation(params, key_revision, None, done)
+    }
+
+    pub(crate) fn begin_surface_action(
+        &self,
+        params: InvokeParams,
+        lifetime: Arc<ActionLifetime>,
+        done: ActionDone,
+    ) -> Result<(), ServeError> {
+        self.begin_invocation(params, None, Some(lifetime), done)
+    }
+
+    fn begin_invocation(
+        &self,
+        params: InvokeParams,
+        key_revision: Option<u64>,
+        lifetime: Option<Arc<ActionLifetime>>,
+        done: ActionDone,
+    ) -> Result<(), ServeError> {
         let mailbox = {
             let active = self.lock();
             if key_revision.is_some_and(|revision| active.shortcuts.revision != revision) {
@@ -856,26 +876,25 @@ impl ConfigRuntime {
                 params.name
             )));
         };
-        let invoke = if key_revision.is_some() {
-            Mailbox::invoke_key
+        let name = params.name;
+        let args = Value::Object(params.args.unwrap_or_default());
+        let context = params.ctx.unwrap_or_default();
+        let reply = Box::new(move |result| {
+            done(match result {
+                Ok(result) => Ok(Invoked {
+                    result,
+                    ..Invoked::default()
+                }),
+                Err(failure) => Err(action_error(failure)),
+            });
+        });
+        if let Some(lifetime) = lifetime {
+            mailbox.invoke_scoped(name, args, context, lifetime, reply);
+        } else if key_revision.is_some() {
+            mailbox.invoke_key(name, args, context, reply);
         } else {
-            Mailbox::invoke
-        };
-        invoke(
-            &mailbox,
-            params.name,
-            Value::Object(params.args.unwrap_or_default()),
-            params.ctx.unwrap_or_default(),
-            Box::new(move |result| {
-                done(match result {
-                    Ok(result) => Ok(Invoked {
-                        result,
-                        ..Invoked::default()
-                    }),
-                    Err(failure) => Err(action_error(failure)),
-                });
-            }),
-        );
+            mailbox.invoke(name, args, context, reply);
+        }
         Ok(())
     }
 

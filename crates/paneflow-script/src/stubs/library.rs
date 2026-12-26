@@ -274,6 +274,7 @@ function paneflow.host(host) end
 ---@field module string? The Lua source file or module name below the configuration root.
 ---@field env? table<string, string>
 ---@field settings? table
+---@field invoke_actions? string[] Configuration actions this Lua module may invoke during an authenticated window's surface method.
 ---@field enabled? boolean
 ---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 

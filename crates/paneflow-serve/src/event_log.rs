@@ -1,13 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use paneflow_api::history::{Layouts, SharedLayouts};
 use paneflow_api::methods::events::{
     EVENTS_FOLLOW, Event, EventData, EventIds, PublishedEvent, check_event,
 };
+use paneflow_script::action_lifetime::ActionLifetime;
 
 pub const RING_CAPACITY: usize = 1024;
 const RECORD_EVENTS_KEPT_WHEN_FULL: usize = RING_CAPACITY / 2;
@@ -181,9 +182,16 @@ struct Inner {
     lost_records: HashMap<(String, Option<u64>), u64>,
     record_events: HashMap<String, usize>,
     followers: Vec<Follower>,
+    surface_actions: Vec<SurfaceAction>,
     next_follower: u64,
     closed: bool,
     layouts: SharedLayouts,
+}
+
+struct SurfaceAction {
+    id: u64,
+    surface: u64,
+    lifetime: Weak<ActionLifetime>,
 }
 
 pub struct EventLog {
@@ -304,10 +312,35 @@ impl EventLog {
         self.lock().followers.retain(|follower| follower.id != id);
     }
 
+    pub(crate) fn watch_surface_action(&self, surface: u64, lifetime: &Arc<ActionLifetime>) -> u64 {
+        let mut inner = self.lock();
+        let id = inner.next_follower;
+        inner.next_follower += 1;
+        if inner.closed {
+            lifetime.cancel();
+        } else {
+            inner.surface_actions.push(SurfaceAction {
+                id,
+                surface,
+                lifetime: Arc::downgrade(lifetime),
+            });
+        }
+        id
+    }
+
+    pub(crate) fn unwatch_surface_action(&self, id: u64) {
+        self.lock().surface_actions.retain(|watch| watch.id != id);
+    }
+
     pub fn close(&self) {
         let mut inner = self.lock();
         inner.closed = true;
         inner.followers.clear();
+        for watch in inner.surface_actions.drain(..) {
+            if let Some(lifetime) = watch.lifetime.upgrade() {
+                lifetime.cancel();
+            }
+        }
     }
 }
 
@@ -377,6 +410,19 @@ impl Inner {
 fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
     let records_of = session_told_about_records(&published);
     let PublishedEvent { kind, ids, data } = published;
+    if kind == "surface.closed"
+        && let Some(surface) = ids.surface_id
+    {
+        inner.surface_actions.retain(|watch| {
+            if watch.surface != surface {
+                return true;
+            }
+            if let Some(lifetime) = watch.lifetime.upgrade() {
+                lifetime.cancel();
+            }
+            false
+        });
+    }
     inner.last_seq += 1;
     let seq = inner.last_seq;
     let workspace_id = ids.workspace_id;

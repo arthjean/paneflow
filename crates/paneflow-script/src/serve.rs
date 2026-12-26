@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker};
 use mlua::MultiValue;
 use serde_json::Value;
 
+use crate::action_lifetime::ActionLifetime;
 use crate::clock::Wake;
 use crate::config::{ActionFailure, InvokeContext, KeyPress, LoadReport, Reply};
 use crate::error::{self, Halt};
@@ -24,12 +25,18 @@ enum Target {
     Action {
         name: String,
         args: Value,
-        key: bool,
+        mode: ActionMode,
     },
     Function {
         index: usize,
         press: KeyPress,
     },
+}
+
+pub(crate) enum ActionMode {
+    Normal,
+    Key,
+    Scoped(Arc<ActionLifetime>),
 }
 
 enum Request {
@@ -69,13 +76,46 @@ impl Mailbox {
     }
 
     pub fn invoke(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
-        let key = false;
-        self.enqueue(Target::Action { name, args, key }, context, reply);
+        self.enqueue(
+            Target::Action {
+                name,
+                args,
+                mode: ActionMode::Normal,
+            },
+            context,
+            reply,
+        );
     }
 
     pub fn invoke_key(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
-        let key = true;
-        self.enqueue(Target::Action { name, args, key }, context, reply);
+        self.enqueue(
+            Target::Action {
+                name,
+                args,
+                mode: ActionMode::Key,
+            },
+            context,
+            reply,
+        );
+    }
+
+    pub fn invoke_scoped(
+        &self,
+        name: String,
+        args: Value,
+        context: InvokeContext,
+        lifetime: Arc<ActionLifetime>,
+        reply: Reply,
+    ) {
+        self.enqueue(
+            Target::Action {
+                name,
+                args,
+                mode: ActionMode::Scoped(lifetime),
+            },
+            context,
+            reply,
+        );
     }
 
     pub fn call_function(
@@ -216,14 +256,14 @@ impl Runtime {
                         } = *invocation;
                         let lua = lua.upgrade();
                         match target {
-                            Target::Action { name, args, key } => crate::config::spawn_action(
+                            Target::Action { name, args, mode } => crate::config::spawn_action(
                                 &lua,
                                 &pump_shared,
                                 name,
                                 args,
                                 context,
                                 reply,
-                                key,
+                                mode,
                             ),
                             Target::Function { index, press } => crate::config::spawn_function(
                                 &lua,
@@ -315,7 +355,7 @@ impl Runtime {
             Box::new(move |result| {
                 *filled.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             }),
-            false,
+            ActionMode::Normal,
         );
         let stop_shared = self.shared.clone();
         let done = slot.clone();

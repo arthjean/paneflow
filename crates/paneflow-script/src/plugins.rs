@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use mlua::{Lua, Table, Value as LuaValue};
@@ -21,6 +21,7 @@ pub struct Declaration {
     pub auto_update: bool,
     pub source: String,
     pub lua_source: Option<PathBuf>,
+    pub invoke_actions: BTreeSet<String>,
 }
 
 fn name_is_valid(name: &str) -> bool {
@@ -85,7 +86,14 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         let key = string(key, "a plugin member name")?;
         if !matches!(
             key.as_str(),
-            "name" | "command" | "module" | "env" | "settings" | "enabled" | "auto_update"
+            "name"
+                | "command"
+                | "module"
+                | "env"
+                | "settings"
+                | "enabled"
+                | "auto_update"
+                | "invoke_actions"
         ) {
             return Err(format!("unknown member {key:?}"));
         }
@@ -100,6 +108,9 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
     }
     if read(&spec, "module")? != LuaValue::Nil {
         return Err("module must be a string".into());
+    }
+    if read(&spec, "invoke_actions")? != LuaValue::Nil {
+        return Err("invoke_actions applies only to Lua modules".into());
     }
     let name = string(read(&spec, "name")?, "name")?;
     if !name_is_valid(&name) {
@@ -159,6 +170,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         auto_update,
         source,
         lua_source: None,
+        invoke_actions: BTreeSet::new(),
     })
 }
 
@@ -208,7 +220,22 @@ fn lua_module(
         value @ LuaValue::Table(_) => Some(crate::json::to_json(lua, &value)?),
         _ => return Err("settings must be a table".into()),
     };
-    lua_declaration(name, root, &file, settings, enabled(spec)?, source)
+    let mut declaration = lua_declaration(name, root, &file, settings, enabled(spec)?, source)?;
+    let allowed = read(spec, "invoke_actions")?;
+    if allowed != LuaValue::Nil {
+        let allowed = table(allowed, "invoke_actions")?;
+        if allowed.clone().pairs::<LuaValue, LuaValue>().count() != allowed.raw_len() {
+            return Err("invoke_actions must be a list of action names".into());
+        }
+        for value in allowed.sequence_values::<LuaValue>() {
+            let name = string(value.map_err(|error| error.to_string())?, "an action name")?;
+            if name.trim().is_empty() {
+                return Err("invoke_actions cannot contain an empty name".into());
+            }
+            declaration.invoke_actions.insert(name);
+        }
+    }
+    Ok(declaration)
 }
 
 fn lua_declaration(
@@ -245,6 +272,7 @@ fn lua_declaration(
         auto_update: false,
         source,
         lua_source: Some(validated.1),
+        invoke_actions: BTreeSet::new(),
     })
 }
 

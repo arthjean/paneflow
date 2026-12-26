@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -17,10 +18,12 @@ pub use paneflow_api::methods::config::{
     Keymap, Severity, UnboundKey,
 };
 
+use crate::action_lifetime::ActionLifetime;
 use crate::error::{self, located};
 use crate::executor::{TaskId, TaskKind};
 use crate::json::{to_json, to_lua};
 use crate::runtime::{PaneContext, QueueTarget, Queued, Shared, shared};
+use crate::serve::ActionMode;
 use paneflow_api::methods::host::ActionServer;
 
 pub const MAX_INVOKE_DEPTH: usize = 16;
@@ -1497,21 +1500,32 @@ pub(crate) struct Deadline<F> {
     shared: Rc<Shared>,
     task: TaskId,
     armed: Option<(Duration, crate::executor::Sleep)>,
+    surface: Option<(Arc<ActionLifetime>, Duration)>,
 }
 
 impl<F: Future> Future for Deadline<F> {
     type Output = Option<F::Output>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|(lifetime, _)| !lifetime.watch(context.waker()))
+        {
+            return Poll::Ready(None);
+        }
         if let Poll::Ready(value) = self.future.as_mut().poll(context) {
             return Poll::Ready(Some(value));
         }
-        let at = self
+        let configured = self
             .shared
             .tasks
             .borrow()
             .get(&self.task)
             .and_then(|scope| scope.deadline);
+        let at = self.surface.as_ref().map_or(configured, |(_, end)| {
+            Some(configured.map_or(*end, |configured| configured.min(*end)))
+        });
         let Some(at) = at else {
             self.armed = None;
             return Poll::Pending;
@@ -1590,7 +1604,7 @@ pub(crate) fn spawn_action(
     args: Value,
     context: InvokeContext,
     reply: Reply,
-    key: bool,
+    mode: ActionMode,
 ) {
     let Some(action) = shared.config.action(&name) else {
         reply(Err(ActionFailure {
@@ -1599,7 +1613,14 @@ pub(crate) fn spawn_action(
         }));
         return;
     };
-    spawn(lua, shared, Work::Action(action, args), context, reply, key);
+    spawn(
+        lua,
+        shared,
+        Work::Action(action, args),
+        context,
+        reply,
+        mode,
+    );
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1641,7 +1662,7 @@ pub(crate) fn spawn_function(
         return;
     };
     let work = Work::Function(function, Box::new(press));
-    spawn(lua, shared, work, context, reply, true);
+    spawn(lua, shared, work, context, reply, ActionMode::Key);
 }
 
 enum Work {
@@ -1714,8 +1735,13 @@ fn spawn(
     work: Work,
     context: InvokeContext,
     reply: Reply,
-    key: bool,
+    mode: ActionMode,
 ) {
+    let key = matches!(mode, ActionMode::Key);
+    let surface = match mode {
+        ActionMode::Scoped(lifetime) => Some(lifetime),
+        ActionMode::Normal | ActionMode::Key => None,
+    };
     let lua = lua.weak();
     let task_shared = shared.clone();
     let executor = shared.executor.clone();
@@ -1725,7 +1751,9 @@ fn spawn(
         let Some(task) = current_task(&shared) else {
             return;
         };
-        let limit = action_limit(key);
+        let limit = surface
+            .as_ref()
+            .map_or_else(|| action_limit(key), |lifetime| lifetime.remaining());
         let deadline = executor.now() + limit;
         shared.tasks.borrow_mut().insert(
             task,
@@ -1764,6 +1792,9 @@ fn spawn(
             shared: shared.clone(),
             task,
             armed: None,
+            surface: surface
+                .as_ref()
+                .map(|lifetime| (Arc::clone(lifetime), deadline)),
         }
         .await;
         let scope = shared.tasks.borrow_mut().remove(&task);
@@ -1771,13 +1802,21 @@ fn spawn(
             .as_ref()
             .and_then(|scope| scope.deadline)
             .is_some_and(|deadline| executor.now() >= deadline);
-        let outcome = if key && late { None } else { outcome };
+        let revoked = || surface.as_ref().is_some_and(|lifetime| !lifetime.active());
+        let outcome = if (key && late) || revoked() {
+            None
+        } else {
+            outcome
+        };
         let result = match outcome {
             Some(Ok(value)) => {
                 let (queue, grant) = scope
                     .map(|scope| (scope.queue, scope.grant))
                     .unwrap_or_default();
                 for queued in queue {
+                    if revoked() {
+                        break;
+                    }
                     let backend = shared.backend.clone();
                     let grant = grant.clone();
                     let answer = executor
@@ -1790,12 +1829,17 @@ fn spawn(
                         ));
                     }
                 }
-                Ok(value)
+                if revoked() {
+                    Err(surface_action_ended())
+                } else {
+                    Ok(value)
+                }
             }
             Some(Err(message)) => Err(ActionFailure {
                 timeout: message.starts_with("timeout:"),
                 message,
             }),
+            None if surface.is_some() => Err(surface_action_ended()),
             None => Err(ActionFailure {
                 message: stopped_after(&what, limit),
                 timeout: true,
@@ -1803,6 +1847,13 @@ fn spawn(
         };
         reply(result);
     });
+}
+
+fn surface_action_ended() -> ActionFailure {
+    ActionFailure {
+        message: "the surface action ended".into(),
+        timeout: false,
+    }
 }
 
 pub fn deadline_error(lua: &Lua) -> mlua::Error {

@@ -744,6 +744,194 @@ fn a_lua_module_can_only_describe_its_own_surface_during_a_call() {
 }
 
 #[test]
+fn a_lua_surface_invokes_only_configured_actions_until_its_caller_or_view_closes() {
+    let (home, _) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'invoker',
+            create = function(self)
+                local _, reason = paneflow.invoke('describe_invocation', { label = 'create' })
+                self.cache.creation = reason
+            end,
+            draw = function() end,
+            methods = {
+                invoke = function(self, args)
+                    local result, reason = paneflow.invoke(args.name, args.values)
+                    return { result = result, reason = reason, creation = self.cache.creation }
+                end,
+            }
+        }
+    "#,
+    );
+    std::fs::write(
+        home.path().join("init.lua"),
+        r#"
+        paneflow.action {
+            name = 'describe_invocation', title = 'Describe invocation', args = { label = 'string' },
+            run = function(ctx, args)
+                return { client = ctx.client_id, surface = ctx.surface_id, workspace = ctx.workspace_id,
+                         origin = ctx.origin, label = args.label }
+            end,
+        }
+        paneflow.action { name = 'outside_grant', title = 'Outside the grant', run = function() return 'not granted' end }
+        paneflow.action {
+            name = 'watch_invocation', title = 'Watch invocation', args = { witness = 'integer', trigger = 'integer' },
+            run = function(ctx, args)
+                local changed, reason = paneflow.surface.rename { surface_id = args.witness, name = 'active action' }
+                assert(changed, reason)
+                local event = paneflow.wait('surface.renamed', { surface_id = args.trigger })
+                if event then
+                    paneflow.surface.rename { surface_id = args.witness, name = 'late action' }
+                end
+                return 'completed'
+            end,
+        }
+        paneflow.plugin {
+            name = 'list', module = 'list', invoke_actions = { 'describe_invocation', 'watch_invocation' },
+        }
+    "#,
+    )
+    .unwrap();
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let mut requester = connect(home.path());
+    assert_ne!(owner.client_id(), requester.client_id());
+    assert_eq!(
+        call(&mut requester, "system.whoami", json!({}))["principal"],
+        "window"
+    );
+    until("the configured action plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    let (workspace, terminal) = workspace(&mut owner, home.path());
+    let surface = create(&mut owner, terminal, "invoker.plain");
+    let witness = create(&mut owner, terminal, "invoker.plain");
+    let trigger = create(&mut owner, terminal, "invoker.plain");
+    let invoke = |client: &mut Control, name: &str, values: Value| {
+        call(
+            client,
+            "surface.call",
+            json!({"surface_id":surface,"method":"invoke","args":{"name":name,"values":values}}),
+        )
+    };
+    let allowed = invoke(
+        &mut requester,
+        "describe_invocation",
+        json!({"label":"first"}),
+    );
+    assert_eq!(
+        allowed["result"],
+        json!({"client":requester.client_id(),"surface":surface,"workspace":workspace,"origin":"script","label":"first"}),
+        "{allowed}"
+    );
+    assert_eq!(
+        allowed["creation"],
+        "no authenticated surface call is active"
+    );
+    assert!(allowed.get("run_id").is_none());
+    let refused = invoke(&mut requester, "outside_grant", json!({}));
+    assert_eq!(
+        refused["reason"],
+        "this Lua plugin has not been granted that action"
+    );
+    let invalid = invoke(&mut requester, "describe_invocation", json!({"label":1}));
+    assert!(
+        invalid["result"].is_null() && invalid["reason"].is_string(),
+        "{invalid}"
+    );
+
+    let watch = || {
+        json!({"surface_id":surface,"method":"invoke","args":{
+            "name":"watch_invocation","values":{"witness":witness,"trigger":trigger}
+        }})
+    };
+    let title = |client: &mut Control| {
+        call(client, "surface.describe", json!({"surface_id":witness}))["surface"]["label"].clone()
+    };
+    let change = |client: &mut Control, surface, name| {
+        call(
+            client,
+            "surface.rename",
+            json!({"surface_id":surface,"name":name}),
+        );
+    };
+    let running = std::thread::spawn({
+        let args = watch();
+        move || call(&mut requester, "surface.call", args)
+    });
+    until("the action's first change", || {
+        (title(&mut owner) == "active action").then_some(())
+    });
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":surface,"undoable_for_secs":60}),
+    );
+    change(&mut owner, trigger, "after close");
+    let revoked = running.join().unwrap();
+    assert_eq!(revoked["reason"], "the surface action ended", "{revoked}");
+    assert!(revoked["result"].is_null());
+    assert_eq!(title(&mut owner), "active action");
+
+    assert_eq!(
+        call(&mut owner, "client.undo_close", json!({}))["surface_id"],
+        surface
+    );
+    let restored = invoke(
+        &mut owner,
+        "describe_invocation",
+        json!({"label":"restored"}),
+    );
+    assert_eq!(restored["result"]["client"], owner.client_id());
+    assert_eq!(restored["result"]["label"], "restored");
+
+    change(&mut owner, witness, "waiting for a window");
+    let departed = std::sync::Arc::new(
+        Link::open(
+            &paneflow_home::host_endpoint_path(home.path()),
+            LinkHello::new("app", "window leaving a scoped action", "1"),
+            |_, _| {},
+        )
+        .unwrap(),
+    );
+    let departing_id = departed.client_id();
+    assert_eq!(
+        departed.call("system.whoami", json!({}), PATIENCE).unwrap()["principal"],
+        "window"
+    );
+    let abandoned = std::thread::spawn({
+        let link = departed.clone();
+        let args = watch();
+        move || link.call("surface.call", args, PATIENCE)
+    });
+    until("the departing window's action", || {
+        (title(&mut owner) == "active action").then_some(())
+    });
+    departed.close();
+    assert!(abandoned.join().unwrap().is_err());
+    until("the window's departure", || {
+        let listed = call(&mut owner, "client.list", json!({}));
+        listed["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|client| {
+                client["client_id"] != departing_id || client["connection_state"] != "connected"
+            })
+            .then_some(())
+    });
+    change(&mut owner, trigger, "after departure");
+    let later = invoke(
+        &mut owner,
+        "describe_invocation",
+        json!({"label":"after departure"}),
+    );
+    assert_eq!(later["result"]["client"], owner.client_id());
+    assert_eq!(title(&mut owner), "active action");
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_event_wait_observes_only_its_live_surface() {
     let (home, _) = setup(
         r#"

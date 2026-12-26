@@ -919,6 +919,7 @@ impl WorkerLane for ControlLane {
     fn client_interrupted(&self, client_id: &str) {
         let interrupted = self.known_connection(client_id);
         if let (Some(connection), Some(worker)) = (interrupted, self.worker.upgrade()) {
+            worker.acting.end_surface_actions(connection);
             worker
                 .layout
                 .release_holds(connection, &|events| worker.log_layout_events(events));
@@ -932,6 +933,7 @@ impl WorkerLane for ControlLane {
             .unwrap_or_else(PoisonError::into_inner)
             .depart(client_id);
         if let (Some(connection), Some(worker)) = (ended, self.worker.upgrade()) {
+            worker.acting.end_surface_actions(connection);
             worker
                 .layout
                 .disconnect(connection, &|events| worker.log_layout_events(events));

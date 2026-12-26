@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -20,6 +20,7 @@ use crate::registry::ServeError;
 use crate::server::Worker;
 use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
+use super::action::{Invocation, SurfaceAction};
 use super::data::Data;
 
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -102,7 +103,12 @@ struct Pending {
     block: Option<String>,
     began: Instant,
     scope: Option<CallScope>,
-    follow: Option<ScopedFollow>,
+    operation: Option<ScopedOperation>,
+}
+
+enum ScopedOperation {
+    Follow(ScopedFollow),
+    Invoke(SurfaceAction),
 }
 
 struct ScopedFollow {
@@ -194,6 +200,7 @@ pub(super) struct Connection {
     out: SyncSender<Vec<u8>>,
     state: Arc<Mutex<State>>,
     scoped: bool,
+    invoke_actions: BTreeSet<String>,
     session: Mutex<Option<StdioSession>>,
     data: Data,
     _scratch: tempfile::TempDir,
@@ -205,6 +212,7 @@ impl Connection {
         mut hello: Hello,
         scratch: tempfile::TempDir,
         scoped: bool,
+        invoke_actions: BTreeSet<String>,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
     ) -> Result<(Arc<Self>, Welcome), String> {
         let data = Data::listen().map_err(|error| error.to_string())?;
@@ -226,6 +234,7 @@ impl Connection {
                 ..State::default()
             })),
             scoped,
+            invoke_actions,
             session: Mutex::new(Some(session)),
             data,
             _scratch: scratch,
@@ -350,7 +359,7 @@ impl Connection {
                             timeout,
                             departure,
                         }),
-                    follow: None,
+                    operation: None,
                 },
             );
         }
@@ -365,7 +374,7 @@ impl Connection {
                         .get_mut(&id)
                 {
                     pending.scope = None;
-                    pending.follow = None;
+                    pending.operation = None;
                 }
             })
         } else {
@@ -434,7 +443,7 @@ impl Connection {
             .values_mut()
             .filter(|pending| pending.block.as_deref() == Some(id))
         {
-            pending.follow = None;
+            pending.operation = None;
         }
     }
 
@@ -556,41 +565,95 @@ impl Connection {
                     }
                 }
                 Some("checkpoint") => handle.changed(),
-                Some("api") => {
-                    if let Some(request) = body["id"].as_u64().filter(|id| *id != 0) {
-                        if self.scoped && body["method"] == "events.follow" {
-                            if let Err(error) = self.start_follow(id, body) {
-                                self.scoped_reply(id, request, Err(error))?;
-                            }
-                            return self.send(&json!({"type": "ack", "block_id": id, "seq": seq}));
-                        }
-                        let description = self.describe(id, body);
-                        if self.scoped {
-                            self.scoped_reply(id, request, description)?;
-                        } else {
-                            let (result, error) = match description {
-                                Ok(result) => (Some(result), None),
-                                Err(error) => (None, Some(error)),
-                            };
-                            let _ = self.event(
-                                id,
-                                json!({
-                                    "type": "api_response",
-                                "payload": ApiResponse {id: request, result, error}
-                                }),
-                            );
-                        }
-                    }
-                }
+                Some("api") => self.delegated_api(id, body)?,
                 _ => {}
             }
         }
         self.send(&json!({"type": "ack", "block_id": id, "seq": seq}))
     }
 
+    fn delegated_api(self: &Arc<Self>, block: &str, body: &Value) -> Result<(), String> {
+        let Some(request) = body["id"].as_u64().filter(|id| *id != 0) else {
+            return Ok(());
+        };
+        if self.scoped {
+            let started = match body["method"].as_str() {
+                Some("events.follow") => self.start_follow(block, body),
+                Some("action.invoke") => self.start_action(block, body),
+                _ => return self.scoped_reply(block, request, self.describe(block, body)),
+            };
+            if let Err(error) = started {
+                self.scoped_reply(block, request, Err(error))?;
+            }
+        } else {
+            let (result, error) = match self.describe(block, body) {
+                Ok(result) => (Some(result), None),
+                Err(error) => (None, Some(error)),
+            };
+            let _ = self.event(
+                block,
+                json!({"type": "api_response", "payload": ApiResponse {id: request, result, error}}),
+            );
+        }
+        Ok(())
+    }
+
+    fn start_action(self: &Arc<Self>, block: &str, body: &Value) -> Result<(), String> {
+        let action: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
+        let (handle, caller, departure) = self.scope(block, action.call_id)?;
+        let call_id = action.call_id;
+        let request = action.id;
+        let invocation = Invocation::from_action(action)?;
+        if !self.invoke_actions.contains(&invocation.name) {
+            return Err("this Lua plugin has not been granted that action".into());
+        }
+        let (worker, params, operation) = invocation.prepare(&handle, &caller, departure)?;
+        let lifetime = Arc::clone(&operation.lifetime);
+        self.register_operation(block, call_id, ScopedOperation::Invoke(operation))?;
+        let link = Arc::downgrade(self);
+        let block = block.to_string();
+        let started = worker.config.begin_surface_action(
+            params,
+            lifetime,
+            Box::new(move |result| {
+                let Some(link) = link.upgrade() else { return };
+                let ended = "the surface action ended";
+                let result = result.map_err(|error| error.message).and_then(|outcome| {
+                    let worker = handle
+                        .event_worker_for(&caller)
+                        .map_err(|_| ended.to_string())?;
+                    if !caller
+                        .client_id
+                        .as_ref()
+                        .is_some_and(|client| worker.core.host().client_connected(client))
+                    {
+                        return Err(ended.into());
+                    }
+                    link.finish_operation(
+                        call_id,
+                        &block,
+                        request,
+                        json!({"result":outcome.result}),
+                        ended,
+                    )
+                });
+                if let Err(error) = result {
+                    link.cancel_operation(call_id);
+                    let _ = scoped_reply_bytes(&block, request, Err(error))
+                        .and_then(|bytes| link.enqueue(bytes));
+                }
+            }),
+        );
+        if let Err(error) = started {
+            self.cancel_operation(call_id);
+            return Err(error.message);
+        }
+        Ok(())
+    }
+
     fn start_follow(self: &Arc<Self>, block: &str, body: &Value) -> Result<(), String> {
         let action: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
-        let (handle, caller) = self.scope(block, action.call_id)?;
+        let (handle, caller, _) = self.scope(block, action.call_id)?;
         let wait_ms = action.args.get("wait_ms").and_then(Value::as_u64);
         let wait = wait_ms
             .map(Duration::from_millis)
@@ -630,26 +693,7 @@ impl Connection {
         handle
             .event_worker_for(&caller)
             .map_err(|error| error.message)?;
-        {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !state
-                .surfaces
-                .get(block)
-                .is_some_and(|surface| surface.ready)
-            {
-                return Err(NO_API_GRANT.into());
-            }
-            let pending = state.pending.get_mut(&action.call_id).ok_or(NO_API_GRANT)?;
-            if pending.follow.is_some()
-                || !pending.scope.as_ref().is_some_and(|scope| {
-                    pending.block.as_deref() == Some(block)
-                        && pending.began.elapsed() < scope.timeout
-                })
-            {
-                return Err(NO_API_GRANT.into());
-            }
-            pending.follow = Some(lease);
-        }
+        self.register_operation(block, action.call_id, ScopedOperation::Follow(lease))?;
         let link = Arc::clone(self);
         let block = block.to_string();
         let call_id = action.call_id;
@@ -672,49 +716,91 @@ impl Connection {
                     handle
                         .event_worker_for(&caller)
                         .map_err(|_| "the surface subscription ended".to_string())?;
-                    link.finish_follow(call_id, &block, request, value)
+                    link.finish_operation(
+                        call_id,
+                        &block,
+                        request,
+                        value,
+                        "the surface subscription ended",
+                    )
                 });
                 if let Err(error) = returned {
-                    link.cancel_follow(call_id);
+                    link.cancel_operation(call_id);
                     let _ = link.scoped_reply(&block, request, Err(error));
                 }
             });
         if let Err(error) = spawn {
-            self.cancel_follow(call_id);
+            self.cancel_operation(call_id);
             return Err(error.to_string());
         }
         Ok(())
     }
 
-    fn finish_follow(
+    fn register_operation(
+        &self,
+        block: &str,
+        call_id: u64,
+        operation: ScopedOperation,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state
+            .surfaces
+            .get(block)
+            .is_some_and(|surface| surface.ready)
+        {
+            return Err(NO_API_GRANT.into());
+        }
+        let pending = state.pending.get_mut(&call_id).ok_or(NO_API_GRANT)?;
+        if pending.operation.is_some()
+            || !pending.scope.as_ref().is_some_and(|scope| {
+                pending.block.as_deref() == Some(block) && pending.began.elapsed() < scope.timeout
+            })
+        {
+            return Err(NO_API_GRANT.into());
+        }
+        pending.operation = Some(operation);
+        Ok(())
+    }
+
+    fn finish_operation(
         &self,
         call_id: u64,
         block: &str,
         request: u64,
         value: Value,
+        ended: &str,
     ) -> Result<(), String> {
         let bytes = scoped_reply_bytes(block, request, Ok(value))?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let ended = "the surface subscription ended";
         let pending = state.pending.get_mut(&call_id).ok_or(ended)?;
         let scope = pending
             .scope
             .as_ref()
-            .filter(|scope| pending.follow.is_some() && pending.began.elapsed() < scope.timeout)
+            .filter(|scope| pending.began.elapsed() < scope.timeout)
             .ok_or(ended)?;
-        let enqueue = || self.enqueue(bytes);
+        let operation = pending.operation.as_ref().ok_or(ended)?;
+        let enqueue = || match operation {
+            ScopedOperation::Follow(follow) => {
+                let _worker = follow.worker.upgrade().ok_or(ended)?;
+                self.enqueue(bytes)
+            }
+            ScopedOperation::Invoke(action) => action
+                .lifetime
+                .while_active(|| self.enqueue(bytes))
+                .ok_or(ended)?,
+        };
         match scope.departure.as_ref() {
             Some(departure) => departure.while_present(enqueue).ok_or(ended)?,
             None => enqueue(),
         }?;
-        pending.follow = None;
+        pending.operation = None;
         Ok(())
     }
 
-    fn cancel_follow(&self, call_id: u64) {
+    fn cancel_operation(&self, call_id: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(pending) = state.pending.get_mut(&call_id) {
-            pending.follow = None;
+            pending.operation = None;
         }
     }
 
@@ -722,7 +808,7 @@ impl Connection {
         &self,
         id: &str,
         call_id: u64,
-    ) -> Result<(SurfaceHandle, SurfaceCaller), &'static str> {
+    ) -> Result<(SurfaceHandle, SurfaceCaller, Option<Arc<Departure>>), &'static str> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let handle = state
             .surfaces
@@ -743,12 +829,12 @@ impl Connection {
             .remaining
             .checked_sub(1)
             .ok_or("the plugin's call has used its server request allowance")?;
-        Ok((handle, scope.caller.clone()))
+        Ok((handle, scope.caller.clone(), scope.departure.clone()))
     }
 
     fn describe(&self, block: &str, body: &Value) -> Result<Value, String> {
         let action: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
-        let (handle, caller) = self.scope(block, action.call_id)?;
+        let (handle, caller, _) = self.scope(block, action.call_id)?;
         if action
             .target
             .as_deref()
@@ -795,7 +881,7 @@ impl Connection {
         reference: &str,
         subprotocol: Option<&str>,
     ) -> Result<TicketResult, String> {
-        let (handle, caller) = self.scope(block, call_id)?;
+        let (handle, caller, _) = self.scope(block, call_id)?;
         handle.worker_for(&caller).map_err(|error| error.message)?;
         let issued = caller
             .ticket_issuer

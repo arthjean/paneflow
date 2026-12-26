@@ -1,13 +1,16 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use paneflow_api::authorize::{refusal_data, source_mismatch_message, unverified_message};
 use paneflow_api::methods::config::InvokeContext;
 use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
 use paneflow_api::{Decision, Descriptor, Principal, Refusal};
+use paneflow_host::SessionHost;
+use paneflow_host::departure::Departure;
 use paneflow_host::host::InheritedSandbox;
 use paneflow_host::worker_lane::SurfaceTicketIssuer;
+use paneflow_script::action_lifetime::ActionLifetime;
 use paneflow_wire::OrderHold;
 use serde_json::Value;
 
@@ -182,14 +185,35 @@ impl Acting {
     }
 }
 
-#[derive(Debug)]
 struct ActingRun {
     acting: Acting,
     asker: Option<ConnectionId>,
     order: Option<OrderHold>,
+    surface: Option<SurfaceGrant>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone)]
+pub(crate) struct SurfaceGrant {
+    pub(crate) lifetime: Arc<ActionLifetime>,
+    pub(crate) departure: Option<Arc<Departure>>,
+    pub(crate) host: Weak<SessionHost>,
+    pub(crate) client: String,
+}
+
+impl SurfaceGrant {
+    fn active(&self) -> bool {
+        self.departure
+            .as_ref()
+            .is_none_or(|departure| !departure.has_left())
+            && self.lifetime.active()
+            && self
+                .host
+                .upgrade()
+                .is_some_and(|host| host.client_connected(&self.client))
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ActingRuns {
     runs: Mutex<HashMap<String, ActingRun>>,
 }
@@ -205,6 +229,16 @@ impl ActingRuns {
         asker: Option<ConnectionId>,
         context: &mut InvokeContext,
     ) -> String {
+        self.start_with_surface_grant(principal, asker, context, None)
+    }
+
+    pub(crate) fn start_with_surface_grant(
+        &self,
+        principal: Principal,
+        asker: Option<ConnectionId>,
+        context: &mut InvokeContext,
+        surface: Option<SurfaceGrant>,
+    ) -> String {
         let token = fresh_token();
         self.runs
             .lock()
@@ -218,6 +252,7 @@ impl ActingRuns {
                     },
                     asker,
                     order: OrderHold::current(),
+                    surface,
                 },
             );
         context.grant = Some(format!("{ACTING_PREFIX}{token}"));
@@ -231,17 +266,34 @@ impl ActingRuns {
             .remove(token);
     }
 
+    pub(crate) fn end_surface_actions(&self, connection: ConnectionId) {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|_, run| {
+            if run.asker == Some(connection)
+                && let Some(surface) = &run.surface
+            {
+                surface.lifetime.cancel();
+                return false;
+            }
+            true
+        });
+    }
+
     fn read<T>(
         &self,
         grant: Option<&str>,
         read: impl FnOnce(&ActingRun) -> Option<T>,
     ) -> Option<T> {
         let token = grant?.strip_prefix(ACTING_PREFIX)?;
-        self.runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(token)
-            .and_then(read)
+        let (value, surface) = {
+            let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+            let run = runs.get(token)?;
+            (read(run)?, run.surface.clone())
+        };
+        surface
+            .as_ref()
+            .is_none_or(SurfaceGrant::active)
+            .then_some(value)
     }
 
     pub(crate) fn release_order(&self, grant: Option<&str>) {
@@ -255,14 +307,10 @@ impl ActingRuns {
     }
 
     pub(crate) fn resolve(&self, grant: Option<&str>) -> Acting {
-        let Some(token) = grant.and_then(|grant| grant.strip_prefix(ACTING_PREFIX)) else {
+        let Some(grant) = grant.filter(|grant| grant.starts_with(ACTING_PREFIX)) else {
             return Acting::alone(Principal::Worker);
         };
-        self.runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(token)
-            .map(|run| run.acting.clone())
+        self.read(Some(grant), |run| Some(run.acting.clone()))
             .unwrap_or_else(|| {
                 Acting::alone(Principal::Unverified {
                     reason: "the action that started this call has ended".into(),
