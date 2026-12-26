@@ -54,7 +54,12 @@ pub(super) enum BlockCommand {
         submit: bool,
     },
     #[command(about = "Send a named keystroke to a surface")]
-    SendKey(BlockInput),
+    SendKey {
+        #[command(flatten)]
+        input: BlockInput,
+        #[arg(long, help = "Key event, press when omitted")]
+        action: Option<super::send_cmd::Action>,
+    },
     #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
     Capture(CaptureArgs),
     #[command(about = "Give a surface the keyboard focus")]
@@ -87,13 +92,15 @@ pub(super) fn block(client: &Server, command: BlockCommand) -> Result<i32, CliEr
                 None,
             )
         }
-        BlockCommand::SendKey(input) => {
+        BlockCommand::SendKey { input, action } => {
             let (target, key) = input.resolve(client)?;
             super::send_cmd::key(
                 client,
                 &target,
                 &key,
                 super::selector::Reach::OwnWorkspaceFirst,
+                None,
+                action.map(Into::into),
             )
         }
         BlockCommand::Capture(args) => capture(client, args),

@@ -162,14 +162,25 @@ fn look_up(
     target: &str,
     reach: Reach,
 ) -> Result<TargetResult, CliError> {
-    check(target)?;
+    look_up_scoped(client, target, reach, None)
+}
+
+fn look_up_scoped(
+    client: &impl IpcTransport,
+    target: &str,
+    reach: Reach,
+    scope: Option<&TargetScope>,
+) -> Result<TargetResult, CliError> {
+    if scope.is_none() || !target.is_empty() {
+        check(target)?;
+    }
     let mut results = ask(
         client,
         &ResolveParams {
             kinds: vec![TargetKind::Surface],
             queries: vec![target.to_owned()],
             context: reach.context(),
-            scope: reach.scope(),
+            scope: scope.cloned().or_else(|| reach.scope()),
         },
     )?;
     Ok(results.remove(0))
@@ -290,15 +301,34 @@ pub fn resolve_target_in(
     target: &str,
     reach: Reach,
 ) -> Result<Pane, CliError> {
-    the_pane(&look_up(client, target, reach)?, reach)
+    resolve_target_scoped(client, target, reach, None)
 }
 
-pub fn resolve_all(
+pub(super) fn resolve_target_scoped(
+    client: &impl IpcTransport,
+    target: &str,
+    reach: Reach,
+    scope: Option<&TargetScope>,
+) -> Result<Pane, CliError> {
+    the_pane(&look_up_scoped(client, target, reach, scope)?, reach)
+}
+
+#[cfg(test)]
+fn resolve_all(
     client: &impl IpcTransport,
     target: &str,
     reach: Reach,
 ) -> Result<Vec<Pane>, CliError> {
-    let result = look_up(client, target, reach)?;
+    resolve_all_scoped(client, target, reach, None)
+}
+
+pub(super) fn resolve_all_scoped(
+    client: &impl IpcTransport,
+    target: &str,
+    reach: Reach,
+    scope: Option<&TargetScope>,
+) -> Result<Vec<Pane>, CliError> {
+    let result = look_up_scoped(client, target, reach, scope)?;
     every_pane(found(&result), &result, reach)
 }
 

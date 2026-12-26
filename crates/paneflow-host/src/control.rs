@@ -595,6 +595,9 @@ fn answer(
             }))
         }
         "surface.send_keystroke" => {
+            use paneflow_api::client_key::KeyAction as Action;
+            use paneflow_terminal_ghostty::{Key, KeyAction, Modifiers};
+
             let keystroke = params
                 .get("keystroke")
                 .and_then(Value::as_str)
@@ -605,20 +608,39 @@ fn answer(
                     "keystroke must not contain CR or LF bytes".to_string(),
                 ));
             }
-            let input = crate::keystroke::parse(keystroke).map_err(ControlError::Params)?;
+            let action: Option<Action> = serde_json::from_value(params["action"].clone())
+                .map_err(|error| ControlError::Params(format!("invalid key action: {error}")))?;
+            let mut input = crate::keystroke::parse(keystroke).map_err(ControlError::Params)?;
+            input.action = match action {
+                Some(Action::Repeat) => KeyAction::Repeat,
+                Some(Action::Release) => KeyAction::Release,
+                Some(Action::Press) | None => KeyAction::Press,
+            };
+            let would_submit = || {
+                ControlError::Params(format!(
+                    "keystroke '{keystroke}' would submit (CR/LF); use surface.send_text with \
+                 submit=true (`paneflow send --submit`) instead"
+                ))
+            };
+            if input.key == Key::Enter
+                || (input.modifiers.contains(Modifiers::CONTROL)
+                    && matches!(input.key, Key::Character('j' | 'J' | 'm' | 'M')))
+            {
+                return Err(would_submit());
+            }
             let session = resolve_session(aliases, params)?;
             let generation = Some(host.inspect(&session)?.manifest.generation);
             let bytes = host.encode_key(&session, generation, input)?;
             if bytes.is_empty() {
+                if matches!(action, Some(Action::Release)) {
+                    return Ok(json!({"sent": false}));
+                }
                 return Err(ControlError::Params(format!(
                     "keystroke '{keystroke}' produces no input"
                 )));
             }
             if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
-                return Err(ControlError::Params(format!(
-                    "keystroke '{keystroke}' would submit (CR/LF); use surface.send_text with \
-                     submit=true (`paneflow send --submit`) instead"
-                )));
+                return Err(would_submit());
             }
             let target = WriteTarget {
                 session: &session,

@@ -108,6 +108,7 @@ const VERBS: &[&str] = &[
     "swap",
     "zoom",
     "key",
+    "send-key",
     "flow",
     "forward",
     "host",
@@ -642,12 +643,8 @@ enum Commands {
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
     )]
     Send {
-        #[arg(
-            help = TARGET_HELP
-        )]
-        target: String,
-        #[arg(help = "Text to inject (no trailing carriage return is added by default)")]
-        text: String,
+        #[command(flatten)]
+        input: send_cmd::InputArgs,
         #[arg(
             long,
             help = "Send to EVERY pane matching the target (a multi-match selector is an error without this flag). Prints a `{sent, failed}` report"
@@ -677,6 +674,7 @@ enum Commands {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
+            conflicts_with_all = ["session", "window"],
             help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
         scope: Option<String>,
@@ -687,19 +685,19 @@ enum Commands {
     )]
     Ask(ask_cmd::AskArgs),
     #[command(
+        visible_alias = "send-key",
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
         long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
     )]
     Key {
-        #[arg(
-            help = TARGET_HELP
-        )]
-        target: String,
-        #[arg(help = "Dash-separated keystroke description (\"escape\", \"ctrl-c\", \"alt-f\")")]
-        keystroke: String,
+        #[command(flatten)]
+        input: send_cmd::InputArgs,
+        #[arg(long, help = "Key event, press when omitted")]
+        action: Option<send_cmd::Action>,
         #[arg(
             long,
             value_parser = ["workspace", "all"],
+            conflicts_with_all = ["session", "window"],
             help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
         scope: Option<String>,
@@ -1237,38 +1235,46 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Resolve(args) => resolve_cmd::run(client, args),
         Commands::Split(args) => run_cmd::split(client, *args),
         Commands::Send {
-            target,
-            text,
+            input,
             broadcast,
             submit,
             paste,
             report_file,
             force,
             scope,
-        } => send_cmd::send(
-            client,
-            &target,
-            &text,
-            send_cmd::SendOptions {
-                broadcast,
-                submit,
-                paste,
-                force,
-                reach: selector::Reach::from_scope(scope.as_deref()),
-                ..send_cmd::SendOptions::polled_by(&poll_profile::PollProfile::for_this_build())
-            },
-            report_file.as_deref(),
-        ),
+        } => {
+            let (target, text, target_scope) = input.split();
+            send_cmd::send(
+                client,
+                &target,
+                &text,
+                send_cmd::SendOptions {
+                    broadcast,
+                    submit,
+                    paste,
+                    force,
+                    reach: selector::Reach::from_scope(scope.as_deref()),
+                    target_scope: target_scope.as_ref(),
+                    ..send_cmd::SendOptions::polled_by(&poll_profile::PollProfile::for_this_build())
+                },
+                report_file.as_deref(),
+            )
+        }
         Commands::Key {
-            target,
-            keystroke,
+            input,
             scope,
-        } => send_cmd::key(
-            client,
-            &target,
-            &keystroke,
-            selector::Reach::from_scope(scope.as_deref()),
-        ),
+            action,
+        } => {
+            let (target, keystroke, target_scope) = input.split();
+            send_cmd::key(
+                client,
+                &target,
+                &keystroke,
+                selector::Reach::from_scope(scope.as_deref()),
+                target_scope.as_ref(),
+                action.map(Into::into),
+            )
+        }
         Commands::Flow(FlowCommand::Run {
             file,
             dry_run,

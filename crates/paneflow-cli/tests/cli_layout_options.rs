@@ -134,6 +134,9 @@ fn capture_reads_only_the_requested_tab_and_applies_formats_trim_and_wrapping() 
     );
 
     let trim = capture("text", &["--trim", "--unwrap"]);
+    let mut alias = vec!["block", "capture", "--trim", "--unwrap"];
+    alias.extend_from_slice(&scope);
+    assert_eq!(await_capture(home, &alias, "beta-ready"), trim);
     let trim = trim["content"].as_str().unwrap();
     assert!(trim.lines().any(|row| row == "<trim>&"), "{trim:?}");
     assert!(trim.contains(&line), "{trim:?}");
@@ -267,6 +270,26 @@ fn focus_wrap_and_scoped_pane_changes_match_the_workspace_view() {
         ],
     );
     assert_eq!(surface(&tab()), first);
+    text(
+        home,
+        &[
+            "block",
+            "move",
+            &first,
+            &right,
+            "--split",
+            "below",
+            "--ratio",
+            "25",
+            "--session",
+            "beta",
+            "--window",
+            "shared-name",
+        ],
+    );
+    let alias = tab();
+    assert_eq!(surface(&alias), right);
+    assert_eq!(alias["root"]["children"][1]["ratio"].as_f64(), Some(0.25));
     assert_eq!(
         view(home, &alpha, &alpha_tab["tab_id"])["root"],
         original_alpha

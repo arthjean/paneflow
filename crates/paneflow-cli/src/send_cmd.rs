@@ -1,26 +1,77 @@
+use clap::{Args, ValueEnum};
+use paneflow_api::client_key::KeyAction;
+use paneflow_api::methods::target::TargetScope;
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use super::poll_profile::PollProfile;
-use super::selector::{Pane, Reach, resolve_all, resolve_target_in};
+use super::selector::{Pane, Reach, resolve_all_scoped, resolve_target_scoped};
 use super::worker_state::{agent_runtime, with_host_foreground};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 use paneflow_agent_config::delivery::{DeliveryRefusal, TurnStart};
 
+#[derive(Debug, Args)]
+pub(super) struct InputArgs {
+    #[command(flatten)]
+    scope: super::run_cmd::Scope,
+    #[arg(
+        short = 'b',
+        long,
+        help = "Select a pane instead of naming it in the first argument"
+    )]
+    block: Option<String>,
+    #[arg(help = "Target pane, or input when the target is supplied by an option")]
+    target_or_input: String,
+    #[arg(required_unless_present_any = ["block", "session", "window"], conflicts_with = "block", help = "Text or named keystroke")]
+    input: Option<String>,
+}
+
+impl InputArgs {
+    pub(super) fn split(self) -> (String, String, Option<TargetScope>) {
+        let scope =
+            (self.scope.session.is_some() || self.scope.window.is_some()).then_some(TargetScope {
+                workspace: self.scope.session,
+                tab: self.scope.window,
+            });
+        match self.input {
+            Some(input) => (self.target_or_input, input, scope),
+            None => (self.block.unwrap_or_default(), self.target_or_input, scope),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(super) enum Action {
+    Press,
+    Repeat,
+    Release,
+}
+
+impl From<Action> for KeyAction {
+    fn from(value: Action) -> Self {
+        match value {
+            Action::Press => Self::Press,
+            Action::Repeat => Self::Repeat,
+            Action::Release => Self::Release,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
-pub struct SendOptions {
+pub struct SendOptions<'a> {
     pub broadcast: bool,
     pub submit: bool,
     pub paste: bool,
     pub force: bool,
     pub reach: Reach,
+    pub target_scope: Option<&'a TargetScope>,
     pub submit_start_timeout: Duration,
     pub submit_start_poll: Duration,
 }
 
-impl SendOptions {
+impl SendOptions<'_> {
     pub fn polled_by(poll: &PollProfile) -> Self {
         Self {
             broadcast: false,
@@ -28,6 +79,7 @@ impl SendOptions {
             paste: false,
             force: false,
             reach: Reach::OwnWorkspaceFirst,
+            target_scope: None,
             submit_start_timeout: poll.submit_start_timeout,
             submit_start_poll: poll.submit_start_poll,
         }
@@ -38,7 +90,7 @@ pub fn send(
     client: &impl IpcTransport,
     target: &str,
     text: &str,
-    options: SendOptions,
+    options: SendOptions<'_>,
     report_file: Option<&str>,
 ) -> Result<i32, CliError> {
     if options.broadcast && report_file.is_some() {
@@ -54,7 +106,7 @@ pub fn send(
     if options.broadcast {
         return send_broadcast(client, target, &text, options);
     }
-    let pane = resolve_target_in(client, target, options.reach)?;
+    let pane = resolve_target_scoped(client, target, options.reach, options.target_scope)?;
     let mut result = send_to(client, &pane, &text, options)?;
     if let Some(report) = report {
         result["report_file"] = json!(report.path);
@@ -132,7 +184,7 @@ fn send_to(
     client: &impl IpcTransport,
     pane: &Pane,
     text: &str,
-    options: SendOptions,
+    options: SendOptions<'_>,
 ) -> Result<Value, CliError> {
     let mut before = status_of(client, pane);
     if !options.force
@@ -212,9 +264,9 @@ fn send_broadcast(
     client: &impl IpcTransport,
     target: &str,
     text: &str,
-    options: SendOptions,
+    options: SendOptions<'_>,
 ) -> Result<i32, CliError> {
-    let panes = resolve_all(client, target, options.reach)?;
+    let panes = resolve_all_scoped(client, target, options.reach, options.target_scope)?;
     let mut sent: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     for pane in panes {
@@ -238,9 +290,14 @@ pub fn key(
     target: &str,
     keystroke: &str,
     reach: Reach,
+    scope: Option<&TargetScope>,
+    action: Option<KeyAction>,
 ) -> Result<i32, CliError> {
-    let pane = resolve_target_in(client, target, reach)?;
-    let params = pane.params_with(json!({ "keystroke": keystroke }));
+    let pane = resolve_target_scoped(client, target, reach, scope)?;
+    let mut params = pane.params_with(json!({ "keystroke": keystroke }));
+    if let Some(action) = action {
+        params["action"] = json!(action);
+    }
     match client.call("surface.send_keystroke", params) {
         Ok(result) => {
             let result = super::reject_legacy_error(result)?;
@@ -313,7 +370,7 @@ mod tests {
         }
     }
 
-    fn opts(broadcast: bool, submit: bool, paste: bool) -> SendOptions {
+    fn opts(broadcast: bool, submit: bool, paste: bool) -> SendOptions<'static> {
         SendOptions {
             broadcast,
             submit,
@@ -322,7 +379,7 @@ mod tests {
         }
     }
 
-    fn short_opts(broadcast: bool, submit: bool, paste: bool) -> SendOptions {
+    fn short_opts(broadcast: bool, submit: bool, paste: bool) -> SendOptions<'static> {
         SendOptions {
             broadcast,
             submit,
@@ -641,7 +698,7 @@ mod tests {
     fn key_passes_the_keystroke() {
         let fake = ScriptedTransport::new(vec![Ok(json!({ "sent": true }))]);
         assert_eq!(
-            key(&fake, "shard-api", "escape", Reach::All).expect("ok"),
+            key(&fake, "shard-api", "escape", Reach::All, None, None).expect("ok"),
             EXIT_OK
         );
         let calls = fake.calls.borrow();
@@ -654,7 +711,15 @@ mod tests {
         let fake = ScriptedTransport::new(vec![Ok(
             json!({ "error": "keystroke 'enter' would submit (CR/LF); use surface.send_text with submit=true (`paneflow send --submit`) instead" }),
         )]);
-        let err = key(&fake, "shard-api", "enter", Reach::OwnWorkspaceFirst).expect_err("refused");
+        let err = key(
+            &fake,
+            "shard-api",
+            "enter",
+            Reach::OwnWorkspaceFirst,
+            None,
+            None,
+        )
+        .expect_err("refused");
         assert_eq!(err.code, EXIT_RUNTIME);
         assert!(err.message.contains("send --submit"), "hint present");
     }

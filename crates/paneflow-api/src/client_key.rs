@@ -13,7 +13,7 @@ pub fn mark_action_failed(data: Option<serde_json::Value>) -> serde_json::Value 
     serde_json::Value::Object(fields)
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyAction {
     Press,

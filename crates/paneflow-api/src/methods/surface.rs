@@ -267,6 +267,9 @@ pub struct SendKeystrokeParams {
         description = "Dash-separated key such as escape, ctrl-c or alt-f; required, and never one that submits a line"
     )]
     pub keystroke: Option<String>,
+    #[schemars(description = "Key event: press (default), repeat or release")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::client_key::KeyAction>,
     pub scope: Option<WriteScope>,
     pub scope_session: Option<String>,
 }
@@ -681,7 +684,7 @@ method! {
 method! {
     SendKeystroke {
         name: "surface.send_keystroke",
-        summary: "Send a named key such as escape or ctrl-c to a surface.",
+        summary: "Send a press, repeat or release for a named key to a surface. A release may produce no bytes in the current terminal mode.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
         audience: Audience::Anyone,

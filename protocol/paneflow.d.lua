@@ -3509,6 +3509,7 @@ paneflow.surface.rename = function(params) end
 paneflow.surface.search = function(params) end
 
 ---@class paneflow.surface.send_keystroke.params
+---@field action? "press"|"repeat"|"release" Key event: press (default), repeat or release
 ---@field keystroke? string Dash-separated key such as escape, ctrl-c or alt-f; required, and never one that submits a line
 ---@field scope? "workspace"|"all"
 ---@field scope_session? string
@@ -3517,7 +3518,7 @@ paneflow.surface.search = function(params) end
 ---@class paneflow.surface.send_keystroke.result
 ---@field sent boolean
 
----Send a named key such as escape or ctrl-c to a surface.
+---Send a press, repeat or release for a named key to a surface. A release may produce no bytes in the current terminal mode.
 ---@param params paneflow.surface.send_keystroke.params?
 ---@return paneflow.surface.send_keystroke.result? result
 ---@return string? message
