@@ -19,6 +19,15 @@ path = "tests/main.rs"
 name = "snapshot_retention"
 path = "tests/snapshot_retention.rs"
 
+[[bin]]
+name = "plugin-example"
+path = "tests/fixtures/plugin_example.rs"
+required-features = ["test-plugin"]
+test = false
+
+[features]
+test-plugin = []
+
 [dependencies]
 base64 = "0.22"
 getrandom = "0.4.3"
@@ -40,6 +49,7 @@ paneflow-launch.workspace = true
 paneflow-layout.workspace = true
 paneflow-agent-integrations.workspace = true
 paneflow-peer.workspace = true
+paneflow-plugin.workspace = true
 paneflow-process.workspace = true
 paneflow-script.workspace = true
 paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }

@@ -4,9 +4,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_api::methods::availability::Availability;
+use paneflow_api::methods::clients::ConnectionState;
 use paneflow_api::methods::config::{ConfigProblem, Severity};
 use paneflow_api::methods::events::{EventData, EventIds, PluginsChanged};
 use paneflow_api::methods::host::{ServerPluginError, ServerPluginStatus};
+use paneflow_host::worker_lane::PluginNotice;
+use paneflow_layout::SurfaceId;
+use paneflow_plugin::protocol::{BlockNotice, ConnectionState as PluginConnection};
 use paneflow_script::plugins::Declaration;
 use paneflow_wire::{ApiError, ErrorCode};
 
@@ -21,6 +25,7 @@ const HEALTHY_RUN: Duration = Duration::from_secs(60);
 const WARN_AT: Duration = Duration::from_secs(5);
 const RESTART_AT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(200);
+const MAX_NOTICES: usize = 256;
 
 type Blocks = Arc<Mutex<BTreeSet<String>>>;
 
@@ -132,6 +137,7 @@ fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
 pub(crate) struct Plugins {
     entries: Mutex<BTreeMap<String, Entry>>,
     starting: Mutex<BTreeMap<String, Arc<Connection>>>,
+    notices: Mutex<VecDeque<PluginNotice>>,
     transition: Mutex<()>,
     generation: AtomicU64,
 }
@@ -157,6 +163,102 @@ impl Plugins {
             EventIds::default(),
             &EventData::PluginsChanged(PluginsChanged { generation }),
         );
+    }
+
+    pub fn notice(&self, notice: PluginNotice) {
+        let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+        if notices.len() < MAX_NOTICES {
+            notices.push_back(notice);
+        }
+    }
+
+    fn deliver_notice(
+        &self,
+        worker: &Worker,
+        notice: PluginNotice,
+        owner_reasons: &mut BTreeMap<u64, (Option<String>, String)>,
+    ) {
+        let (workspace, body) = match notice {
+            PluginNotice::OwnerChanged {
+                surface,
+                owner,
+                reason,
+            } => {
+                owner_reasons.insert(surface, (owner, reason));
+                return;
+            }
+            PluginNotice::ClientConnected {
+                workspace,
+                client_id,
+            } => (workspace, BlockNotice::ClientConnected { client_id }),
+            PluginNotice::ClientDisconnected {
+                workspace,
+                client_id,
+            } => (workspace, BlockNotice::ClientDisconnected { client_id }),
+            PluginNotice::ClientConnectionChanged {
+                workspace,
+                client_id,
+                state,
+            } => (
+                workspace,
+                BlockNotice::ClientConnectionChanged {
+                    client_id,
+                    connection_state: match state {
+                        ConnectionState::Connected => PluginConnection::Connected,
+                        ConnectionState::Lost => PluginConnection::Lost,
+                    },
+                },
+            ),
+        };
+        let links: Vec<_> = self
+            .entries()
+            .values()
+            .filter_map(|entry| entry.link.clone())
+            .collect();
+        let layout = worker.layout.current_state();
+        for link in links {
+            for block in link.blocks() {
+                if workspace.is_none_or(|workspace| {
+                    block
+                        .parse()
+                        .ok()
+                        .and_then(|id| layout.workspace_of_surface(SurfaceId(id)))
+                        .is_some_and(|shown| shown.id.get() == workspace)
+                }) {
+                    link.notice(&block, &body);
+                }
+            }
+        }
+    }
+
+    fn reconcile_owners(
+        worker: &Worker,
+        links: &[(String, Arc<Connection>)],
+        reasons: &BTreeMap<u64, (Option<String>, String)>,
+    ) {
+        let blocks: Vec<_> = links
+            .iter()
+            .filter(|(_, connection)| connection.supports_data_protocol())
+            .flat_map(|(_, connection)| {
+                connection.blocks().into_iter().filter_map(move |block| {
+                    Some((SurfaceId(block.parse().ok()?), block, connection))
+                })
+            })
+            .collect();
+        if blocks.is_empty() {
+            return;
+        }
+        let owners = worker
+            .layout
+            .owners_of_surfaces(blocks.iter().map(|(surface, ..)| *surface));
+        for (surface, block, connection) in blocks {
+            let owner = owners.get(&surface).cloned();
+            let reason = reasons
+                .get(&surface.get())
+                .filter(|(known, _)| *known == owner)
+                .map_or("synchronized", |(_, reason)| reason.as_str());
+            connection.owner(&block, owner, reason);
+        }
     }
 
     pub fn watch(worker: &Arc<Worker>) {
@@ -460,11 +562,18 @@ impl Plugins {
             return;
         };
         let now = Instant::now();
+        let notices =
+            std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut reasons = BTreeMap::new();
+        for notice in notices {
+            self.deliver_notice(worker, notice, &mut reasons);
+        }
         let active: Vec<_> = self
             .entries()
             .iter()
             .filter_map(|(name, entry)| Some((name.clone(), Arc::clone(entry.link.as_ref()?))))
             .collect();
+        Self::reconcile_owners(worker, &active, &reasons);
         for (name, link) in active {
             if let Some(failure) = link.failure() {
                 self.failed(worker, &name, failure);

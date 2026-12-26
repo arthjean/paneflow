@@ -270,6 +270,7 @@ impl HostData {
             reference: record.address.reference.clone(),
             subprotocol: subprotocol.to_string(),
             client_id: record.client.clone(),
+            nonce: record.nonce,
             bytes,
         };
         if let Err(stream) = Transfers::serve(&self.host, surface, &link, stream) {

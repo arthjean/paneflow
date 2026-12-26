@@ -6184,6 +6184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-plugin"
+version = "0.20.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "paneflow-process"
 version = "0.20.0"
 dependencies = [
@@ -6329,6 +6338,7 @@ dependencies = [
  "paneflow-launch",
  "paneflow-layout",
  "paneflow-peer",
+ "paneflow-plugin",
  "paneflow-process",
  "paneflow-script",
  "paneflow-terminal-ghostty",

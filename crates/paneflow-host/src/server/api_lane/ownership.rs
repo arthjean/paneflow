@@ -502,6 +502,15 @@ impl Surface {
         }
         self.take_look_of_owner(host, session);
         let payload = self.owner_payload(session, previous, reason);
+        if let Some(surface) = payload.surface_id
+            && let Some(lane) = host.worker_lane()
+        {
+            lane.plugin_notice(crate::worker_lane::PluginNotice::OwnerChanged {
+                surface,
+                owner: payload.owner.clone(),
+                reason: payload.reason.clone(),
+            });
+        }
         let mut recipients = told
             .iter()
             .map(|c| c.connection().to_owned())

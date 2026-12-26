@@ -2706,6 +2706,20 @@ impl LayoutAuthority {
         self.lock().views.owner_of(session)
     }
 
+    pub(crate) fn owners_of_surfaces(
+        &self,
+        surfaces: impl IntoIterator<Item = SurfaceId>,
+    ) -> HashMap<SurfaceId, String> {
+        let core = self.lock();
+        surfaces
+            .into_iter()
+            .filter_map(|id| {
+                let session = core.model.state().surface(id)?.session()?;
+                Some((id, core.views.owner_of(session)?))
+            })
+            .collect()
+    }
+
     pub fn session_places(&self) -> SessionPlaces {
         let core = self.lock();
         SessionPlaces {

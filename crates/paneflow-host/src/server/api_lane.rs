@@ -319,11 +319,22 @@ pub(crate) struct ControlShared {
     follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     attachments: Mutex<HashMap<String, Arc<Mutex<attach::Attachment>>>>,
     roster: roster::Roster,
+    plugin_worker: std::sync::OnceLock<std::sync::Weak<dyn crate::worker_lane::WorkerLane>>,
     #[cfg(windows)]
     pub(super) pipe_accept: super::pipe_accept::PipeAccept,
 }
 
 impl ControlShared {
+    pub(crate) fn set_plugin_worker(&self, worker: &Arc<dyn crate::worker_lane::WorkerLane>) {
+        let _ = self.plugin_worker.set(Arc::downgrade(worker));
+    }
+
+    fn plugin_notice(&self, notice: crate::worker_lane::PluginNotice) {
+        if let Some(worker) = self.plugin_worker.get().and_then(std::sync::Weak::upgrade) {
+            worker.plugin_notice(notice);
+        }
+    }
+
     pub(crate) fn sweep_streams(&self) {
         self.data.sweep();
         self.kept_outputs.sweep();
@@ -395,6 +406,7 @@ impl ControlShared {
             follows: Mutex::new(HashMap::new()),
             attachments: Mutex::new(HashMap::new()),
             roster: roster::Roster::default(),
+            plugin_worker: std::sync::OnceLock::new(),
             #[cfg(windows)]
             pipe_accept: Default::default(),
         }

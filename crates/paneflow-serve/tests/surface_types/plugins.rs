@@ -5,6 +5,9 @@ use paneflow_serve::surface_types::Restored;
 
 use super::*;
 
+#[path = "plugin_examples.rs"]
+mod examples;
+
 const FIXTURE: &str = include_str!("plugin_fixture.py");
 
 fn python() -> PathBuf {

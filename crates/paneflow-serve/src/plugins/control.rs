@@ -1,35 +1,29 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use paneflow_plugin::protocol::{
+    API_MAX, API_MIN, BlockNotice, DATA_REVISION, Hello, HostFrame, MAX_FRAME, Welcome,
+    read_control,
+};
 use paneflow_process::{PipedSession, StdioSession};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::registry::ServeError;
 use crate::surface_types::SurfaceHandle;
 
+use super::data::Data;
+
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
-const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PENDING: usize = 32;
 const MAX_EVENTS_WITHOUT_ACK: usize = 256;
 const PING_EVERY: Duration = Duration::from_secs(15);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
-const API_MIN: u64 = 1;
-const API_MAX: u64 = 2;
-
-#[derive(Deserialize)]
-pub(super) struct Welcome {
-    pub api_revision: u64,
-    pub creators: Vec<super::Creator>,
-    #[serde(rename = "version")]
-    pub version: Option<String>,
-}
 
 #[derive(Default)]
 struct State {
@@ -58,26 +52,80 @@ pub(super) struct Failure {
 
 struct Tracked {
     handle: SurfaceHandle,
-    sent: u64,
     seen: u64,
+    ready: bool,
+    outbox: Outbox,
+}
+
+#[derive(Default)]
+struct Outbox {
+    sent: u64,
     awaiting: VecDeque<(u64, Instant)>,
+    owner: Option<Option<String>>,
+}
+
+impl Outbox {
+    fn event(
+        &mut self,
+        id: &str,
+        body: Value,
+        send: impl FnOnce(&Value) -> Result<(), String>,
+    ) -> Result<(), ServeError> {
+        if self.awaiting.len() == MAX_EVENTS_WITHOUT_ACK {
+            return Err(ServeError::internal(
+                "too many unacknowledged plugin events",
+            ));
+        }
+        let seq = self.sent + 1;
+        send(&json!({"type": "block.event", "block_id": id, "seq": seq, "event": body}))
+            .map_err(ServeError::internal)?;
+        self.sent = seq;
+        self.awaiting.push_back((seq, Instant::now()));
+        Ok(())
+    }
+
+    fn owner(
+        &mut self,
+        id: &str,
+        current: Option<String>,
+        reason: &str,
+        send: impl FnOnce(&Value) -> Result<(), String>,
+    ) -> Result<(), ServeError> {
+        if self.owner.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        let event = serde_json::to_value(BlockNotice::OwnerChanged {
+            block_id: id.into(),
+            owner: current.clone(),
+            previous: self.owner.clone().flatten(),
+            reason: reason.into(),
+        })
+        .map_err(|error| ServeError::internal(error.to_string()))?;
+        self.event(id, event, send)?;
+        self.owner = Some(current);
+        Ok(())
+    }
 }
 
 pub(super) struct Connection {
     next: AtomicU64,
+    revision: AtomicU64,
     out: SyncSender<Vec<u8>>,
     state: Mutex<State>,
     session: Mutex<Option<StdioSession>>,
+    data: Data,
     _scratch: tempfile::TempDir,
 }
 
 impl Connection {
     pub fn open(
         pipes: PipedSession,
-        mut hello: Value,
+        mut hello: Hello,
         scratch: tempfile::TempDir,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
     ) -> Result<(Arc<Self>, Welcome), String> {
+        let data = Data::listen().map_err(|error| error.to_string())?;
+        hello.data_endpoint = Some(data.address());
         let PipedSession {
             session,
             stdout,
@@ -87,12 +135,14 @@ impl Connection {
         let (first, welcome) = mpsc::sync_channel(1);
         let link = Arc::new(Self {
             next: AtomicU64::new(1),
+            revision: AtomicU64::new(0),
             out,
             state: Mutex::new(State {
                 welcome: Some(first),
                 ..State::default()
             }),
             session: Mutex::new(Some(session)),
+            data,
             _scratch: scratch,
         });
         starting(&link)?;
@@ -112,9 +162,8 @@ impl Connection {
             .name("paneflow-plugin-reader".into())
             .spawn(move || read_frames(stdout, &owner))
             .map_err(|error| error.to_string())?;
-        hello["type"] = json!("hello");
-        hello["api_min_revision"] = json!(API_MIN);
-        hello["api_revision"] = json!(API_MAX);
+        let hello =
+            serde_json::to_value(HostFrame::Hello(hello)).map_err(|error| error.to_string())?;
         link.send(&hello)?;
         let frame = welcome
             .recv_timeout(START_TIMEOUT)
@@ -130,6 +179,7 @@ impl Connection {
                 welcome.api_revision
             ));
         }
+        link.revision.store(welcome.api_revision, Ordering::Release);
         Ok((link, welcome))
     }
 
@@ -142,6 +192,14 @@ impl Connection {
             mpsc::TrySendError::Full(_) => "the plugin's send queue is full".to_string(),
             mpsc::TrySendError::Disconnected(_) => "the plugin stopped reading".to_string(),
         })
+    }
+
+    pub fn data(&self) -> &Data {
+        &self.data
+    }
+
+    pub fn supports_data_protocol(&self) -> bool {
+        self.revision.load(Ordering::Acquire) >= DATA_REVISION
     }
 
     pub fn request(&self, mut frame: Value, timeout: Duration) -> Result<Value, ServeError> {
@@ -208,9 +266,9 @@ impl Connection {
         };
         slot.insert(Tracked {
             handle,
-            sent: 0,
             seen: 0,
-            awaiting: VecDeque::new(),
+            ready: false,
+            outbox: Outbox::default(),
         });
         Ok(())
     }
@@ -223,6 +281,37 @@ impl Connection {
             .remove(id);
     }
 
+    pub fn blocks(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .surfaces
+            .iter()
+            .filter(|(_, block)| block.ready)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn ready(&self, id: &str) {
+        if let Some(block) = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .surfaces
+            .get_mut(id)
+        {
+            block.ready = true;
+        }
+    }
+
+    pub fn notice(&self, id: &str, notice: &BlockNotice) {
+        if self.supports_data_protocol()
+            && let Ok(event) = serde_json::to_value(notice)
+        {
+            let _ = self.event(id, event);
+        }
+    }
+
     pub fn event(&self, id: &str, body: Value) -> Result<(), ServeError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(reason) = &state.closed {
@@ -232,17 +321,19 @@ impl Connection {
             .surfaces
             .get_mut(id)
             .ok_or_else(|| ServeError::internal("the plugin block is no longer running"))?;
-        if surface.awaiting.len() == MAX_EVENTS_WITHOUT_ACK {
-            return Err(ServeError::internal(
-                "too many unacknowledged plugin events",
-            ));
+        surface.outbox.event(id, body, |frame| self.send(frame))
+    }
+
+    pub fn owner(&self, id: &str, owner: Option<String>, reason: &str) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closed.is_none()
+            && let Some(surface) = state.surfaces.get_mut(id)
+            && surface.ready
+        {
+            let _ = surface
+                .outbox
+                .owner(id, owner, reason, |frame| self.send(frame));
         }
-        let seq = surface.sent + 1;
-        self.send(&json!({"type": "block.event", "block_id": id, "seq": seq, "event": body}))
-            .map_err(ServeError::internal)?;
-        surface.sent = seq;
-        surface.awaiting.push_back((seq, Instant::now()));
-        Ok(())
     }
 
     fn action(&self, frame: &Value) -> Result<(), String> {
@@ -309,22 +400,20 @@ impl Connection {
     pub fn stalls(&self) -> BTreeMap<String, Duration> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut stalled = BTreeMap::new();
-        for (block, began) in state
-            .stalled
-            .values()
-            .map(|(block, began)| (block, *began))
-            .chain(
-                state
-                    .pending
-                    .values()
-                    .filter_map(|pending| Some((pending.block.as_ref()?, pending.began))),
-            )
-            .chain(
-                state
-                    .surfaces
-                    .iter()
-                    .filter_map(|(block, surface)| Some((block, surface.awaiting.front()?.1))),
-            )
+        for (block, began) in
+            state
+                .stalled
+                .values()
+                .map(|(block, began)| (block, *began))
+                .chain(
+                    state
+                        .pending
+                        .values()
+                        .filter_map(|pending| Some((pending.block.as_ref()?, pending.began))),
+                )
+                .chain(state.surfaces.iter().filter_map(|(block, surface)| {
+                    Some((block, surface.outbox.awaiting.front()?.1))
+                }))
         {
             let age = began.elapsed();
             let oldest = stalled.entry(block.clone()).or_insert(age);
@@ -433,14 +522,15 @@ impl Connection {
                 {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(surface) = state.surfaces.get_mut(block)
-                        && ack <= surface.sent
+                        && ack <= surface.outbox.sent
                     {
                         while surface
+                            .outbox
                             .awaiting
                             .front()
                             .is_some_and(|(sequence, _)| *sequence <= ack)
                         {
-                            surface.awaiting.pop_front();
+                            surface.outbox.awaiting.pop_front();
                         }
                     }
                 }
@@ -495,6 +585,7 @@ impl Connection {
     }
 
     fn closed(&self, reason: Failure) {
+        self.data.stop();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed.is_some() {
             return;
@@ -554,17 +645,10 @@ fn write_frames(mut stdin: impl Write, frames: &Receiver<Vec<u8>>) -> std::io::R
     Ok(())
 }
 
-fn read_frame(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Value, String> {
-    buffer.clear();
-    let bytes = reader
-        .take(MAX_FRAME as u64 + 2)
-        .read_until(b'\n', buffer)
-        .map_err(|error| error.to_string())?;
+fn read_frame(reader: &mut impl std::io::BufRead, buffer: &mut Vec<u8>) -> Result<Value, String> {
+    let bytes = read_control(reader, buffer).map_err(|error| error.to_string())?;
     if bytes == 0 {
         return Err("the plugin closed its output".into());
-    }
-    if bytes > MAX_FRAME + 1 || buffer.last() != Some(&b'\n') {
-        return Err("the plugin sent an incomplete or oversized frame".into());
     }
     serde_json::from_slice(buffer).map_err(|_| "the plugin sent invalid JSON".into())
 }
@@ -588,4 +672,55 @@ fn read_frames(stdout: impl Read, owner: &Weak<Connection>) {
 
 pub(super) fn fields(kind: &str, id: &str) -> Map<String, Value> {
     Map::from_iter([("type".into(), json!(kind)), ("block_id".into(), json!(id))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn owner_delivery_retries_with_the_current_owner_after_backpressure() {
+        let mut outbox = Outbox::default();
+        let mut frames = Vec::new();
+        outbox
+            .owner("block", Some("first".into()), "taken", |frame| {
+                frames.push(frame.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            outbox
+                .owner("block", Some("second".into()), "taken", |_| Err(
+                    "full".into()
+                ))
+                .is_err()
+        );
+        outbox
+            .awaiting
+            .resize(MAX_EVENTS_WITHOUT_ACK, (1, Instant::now()));
+        assert!(
+            outbox
+                .owner("block", Some("second".into()), "taken", |_| Ok(()))
+                .is_err()
+        );
+        outbox.awaiting.clear();
+        outbox
+            .owner("block", Some("third".into()), "synchronized", |frame| {
+                frames.push(frame.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(frames[1]["event"]["payload"]["previous"], "first");
+        assert_eq!(frames[1]["event"]["payload"]["owner"], "third");
+        assert_eq!(frames[1]["seq"], 2);
+        outbox
+            .owner("block", None, "released", |frame| {
+                frames.push(frame.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(frames[2]["event"]["payload"]["previous"], "third");
+        assert_eq!(frames[2]["event"]["payload"]["owner"], Value::Null);
+    }
 }

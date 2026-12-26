@@ -914,7 +914,11 @@ impl SessionHost {
     }
 
     pub fn serve_worker_lane(&self, lane: Arc<dyn crate::worker_lane::WorkerLane>) -> bool {
-        self.worker_lane.set(lane).is_ok()
+        if self.worker_lane.set(Arc::clone(&lane)).is_err() {
+            return false;
+        }
+        self.control_shared().set_plugin_worker(&lane);
+        true
     }
 
     pub(crate) fn control_shared(&self) -> Arc<crate::server::api_lane::ControlShared> {

@@ -104,10 +104,34 @@ pub struct SurfaceStream {
     pub reference: String,
     pub subprotocol: String,
     pub client_id: String,
+    pub nonce: u64,
     pub bytes: ByteStream,
 }
 
+pub enum PluginNotice {
+    ClientConnected {
+        workspace: Option<u64>,
+        client_id: String,
+    },
+    ClientConnectionChanged {
+        workspace: Option<u64>,
+        client_id: String,
+        state: paneflow_api::methods::clients::ConnectionState,
+    },
+    ClientDisconnected {
+        workspace: Option<u64>,
+        client_id: String,
+    },
+    OwnerChanged {
+        surface: u64,
+        owner: Option<String>,
+        reason: String,
+    },
+}
+
 pub trait WorkerLane: Send + Sync {
+    fn plugin_notice(&self, _notice: PluginNotice) {}
+
     fn save_layout(&self) -> Result<(), String>;
 
     fn layout_status(&self) -> Value;

@@ -1,0 +1,1411 @@
+{
+  "control": {
+    "encoding": "utf-8 json per newline",
+    "maximum_payload_bytes": 1048576
+  },
+  "data": {
+    "framing": {
+      "header": [
+        "u8 kind",
+        "u32 big-endian payload length"
+      ],
+      "maximum_payload_bytes": 1048576
+    },
+    "kinds": {
+      "1": "opaque bytes",
+      "2": "utf-8 json framed_data_event"
+    },
+    "opening": "one control-encoded stream_open on the endpoint from hello"
+  },
+  "revision": {
+    "data": 3,
+    "max": 3,
+    "min": 1
+  },
+  "schema": {
+    "$defs": {
+      "BlockNotice": {
+        "oneOf": [
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "block_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "block_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "block_created",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "block_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "block_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "block_closed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "block_id": {
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "block_id",
+                  "session_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "session_attached",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "client_connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "connection_state": {
+                    "$ref": "#/$defs/ConnectionState"
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "connection_state"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "client_connection_changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "client_disconnected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "block_id": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "previous": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "block_id",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "owner_changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Closed": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/EndCode"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal_result": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "count"
+        ],
+        "type": "object"
+      },
+      "ConnectionState": {
+        "enum": [
+          "connected",
+          "lost"
+        ],
+        "type": "string"
+      },
+      "Creator": {
+        "properties": {
+          "api": {
+            "$ref": "#/$defs/CreatorApi",
+            "default": {
+              "events": {},
+              "methods": {}
+            }
+          },
+          "data_streams": {
+            "default": false,
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "flavors": {
+            "items": {
+              "$ref": "#/$defs/Flavor"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "flavors"
+        ],
+        "type": "object"
+      },
+      "CreatorApi": {
+        "properties": {
+          "events": {
+            "additionalProperties": true,
+            "default": {},
+            "type": "object"
+          },
+          "methods": {
+            "additionalProperties": {
+              "$ref": "#/$defs/Method"
+            },
+            "default": {},
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "EndCode": {
+        "enum": [
+          "ok",
+          "aborted",
+          "surface_closed",
+          "ref_not_found",
+          "subprotocol_not_supported",
+          "reconnect_required",
+          "policy",
+          "internal",
+          "resource_exhausted"
+        ],
+        "type": "string"
+      },
+      "Flavor": {
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "drag": {
+            "default": false,
+            "type": "boolean"
+          },
+          "drop": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "open": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/OpenClaim"
+            },
+            "type": "array"
+          },
+          "options_schema": {
+            "default": null
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          },
+          "ui": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "Hello": {
+        "properties": {
+          "api_min_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "api_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "paneflow_version": {
+            "type": "string"
+          },
+          "scratch_dir": {
+            "type": "string"
+          },
+          "sessions_saved": {
+            "default": false,
+            "type": "boolean"
+          },
+          "settings": true,
+          "state_dir": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_revision",
+          "api_min_revision",
+          "name",
+          "paneflow_version",
+          "state_dir",
+          "scratch_dir"
+        ],
+        "type": "object"
+      },
+      "HostFrame": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Hello",
+            "properties": {
+              "type": {
+                "const": "hello",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "caller": true,
+              "creator": {
+                "type": "string"
+              },
+              "dir": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "flavor": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "options": {
+                "additionalProperties": true,
+                "default": {},
+                "type": "object"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.create",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "session_id",
+              "creator",
+              "flavor"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "caller": true,
+              "creator": {
+                "type": "string"
+              },
+              "dir": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "flavor": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "options": {
+                "additionalProperties": true,
+                "default": {},
+                "type": "object"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.restore",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "session_id",
+              "creator",
+              "flavor"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "args": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "block_id": {
+                "type": "string"
+              },
+              "caller": true,
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "method": {
+                "type": "string"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.call",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "method",
+              "args"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.snapshot",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "dir"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.close",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "event": true,
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.event",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "block_id",
+              "seq",
+              "event"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "nonce": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "stream_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "subprotocol": {
+                "type": "string"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "type": "string"
+              },
+              "type": {
+                "const": "data.open",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "stream_id",
+              "token",
+              "ref",
+              "client_id",
+              "nonce",
+              "subprotocol"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "env": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "size": {
+                "$ref": "#/$defs/TerminalSize"
+              },
+              "stream_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "theme": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Theme"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token": {
+                "type": "string"
+              },
+              "type": {
+                "const": "terminal.open",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms",
+              "block_id",
+              "stream_id",
+              "token",
+              "size"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeout_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "ping",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "timeout_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "cause": {
+                "type": "string"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "cancel",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "cause"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "grace_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "shutdown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "grace_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "ack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "block_id",
+              "seq"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Method": {
+        "properties": {
+          "actions": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "input_schema": {
+            "default": true
+          },
+          "output_schema": {
+            "default": true
+          }
+        },
+        "type": "object"
+      },
+      "OpenClaim": {
+        "properties": {
+          "many": {
+            "default": false,
+            "type": "boolean"
+          },
+          "rank": {
+            "default": "",
+            "type": "string"
+          },
+          "types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "type": "object"
+      },
+      "PluginFrame": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Welcome",
+            "properties": {
+              "type": {
+                "const": "welcome",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReplyError"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "result": true,
+              "type": {
+                "const": "reply",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": true,
+              "block_id": {
+                "type": "string"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "block.action",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "block_id",
+              "seq",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "stack": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "block.fault",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "block_id",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "ack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "block_id",
+              "seq"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "stopping",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "type": {
+                "const": "bye",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ReplyError": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "StreamEvent": {
+        "oneOf": [
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/TerminalEvent"
+              },
+              "type": {
+                "const": "terminal",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "count": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lost": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "count",
+                  "lost"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "input_end",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "count": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "count"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "output_end",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "cause": {
+                    "$ref": "#/$defs/EndCode"
+                  }
+                },
+                "required": [
+                  "cause"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "cancel",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/Closed"
+              },
+              "type": {
+                "const": "closed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "StreamKey": {
+        "properties": {
+          "block_id": {
+            "type": "string"
+          },
+          "stream_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "stream_id",
+          "token"
+        ],
+        "type": "object"
+      },
+      "TerminalEvent": {
+        "oneOf": [
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/TerminalSize"
+              },
+              "type": {
+                "const": "resize",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/Theme"
+              },
+              "type": {
+                "const": "theme",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "redraw",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TerminalSize": {
+        "properties": {
+          "cell_height": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cell_width": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "columns",
+          "rows",
+          "cell_width",
+          "cell_height"
+        ],
+        "type": "object"
+      },
+      "Theme": {
+        "properties": {
+          "background": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "cursor": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "dark": {
+            "type": "boolean"
+          },
+          "foreground": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "palette": {
+            "items": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "foreground",
+          "background",
+          "cursor",
+          "palette",
+          "dark"
+        ],
+        "type": "object"
+      },
+      "Welcome": {
+        "properties": {
+          "api_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "creators": {
+            "items": {
+              "$ref": "#/$defs/Creator"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "api_revision",
+          "creators"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "block_notice": {
+        "$ref": "#/$defs/BlockNotice"
+      },
+      "framed_data_event": {
+        "$ref": "#/$defs/StreamEvent"
+      },
+      "host_control": {
+        "$ref": "#/$defs/HostFrame"
+      },
+      "plugin_control": {
+        "$ref": "#/$defs/PluginFrame"
+      },
+      "stream_open": {
+        "$ref": "#/$defs/StreamKey"
+      }
+    },
+    "required": [
+      "host_control",
+      "plugin_control",
+      "stream_open",
+      "framed_data_event",
+      "block_notice"
+    ],
+    "title": "Protocol",
+    "type": "object"
+  }
+}

@@ -394,6 +394,12 @@ fn key_failed(
 }
 
 impl WorkerLane for ControlLane {
+    fn plugin_notice(&self, notice: paneflow_host::worker_lane::PluginNotice) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.plugins.notice(notice);
+        }
+    }
+
     fn save_layout(&self) -> Result<(), String> {
         self.worker()
             .map_err(|error| error.message)?

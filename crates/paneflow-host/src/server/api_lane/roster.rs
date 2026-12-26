@@ -329,6 +329,11 @@ impl ControlShared {
             known.clone()
         };
         for workspace_id in known.attached.keys().copied() {
+            self.plugin_notice(crate::worker_lane::PluginNotice::ClientConnectionChanged {
+                workspace: workspace_id,
+                client_id: known.client_id.clone(),
+                state: known.state(),
+            });
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_CONNECTION_CHANGED,
@@ -397,6 +402,10 @@ impl ControlShared {
         };
         self.disconnected(&known, &gone);
         for workspace_id in fresh {
+            self.plugin_notice(crate::worker_lane::PluginNotice::ClientConnected {
+                workspace: workspace_id,
+                client_id: known.client_id.clone(),
+            });
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_CONNECTED,
@@ -416,6 +425,10 @@ impl ControlShared {
 
     fn disconnected(&self, known: &Known, left: &[Option<u64>]) {
         for workspace_id in left.iter().copied() {
+            self.plugin_notice(crate::worker_lane::PluginNotice::ClientDisconnected {
+                workspace: workspace_id,
+                client_id: known.client_id.clone(),
+            });
             self.announce(
                 Audience::Attached(workspace_id),
                 events::CLIENT_DISCONNECTED,

@@ -24,6 +24,7 @@ members = [
     "crates/paneflow-lsp",
     "crates/paneflow-minisign",
     "crates/paneflow-peer",
+    "crates/paneflow-plugin",
     "crates/paneflow-process",
     "crates/paneflow-program-resume",
     "crates/paneflow-relay",
@@ -94,6 +95,7 @@ paneflow-git = { path = "crates/paneflow-git" }
 paneflow-home = { path = "crates/paneflow-home" }
 paneflow-host = { path = "crates/paneflow-host" }
 paneflow-peer = { path = "crates/paneflow-peer" }
+paneflow-plugin = { path = "crates/paneflow-plugin" }
 paneflow-program-resume = { path = "crates/paneflow-program-resume" }
 paneflow-relay-protocol = { path = "crates/paneflow-relay-protocol" }
 paneflow-resume-handoff = { path = "crates/paneflow-resume-handoff" }
