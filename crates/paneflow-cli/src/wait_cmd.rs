@@ -15,6 +15,130 @@ use super::surface_read::{
 use super::worker_state::{ATTENTION, BLOCKED, IDLE, reduced_state, reports_turns};
 use super::{CliError, EXIT_OK, EXIT_TIMEOUT};
 
+#[derive(Debug, clap::Args)]
+pub(super) struct WaitArgs {
+    #[arg(value_name = "TARGET", required_unless_present = "selector")]
+    target: Option<String>,
+    #[arg(
+        long = "match",
+        value_name = "SELECTOR",
+        conflicts_with = "target",
+        help = "Select a terminal for output matching or idle detection"
+    )]
+    selector: Option<String>,
+    #[arg(long, required_unless_present_any = ["idle", "target"], requires = "selector", help = "Match a regex against terminal output that arrives after the wait starts")]
+    pub(super) pattern: Option<String>,
+    #[arg(
+        long,
+        requires = "selector",
+        help = "Wait for the declared agent turn to end or for unreported output to go quiet"
+    )]
+    pub(super) idle: bool,
+    #[arg(
+        long = "for",
+        value_name = "DURATION",
+        help = "Deadline for a target to end; with --idle, use the historical quiet time in milliseconds"
+    )]
+    pub(super) for_time: Option<String>,
+    #[arg(
+        long,
+        help = "Maximum seconds to wait (historical output and idle modes default to 300)"
+    )]
+    timeout: Option<u64>,
+    #[arg(
+        long,
+        conflicts_with = "all",
+        requires = "selector",
+        help = "Succeed when any selected terminal matches the pattern"
+    )]
+    any: bool,
+    #[arg(
+        long,
+        requires = "selector",
+        help = "Require all selected terminals to match the pattern"
+    )]
+    all: bool,
+    #[arg(
+        long,
+        short = 's',
+        requires = "target",
+        help = "Resolve the target in this workspace"
+    )]
+    session: Option<String>,
+    #[arg(
+        long,
+        short = 'w',
+        requires = "target",
+        help = "Resolve a surface in this tab"
+    )]
+    window: Option<String>,
+    #[arg(
+        long,
+        requires = "target",
+        help = "Print the terminating payload as JSON"
+    )]
+    json: bool,
+}
+
+pub(super) fn command(client: &super::server::Server, args: WaitArgs) -> Result<i32, CliError> {
+    let timeout = args.timeout.map(Duration::from_secs);
+    if let Some(target) = args.target {
+        let duration = args
+            .for_time
+            .as_deref()
+            .map(super::do_cmd::parse_duration)
+            .transpose()?;
+        if duration.is_some_and(|duration| duration.is_zero())
+            || duration.is_some() && timeout.is_some()
+        {
+            return Err(CliError::runtime(
+                "--for requires a positive duration and cannot be combined with --timeout",
+            ));
+        }
+        let scope = super::run_cmd::Scope {
+            session: args.session,
+            window: args.window,
+        };
+        return super::wait_end_cmd::run(client, &target, &scope, duration.or(timeout), args.json);
+    }
+
+    let selector = args
+        .selector
+        .ok_or_else(|| CliError::runtime("wait needs a target or --match"))?;
+    let poll = PollProfile::for_this_build();
+    let for_ms = args
+        .for_time
+        .as_deref()
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map(Duration::from_millis)
+                .map_err(|_| CliError::runtime("--for expects milliseconds with --match"))
+        })
+        .transpose()?;
+    if args.idle {
+        return wait_idle(
+            client,
+            &selector,
+            for_ms,
+            timeout,
+            args.pattern.as_deref(),
+            &poll,
+        );
+    }
+    let pattern = args
+        .pattern
+        .ok_or_else(|| CliError::runtime("wait requires --pattern <regex> unless --idle is set"))?;
+    let mode = if args.all {
+        MatchMode::All
+    } else if args.any {
+        MatchMode::Any
+    } else {
+        MatchMode::Single
+    };
+    wait(client, &selector, &pattern, timeout, mode, &poll)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MatchMode {
     Single,

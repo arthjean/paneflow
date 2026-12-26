@@ -14,12 +14,39 @@ const FIRST_PLACEHOLDER: u64 = 1 << 52;
 #[derive(Debug, Args)]
 pub(super) struct RunArgs {
     #[command(flatten)]
+    launch: LaunchArgs,
+    #[arg(required = true, trailing_var_arg = true, num_args = 1.., value_name = "COMMAND")]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SplitArgs {
+    #[arg(
+        value_name = "DIRECTION",
+        conflicts_with = "split",
+        help = "Legacy h/horizontal or v/vertical"
+    )]
+    pub(super) direction: Option<super::SplitDir>,
+    #[command(flatten)]
+    pub(super) launch: LaunchArgs,
+    #[arg(last = true, value_name = "COMMAND")]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct LaunchArgs {
+    #[command(flatten)]
     scope: Scope,
-    #[arg(short = 'b', long, help = "Place the program beside this surface")]
-    block: Option<String>,
+    #[arg(
+        short = 'b',
+        long,
+        visible_alias = "target",
+        help = "Place the program beside this surface"
+    )]
+    pub(super) block: Option<String>,
     #[arg(long, help = "Split left, right, above, or below the target")]
     split: Option<Split>,
-    #[arg(long, requires = "split", value_parser = clap::value_parser!(u8).range(1..=99), help = "Percentage of the split for the new surface")]
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=99), help = "Percentage of the split for the new surface")]
     ratio: Option<u8>,
     #[arg(long, help = "Run on this saved host")]
     host: Option<String>,
@@ -27,7 +54,7 @@ pub(super) struct RunArgs {
     terminal: TerminalArgs,
     #[arg(long, help = "Label for the new surface")]
     label: Option<String>,
-    #[arg(long, default_value_t = true, action = ArgAction::Set, help = "Focus the new surface")]
+    #[arg(long, default_value_t = true, default_missing_value = "true", num_args = 0..=1, action = ArgAction::Set, help = "Focus the new surface")]
     focus: bool,
     #[arg(long, help = "Return the program's exit status once it completes")]
     wait: bool,
@@ -40,15 +67,17 @@ pub(super) struct RunArgs {
     timeout: Option<Duration>,
     #[arg(long, help = "Print the surface and exit status as JSON")]
     json: bool,
-    #[arg(required = true, trailing_var_arg = true, num_args = 1.., value_name = "COMMAND")]
-    command: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub(super) struct TerminalArgs {
     #[arg(long, help = "Working directory of the program")]
     pub cwd: Option<String>,
-    #[arg(long, value_name = "KEY=VALUE", help = "Set an environment variable")]
+    #[arg(
+        long,
+        value_name = "NAME[=VALUE]",
+        help = "Set a variable, or copy it from this process when no value is given"
+    )]
     env: Vec<String>,
     #[arg(long, help = "Run the command in an interactive shell")]
     interactive: bool,
@@ -86,15 +115,35 @@ impl TerminalArgs {
         }
         if !self.env.is_empty() {
             let mut env = Map::new();
-            for value in &self.env {
-                let (key, value) = value
+            for entry in &self.env {
+                let (key, value) = entry
                     .split_once('=')
-                    .filter(|(key, _)| !key.is_empty())
-                    .ok_or_else(|| CliError {
+                    .map_or((entry.as_str(), None), |(key, value)| (key, Some(value)));
+                if !paneflow_host::env::is_valid_env_name(key) {
+                    return Err(CliError {
                         code: 2,
-                        message: "--env expects KEY=VALUE".into(),
-                    })?;
-                env.insert(key.into(), json!(value));
+                        message: "--env expects NAME or NAME=VALUE".into(),
+                    });
+                }
+                let value = match value {
+                    Some(value) => Value::String(value.to_owned()),
+                    None => match std::env::var(key) {
+                        Ok(value) => Value::String(value),
+                        Err(std::env::VarError::NotPresent) => Value::Null,
+                        Err(std::env::VarError::NotUnicode(_)) => {
+                            return Err(CliError {
+                                code: 2,
+                                message: format!(
+                                    "--env cannot copy {key:?}: its value is not Unicode"
+                                ),
+                            });
+                        }
+                    },
+                };
+                if cfg!(windows) {
+                    env.retain(|name, _| !name.eq_ignore_ascii_case(key));
+                }
+                env.insert(key.into(), value);
             }
             options["env"] = Value::Object(env);
         }
@@ -231,7 +280,7 @@ fn place(
     client: &Server,
     surface: u64,
     anchor: Option<u64>,
-    args: &RunArgs,
+    args: &LaunchArgs,
 ) -> Result<(), CliError> {
     if let Some(split) = args.split {
         let target = slot(
@@ -283,7 +332,46 @@ fn wait(client: &Server, session: &str, timeout: Option<Duration>) -> Result<i32
 }
 
 pub(super) fn run(client: &Server, args: RunArgs) -> Result<i32, CliError> {
-    let options = args.terminal.options(&args.command, args.wait)?;
+    if args.launch.ratio.is_some() && args.launch.split.is_none() {
+        return Err(CliError {
+            code: 2,
+            message: "--ratio requires --split".into(),
+        });
+    }
+    launch(client, args.launch, &args.command)
+}
+
+pub(super) fn split(client: &Server, args: SplitArgs) -> Result<i32, CliError> {
+    let SplitArgs {
+        direction,
+        launch: mut options,
+        command,
+    } = args;
+    if let Some(direction) = direction
+        && options.split.is_none()
+        && options.scope.session.is_none()
+        && options.scope.window.is_none()
+        && options.ratio.is_none()
+        && options.host.is_none()
+        && options.terminal.cwd.is_none()
+        && !options.terminal.overrides_defaults()
+        && options.label.is_none()
+        && options.focus
+        && !options.wait
+        && !options.json
+        && command.is_empty()
+    {
+        return super::control_cmds::split(client, direction.as_ipc(), options.block.as_deref());
+    }
+    options.split = Some(options.split.unwrap_or(match direction {
+        Some(super::SplitDir::Horizontal) => Split::Below,
+        Some(super::SplitDir::Vertical) | None => Split::Right,
+    }));
+    launch(client, options, &command)
+}
+
+fn launch(client: &Server, args: LaunchArgs, command: &[String]) -> Result<i32, CliError> {
+    let options = args.terminal.options(command, args.wait)?;
     let anchor = if args.block.is_some() || args.scope.window.is_some() || args.split.is_some() {
         Some(args.scope.pick(
             client,

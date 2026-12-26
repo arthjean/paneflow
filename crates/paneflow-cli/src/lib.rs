@@ -63,6 +63,7 @@ mod terminfo_cmd;
 pub mod tmux_shim;
 mod up_cmd;
 mod wait_cmd;
+mod wait_end_cmd;
 mod watch_cmd;
 mod worker_state;
 mod workspace_spec;
@@ -619,15 +620,7 @@ enum Commands {
     )]
     Resolve(resolve_cmd::ResolveArgs),
     #[command(about = "Split the active pane horizontally or vertically")]
-    Split {
-        #[arg(help = "`h`/`horizontal` (panes stacked) or `v`/`vertical` (side by side)")]
-        direction: SplitDir,
-        #[arg(
-            long,
-            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout"
-        )]
-        target: Option<String>,
-    },
+    Split(Box<run_cmd::SplitArgs>),
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
@@ -712,47 +705,8 @@ enum Commands {
         )]
         dry_run: bool,
     },
-    #[command(
-        about = "Block until a pane goes idle, or a regex appears in its output (orchestration)"
-    )]
-    Wait {
-        #[arg(
-            long = "match",
-            value_name = "SELECTOR",
-            help = "Target: surface id, name, `position:<n>` in its tab, `cmdline:<substr>`, `cwd:<path>`, `surface:<id>`, or `session:<id>` for a session outside the layout. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
-        )]
-        selector: String,
-        #[arg(
-            long,
-            required_unless_present = "idle",
-            help = "Regex to wait for in the pane's recent scrollback. Only output that arrives after the wait starts can match, so a line already on screen does not end it. Required unless `--idle` is set. With `--idle` it is an optional sentinel: it is checked on each new output and EITHER signal (pattern match OR going idle) returns first (EP-003 US-008)"
-        )]
-        pattern: Option<String>,
-        #[arg(
-            long,
-            help = "Wait until the pane's agent ends its turn: for an agent that declares its state through OSC 7501, return on its next idle or attention state (at once if it already waits). Other panes wait for their output to go quiet (no `output_generation` change for `--for` ms) on the push stream. Single-target"
-        )]
-        idle: bool,
-        #[arg(
-            long = "for",
-            value_name = "MS",
-            help = "With `--idle`: the quiescence window in milliseconds (default 1000). The pane must produce no new output for this long to count as idle"
-        )]
-        for_ms: Option<u64>,
-        #[arg(long, help = "Max seconds to wait before giving up (default 300)")]
-        timeout: Option<u64>,
-        #[arg(
-            long,
-            conflicts_with = "all",
-            help = "Succeed as soon as ANY matching pane matches (selector may hit several). `--pattern` mode only; ignored with `--idle`"
-        )]
-        any: bool,
-        #[arg(
-            long,
-            help = "Require ALL matching panes to match the pattern. `--pattern` mode only"
-        )]
-        all: bool,
-    },
+    #[command(about = "Wait for a target to end, or for terminal output with --match")]
+    Wait(Box<wait_cmd::WaitArgs>),
     #[command(
         subcommand,
         about = "Start, inspect or stop the detached local host that owns terminal sessions for this PANEFLOW_HOME (no running GUI needed)"
@@ -1264,9 +1218,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::New(args) => session_cmd::create_workspace(client, args, true),
         Commands::Select { workspace } => control_cmds::select(client, &workspace),
         Commands::Resolve(args) => resolve_cmd::run(client, args),
-        Commands::Split { direction, target } => {
-            control_cmds::split(client, direction.as_ipc(), target.as_deref())
-        }
+        Commands::Split(args) => run_cmd::split(client, *args),
         Commands::Send {
             target,
             text,
@@ -1314,42 +1266,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             poll_profile::PollProfile::for_this_build(),
         ),
         Commands::Up { file, dry_run } => up_cmd::up(client, &file, dry_run),
-        Commands::Wait {
-            selector,
-            pattern,
-            idle,
-            for_ms,
-            timeout,
-            any,
-            all,
-        } => {
-            let poll = poll_profile::PollProfile::for_this_build();
-            let timeout = timeout.map(std::time::Duration::from_secs);
-            if idle {
-                wait_cmd::wait_idle(
-                    client,
-                    &selector,
-                    for_ms.map(std::time::Duration::from_millis),
-                    timeout,
-                    pattern.as_deref(),
-                    &poll,
-                )
-            } else {
-                let Some(pattern) = pattern else {
-                    return Err(CliError::runtime(
-                        "wait requires --pattern <regex> unless --idle is set",
-                    ));
-                };
-                let mode = if all {
-                    wait_cmd::MatchMode::All
-                } else if any {
-                    wait_cmd::MatchMode::Any
-                } else {
-                    wait_cmd::MatchMode::Single
-                };
-                wait_cmd::wait(client, &selector, &pattern, timeout, mode, &poll)
-            }
-        }
+        Commands::Wait(args) => wait_cmd::command(client, *args),
         Commands::Watch {
             surface,
             types,
@@ -1609,12 +1526,12 @@ mod tests {
         let cli = Cli::try_parse_from(["paneflow", "split", "v"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Some(Commands::Split { target: None, .. })
+            Some(Commands::Split(args)) if args.launch.block.is_none()
         ));
         let cli =
             Cli::try_parse_from(["paneflow", "split", "v", "--target", "backend"]).expect("parse");
         assert!(
-            matches!(cli.command, Some(Commands::Split { target: Some(t), .. }) if t == "backend")
+            matches!(cli.command, Some(Commands::Split(args)) if args.launch.block.as_deref() == Some("backend"))
         );
     }
 
@@ -1634,12 +1551,8 @@ mod tests {
         .expect("parse");
         assert!(matches!(
             cli.command,
-            Some(Commands::Wait {
-                idle: true,
-                pattern: None,
-                for_ms: Some(500),
-                ..
-            })
+            Some(Commands::Wait(args)) if args.idle && args.pattern.is_none()
+                && args.for_time.as_deref() == Some("500")
         ));
         let cli = Cli::try_parse_from([
             "paneflow",
@@ -1652,17 +1565,13 @@ mod tests {
         ])
         .expect("parse");
         assert!(
-            matches!(cli.command, Some(Commands::Wait { idle: true, pattern: Some(p), .. }) if p == "DONE")
+            matches!(cli.command, Some(Commands::Wait(args)) if args.idle && args.pattern.as_deref() == Some("DONE"))
         );
         let cli = Cli::try_parse_from(["paneflow", "wait", "--match", "a", "--pattern", "DONE"])
             .expect("parse");
         assert!(matches!(
             cli.command,
-            Some(Commands::Wait {
-                idle: false,
-                pattern: Some(_),
-                ..
-            })
+            Some(Commands::Wait(args)) if !args.idle && args.pattern.is_some()
         ));
         let err = Cli::try_parse_from(["paneflow", "wait", "--match", "a"]).expect_err("usage");
         assert_eq!(err.exit_code(), 2);
@@ -1809,10 +1718,7 @@ mod tests {
         let cli = Cli::try_parse_from(["paneflow", "split", "h"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Some(Commands::Split {
-                direction: SplitDir::Horizontal,
-                ..
-            })
+            Some(Commands::Split(args)) if matches!(args.direction, Some(SplitDir::Horizontal))
         ));
     }
 

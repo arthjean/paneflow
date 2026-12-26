@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use clap::Args;
 use paneflow_api::Catalog;
+use paneflow_api::methods::config::InvokeContext;
+use paneflow_api::methods::target::TargetKind;
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, Level, Options, Outcome, PaneContext,
     Runtime, SessionIds, Sink,
@@ -31,13 +33,20 @@ pub(super) struct DoArgs {
     #[arg(
         long,
         value_name = "JSON",
-        help = "Raw JSON for paneflow.args, or @path to read it from a file; replaces the key=value pairs"
+        help = "Raw JSON for paneflow.args, @path for a file, or - for stdin; replaces the key=value pairs"
     )]
     args: Option<String>,
+    #[arg(long, short = 's', help = "Select the script or action's workspace")]
+    session: Option<String>,
+    #[arg(long, short = 'b', help = "Select the script or action's surface")]
+    block: Option<String>,
+    #[arg(long, value_parser = ["cli", "api", "key", "palette"], help = "Report an action origin without changing the caller's authority")]
+    origin: Option<String>,
     #[arg(long, help = "Indent the JSON the script returns")]
     json: bool,
     #[arg(
         long,
+        conflicts_with_all = ["session", "block"],
         help = "Hear the events of every workspace, not only the one of the pane the script runs in"
     )]
     all: bool,
@@ -80,7 +89,7 @@ pub(super) struct DoArgs {
     #[arg(
         long,
         value_name = "RUN_ID",
-        conflicts_with_all = ["chunk", "action", "items", "args"],
+        conflicts_with_all = ["chunk", "action", "items", "args", "session", "block", "origin"],
         help = "Keep waiting for the action run a previous `paneflow do <action> --wait` printed as `running <run_id>`; with --wait, wait at most that long"
     )]
     resume: Option<String>,
@@ -150,6 +159,15 @@ pub(super) fn script_args(pairs: &[String], raw: Option<&str>) -> Result<Value, 
         let text = match raw.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path)
                 .map_err(|error| CliError::runtime(format!("cannot read {path}: {error}")))?,
+            None if raw == "-" => {
+                let mut text = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(|error| {
+                        CliError::runtime(format!("cannot read --args from stdin: {error}"))
+                    })?;
+                text
+            }
             None => raw.to_string(),
         };
         return serde_json::from_str(&text)
@@ -240,6 +258,7 @@ impl EventFeed for EventsFeed {
 pub(crate) struct CliBackend {
     catalog: Catalog,
     sessions: Mutex<HashMap<String, SessionIds>>,
+    selected: Option<PaneContext>,
 }
 
 impl CliBackend {
@@ -247,7 +266,21 @@ impl CliBackend {
         Self {
             catalog,
             sessions: Mutex::new(HashMap::new()),
+            selected: None,
         }
+    }
+
+    fn with_context(mut self, args: &DoArgs, context: &InvokeContext) -> Self {
+        if args.session.is_some() || args.block.is_some() {
+            self.selected = Some(PaneContext {
+                surface_id: context.surface_id,
+                pane_id: context.pane_id,
+                tab_id: context.tab_id,
+                workspace_id: context.workspace_id,
+                ..PaneContext::default()
+            });
+        }
+        self
     }
 
     fn send(&self, method: &str, params: Value) -> Result<Value, CallError> {
@@ -269,6 +302,9 @@ impl CliBackend {
     }
 
     fn context(&self, reachable: bool) -> PaneContext {
+        if let Some(selected) = &self.selected {
+            return selected.clone();
+        }
         let surface_id = env_id("PANEFLOW_SURFACE_ID");
         let workspace_id = env_id("PANEFLOW_WORKSPACE_ID");
         let mut context = PaneContext {
@@ -313,7 +349,7 @@ impl CliBackend {
 
     fn refresh_sessions(&self) {
         let mut queries = vec![json!({})];
-        if let Some(own) = env_id("PANEFLOW_WORKSPACE_ID") {
+        if let Some(own) = self.context(false).workspace_id {
             queries.push(json!({"workspace_id": own}));
         }
         let mut seen = HashSet::new();
@@ -473,6 +509,9 @@ fn options(
     options.script_dir = script_dir;
     options.lua_dir = paneflow_script::stdlib::lua_dir();
     options.args = script_args;
+    if let Some(origin) = &args.origin {
+        options.origin.clone_from(origin);
+    }
     options.all_workspaces = args.all;
     options.fail_fast = args.fail_fast;
     options.run_for = args.run_for.as_deref().map(parse_duration).transpose()?;
@@ -527,13 +566,40 @@ fn report_error(message: &str) -> i32 {
     EXIT_RUNTIME
 }
 
-fn invoke_context() -> paneflow_api::methods::config::InvokeContext {
-    paneflow_api::methods::config::InvokeContext {
+fn invoke_context() -> InvokeContext {
+    InvokeContext {
         origin: Some("cli".to_string()),
         surface_id: env_id("PANEFLOW_SURFACE_ID"),
         workspace_id: env_id("PANEFLOW_WORKSPACE_ID"),
         ..Default::default()
     }
+}
+
+fn requested_context(args: &DoArgs) -> Result<InvokeContext, CliError> {
+    let mut context = invoke_context();
+    if let Some(origin) = &args.origin {
+        context.origin = Some(origin.clone());
+    }
+    if let Some(block) = &args.block {
+        let scope = super::run_cmd::Scope {
+            session: args.session.clone(),
+            window: None,
+        };
+        let target = scope.pick(super::server::server()?, TargetKind::Surface, block)?;
+        context.surface_id = Some(
+            target
+                .surface_id
+                .ok_or_else(|| CliError::target("the target is outside the layout"))?,
+        );
+        context.workspace_id = target.workspace_id;
+        context.tab_id = target.tab_id;
+    } else if let Some(workspace) = &args.session {
+        let target =
+            super::resolve_cmd::one(super::server::server()?, TargetKind::Workspace, workspace)?;
+        context.workspace_id = target.workspace_id;
+        context.surface_id = None;
+    }
+    Ok(context)
 }
 
 fn print_result(value: Option<&Value>, indent: bool) {
@@ -642,7 +708,7 @@ pub(super) fn sliced_run(
     }
 }
 
-fn run_with_wait(start: RunStart, args: &DoArgs) -> i32 {
+fn run_with_wait(start: RunStart, args: &DoArgs, context: &InvokeContext) -> i32 {
     let limit = match args.wait.as_deref().map(parse_duration).transpose() {
         Ok(limit) => limit,
         Err(error) => return report_error(&error.message),
@@ -657,7 +723,7 @@ fn run_with_wait(start: RunStart, args: &DoArgs) -> i32 {
         &clock,
         limit,
         start,
-        &invoke_context(),
+        context,
     ) {
         Ok(RunEnded::Done(value)) => {
             print_result(value.as_ref(), args.json);
@@ -671,7 +737,7 @@ fn run_with_wait(start: RunStart, args: &DoArgs) -> i32 {
     }
 }
 
-fn run_worker_action(name: &str, pairs: &[String], args: &DoArgs) -> i32 {
+fn run_worker_action(name: &str, pairs: &[String], args: &DoArgs, context: InvokeContext) -> i32 {
     let values = match script_args(pairs, args.args.as_deref()) {
         Ok(values) => values,
         Err(error) => return report_error(&error.message),
@@ -683,9 +749,10 @@ fn run_worker_action(name: &str, pairs: &[String], args: &DoArgs) -> i32 {
                 args: values,
             },
             args,
+            &context,
         );
     }
-    match invoke_on_worker(name, values, invoke_context()) {
+    match invoke_on_worker(name, values, context) {
         Ok(value) => {
             print_result(value.as_ref(), args.json);
             super::EXIT_OK
@@ -694,7 +761,13 @@ fn run_worker_action(name: &str, pairs: &[String], args: &DoArgs) -> i32 {
     }
 }
 
-fn run_local_action(action: &str, path: &std::path::Path, pairs: &[String], args: &DoArgs) -> i32 {
+fn run_local_action(
+    action: &str,
+    path: &std::path::Path,
+    pairs: &[String],
+    args: &DoArgs,
+    context: InvokeContext,
+) -> i32 {
     let values = match script_args(pairs, args.args.as_deref()) {
         Ok(values) => values,
         Err(error) => return report_error(&error.message),
@@ -720,7 +793,7 @@ fn run_local_action(action: &str, path: &std::path::Path, pairs: &[String], args
         Ok(catalog) => catalog,
         Err(error) => return report_error(&error.to_string()),
     };
-    let backend = Arc::new(CliBackend::new(catalog));
+    let backend = Arc::new(CliBackend::new(catalog).with_context(args, &context));
     let runtime = match Runtime::new(backend, options) {
         Ok(runtime) => runtime,
         Err(message) => return report_error(&message),
@@ -745,24 +818,37 @@ fn run_local_action(action: &str, path: &std::path::Path, pairs: &[String], args
     if !report.ok {
         return EXIT_RUNTIME;
     }
-    let outcome = runtime.run_action(action.to_string(), values, invoke_context());
+    let outcome = runtime.run_action(action.to_string(), values, context);
     print_outcome(&outcome, args.json);
     outcome.status()
 }
 
 pub(super) fn run(args: DoArgs) -> i32 {
     if let Some(run_id) = args.resume.clone() {
-        return run_with_wait(RunStart::Resume(run_id), &args);
+        return run_with_wait(RunStart::Resume(run_id), &args, &invoke_context());
     }
+    if args.chunk.is_none()
+        && args.items.first().is_some_and(|item| item == "-")
+        && args.args.as_deref() == Some("-")
+    {
+        return report_error("read the script or --args from stdin, not both");
+    }
+    let context = match requested_context(&args) {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("Error: {}", error.message);
+            return error.code;
+        }
+    };
     match (
         classify(args.chunk.as_deref(), &args.items),
         args.action.as_deref(),
     ) {
         (Ok((Script::Action(name), pairs)), None) => {
-            return run_worker_action(&name, &pairs, &args);
+            return run_worker_action(&name, &pairs, &args, context);
         }
         (Ok((Script::File(path), pairs)), Some(action)) => {
-            return run_local_action(action, &path, &pairs, &args);
+            return run_local_action(action, &path, &pairs, &args, context);
         }
         (Ok(_), Some(_)) => {
             return report_error(
@@ -798,7 +884,7 @@ pub(super) fn run(args: DoArgs) -> i32 {
         Ok(catalog) => catalog,
         Err(error) => return report_error(&error.to_string()),
     };
-    let backend = Arc::new(CliBackend::new(catalog));
+    let backend = Arc::new(CliBackend::new(catalog).with_context(&args, &context));
     let runtime = match Runtime::new(backend, options) {
         Ok(runtime) => runtime,
         Err(message) => return report_error(&message),
@@ -953,6 +1039,9 @@ mod tests {
             chunk: Some("return 1".into()),
             items: Vec::new(),
             args: None,
+            session: None,
+            block: None,
+            origin: None,
             json: false,
             all: false,
             run_for: None,

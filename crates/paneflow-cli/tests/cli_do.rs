@@ -71,7 +71,11 @@ fn lines(pipe: impl std::io::Read + Send + 'static) -> Receiver<String> {
 
 impl Script {
     fn spawn(home: &Path, args: &[&str]) -> Self {
-        let mut child = command(home, args)
+        Self::start(command(home, args))
+    }
+
+    fn start(mut command: Command) -> Self {
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -115,6 +119,34 @@ impl Script {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+#[test]
+fn t144_do_all_hears_events_outside_the_inherited_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let worker = InProcessServer::start(home.path());
+    let script = "paneflow.on('pane.closed', function(ctx)
+        print(ctx.workspace_id)
+        io.stdout:flush()
+        if ctx.workspace_id == 1 then paneflow.stop(0) end
+    end) paneflow.log('ready')";
+    let start = |args: &[&str]| {
+        let mut child = command(home.path(), args);
+        child.env("PANEFLOW_WORKSPACE_ID", "1");
+        Script::start(child)
+    };
+    let scoped = start(&["-e", script]);
+    let all = start(&["--all", "-e", script]);
+    scoped.stderr_until("ready");
+    all.stderr_until("ready");
+    let mut elsewhere = layout_event("pane.closed", 8);
+    elsewhere.ids.workspace_id = Some(2);
+    publish(&worker, &[elsewhere, layout_event("pane.closed", 9)]);
+    assert_eq!(scoped.stdout_line(), "1");
+    assert_eq!(all.stdout_line(), "2");
+    assert_eq!(all.stdout_line(), "1");
+    assert_eq!(scoped.status(), Some(0));
+    assert_eq!(all.status(), Some(0));
 }
 
 impl Drop for Script {
