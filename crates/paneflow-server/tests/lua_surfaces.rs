@@ -2,7 +2,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::{API_MIN_REVISION, API_REVISION};
+use paneflow_terminal_ghostty::{DisplayTerminal, TerminalAppearance, UnderlineStyle, WindowSize};
 use paneflow_wire::client::{Control, Opened, hello};
+use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use serde_json::{Value, json};
 
 use crate::one_server::{PATIENCE, host_identity, serve, server_executable, stop_server};
@@ -114,6 +116,448 @@ fn setup(contents: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     )
     .unwrap();
     (home, module)
+}
+
+#[test]
+fn a_lua_surface_draws_columns_hints_and_the_visible_text_range() {
+    let (home, _) = setup(
+        r#"
+        local view = paneflow.tui.text_view { text = 'first\nsecond\nthird', line_numbers = true }
+        local wrapped = paneflow.tui.text_view { text = 'abcde界wxyz\nnext', wrap = true }
+        local items = {{'Ada', '7', 'one'}, {'Grace', '23', 'through'}, {'Linus', '4', 'end'}}
+        local function row(item) return item end
+        paneflow.surface_type {
+            name = 'widgets',
+            keys = { j = function() wrapped:key('down') end, c = function(self)
+                items[2][1] = 'Grace2'
+                self.cache.cache_test = 'redrawn'
+            end, r = function(self)
+                self.cache.list:move(1)
+                self.cache.list:scroll(1)
+                wrapped:scroll(1)
+                self.cache.version = 2
+            end },
+            draw = function(self, frame)
+                local list_frame, rest = frame:cut_top(4)
+                local view_frame, rest = rest:cut_top(2)
+                local hint_frame, rest = rest:cut_top(1)
+                local list = list_frame:list {
+                    items = items, selected = not self.cache.list and 2 or nil, last = self.cache.list,
+                    columns = {{title = 'Name', width = 8}, {title = 'S', width = 'auto', min_width = 5, align = 'right'}, { title = 'Tag', max_width = 3 }},
+                    selected_style = { fg = '#1389f0' },
+                    row = row,
+                    row_version = function() return self.cache.version or 1 end,
+                }
+                self.cache.list = list
+                local left, remaining = view_frame:cut_left(12)
+                local narrow, _ = remaining:cut_left(5)
+                left:text_view(view)
+                narrow:text_view(wrapped)
+                local narrowed, _ = hint_frame:cut_left(8)
+                local hints = narrowed:hints {{ key = 'x', label = 'Extra', priority = 0 }, { key = 'q', label = 'Close', priority = 1 }}
+                rest:print(1, 1, ('list=%d,%d,%d hit=%d hints=%s text=%d-%d'):format(
+                    list.top, list.height, list.selected, list:at(3), hints:at(1,7), view.first, view.last))
+                rest:print(1, 2, ('n=%d numbers=%s wrap=%s text=%s'):format(view.line_count, tostring(view.line_numbers), tostring(wrapped.wrap), view.text:sub(1, 5)))
+                rest:print(1, 3, self.cache.cache_test or '')
+            end,
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    until("the widgets plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "widgets.plain");
+    let session_id = session(&mut client, surface);
+    for wanted in [
+        "Name         S Tag",
+        "Grace       23 thr",
+        "2 second",
+        "abcde",
+        "界wxy",
+        "q",
+        "Close",
+        "list=1,3,2 hit=2 hints=q text=1-2",
+        "n=3 numbers=true wrap=true text=first",
+    ] {
+        shown(&mut client, &session_id, wanted);
+    }
+    let html = call(
+        &mut client,
+        "terminal.format",
+        json!({"session": session_id, "format": "html"}),
+    );
+    assert!(
+        html["content"]
+            .as_str()
+            .unwrap()
+            .contains("rgb(19, 137, 240)")
+    );
+    call(
+        &mut client,
+        "surface.send_keystroke",
+        json!({"session": session_id, "keystroke": "c"}),
+    );
+    shown(&mut client, &session_id, "redrawn");
+    shown(&mut client, &session_id, "Grace       23 thr");
+    call(
+        &mut client,
+        "surface.send_keystroke",
+        json!({"session": session_id, "keystroke": "r"}),
+    );
+    shown(&mut client, &session_id, "Grace2      23");
+    shown(&mut client, &session_id, "2 second    z");
+    shown(
+        &mut client,
+        &session_id,
+        "list=2,3,3 hit=3 hints=q text=1-2",
+    );
+    call(
+        &mut client,
+        "surface.send_keystroke",
+        json!({"session": session_id, "keystroke": "j"}),
+    );
+    shown(&mut client, &session_id, "2 second    next");
+    drop(client);
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_key_opens_a_prompt_and_copies_only_its_answer() {
+    let (home, _) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'prompt_example', title = 'Prompt example',
+            options = { label = { type = 'string', required = true } },
+            keys = {
+                f = function(self)
+                    local text = self:input { title = 'Filter names', text = self.options.label }
+                    self.state.answer = text or 'Dismissed'
+                    if text then self:copy(text) end
+                end,
+            },
+            draw = function(self, frame) frame:print(1, 1, self.state.answer or 'Ready') end,
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    until("the prompt plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let catalog = call(&mut client, "surface_type.list", json!({}));
+    let surface_type = catalog["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "prompt_example")
+        .unwrap();
+    assert_eq!(
+        surface_type["variants"][0]["options_schema"]["properties"]["label"]["type"],
+        "string"
+    );
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = call(
+        &mut client,
+        "surface.create",
+        json!({
+            "surface_id": terminal, "variant": "prompt_example.plain", "options": {"label": "Ada"}
+        }),
+    )["surface_id"]
+        .as_u64()
+        .unwrap();
+    let session_id = session(&mut client, surface);
+    shown(&mut client, &session_id, "Ready");
+    let key = |client: &mut Control, keystroke| {
+        call(
+            client,
+            "surface.send_keystroke",
+            json!({"session": session_id, "keystroke": keystroke}),
+        )
+    };
+    key(&mut client, "f");
+    shown(&mut client, &session_id, "Filter names");
+    shown(&mut client, &session_id, "Ada");
+    key(&mut client, "escape");
+    shown(&mut client, &session_id, "Dismissed");
+    key(&mut client, "f");
+    shown(&mut client, &session_id, "Filter names");
+    call(
+        &mut client,
+        "surface.send_text",
+        json!({"session": session_id, "text": "o", "submit": true}),
+    );
+    shown(&mut client, &session_id, "Adao");
+    let copied = until("the copy made by the Lua terminal", || {
+        let response = client
+            .call("terminal.clipboard_read", json!({"session": session_id}))
+            .unwrap();
+        response["payload"]["data"].as_str().map(str::to_owned)
+    });
+    assert_eq!(copied, "Adao");
+    drop(client);
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_surface_reports_callbacks_events_styles_and_catalogued_actions() {
+    let (home, _) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'contract', title = 'Contract', description = 'Surface metadata',
+            create = function(self)
+                local cancelled = self:after(0.01, function() self.cache.cancelled = true end)
+                cancelled:stop()
+                self:after(0.01, function() self.cache.timer = self.cache.cancelled and 'cancelled' or 'tick' end)
+                self:set_title(settings.title)
+                self.cache.field = paneflow.tui.field { text = 'é', limit = 3 }
+            end,
+            keys = { q = function(self) self:close() end, x = function(self, ev)
+                local field = self.cache.field
+                field:key('left')
+                field:key(ev)
+                field:key('end')
+                field:insert('界extra')
+            end },
+            events = { reported = { fields = { message = 'string' } } },
+            actions = { inspect = { title = 'Inspect', category = 'Lab', description = 'Read a label', keywords = 'probe', repeats = true, args = { message = 'probe' } } },
+            methods = { inspect = {
+                description = 'Read a label from the plugin', args = { message = 'string' }, actions = {'inspect'},
+                run = function(self, args, caller)
+                    self:emit('reported', { message = args.message })
+                    return { id = self.id, caller = caller, callbacks = paneflow.profile.callbacks() }
+                end,
+            } },
+            on = {
+                resize = function(self, ev) self.cache.size = ev.width .. 'x' .. ev.height end,
+                mouse = function(self, ev) self.cache.mouse = ev.kind .. ':' .. ev.button .. ':' .. ev.x .. ':' .. ev.mods .. ':' .. ev.dy end,
+                focus = function(self, ev) self.cache.focus = tostring(ev.focused) end,
+                paste = function(self, ev) self.cache.paste = ev.text end,
+            },
+            draw = function(self, frame)
+                local header, contents = frame:cut_top(1)
+                local left, right = header:cut_left(9)
+                local suffix, middle = right:cut_right(7)
+                middle:fill('~')
+                left:print(1, 1, 'prefix-longer-than-its-frame')
+                left:print(1, 1, 'p', { reverse = true })
+                local base = paneflow.tui.style { fg = { dark = '#aabbcc', light = '#112233' }, bg = '#303030', bold = true, dim = true }
+                local marks = paneflow.tui.style { italic = true, reverse = true, strikethrough = true, underline = 'single', link = 'https://example.test/lab' }
+                suffix:print_right(1, 'link', marks:over(base))
+                suffix:apply { reverse = false }
+                contents:row(1, {'caption', contents.width .. 'x' .. contents.height})
+                local _, field = contents:cut_top(1)
+                local line, rest = field:cut_top(1)
+                line:field(self.cache.field)
+                rest:print(1, 1, self.cache.timer or '')
+                rest:print(1, 2, self.cache.size or '')
+                rest:print(1, 3, self.cache.mouse or '')
+                rest:print(1, 4, 'focus=' .. (self.cache.focus or 'unknown'))
+                rest:print(1, 5, self.cache.paste or '')
+            end,
+        }
+    "#,
+    );
+    std::fs::write(home.path().join("init.lua"), "paneflow.plugin { name = 'list', module = 'list', settings = { title = 'Lua contract title' } }\n").unwrap();
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let (observer, events) = Link::open_with_channel(
+        &endpoint,
+        LinkHello::new("test", "lua contract events", "1"),
+    )
+    .unwrap();
+    observer.follow("events.follow", json!({})).unwrap();
+    until("the contract plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (workspace, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "contract.plain");
+    let session_id = session(&mut client, surface);
+    shown(&mut client, &session_id, "prefix-lo");
+    shown(&mut client, &session_id, "tick");
+    call(
+        &mut client,
+        "workspace.attach",
+        json!({"workspace_id": workspace}),
+    );
+    call(
+        &mut client,
+        "surface.own",
+        json!({"session": session_id, "mode": "take", "preferred_size": {"cols": 47, "rows": 13, "cell": {"width": 10, "height": 20}}}),
+    );
+    shown(&mut client, &session_id, "47x13");
+    shown(&mut client, &session_id, "caption 47x12");
+    shown(&mut client, &session_id, "~~~");
+    let set_theme = |client: &mut Control, dark| {
+        call(
+            client,
+            "session.appearance",
+            json!({"session": session_id, "appearance": {"foreground": [220,220,220], "background": [0,0,0], "cursor": [200,200,200], "palette": vec![[0,0,0]; 256], "dark": dark}}),
+        )
+    };
+    for (dark, rgb) in [(true, "rgb(170, 187, 204)"), (false, "rgb(17, 34, 51)")] {
+        set_theme(&mut client, dark);
+        let output = until("the themed cell", || {
+            let html = call(
+                &mut client,
+                "terminal.format",
+                json!({"session": session_id, "format": "html"}),
+            );
+            html["content"]
+                .as_str()
+                .filter(|s| s.to_lowercase().contains(rgb))
+                .map(str::to_string)
+        });
+        assert!(output.contains("https://example.test/lab"), "{output}");
+        assert!(output.contains("rgb(48, 48, 48)"), "{output}");
+        assert!(output.contains("font-weight: bold;"), "{output}");
+    }
+    let vt = call(
+        &mut client,
+        "terminal.format",
+        json!({"session": session_id, "format": "vt"}),
+    );
+    let size = WindowSize::new(47, 13, 10, 20).unwrap();
+    let mut rendered = DisplayTerminal::new(size, 0, TerminalAppearance::default()).unwrap();
+    rendered
+        .feed(vt["content"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let cells = rendered.snapshot().unwrap().cells;
+    let link = cells
+        .iter()
+        .find(|cell| cell.character == 'l' && cell.hyperlink)
+        .unwrap();
+    assert!(
+        link.flags.bold() && link.flags.dim() && link.flags.italic() && link.flags.strikethrough(),
+        "{link:?}"
+    );
+    assert_eq!(link.flags.underline(), UnderlineStyle::Single);
+    assert!(!link.flags.inverse());
+    assert!(
+        cells
+            .iter()
+            .any(|cell| cell.character == 'p' && cell.flags.inverse())
+    );
+    call(
+        &mut client,
+        "surface.send_keystroke",
+        json!({"session": session_id, "keystroke": "x"}),
+    );
+    shown(&mut client, &session_id, "xé界");
+    for (event, wanted) in [
+        (
+            json!({"type":"focus", "payload":{"action":"in"}}),
+            "focus=true",
+        ),
+        (
+            json!({"type":"paste", "payload":{"text":"pasted été", "require_bracketed":true}}),
+            "pasted été",
+        ),
+        (
+            json!({"type":"mouse", "payload":{"action":"press", "button":"left", "x_px":15,"y_px":35,"mods":"alt"}}),
+            "press:left:2:alt:0",
+        ),
+        (
+            json!({"type":"mouse", "payload":{"action":"press", "button":"eight", "x_px":15,"y_px":35,"mods":""}}),
+            "press:eight:2::0",
+        ),
+        (
+            json!({"type":"wheel", "payload":{"delta_x":0,"delta_y":1,"unit":"lines","x_px":15,"y_px":35,"mods":""}}),
+            "wheel:left:2::-1",
+        ),
+    ] {
+        let outcome = call(
+            &mut client,
+            "surface.event",
+            json!({"workspace_id": workspace, "surface_id": surface, "event": event}),
+        );
+        assert_eq!(outcome["sent"], true);
+        shown(&mut client, &session_id, wanted);
+    }
+    let catalog = call(&mut client, "surface_type.list", json!({}));
+    let shape = catalog["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "contract")
+        .unwrap();
+    assert_eq!(shape["title"], "Contract");
+    assert_eq!(shape["description"], "Surface metadata");
+    let method = &shape["api"]["methods"]["inspect"];
+    assert_eq!(method["description"], "Read a label from the plugin");
+    assert_eq!(
+        method["input_schema"]["properties"]["message"]["type"],
+        "string"
+    );
+    assert_eq!(
+        method["actions"][0],
+        json!({"name":"inspect", "title":"Inspect", "category":"Lab", "description":"Read a label", "keywords":"probe", "repeats":true, "args":{"message":"probe"}})
+    );
+    assert_eq!(
+        shape["api"]["events"]["reported"]["properties"]["message"]["type"],
+        "string"
+    );
+    let response = call(
+        &mut client,
+        "surface.call",
+        json!({"surface_id":surface,"method":"inspect","args":{"message":"sample"}}),
+    );
+    let actual = call(&mut client, "system.whoami", json!({}));
+    assert_eq!(response["id"], surface.to_string());
+    assert_eq!(response["caller"]["principal"]["kind"], actual["principal"]);
+    assert_eq!(response["caller"]["client_id"], client.client_id());
+    assert!(
+        response["callbacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["callback"] == "block_type:draw" && row["calls"].as_u64().unwrap() > 0)
+    );
+    let deadline = Instant::now() + PATIENCE;
+    let mut title = false;
+    let mut emitted = false;
+    while !(title && emitted) {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        let LinkEvent::Event { payload, .. } = event else {
+            continue;
+        };
+        match payload["type"].as_str() {
+            Some("terminal.title_changed") if payload["data"]["title"] == "Lua contract title" => {
+                title = true
+            }
+            Some("surface.emitted") => {
+                assert_eq!(payload["data"]["payload"]["message"], "sample");
+                emitted = true;
+            }
+            _ => {}
+        }
+    }
+    call(
+        &mut client,
+        "surface.send_keystroke",
+        json!({"session": session_id, "keystroke": "q"}),
+    );
+    until("the Lua surface to close itself", || {
+        let current = call(
+            &mut client,
+            "workspace.list_surfaces",
+            json!({"workspace_id": workspace}),
+        );
+        current["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|known| known["surface_id"] != surface)
+            .then_some(())
+    });
+    drop(client);
+    observer.close();
+    stop_server(server);
 }
 
 #[test]

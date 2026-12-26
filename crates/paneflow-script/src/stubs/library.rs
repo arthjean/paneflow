@@ -292,10 +292,34 @@ function paneflow.plugin.restart(name) end
 ---@field create fun(self: paneflow.surface_instance, start: { restored: boolean })?
 ---@field close fun(self: paneflow.surface_instance)?
 ---@field key fun(self: paneflow.surface_instance, event: table)?
----@field on table<string, fun(self: paneflow.surface_instance, event: table)>?
+---@field keys table<string, fun(self: paneflow.surface_instance, event: paneflow.surface.key)>? Functions bound to specific keys.
+---@field on paneflow.surface.callbacks?
 ---@field draw fun(self: paneflow.surface_instance, frame: paneflow.tui.frame)
 ---@field methods table?
 ---@field events table?
+---@field actions table?
+---@field options table? Field declarations for surface creation options.
+
+---@class paneflow.surface.key
+---@field key string
+---@field text string
+---@field mods string
+
+---@class paneflow.surface.mouse
+---@field kind "press"|"release"|"move"|"wheel"
+---@field button "left"|"middle"|"right"|"eight"|"nine"|"ten"|"eleven"|"none"
+---@field x integer One-based column.
+---@field y integer One-based row.
+---@field mods string
+---@field dy integer
+
+---@class paneflow.surface.callbacks
+---@field key fun(self: paneflow.surface_instance, ev: paneflow.surface.key)?
+---@field mouse fun(self: paneflow.surface_instance, ev: paneflow.surface.mouse)?
+---@field paste fun(self: paneflow.surface_instance, ev: { text: string })?
+---@field focus fun(self: paneflow.surface_instance, ev: { focused: boolean })?
+---@field resize fun(self: paneflow.surface_instance, ev: { width: integer, height: integer })?
+---@field theme fun(self: paneflow.surface_instance, ev: table)?
 
 ---@class paneflow.surface_instance
 ---@field id string
@@ -307,6 +331,8 @@ function paneflow.plugin.restart(name) end
 ---@field redraw fun(self: paneflow.surface_instance)
 ---@field emit fun(self: paneflow.surface_instance, name: string, payload: any)
 ---@field set_title fun(self: paneflow.surface_instance, title: string)
+---@field input fun(self: paneflow.surface_instance, spec: { title: string?, text: string? }): string? Opens a prompt in a key callback. Escape dismisses it.
+---@field copy fun(self: paneflow.surface_instance, text: string) Offers text to the terminal clipboard policy.
 ---@field close fun(self: paneflow.surface_instance)
 
 ---@class paneflow.surface_timer
@@ -328,11 +354,58 @@ function paneflow.surface_type(spec) end
 ---@field cut_bottom fun(self: paneflow.tui.frame, rows: integer): paneflow.tui.frame, paneflow.tui.frame
 ---@field cut_left fun(self: paneflow.tui.frame, columns: integer): paneflow.tui.frame, paneflow.tui.frame
 ---@field cut_right fun(self: paneflow.tui.frame, columns: integer): paneflow.tui.frame, paneflow.tui.frame
----@field list fun(self: paneflow.tui.frame, spec: table): any
+---@field list fun(self: paneflow.tui.frame, spec: paneflow.tui.list_spec): paneflow.tui.list
 ---@field row fun(self: paneflow.tui.frame, y: integer, values: string[])
----@field hints fun(self: paneflow.tui.frame, hints: table[]): any
----@field field fun(self: paneflow.tui.frame, field: any)
----@field text_view fun(self: paneflow.tui.frame, view: any)
+---@field hints fun(self: paneflow.tui.frame, hints: paneflow.tui.hint_spec[]): paneflow.tui.hints
+---@field field fun(self: paneflow.tui.frame, field: paneflow.tui.field_value)
+---@field text_view fun(self: paneflow.tui.frame, view: paneflow.tui.text_view_value)
+
+---@class paneflow.tui.list_column
+---@field title string?
+---@field width integer|"auto"|nil
+---@field min_width integer?
+---@field max_width integer?
+---@field align "left"|"right"|nil
+
+---@class paneflow.tui.list_spec
+---@field items any[]
+---@field columns (integer|"auto"|paneflow.tui.list_column)[]?
+---@field row? fun(item: any, index: integer): string|string[]
+---@field row_version (fun(item: any, index: integer): any)? Reuses a row from last when its item, renderer and non-nil version are unchanged.
+---@field last paneflow.tui.list|integer|nil An earlier list or the last index to show.
+---@field selected integer?
+---@field selected_style any?
+
+---@class paneflow.tui.list
+---@field top integer
+---@field height integer Number of rows available for items.
+---@field selected integer?
+---@field at fun(self: paneflow.tui.list, row: integer): integer? A frame row maps to an item index. A header has no item.
+---@field move fun(self: paneflow.tui.list, difference: integer): integer
+---@field scroll fun(self: paneflow.tui.list, difference: integer): integer
+
+---@class paneflow.tui.hint_spec
+---@field key string?
+---@field label string
+---@field priority integer?
+
+---@class paneflow.tui.hints
+---@field at fun(self: paneflow.tui.hints, x: integer, y: integer?): string|integer|nil The key at the supplied cell. An unkeyed hint returns its index.
+
+---@class paneflow.tui.field_value
+---@field text string
+---@field key fun(self: paneflow.tui.field_value, event: paneflow.surface.key|string): boolean
+---@field insert fun(self: paneflow.tui.field_value, text: string): boolean
+
+---@class paneflow.tui.text_view_value
+---@field text string
+---@field wrap boolean
+---@field line_numbers boolean
+---@field first integer First visible source line, starting at one.
+---@field last integer Last visible source line, starting at one.
+---@field line_count integer
+---@field key fun(self: paneflow.tui.text_view_value, event: paneflow.surface.key|string): boolean
+---@field scroll fun(self: paneflow.tui.text_view_value, lines: integer): integer
 
 ---Terminal drawing helpers available inside a Lua surface module.
 paneflow.tui = {}
@@ -341,12 +414,12 @@ paneflow.tui = {}
 ---@return any
 function paneflow.tui.style(spec) end
 
----@param spec table?
----@return any
+---@param spec { text: string?, limit: integer? }?
+---@return paneflow.tui.field_value
 function paneflow.tui.field(spec) end
 
----@param spec table
----@return any
+---@param spec { text: string?, wrap: boolean?, line_numbers: boolean? }
+---@return paneflow.tui.text_view_value
 function paneflow.tui.text_view(spec) end
 
 ---@class paneflow.matcher

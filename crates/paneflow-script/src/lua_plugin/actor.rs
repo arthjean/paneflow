@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use mlua::{Function, Table, UserData, UserDataMethods, Value as LuaValue};
+use base64::Engine as _;
+use mlua::prelude::LuaThreadStatus;
+use mlua::{Function, Table, Thread, UserData, UserDataMethods, Value as LuaValue};
 use paneflow_plugin::protocol::{
     BlockCreate, Channel, Closed, EndCode, Packet, StreamEvent, TerminalEvent, TerminalOpen,
     TerminalSize,
@@ -15,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::frame::{ENTER, Frame, LEAVE};
 use super::vm::{Failure, Source, Vm};
+use super::widgets::Field;
 
 const CALL: Duration = Duration::from_secs(1);
 const DRAW: Duration = Duration::from_millis(250);
@@ -186,7 +189,15 @@ struct Pending {
     redraw: bool,
     close: bool,
     title: Option<String>,
+    copy: Option<String>,
+    prompt: Option<Prompt>,
+    key_thread: Option<Thread>,
     timers: Vec<Timer>,
+}
+
+struct Prompt {
+    title: String,
+    field: Field,
 }
 
 struct Actor {
@@ -198,6 +209,7 @@ struct Actor {
     context: Context,
     timeouts: u8,
     faulted: bool,
+    waiting: Option<Thread>,
 }
 
 impl Actor {
@@ -254,6 +266,7 @@ impl Actor {
             context,
             timeouts: 0,
             faulted: false,
+            waiting: None,
         };
         let starting =
             crate::json::to_lua(&actor.vm.lua, &json!({"restored": block.dir.is_some()}))
@@ -317,6 +330,7 @@ impl Actor {
                 }
             }
             Request::Attach(open, channel) if !self.faulted => {
+                self.discard_prompt();
                 self.vm
                     .dark
                     .set(open.theme.as_ref().is_none_or(|theme| theme.dark));
@@ -339,9 +353,15 @@ impl Actor {
             }
             Request::Detach(id) if self.window.as_ref().is_some_and(|window| window.id == id) => {
                 self.window = None;
+                self.discard_prompt();
             }
             _ => {}
         }
+    }
+
+    fn discard_prompt(&mut self) {
+        self.waiting = None;
+        self.pending.borrow_mut().prompt = None;
     }
 
     fn complete<T>(&mut self, result: Result<T, Failure>) -> Result<T, String> {
@@ -373,7 +393,7 @@ impl Actor {
             Some(function) => {
                 let result = self
                     .vm
-                    .call(CALL, || function.call((self.this.clone(), event)));
+                    .call(name, CALL, || function.call((self.this.clone(), event)));
                 self.complete(result)
             }
             None => Ok(LuaValue::Nil),
@@ -404,9 +424,9 @@ impl Actor {
             .map_err(|error| error.to_string())?;
         let caller = crate::json::to_lua(&self.vm.lua, &caller.unwrap_or(Value::Null))
             .map_err(|error| error.to_string())?;
-        let result = self
-            .vm
-            .call(CALL, || function.call((self.this.clone(), args, caller)));
+        let result = self.vm.call(name, CALL, || {
+            function.call((self.this.clone(), args, caller))
+        });
         let payload = self.complete(result)?;
         self.changed();
         crate::json::to_json(&self.vm.lua, &payload)
@@ -423,6 +443,9 @@ impl Actor {
     }
 
     fn event(&mut self, name: &str, payload: &Value) {
+        if self.handle_prompt(name, payload) {
+            return;
+        }
         let function = self
             .spec
             .raw_get::<Option<Table>>("on")
@@ -433,16 +456,109 @@ impl Actor {
             Ok(value) => value,
             Err(_) => return,
         };
+        if name == "key" {
+            let key = payload["key"].as_str().unwrap_or_default();
+            let modifiers = payload["mods"].as_str().unwrap_or_default();
+            let chord = if modifiers.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{modifiers}+{key}")
+            };
+            let binding = self
+                .spec
+                .raw_get::<Option<Table>>("keys")
+                .ok()
+                .flatten()
+                .and_then(|keys| keys.raw_get::<Option<Function>>(chord).ok().flatten());
+            let function = binding
+                .or(function)
+                .or_else(|| self.spec.raw_get("key").ok().flatten());
+            if let Some(function) = function {
+                let result = self
+                    .vm
+                    .lua
+                    .create_thread(function)
+                    .map_err(|error| Failure {
+                        message: error.to_string(),
+                        timed_out: false,
+                    });
+                if let Ok(thread) = self.complete(result) {
+                    self.resume_key(thread, (self.this.clone(), argument));
+                }
+            }
+            return;
+        }
         if let Some(function) = function {
-            let result = self
-                .vm
-                .call(CALL, || function.call::<()>((self.this.clone(), argument)));
+            let result = self.vm.call(name, CALL, || {
+                function.call::<()>((self.this.clone(), argument))
+            });
             if self.complete(result).is_ok() {
                 self.changed();
             }
-        } else if name == "key" && self.callback(name, argument).is_ok() {
-            self.changed();
         }
+    }
+
+    fn resume_key(&mut self, thread: Thread, args: impl mlua::IntoLuaMulti) {
+        if self.window.is_some() {
+            self.pending.borrow_mut().key_thread = Some(thread.clone());
+        }
+        let result = self.vm.call("key", CALL, || thread.resume::<()>(args));
+        self.pending.borrow_mut().key_thread = None;
+        if self.complete(result).is_ok() {
+            if thread.status() == LuaThreadStatus::Resumable
+                && self.pending.borrow().prompt.is_some()
+            {
+                self.waiting = Some(thread);
+            } else {
+                self.pending.borrow_mut().prompt = None;
+            }
+            self.changed();
+        } else {
+            self.pending.borrow_mut().prompt = None;
+        }
+    }
+
+    fn handle_prompt(&mut self, name: &str, payload: &Value) -> bool {
+        let Some(thread) = self.waiting.take() else {
+            return false;
+        };
+        let mut pending = self.pending.borrow_mut();
+        let Some(prompt) = &mut pending.prompt else {
+            return false;
+        };
+        let text = payload["text"].as_str();
+        let answer = match name {
+            "key" => match payload["key"].as_str() {
+                Some("enter") => Some(Some(prompt.field.text().to_owned())),
+                Some("escape") => Some(None),
+                Some(key) => {
+                    prompt.field.key(key, text);
+                    None
+                }
+                None => None,
+            },
+            "paste" => {
+                if let Some(text) = text {
+                    prompt.field.insert(text);
+                }
+                None
+            }
+            _ => {
+                self.waiting = Some(thread);
+                return false;
+            }
+        };
+        pending.redraw = true;
+        if answer.is_some() {
+            pending.prompt = None;
+        }
+        drop(pending);
+        if let Some(answer) = answer {
+            self.resume_key(thread, answer);
+        } else {
+            self.waiting = Some(thread);
+        }
+        true
     }
 
     fn packet(&mut self, packet: Packet) {
@@ -493,9 +609,15 @@ impl Actor {
                 self.pending.borrow_mut().timers.push(timer);
                 continue;
             }
-            let result = self
-                .vm
-                .call(CALL, || timer.call.call::<()>(self.this.clone()));
+            let result = self.vm.call(
+                if timer.repeat.is_some() {
+                    "every"
+                } else {
+                    "after"
+                },
+                CALL,
+                || timer.call.call::<()>(self.this.clone()),
+            );
             if self.complete(result).is_ok() {
                 self.changed();
             }
@@ -535,14 +657,22 @@ impl Actor {
                 timed_out: false,
             })
             .and_then(|draw| {
-                self.vm
-                    .call(DRAW, || draw.call::<()>((self.this.clone(), frame.clone())))
+                self.vm.call("draw", DRAW, || {
+                    draw.call::<()>((self.this.clone(), frame.clone()))
+                })
             });
         if self.complete(rendered).is_err() {
             self.pending.borrow_mut().redraw = !self.faulted;
             return;
         }
         if let Some(window) = self.window.as_mut() {
+            if let Some(prompt) = &self.pending.borrow().prompt {
+                frame.prompt(&prompt.title, prompt.field.text());
+            }
+            if let Some(copy) = self.pending.borrow_mut().copy.take() {
+                let copy = base64::engine::general_purpose::STANDARD.encode(copy);
+                let _ = window.bytes(format!("\x1b]52;c;{copy}\x1b\\").as_bytes());
+            }
             if let Some(title) = self.pending.borrow_mut().title.take() {
                 let title: String = title.chars().filter(|ch| !ch.is_control()).collect();
                 let _ = window.bytes(format!("\x1b]2;{title}\x1b\\").as_bytes());
@@ -594,6 +724,42 @@ fn methods(
                 emit.emit(&name, data).map_err(mlua::Error::external)
             })?,
     )?;
+    let copy = Rc::clone(pending);
+    this.set(
+        "copy",
+        vm.lua
+            .create_function(move |_, (_, text): (Table, String)| {
+                let mut copy = copy.borrow_mut();
+                copy.copy = Some(text);
+                copy.redraw = true;
+                Ok(())
+            })?,
+    )?;
+    let prompt = Rc::clone(pending);
+    let prepare = vm
+        .lua
+        .create_function(move |lua, (_, spec): (Table, Table)| {
+            let mut prompt = prompt.borrow_mut();
+            let thread = lua.current_thread();
+            if !prompt
+                .key_thread
+                .as_ref()
+                .is_some_and(|allowed| allowed.to_pointer() == thread.to_pointer())
+            {
+                return Err(mlua::Error::runtime(
+                    "input must run in a key callback of an attached surface",
+                ));
+            }
+            let title = spec.raw_get::<Option<String>>("title")?.unwrap_or_default();
+            let text = spec.raw_get::<Option<String>>("text")?.unwrap_or_default();
+            prompt.prompt = Some(Prompt {
+                title,
+                field: Field::new(&text, usize::MAX),
+            });
+            Ok(())
+        })?;
+    let input: Function = vm.lua.load("local prepare, yield = ..., coroutine.yield; return function(self, spec) prepare(self, spec); return yield() end").call(prepare)?;
+    this.set("input", input)?;
     for (name, repeat) in [("every", true), ("after", false)] {
         let pending = Rc::clone(pending);
         this.set(
@@ -622,16 +788,66 @@ fn methods(
 
 fn input(bytes: &[u8]) -> Vec<(&'static str, Value)> {
     let text = String::from_utf8_lossy(bytes);
-    if let Some(mouse) = text.strip_prefix("\x1b[<")
+    let mut pending = text.as_ref();
+    let mut events = Vec::new();
+    while let Some(first) = pending.chars().next() {
+        if let Some(paste) = pending.strip_prefix("\x1b[200~") {
+            let Some((paste, rest)) = paste.split_once("\x1b[201~") else {
+                break;
+            };
+            events.push(("paste", json!({"text": paste})));
+            pending = rest;
+        } else if let Some(csi) = pending.strip_prefix("\x1b[") {
+            let Some(end) = csi.bytes().position(|byte| (0x40..=0x7e).contains(&byte)) else {
+                break;
+            };
+            let (sequence, rest) = csi.split_at(end + 1);
+            events.extend(control_sequence(sequence));
+            pending = rest;
+        } else if let Some(ss3) = pending.strip_prefix("\x1bO") {
+            let Some(code) = ss3.chars().next() else {
+                break;
+            };
+            let (sequence, rest) = ss3.split_at(code.len_utf8());
+            if code.is_ascii() {
+                events.extend(control_sequence(sequence).filter(|(kind, _)| *kind == "key"));
+            }
+            pending = rest;
+        } else if first == '\x1b'
+            && let Some(ch) = pending[1..].chars().next().filter(|ch| !ch.is_control())
+        {
+            events.push((
+                "key",
+                json!({"key": ch.to_string(), "text": ch.to_string(), "mods": "alt"}),
+            ));
+            pending = &pending[1 + ch.len_utf8()..];
+        } else {
+            events.extend(character(first));
+            pending = &pending[first.len_utf8()..];
+        }
+    }
+    events
+}
+
+fn control_sequence(sequence: &str) -> Option<(&'static str, Value)> {
+    if let Some(mouse) = sequence.strip_prefix('<')
         && let Some(coordinates) = mouse.strip_suffix('M').or_else(|| mouse.strip_suffix('m'))
     {
-        let coordinates: Vec<_> = coordinates
+        let coordinates = coordinates
             .split(';')
-            .filter_map(|part| part.parse::<u16>().ok())
-            .collect();
+            .map(str::parse::<u16>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
         if let [button, x, y] = coordinates.as_slice() {
             let (kind, dy) = if button & 64 != 0 {
-                ("wheel", if button & 1 == 0 { -1 } else { 1 })
+                (
+                    "wheel",
+                    match button & 3 {
+                        0 => -1,
+                        1 => 1,
+                        _ => 0,
+                    },
+                )
             } else if mouse.ends_with('m') {
                 ("release", 0)
             } else if button & 32 != 0 {
@@ -643,47 +859,67 @@ fn input(bytes: &[u8]) -> Vec<(&'static str, Value)> {
                 .into_iter()
                 .filter_map(|(bit, name)| (button & bit != 0).then_some(name))
                 .collect();
-            let button = ["left", "middle", "right", "none"][usize::from(button & 3)];
-            return vec![(
+            let buttons = if button & 128 != 0 {
+                ["eight", "nine", "ten", "eleven"]
+            } else {
+                ["left", "middle", "right", "none"]
+            };
+            let button = buttons[usize::from(button & 3)];
+            return Some((
                 "mouse",
                 json!({"kind": kind, "button": button, "x": x, "y": y, "mods": modifiers.join("+"), "dy": dy}),
-            )];
+            ));
         }
     }
-    if let Some(paste) = text
-        .strip_prefix("\x1b[200~")
-        .and_then(|text| text.strip_suffix("\x1b[201~"))
-    {
-        return vec![("paste", json!({"text": paste}))];
+    if matches!(sequence, "I" | "O") {
+        return Some(("focus", json!({"focused": sequence == "I"})));
     }
-    let key = match text.as_ref() {
-        "\x1b[A" | "\x1bOA" => "up",
-        "\x1b[B" | "\x1bOB" => "down",
-        "\x1b[C" | "\x1bOC" => "right",
-        "\x1b[D" | "\x1bOD" => "left",
-        "\x1b[H" => "home",
-        "\x1b[F" => "end",
-        "\r" => "enter",
-        "\t" => "tab",
-        "\x7f" => "backspace",
-        "\x1b" => "escape",
-        "\x1b[I" => return vec![("focus", json!({"focused": true}))],
-        "\x1b[O" => return vec![("focus", json!({"focused": false}))],
-        other => {
-            if other.starts_with('\x1b') {
-                return Vec::new();
-            }
-            return other
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .map(|ch| {
-                    (
-                        "key",
-                        json!({"key": ch.to_string(), "text": ch.to_string(), "mods": ""}),
-                    )
-                })
-                .collect();
+    let (params, command) = sequence.split_at(sequence.len().checked_sub(1)?);
+    let (number, modifiers) = params.split_once(';').unwrap_or((params, "1"));
+    let key = match (number, command) {
+        (_, "A") => "up",
+        (_, "B") => "down",
+        (_, "C") => "right",
+        (_, "D") => "left",
+        (_, "H") | ("1" | "7", "~") => "home",
+        (_, "F") | ("4" | "8", "~") => "end",
+        ("2", "~") => "insert",
+        ("3", "~") => "delete",
+        ("5", "~") => "page_up",
+        ("6", "~") => "page_down",
+        _ => return None,
+    };
+    let mask = modifiers.parse::<u8>().ok()?.saturating_sub(1);
+    let modifiers: Vec<_> = [(1, "shift"), (2, "alt"), (4, "control")]
+        .into_iter()
+        .filter_map(|(bit, name)| (mask & bit != 0).then_some(name))
+        .collect();
+    Some((
+        "key",
+        json!({"key": key, "text": "", "mods": modifiers.join("+")}),
+    ))
+}
+
+fn character(ch: char) -> Option<(&'static str, Value)> {
+    let (key, mods) = match ch {
+        '\r' | '\n' => ("enter", ""),
+        '\t' => ("tab", ""),
+        '\u{7f}' => ("backspace", ""),
+        '\x1b' => ("escape", ""),
+        '\x01'..='\x1a' => {
+            let key = char::from(b'a' + (ch as u8 - 1));
+            return Some((
+                "key",
+                json!({"key": key.to_string(), "text": "", "mods": "control"}),
+            ));
+        }
+        other if other.is_control() => return None,
+        printable => {
+            return Some((
+                "key",
+                json!({"key": printable.to_string(), "text": printable.to_string(), "mods": ""}),
+            ));
         }
     };
-    vec![("key", json!({"key": key, "text": "", "mods": ""}))]
+    Some(("key", json!({"key": key, "text": "", "mods": mods})))
 }

@@ -176,9 +176,45 @@ impl Profile {
         }
         change(callbacks.entry(callback.to_string()).or_default());
     }
+
+    pub(crate) fn record_callback(&self, callback: &str, ran: Duration, end: CallbackEnd) {
+        self.note(callback, |calls| {
+            calls.calls += 1;
+            calls.total += ran;
+            calls.max = calls.max.max(ran);
+            match end {
+                CallbackEnd::Returned => {}
+                CallbackEnd::Raised => calls.errors += 1,
+                CallbackEnd::TimedOut => calls.timeouts += 1,
+            }
+        });
+    }
+
+    pub(crate) fn callbacks_table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let mut rows: Vec<_> = self
+            .callbacks
+            .borrow()
+            .iter()
+            .map(|(name, calls)| (name.clone(), calls.clone()))
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.total));
+        let table = lua.create_table_with_capacity(rows.len(), 0)?;
+        for (index, (name, calls)) in rows.into_iter().enumerate() {
+            let row = lua.create_table()?;
+            row.set("callback", name)?;
+            row.set("calls", calls.calls)?;
+            row.set("errors", calls.errors)?;
+            row.set("timeouts", calls.timeouts)?;
+            row.set("max", calls.max.as_secs_f64())?;
+            row.set("total", calls.total.as_secs_f64())?;
+            table.raw_set(index + 1, row)?;
+        }
+        table.set_metatable(Some(lua.array_metatable()))?;
+        Ok(table)
+    }
 }
 
-enum End {
+pub(crate) enum CallbackEnd {
     Returned,
     Raised,
     TimedOut,
@@ -229,21 +265,13 @@ pub(crate) fn measured<F>(shared: &Rc<Shared>, callback: String, future: F) -> M
 }
 
 impl<F> Measured<F> {
-    fn end(&mut self, end: End) {
+    fn end(&mut self, end: CallbackEnd) {
         if std::mem::replace(&mut self.ended, true) {
             return;
         }
-        let ran = self.ran.get();
-        self.shared.profile.note(&self.callback, |calls| {
-            calls.calls += 1;
-            calls.total += ran;
-            calls.max = calls.max.max(ran);
-            match end {
-                End::Returned => {}
-                End::Raised => calls.errors += 1,
-                End::TimedOut => calls.timeouts += 1,
-            }
-        });
+        self.shared
+            .profile
+            .record_callback(&self.callback, self.ran.get(), end);
     }
 }
 
@@ -257,10 +285,12 @@ impl<T, F: Future<Output = mlua::Result<T>>> Future for Measured<F> {
         self.ran.set(self.ran.get() + ran);
         if let Poll::Ready(result) = &polled {
             let end = match result {
-                Ok(_) => End::Returned,
-                Err(error) if halt_of(error).is_some() => End::Returned,
-                Err(_) if crate::config::expired_limit(&self.shared).is_some() => End::TimedOut,
-                Err(_) => End::Raised,
+                Ok(_) => CallbackEnd::Returned,
+                Err(error) if halt_of(error).is_some() => CallbackEnd::Returned,
+                Err(_) if crate::config::expired_limit(&self.shared).is_some() => {
+                    CallbackEnd::TimedOut
+                }
+                Err(_) => CallbackEnd::Raised,
             };
             self.end(end);
         }
@@ -270,7 +300,7 @@ impl<T, F: Future<Output = mlua::Result<T>>> Future for Measured<F> {
 
 impl<F> Drop for Measured<F> {
     fn drop(&mut self) {
-        self.end(End::TimedOut);
+        self.end(CallbackEnd::TimedOut);
     }
 }
 
@@ -414,28 +444,7 @@ fn stop(lua: &Lua, (): ()) -> mlua::Result<MultiValue> {
 }
 
 fn callbacks(lua: &Lua, (): ()) -> mlua::Result<Table> {
-    let shared = shared(lua)?;
-    let mut rows: Vec<(String, Calls)> = shared
-        .profile
-        .callbacks
-        .borrow()
-        .iter()
-        .map(|(name, calls)| (name.clone(), calls.clone()))
-        .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1.total));
-    let table = lua.create_table_with_capacity(rows.len(), 0)?;
-    for (index, (name, calls)) in rows.into_iter().enumerate() {
-        let row = lua.create_table()?;
-        row.set("callback", name)?;
-        row.set("calls", calls.calls)?;
-        row.set("errors", calls.errors)?;
-        row.set("timeouts", calls.timeouts)?;
-        row.set("max", calls.max.as_secs_f64())?;
-        row.set("total", calls.total.as_secs_f64())?;
-        table.raw_set(index + 1, row)?;
-    }
-    table.set_metatable(Some(lua.array_metatable()))?;
-    Ok(table)
+    shared(lua)?.profile.callbacks_table(lua)
 }
 
 fn time_left(lua: &Lua, (): ()) -> mlua::Result<Option<f64>> {

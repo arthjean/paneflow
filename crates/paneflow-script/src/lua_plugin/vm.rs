@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use paneflow_plugin::protocol::{Creator, Flavor};
 
+use crate::profile::{CallbackEnd, Profile};
+
 const LOAD: Duration = Duration::from_secs(8);
 const NATIVE_LIMIT: Duration = Duration::from_secs(10);
 const MEMORY: usize = 32 * 1024 * 1024;
@@ -53,6 +55,7 @@ pub(super) struct Vm {
     pub surfaces: Table,
     pub dark: Rc<Cell<bool>>,
     active: Scope,
+    profile: Rc<Profile>,
     watchdog: Sender<Option<Instant>>,
     source: Source,
 }
@@ -116,9 +119,20 @@ impl Vm {
         let noop = lua
             .create_function(|_, _: mlua::MultiValue| Ok(()))
             .map_err(display)?;
-        for name in ["bind", "action", "on", "plugin", "profile"] {
+        for name in ["bind", "action", "on", "plugin"] {
             table.set(name, noop.clone()).map_err(display)?;
         }
+        let profile = Rc::new(Profile::default());
+        let report = Rc::clone(&profile);
+        let methods = lua.create_table().map_err(display)?;
+        methods
+            .set(
+                "callbacks",
+                lua.create_function(move |lua, ()| report.callbacks_table(lua))
+                    .map_err(display)?,
+            )
+            .map_err(display)?;
+        table.set("profile", methods).map_err(display)?;
         let dark = Rc::new(Cell::new(true));
         super::install_tui(&lua, &table, Rc::clone(&dark)).map_err(display)?;
         globals.set("paneflow", table).map_err(display)?;
@@ -134,6 +148,7 @@ impl Vm {
             surfaces,
             dark,
             active: soft,
+            profile,
             watchdog,
             source,
         };
@@ -154,6 +169,10 @@ impl Vm {
             .pairs::<String, Table>()
             .map(|entry| {
                 let (name, spec) = entry.map_err(display)?;
+                let options = spec.raw_get::<Value>("options").map_err(display)?;
+                let options_schema = (options != Value::Nil)
+                    .then(|| crate::config::argument_schema(&self.lua, options))
+                    .transpose()?;
                 let mut methods = BTreeMap::new();
                 if let Some(declared) = spec.raw_get::<Option<Table>>("methods").map_err(display)? {
                     for method in declared.pairs::<String, Value>() {
@@ -189,6 +208,7 @@ impl Vm {
                         .unwrap_or_default(),
                     flavors: vec![Flavor {
                         name: "plain".into(),
+                        options_schema,
                         ui: vec!["terminal".into()],
                         ..Flavor::default()
                     }],
@@ -201,10 +221,20 @@ impl Vm {
 
     pub fn call<T>(
         &self,
+        name: &str,
         duration: Duration,
         call: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, Failure> {
-        self.operation(duration, NATIVE_LIMIT, call)
+        let started = Instant::now();
+        let result = self.operation(duration, NATIVE_LIMIT, call);
+        let end = match &result {
+            Ok(_) => CallbackEnd::Returned,
+            Err(error) if error.timed_out => CallbackEnd::TimedOut,
+            Err(_) => CallbackEnd::Raised,
+        };
+        self.profile
+            .record_callback(&format!("block_type:{name}"), started.elapsed(), end);
+        result
     }
 
     fn operation<T>(
@@ -443,7 +473,9 @@ mod tests {
             .globals()
             .get("protected")
             .expect("protected function");
-        let result = vm.call(Duration::from_millis(10), || function.call::<()>(()));
+        let result = vm.call("deadline", Duration::from_millis(10), || {
+            function.call::<()>(())
+        });
         let failure = result.expect_err("the callback must stop");
         assert!(failure.timed_out);
         assert!(
@@ -469,7 +501,9 @@ mod tests {
                 .expect("native test callback");
             vm.lua.globals().set("hold", hold).expect("native callback");
             let function: mlua::Function = vm.lua.globals().get("blocked").expect("Lua function");
-            let _ = vm.call(Duration::from_secs(1), || function.call::<()>(()));
+            let _ = vm.call("watchdog", Duration::from_secs(1), || {
+                function.call::<()>(())
+            });
             std::process::exit(2);
         }
         let mut child = Command::new(std::env::current_exe().expect("test executable"))

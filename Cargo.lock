@@ -6295,6 +6295,7 @@ version = "0.20.0"
 name = "paneflow-script"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "interprocess",
  "jiff",
  "mlua",

@@ -8,6 +8,8 @@ use paneflow_plugin::protocol::TerminalSize;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod list;
+
 pub(super) const ENTER: &[u8] = b"\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h";
 pub(super) const LEAVE: &[u8] = b"\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m";
 
@@ -176,6 +178,18 @@ impl Frame {
         out.into_bytes()
     }
 
+    pub fn prompt(&self, title: &str, text: &str) {
+        let style = Style::default();
+        let row = self.height.saturating_sub(1);
+        let blank = " ".repeat(usize::from(self.width));
+        if row > 0 {
+            self.print(0, row - 1, &blank, &style);
+            self.print(0, row - 1, title, &style);
+        }
+        self.print(0, row, &blank, &style);
+        self.print(0, row, text, &style);
+    }
+
     fn print(&self, x: u16, y: u16, text: &str, style: &Style) -> u16 {
         if x >= self.width || y >= self.height {
             return 0;
@@ -326,37 +340,7 @@ impl UserData for Frame {
             ))
         });
         methods.add_method("list", |_, frame, spec: Table| {
-            let items: Table = spec.raw_get("items")?;
-            let selected: Option<usize> = spec.raw_get("selected")?;
-            let last: Option<usize> = spec.raw_get("last")?;
-            let top = last.map_or(1, |last| {
-                last.saturating_sub(frame.height as usize)
-                    .saturating_add(1)
-                    .max(1)
-            });
-            let selected_style = Style::read(spec.raw_get("selected_style")?, frame.dark)?;
-            let plain = Style::default();
-            for row in 0..frame.height {
-                let index = top + row as usize;
-                let item: Value = items.raw_get(index)?;
-                let Value::String(item) = item else { continue };
-                frame.print(
-                    0,
-                    row,
-                    &item.to_string_lossy(),
-                    if selected == Some(index) {
-                        &selected_style
-                    } else {
-                        &plain
-                    },
-                );
-            }
-            Ok(List {
-                top,
-                height: frame.height,
-                count: items.raw_len(),
-                selected: selected.unwrap_or(1),
-            })
+            list::List::draw(frame, &spec)
         });
         methods.add_method("row", |_, frame, (y, values): (u16, Table)| {
             let mut x = 0;
@@ -385,16 +369,26 @@ impl UserData for Frame {
                 .enumerate()
                 .map(|(index, spec)| {
                     let spec = spec?;
+                    let label = spec.raw_get::<String>("label")?;
+                    let key = spec
+                        .raw_get::<Option<String>>("key")?
+                        .filter(|key| !key.is_empty());
+                    let text = if let Some(key) = &key {
+                        format!("{key} {label}")
+                    } else {
+                        label
+                    };
                     Ok((
                         index + 1,
-                        spec.raw_get::<String>("label")?,
+                        text,
                         spec.raw_get::<Option<i64>>("priority")?.unwrap_or_default(),
+                        key,
                     ))
                 })
                 .collect::<mlua::Result<Vec<_>>>()?;
             let mut space = usize::from(frame.width);
-            hints.sort_by_key(|(index, _, priority)| (std::cmp::Reverse(*priority), *index));
-            hints.retain(|(_, label, _)| {
+            hints.sort_by_key(|(index, _, priority, _)| (std::cmp::Reverse(*priority), *index));
+            hints.retain(|(_, label, _, _)| {
                 let width = label.width().saturating_add(1);
                 if width > space + 1 {
                     return false;
@@ -402,17 +396,25 @@ impl UserData for Frame {
                 space = space.saturating_sub(width);
                 true
             });
-            hints.sort_by_key(|(index, _, _)| *index);
+            hints.sort_by_key(|(index, _, _, _)| *index);
             let mut x = 0u16;
             let mut locations = Vec::new();
-            for (index, label, _) in hints {
+            for (index, label, _, key) in hints {
                 let width = frame.print(x, 0, &label, &Style::default());
                 if width > 0 {
-                    locations.push((x..x + width, index));
+                    let hit = match key {
+                        Some(key) => Hint::Key(key),
+                        None => Hint::LegacyIndex(index),
+                    };
+                    locations.push((x..x + width, hit));
                 }
                 x = x.saturating_add(width + 1);
             }
-            Ok(Hints(locations))
+            Ok(Hints {
+                x: frame.x,
+                y: frame.y,
+                locations,
+            })
         });
     }
 }
@@ -423,52 +425,34 @@ fn coordinate(one_based: u16) -> mlua::Result<u16> {
         .ok_or_else(|| mlua::Error::runtime("frame coordinates start at 1"))
 }
 
-struct List {
-    top: usize,
-    height: u16,
-    count: usize,
-    selected: usize,
+enum Hint {
+    Key(String),
+    LegacyIndex(usize),
 }
 
-struct Hints(Vec<(std::ops::Range<u16>, usize)>);
+struct Hints {
+    x: u16,
+    y: u16,
+    locations: Vec<(std::ops::Range<u16>, Hint)>,
+}
 
 impl UserData for Hints {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("at", |_, hints, (x, y): (u16, Option<u16>)| {
+        methods.add_method("at", |lua, hints, (x, y): (u16, Option<u16>)| {
             let x = coordinate(x)?;
-            Ok(hints
-                .0
-                .iter()
-                .find(|(range, _)| y.unwrap_or(1) == 1 && range.contains(&x))
-                .map(|(_, index)| *index))
-        });
-    }
-}
-
-impl UserData for List {
-    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        fields.add_field_method_get("top", |_, list| Ok(list.top));
-    }
-
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("at", |_, list, y: u16| {
-            let row = coordinate(y)?;
-            let index = list.top + row as usize;
-            Ok((row < list.height && index <= list.count).then_some(index))
-        });
-        methods.add_method_mut("move", |_, list, difference: isize| {
-            list.selected = list
-                .selected
-                .saturating_add_signed(difference)
-                .clamp(1, list.count.max(1));
-            Ok(list.selected)
-        });
-        methods.add_method_mut("scroll", |_, list, difference: isize| {
-            list.top = list
-                .top
-                .saturating_add_signed(difference)
-                .clamp(1, list.count.max(1));
-            Ok(list.top)
+            let x = match y {
+                Some(y) if coordinate(y)? == hints.y => x.checked_sub(hints.x),
+                Some(_) => None,
+                None => Some(x),
+            };
+            let hit = x.and_then(|x| hints.locations.iter().find(|(range, _)| range.contains(&x)));
+            match hit {
+                Some((_, Hint::Key(key))) => Ok(Value::String(lua.create_string(key)?)),
+                Some((_, Hint::LegacyIndex(index))) => Ok(Value::Integer(
+                    i64::try_from(*index).map_err(mlua::Error::external)?,
+                )),
+                None => Ok(Value::Nil),
+            }
         });
     }
 }
