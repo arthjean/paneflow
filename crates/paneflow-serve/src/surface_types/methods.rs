@@ -273,6 +273,14 @@ fn create_there(
         ..SurfaceDefinition::default()
     };
     let has_block = started.block.is_some();
+    if let Some((block, variant)) = started.block.as_ref().zip(started.variant.as_ref())
+        && let Err(error) = block.save_binding(surface.get(), &variant.variant)
+    {
+        worker.layout.give_up_place(&session);
+        return Err(ServeError::internal(format!(
+            "cannot save the remote surface: {error}"
+        )));
+    }
     if let Some(variant) = started.variant
         && !definition.is_terminal()
     {

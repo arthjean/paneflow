@@ -158,6 +158,9 @@ pub enum Op {
         #[serde(default)]
         undoable_for_secs: i64,
     },
+    CloseEmptyWorkspace {
+        workspace: WorkspaceId,
+    },
     FocusPane {
         pane: SlotId,
     },
@@ -458,6 +461,7 @@ impl Op {
             Self::ClosePane { .. } => "close_pane",
             Self::CloseTab { .. } => "close_tab",
             Self::CloseWorkspace { .. } => "close_workspace",
+            Self::CloseEmptyWorkspace { .. } => "close_empty_workspace",
             Self::FocusPane { .. } => "focus_pane",
             Self::ShowPane { .. } => "show_pane",
             Self::SelectTab { .. } => "select_tab",
@@ -714,6 +718,18 @@ pub(crate) fn run(s: &mut Scratch, mut op: Op) -> Result<(), OpError> {
             focus,
             undoable_for_secs,
         } => close_workspace(s, workspace, focus, s.held_for(undoable_for_secs)),
+        Op::CloseEmptyWorkspace { workspace } => {
+            if let Some(index) = s.state.workspace_index(workspace)
+                && (s.state.workspaces[index].surfaces().next().is_some()
+                    || !s.state.workspaces[index]
+                        .extras
+                        .managed_worktrees
+                        .is_empty())
+            {
+                return Ok(());
+            }
+            close_workspace(s, workspace, false, None)
+        }
         Op::FocusPane { pane } => focus_pane(s, pane),
         Op::ShowPane { pane, raise } => show_pane(s, pane, raise),
         Op::SelectTab { tab } => select_tab(s, tab),

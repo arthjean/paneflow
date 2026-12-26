@@ -26,6 +26,7 @@ use crate::protocol::{ERR_CONFLICT, ERR_HOST_UNREACHABLE, ERR_INTERNAL, ERR_INVA
 use crate::ssh::Questions;
 use crate::worker_lane::ERR_NOT_FOUND;
 
+mod blocks;
 mod heard;
 mod records;
 mod relay;
@@ -153,6 +154,7 @@ pub struct FarBlock {
     surface: u64,
     workspace: u64,
     host: OnceLock<Weak<SessionHost>>,
+    saved: OnceLock<u64>,
 }
 
 impl FarBlock {
@@ -185,6 +187,10 @@ impl FarBlock {
 
 impl Drop for FarBlock {
     fn drop(&mut self) {
+        if self.saved.get().is_some() {
+            self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
         let machine = Arc::clone(&self.machine);
         let surface = self.surface;
         let host = self.host.get().cloned();
@@ -946,6 +952,7 @@ impl Far {
                         surface,
                         workspace,
                         host: OnceLock::new(),
+                        saved: OnceLock::new(),
                     },
                     variant,
                 ))

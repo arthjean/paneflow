@@ -51,9 +51,10 @@ impl crate::host::SessionHost {
                         if owner.is_shutting_down() {
                             return;
                         }
-                        let pending = owner.close_saved_remote_terminals();
+                        let terminals = owner.close_saved_remote_terminals();
+                        let blocks = owner.close_saved_remote_blocks();
                         drop(owner);
-                        if pending {
+                        if terminals || blocks {
                             std::thread::park_timeout(delay);
                             delay = delay.saturating_mul(2).min(super::RECONNECT_CEILING);
                         } else {

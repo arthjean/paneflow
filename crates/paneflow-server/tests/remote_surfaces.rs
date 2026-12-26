@@ -1529,14 +1529,7 @@ fn one_local_tab_draws_a_terminal_browser_and_viewer_from_another_host() {
 #[test]
 fn a_type_offered_only_by_the_far_server_keeps_its_state_through_undo() {
     let near = Machine::start(&[]);
-    let command = format!(
-        "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",
-        fixture()
-    );
-    let far = Machine::scripted(
-        &command,
-        &["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"],
-    );
+    let far = start_counter_server();
     let mut client = Client::of(&near);
     let catalogue = client.call("surface_type.list", json!({}));
     assert!(
@@ -1546,16 +1539,6 @@ fn a_type_offered_only_by_the_far_server_keeps_its_state_through_undo() {
             .iter()
             .all(|kind| kind["name"] != "opaque")
     );
-    let mut far_client = Client::of(&far);
-    wait_for("the far-only type", || {
-        let catalogue = far_client.call("surface_type.list", json!({}));
-        catalogue["types"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|kind| kind["name"] == "opaque")
-            .then_some(())
-    });
     let host = client.save_host("lab", &format!("ws://{}", far.address()));
     let (workspace, _) = client.open_workspace(near.home.path());
     let created = client.call(
@@ -1619,6 +1602,123 @@ fn a_type_offered_only_by_the_far_server_keeps_its_state_through_undo() {
     wait_for("remote block and workspace cleanup", || {
         (far_workspaces(&far) == 0).then_some(())
     });
+}
+
+fn start_counter_server() -> Machine {
+    let command = format!(
+        "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",
+        fixture()
+    );
+    let far = Machine::scripted(
+        &command,
+        &["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"],
+    );
+    let mut far_client = Client::of(&far);
+    wait_for("the far-only type", || {
+        let catalogue = far_client.call("surface_type.list", json!({}));
+        catalogue["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "opaque")
+            .then_some(())
+    });
+    far
+}
+
+#[test]
+fn a_saved_surface_without_a_session_keeps_its_state_after_the_local_server_restarts() {
+    let (mut near, far) = (Machine::start(&[]), start_counter_server());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "opaque.counter", "host": host}),
+    );
+    assert!(created["session"].is_null(), "{created}");
+    let surface = &created["surface_id"];
+    let params = json!({"surface_id": surface, "method": "increment"});
+    assert_eq!(client.call("surface.call", params.clone()), 1);
+    client.call("server.stop", json!({}));
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    let mut client = Client::of(&near);
+    client.call("workspace.attach", json!({"workspace_id": workspace}));
+    wait_for(
+        "the remote surface in the restored workspace to become live",
+        || {
+            let described = client.call("surface.describe", json!({"surface_id": surface}));
+            (described["surface"]["live"] == true).then_some(())
+        },
+    );
+    assert_eq!(client.call("surface.call", params), 2);
+    assert_eq!(far_workspaces(&far), 1);
+    client.call("surface.close", json!({"surface_id": surface}));
+    wait_for("the restored remote surface and workspace to close", || {
+        (far_workspaces(&far) == 0).then_some(())
+    });
+}
+
+#[test]
+fn closing_a_saved_surface_while_offline_reaches_only_that_surface_after_restart() {
+    let (mut near, far) = (Machine::start(&[]), start_counter_server());
+    let mut unrelated = Client::of(&far);
+    let (untouched, _) = unrelated.open_workspace(far.home.path());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, links) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "opaque.counter", "host": host}),
+    );
+    let surface = &created["surface_id"];
+    assert_eq!(far_workspaces(&far), 2);
+    let remote_workspaces = unrelated.call("workspace.list", json!({}));
+    let proxy = remote_workspaces["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["workspace_id"] != untouched)
+        .unwrap()["workspace_id"]
+        .clone();
+    assert!(proxy.is_u64(), "{remote_workspaces}");
+    unrelated.call(
+        "layout.apply",
+        json!({"ops": [
+            {"op": "close_empty_workspace", "workspace": proxy}
+        ]}),
+    );
+    assert_eq!(unrelated.surfaces(proxy.as_u64().unwrap()).len(), 1);
+    {
+        let mut active = links.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+    client.call("server.stop", json!({}));
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    let mut client = Client::of(&near);
+    client.call("workspace.attach", json!({"workspace_id": workspace}));
+    wait_for("the saved surface to show the disconnected restore", || {
+        let shown = client.call("surface.describe", json!({"surface_id": surface}));
+        (shown["surface"]["availability"]["reason"] == "restore_failed").then_some(())
+    });
+    client.call("surface.close", json!({"surface_id": surface}));
+    assert_eq!(far_workspaces(&far), 2);
+    offline.store(false, Ordering::Release);
+    wait_for("only the proxy's workspace to close", || {
+        (far_workspaces(&far) == 1).then_some(())
+    });
+    assert_eq!(unrelated.surfaces(untouched).len(), 1);
 }
 
 #[test]

@@ -674,7 +674,12 @@ impl Surfaces {
         if let Some(streams) = self.remote_streams().remove(&surface) {
             streams.close(paneflow_wire::bytes::EndCode::SurfaceClosed);
         }
-        self.remote_blocks().remove(&surface);
+        let remote = self.remote_blocks().remove(&surface);
+        if let Some(remote) = remote.filter(|held| held.session.is_none())
+            && let Some(worker) = self.worker.get().and_then(std::sync::Weak::upgrade)
+        {
+            worker.retire_remote_surface(surface, &remote.host);
+        }
         let removed = self.live().remove(&surface);
         if let Some(Stage::Running(running)) = removed.map(|instance| instance.stage) {
             stop_running(&running);
@@ -988,12 +993,20 @@ impl Worker {
             });
             wanted
         };
+        let mut retired = Vec::new();
         self.surfaces.remote_blocks().retain(|surface, held| {
             let present = wanted.contains_key(surface);
             let keep = present || !held.placed;
             held.placed |= present;
+            if !keep && held.session.is_none() {
+                retired.push((*surface, held.host.clone()));
+            }
             keep
         });
+        for (surface, host) in retired {
+            self.retire_remote_surface(surface, &host);
+            self.surfaces.set_remote_outage(surface, None);
+        }
         let (mut stopped, mut ended, mut missing) = (Vec::new(), Vec::new(), Vec::new());
         let mut live = self.surfaces.live();
         let before = live.len();

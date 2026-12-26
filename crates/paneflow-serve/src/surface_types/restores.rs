@@ -7,10 +7,10 @@ use paneflow_api::methods::availability::{
     Availability, REMOTE_CONNECTION_NEEDS_ANSWER, RESTORE_FAILED,
 };
 use paneflow_config::schema::SessionId;
-use paneflow_host::HostError;
+use paneflow_host::{HostError, far::FarVariant};
 
 use super::availability::{Outage, TRIES, next_try};
-use super::{Surfaces, Worker};
+use super::{RemoteBlock, Surfaces, Worker};
 
 pub(super) struct FailedRestore {
     session: SessionId,
@@ -86,10 +86,137 @@ impl Worker {
     ) {
         let over = Arc::new(WhenOver(Some(over)));
         if self.surfaces.restored.set(restored).is_ok() {
+            self.restore_remote_surfaces(restored);
             self.core.host().resume_remote_closures();
         }
         for (surface, session) in self.layout.terminals() {
             self.start_restoring(restored, surface, session, &over);
+        }
+    }
+
+    pub(super) fn retire_remote_surface(&self, surface: u64, host: &str) {
+        if let Err(error) = self.core.host().queue_saved_block_close(surface, host) {
+            log::warn!("paneflow-serve: cannot record remote surface {surface} closing: {error}");
+        }
+    }
+
+    fn restore_remote_surfaces(self: &Arc<Self>, restored: Restored) {
+        let mut wanted: HashMap<_, _> = self
+            .layout
+            .surfaces_without_a_process()
+            .into_iter()
+            .filter(|wanted| {
+                wanted.definition.host.is_some() && wanted.definition.session.is_none()
+            })
+            .map(|wanted| (wanted.surface, wanted.definition))
+            .collect();
+        for (surface, host, variant) in self.core.host().saved_remote_surfaces() {
+            let Some(definition) = wanted.get(&surface) else {
+                self.retire_remote_surface(surface, &host);
+                continue;
+            };
+            if definition.host.as_deref() != Some(&host)
+                || !variant.split_once('.').is_some_and(|(kind, name)| {
+                    kind == definition.type_name() && Some(name) == definition.variant.as_deref()
+                })
+            {
+                self.retire_remote_surface(surface, &host);
+                continue;
+            }
+            wanted.remove(&surface);
+            self.start_remote_surface(surface, host, variant, restored != Restored::Nothing);
+        }
+        for surface in wanted.into_keys() {
+            self.surfaces.set_remote_outage(
+                surface,
+                Some(Availability::unavailable(
+                    RESTORE_FAILED,
+                    "The saved connection for this remote surface is missing.",
+                )),
+            );
+        }
+    }
+
+    fn start_remote_surface(
+        self: &Arc<Self>,
+        surface: u64,
+        host: String,
+        variant: String,
+        restore: bool,
+    ) {
+        self.surfaces.remote_blocks().insert(
+            surface,
+            RemoteBlock {
+                block: None,
+                variant: FarVariant {
+                    variant: variant.clone(),
+                    ui: Vec::new(),
+                    drag: Vec::new(),
+                    drop: Vec::new(),
+                    api: Default::default(),
+                },
+                host: host.clone(),
+                session: None,
+                placed: true,
+            },
+        );
+        if !restore {
+            return;
+        }
+        self.surfaces
+            .set_remote_outage(surface, Some(Availability::starting()));
+        let owner = Arc::downgrade(self);
+        let started = std::thread::Builder::new()
+            .name("paneflow-remote-surface-restore".into())
+            .spawn(move || {
+                let mut delay = Duration::from_secs(1);
+                while let Some(worker) = owner.upgrade() {
+                    if worker.core.host().is_shutting_down()
+                        || !worker.surfaces.remote_blocks().contains_key(&surface)
+                    {
+                        return;
+                    }
+                    match worker
+                        .core
+                        .host()
+                        .restore_remote_surface(surface, &host, &variant)
+                    {
+                        Ok((block, variant)) => {
+                            {
+                                let mut blocks = worker.surfaces.remote_blocks();
+                                let Some(held) = blocks.get_mut(&surface) else {
+                                    return;
+                                };
+                                held.block = Some(Arc::new(block));
+                                held.variant = variant;
+                            }
+                            worker.surfaces.set_remote_outage(surface, None);
+                            worker.show_availability();
+                            return;
+                        }
+                        Err(error) => {
+                            if !worker.surfaces.remote_blocks().contains_key(&surface) {
+                                return;
+                            }
+                            let outage = Availability::unavailable(RESTORE_FAILED, error.message);
+                            if worker.surfaces.set_remote_outage(surface, Some(outage)) {
+                                worker.show_availability();
+                            }
+                        }
+                    }
+                    drop(worker);
+                    std::thread::park_timeout(delay);
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                }
+            });
+        if let Err(error) = started {
+            self.surfaces.set_remote_outage(
+                surface,
+                Some(Availability::unavailable(
+                    RESTORE_FAILED,
+                    format!("The remote surface could not be restored: {error}"),
+                )),
+            );
         }
     }
 

@@ -7,6 +7,7 @@ mod client_server_names;
 mod data_streams;
 mod detached_surfaces;
 mod embedded_tailscale;
+mod empty_workspace;
 mod event_schemas;
 mod file_browser;
 mod file_open;
@@ -50,7 +51,8 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = terminal_launch_options::REVISION;
+pub const API_REVISION: u32 = empty_workspace::REVISION;
+pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
@@ -290,6 +292,7 @@ impl History {
                 embedded_tailscale::revision(),
                 tunnels::revision(),
                 terminal_launch_options::revision(),
+                empty_workspace::revision(),
             ],
         }
     }
