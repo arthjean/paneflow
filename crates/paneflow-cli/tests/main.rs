@@ -9,6 +9,7 @@ mod support;
 mod agents_act_on_any_pane;
 mod caller_identity;
 mod cli_api;
+mod cli_completion;
 mod cli_controller;
 mod cli_delivery;
 mod cli_do;

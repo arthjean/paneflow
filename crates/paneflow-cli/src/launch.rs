@@ -9,10 +9,19 @@ pub fn enter() {
     if let Some(code) = paneflow_host::ssh::askpass(&argv) {
         std::process::exit(code);
     }
+    let is_shim = tmux_shim::is_shim_invocation(argv.first().map(std::ffi::OsString::as_os_str));
+    if !is_shim
+        && matches!(
+            argv.get(1).and_then(|verb| verb.to_str()),
+            Some("completion" | "__complete")
+        )
+    {
+        std::process::exit(crate::run());
+    }
     if let Some(notice) = paneflow_home::retired_socket_notice_from_process() {
         eprintln!("{notice}");
     }
-    if tmux_shim::is_shim_invocation(std::env::args_os().next().as_deref()) {
+    if is_shim {
         let argv: Vec<String> = std::env::args_os()
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())

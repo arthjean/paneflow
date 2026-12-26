@@ -14,6 +14,7 @@ use serde_json::Value;
 pub(crate) mod api_cmd;
 mod ask_cmd;
 mod client_cmd;
+mod completion_cmd;
 mod config_cmd;
 mod control_cmds;
 mod copy_cmd;
@@ -77,6 +78,7 @@ const VERBS: &[&str] = &[
     "do",
     "actions",
     "config",
+    "completion",
     "cp",
     "capture",
     "ls",
@@ -122,7 +124,7 @@ const VERBS: &[&str] = &[
 ];
 
 pub fn is_cli_verb(arg: Option<&str>) -> bool {
-    matches!(arg, Some(v) if v.starts_with("-S") || VERBS.contains(&v))
+    matches!(arg, Some(v) if v.starts_with("-S") || v == "__complete" || VERBS.contains(&v))
 }
 
 const HELP_VERB: &str = "help";
@@ -159,7 +161,7 @@ fn verb_rows() -> Vec<(String, String)> {
 
     let mut rows: Vec<(String, String)> = Cli::command()
         .get_subcommands()
-        .filter(|command| command.get_name() != HELP_VERB)
+        .filter(|command| command.get_name() != HELP_VERB && !command.is_hide_set())
         .map(|command| {
             let names = std::iter::once(command.get_name())
                 .chain(command.get_all_aliases())
@@ -369,6 +371,19 @@ struct StopArgs {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(
+        about = "Print shell completion code",
+        after_help = "Example:\n  paneflow completion bash > paneflow.bash"
+    )]
+    Completion {
+        #[command(subcommand)]
+        shell: Option<completion_cmd::Shell>,
+    },
+    #[command(name = "__complete", hide = true)]
+    Complete {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
     #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
     Capture(layout_cmd::CaptureArgs),
     #[command(about = "Move a pane beside another pane")]
@@ -900,6 +915,12 @@ pub fn run() -> i32 {
         return EXIT_OK;
     };
 
+    match &command {
+        Commands::Completion { shell } => return completion_cmd::emit(*shell),
+        Commands::Complete { words } => return completion_cmd::complete(words),
+        _ => {}
+    }
+
     let distinct_connection_error = matches!(
         &command,
         Commands::Run(_)
@@ -1310,6 +1331,8 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Pair(args) => pair_cmd::run(args, client),
         Commands::Client(command) => client_cmd::run(command),
         Commands::Resume(command) => resume_cmd::run(command),
+        Commands::Completion { shell } => Ok(completion_cmd::emit(shell)),
+        Commands::Complete { words } => Ok(completion_cmd::complete(&words)),
         Commands::Serve(command) => serve_cmd::run(command),
         Commands::Server(command) => server::run(command),
         Commands::Sessions {
