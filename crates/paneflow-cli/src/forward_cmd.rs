@@ -60,11 +60,26 @@ pub(super) enum ForwardCommand {
         json: bool,
         #[arg(long)]
         quiet: bool,
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", help = "Use compact IDs; numeric Paneflow IDs already use their full compact form")]
+        short: Option<bool>,
     },
     #[command(about = "Close tunnel surfaces and their connections")]
     Close {
-        #[arg(required = true)]
+        #[arg(required_unless_present_any = ["all", "orphaned"], conflicts_with_all = ["all", "orphaned"])]
         surfaces: Vec<u64>,
+        #[arg(long, help = "Workspace title or ID for the tunnels to close")]
+        session: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "orphaned",
+            help = "Close every tunnel in the selected workspace"
+        )]
+        all: bool,
+        #[arg(
+            long,
+            help = "Close tunnels in the selected workspace that lost their required owner"
+        )]
+        orphaned: bool,
     },
 }
 
@@ -213,6 +228,48 @@ fn surfaces(server: &Server, workspace: u64) -> Result<Vec<Value>, CliError> {
     )
 }
 
+fn tunnel_ids(server: &Server, workspace: u64) -> Result<Vec<u64>, CliError> {
+    Ok(surfaces(server, workspace)?
+        .into_iter()
+        .filter(|surface| surface["type"] == "tunnel")
+        .filter_map(|surface| surface["surface_id"].as_u64())
+        .collect())
+}
+
+fn selected_workspace(server: &Server) -> Result<u64, CliError> {
+    let rows = workspaces(server)?;
+    let mut active = rows
+        .iter()
+        .filter(|workspace| workspace["active"] == true)
+        .filter_map(|workspace| workspace["workspace_id"].as_u64());
+    match (active.next(), active.next()) {
+        (Some(workspace), None) => Ok(workspace),
+        _ => Err(CliError::target(
+            "Select a workspace explicitly with --session.",
+        )),
+    }
+}
+
+fn closing_workspace(server: &Server, given: &str) -> Result<u64, CliError> {
+    let rows = workspaces(server)?;
+    if let Ok(id) = given.parse::<u64>()
+        && rows.iter().any(|workspace| workspace["workspace_id"] == id)
+    {
+        return Ok(id);
+    }
+    let mut matching = rows
+        .iter()
+        .filter(|workspace| workspace["title"].as_str() == Some(given))
+        .filter_map(|workspace| workspace["workspace_id"].as_u64());
+    match (matching.next(), matching.next()) {
+        (Some(id), None) => Ok(id),
+        (None, _) => Err(CliError::target(format!("No workspace named {given:?}."))),
+        _ => Err(CliError::target(format!(
+            "Several workspaces are named {given:?}. Use --session with the workspace ID."
+        ))),
+    }
+}
+
 fn create(
     server: &Server,
     variant: &str,
@@ -341,7 +398,32 @@ fn web_target(target: &str) -> (&str, String, &str) {
 }
 
 fn launch_browser(url: &str) -> Result<(), CliError> {
-    open::that_detached(url).map_err(|error| {
+    let result =
+        if let Some(browser) = std::env::var_os("PANEFLOW_BROWSER").filter(|exe| !exe.is_empty()) {
+            use std::process::{Command, Stdio};
+
+            let mut command = Command::new(browser);
+            command
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt as _;
+                use windows_sys::Win32::System::Threading::{
+                    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+                };
+
+                command.creation_flags(
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
+                );
+            }
+            command.spawn().map(|_| ())
+        } else {
+            open::that_detached(url)
+        };
+    result.map_err(|error| {
         bad(format!(
             "The tunnel is ready at {url}. Could not open a browser: {error}"
         ))
@@ -428,6 +510,7 @@ pub(super) fn run(client: &Server, command: ForwardCommand) -> Result<i32, CliEr
             all,
             json,
             quiet,
+            short: _,
         } => {
             let only = workspace(client, session.as_deref())?;
             let mut rows = Vec::new();
@@ -440,13 +523,7 @@ pub(super) fn run(client: &Server, command: ForwardCommand) -> Result<i32, CliEr
                 {
                     continue;
                 }
-                for surface in surfaces(client, id)? {
-                    if surface["type"] != "tunnel" {
-                        continue;
-                    }
-                    let Some(id) = surface["surface_id"].as_u64() else {
-                        continue;
-                    };
+                for id in tunnel_ids(client, id)? {
                     let row = info(client, id).unwrap_or_else(|error| json!({"surface_id":id,"state":"unavailable","error":error.message}));
                     rows.push(row);
                 }
@@ -472,8 +549,46 @@ pub(super) fn run(client: &Server, command: ForwardCommand) -> Result<i32, CliEr
                 }
             }
         }
-        ForwardCommand::Close { surfaces } => {
-            for surface in surfaces {
+        ForwardCommand::Close {
+            surfaces,
+            session,
+            all,
+            orphaned,
+        } => {
+            let workspace = session
+                .as_deref()
+                .map(|name| closing_workspace(client, name))
+                .transpose()?;
+            let targets = if all || orphaned {
+                let id = match workspace {
+                    Some(id) => id,
+                    None => selected_workspace(client)?,
+                };
+                tunnel_ids(client, id)?
+            } else {
+                if let Some(workspace) = workspace {
+                    let allowed = tunnel_ids(client, workspace)?;
+                    if let Some(surface) = surfaces.iter().find(|id| !allowed.contains(id)) {
+                        return Err(CliError::target(format!(
+                            "Surface {surface} is not a tunnel in the selected workspace."
+                        )));
+                    }
+                }
+                surfaces
+            };
+            for surface in targets {
+                if orphaned {
+                    let state = info(client, surface)?;
+                    match state["orphaned"].as_bool() {
+                        Some(false) => continue,
+                        Some(true) => {}
+                        None => {
+                            return Err(bad(
+                                "This server does not report whether a tunnel has an owner.",
+                            ));
+                        }
+                    }
+                }
                 close(client, surface)?;
             }
         }

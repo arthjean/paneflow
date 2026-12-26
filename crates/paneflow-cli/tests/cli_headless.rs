@@ -1047,6 +1047,179 @@ fn forward_open_keeps_serving_after_the_command_exits_and_closes_by_id() {
 }
 
 #[test]
+fn forward_close_selects_only_the_named_workspace_and_its_orphaned_tunnels() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    let named = ok(home.path(), &["new", "--name", "left"]);
+    ok(home.path(), &["new", "--name", "right"]);
+    let install = |name| {
+        ok(
+            home.path(),
+            &[
+                "forward",
+                "new",
+                "-L",
+                "0:127.0.0.1:12345",
+                "--session",
+                name,
+            ],
+        )["surface_id"]
+            .clone()
+    };
+    let left = install("left");
+    let right = install("right");
+    assert!(left.is_u64() && right.is_u64());
+    let listing = |args: &[&str]| ok_text(home.path(), args);
+    assert_eq!(
+        listing(&["forward", "ls", "--session", "left", "--quiet", "--short"]).trim(),
+        left.to_string()
+    );
+    assert_eq!(
+        listing(&[
+            "forward",
+            "ls",
+            "--session",
+            "left",
+            "--quiet",
+            "--short=false"
+        ])
+        .trim(),
+        left.to_string()
+    );
+    let path = paneflow_home::host_endpoint_path(home.path());
+    let make_orphan = || {
+        let mut client = paneflow_host::HostClient::connect(
+            &path,
+            &paneflow_host::protocol::ClientHello::local("tunnel-owner-fixture"),
+        )
+        .unwrap();
+        let released = client
+            .call(
+                "surface.create",
+                json!({
+                    "variant":"tunnel.listen", "options":{"port":0},
+                    "detached":true, "workspace_id":named["workspace_id"]
+                }),
+            )
+            .unwrap();
+        released["surface_id"].clone()
+    };
+    let orphan = make_orphan();
+    assert!(orphan.is_u64(), "{orphan}");
+    let rows = |name| ok(home.path(), &["forward", "ls", "--session", name, "--json"]);
+    let deadline = Instant::now() + SETTLE.saturating_mul(2);
+    loop {
+        if rows("left")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["surface_id"] == orphan && row["orphaned"] == true)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the former owner was not removed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ok(
+        home.path(),
+        &["forward", "close", "--orphaned", "--session", "left"],
+    );
+    assert_eq!(rows("left")[0]["surface_id"], left);
+    assert_eq!(rows("left").as_array().unwrap().len(), 1);
+    assert_eq!(rows("right")[0]["surface_id"], right);
+    let (code, _, _) = paneflow(
+        home.path(),
+        &["forward", "close", "--session", "left", &right.to_string()],
+    );
+    assert_eq!(code, 3);
+    ok(
+        home.path(),
+        &["forward", "close", "--all", "--session", "left"],
+    );
+    assert_eq!(rows("left"), json!([]));
+    assert_eq!(rows("right")[0]["surface_id"], right);
+    let another = ok(home.path(), &["new", "--name", "right"])["workspace_id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let second = install(&another);
+    let (code, _, stderr) = paneflow(
+        home.path(),
+        &["forward", "close", "--all", "--session", "right"],
+    );
+    assert_eq!(code, 3);
+    assert!(stderr.contains("Several workspaces"), "{stderr}");
+    let current = ok(home.path(), &["forward", "ls", "--all", "--json"]);
+    for wanted in [right, second] {
+        assert!(
+            current
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["surface_id"] == wanted)
+        );
+    }
+    server.stop();
+}
+
+#[test]
+fn forward_uses_the_preferred_browser_only_when_requested() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "forwarding"]);
+    #[cfg(windows)]
+    let (name, launcher) = (
+        "test-browser.cmd",
+        "@echo off\r\n>\"%~dp0browser-url.txt\" echo %~1\r\n",
+    );
+    #[cfg(unix)]
+    let (name, launcher) = (
+        "test-browser",
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"${0%/*}/browser-url.txt\"\n",
+    );
+    let executable = home.path().join(name);
+    std::fs::write(&executable, launcher).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let open = |extra| {
+        let mut args = vec!["forward", "open", "127.0.0.1:12345/browser"];
+        args.extend(extra);
+        let output = command(home.path(), &args)
+            .env("PANEFLOW_BROWSER", &executable)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let received = home.path().join("browser-url.txt");
+    open(Some("--no-open"));
+    assert!(!received.exists());
+    let expected = open(None);
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        if std::fs::read_to_string(&received).is_ok_and(|url| url.trim() == expected) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the browser did not receive {expected}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server.stop();
+}
+
+#[test]
 fn forward_new_and_share_connect_two_saved_servers_in_both_directions() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};

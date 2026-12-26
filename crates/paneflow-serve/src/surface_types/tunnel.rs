@@ -546,6 +546,16 @@ impl Run {
     }
 
     fn info(&self) -> Value {
+        let orphaned = matches!(
+            self.config.flavor,
+            Flavor::Listen {
+                target: Target::Owner,
+                ..
+            }
+        ) && self
+            .owner
+            .as_deref()
+            .is_none_or(|owner| !self.handle.client_is_connected(owner));
         let active = lock(&self.active);
         let flavor = match self.config.flavor {
             Flavor::Dial(_) => "dial",
@@ -558,8 +568,9 @@ impl Run {
         } else {
             "ready"
         };
-        let mut answer =
-            json!({"flavor":flavor, "state":state, "connections":active.sockets.len()});
+        let mut answer = json!({
+            "flavor":flavor, "state":state, "connections":active.sockets.len(), "orphaned":orphaned
+        });
         if let Flavor::Dial(target) = &self.config.flavor {
             answer["target"] = json!(target.label());
         }
