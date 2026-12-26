@@ -36,9 +36,23 @@ impl Parent {
                 if read_identity(&mut stream, &mut caller).is_err() {
                     continue;
                 }
-                if let Ok(local) = parent.report(json!({
+                let mut incoming = json!({
                     "type": "incoming", "caller": caller, "listener": listener,
-                })) {
+                });
+                if Path::new("network-details").exists() {
+                    incoming["network_peer"] = json!({
+                        "login": "fixture@example.test",
+                        "node": "lab-node",
+                        "user_id": "test-account",
+                        "display_name": "Lab device",
+                        "node_id": "provider-node-1",
+                        "tags": ["test:team", "invalid\nlabel"],
+                        "capabilities": ["owner"],
+                        "address": stream.peer_addr().ok().map(|address| address.to_string()),
+                        "local_address": stream.local_addr().ok().map(|address| address.to_string()),
+                    });
+                }
+                if let Ok(local) = parent.report(incoming) {
                     relay(local, stream);
                 }
             }
@@ -48,7 +62,19 @@ impl Parent {
 
     fn dial(&self, command: &Value) -> io::Result<()> {
         let id = &command["id"];
-        let connected = socket(text(command, "address")?).and_then(TcpStream::connect);
+        let address = text(command, "address")?;
+        let authentication = match address {
+            "fixture://sign-in" => Some("https://login.example.test/paneflow"),
+            "fixture://invalid-sign-in" => Some("file:///nonexistent"),
+            _ => None,
+        };
+        if let Some(auth_url) = authentication {
+            self.report(json!({
+                "type": "connected", "id": id, "auth_url": auth_url,
+            }))?;
+            return Ok(());
+        }
+        let connected = socket(address).and_then(TcpStream::connect);
         match connected {
             Ok(mut remote) => {
                 let caller = if Path::new("network-unnamed").exists() {
@@ -67,6 +93,22 @@ impl Parent {
         }
         Ok(())
     }
+}
+
+fn running(bound: Option<String>) -> Value {
+    let mut report = json!({"type": "status", "state": "running", "address": bound});
+    if Path::new("network-details").exists() {
+        report["network_info"] = json!({
+            "dns_name": "lab.fixture.test",
+            "owner_id": "fixture-owner",
+            "owner_login": "owner@example.test",
+            "network_name": "Isolated network",
+            "tags": ["test:network"],
+            "listening": bound.is_some(),
+            "listen_on": bound.into_iter().collect::<Vec<_>>(),
+        });
+    }
+    report
 }
 
 fn socket(address: &str) -> io::Result<&str> {
@@ -129,14 +171,14 @@ pub(super) fn run() -> io::Result<()> {
                 bound = Some(parent.listen(address)?);
             }
         }
-        parent.report(json!({"type": "status", "state": "running", "address": bound}))?;
+        parent.report(running(bound))?;
     }
     for command in commands {
         let command: Value = serde_json::from_str(&command?)?;
         match text(&command, "type")? {
             "listen" => {
                 let bound = parent.listen(text(&command, "address")?)?;
-                parent.report(json!({"type": "status", "state": "running", "address": bound}))?;
+                parent.report(running(Some(bound)))?;
             }
             "dial" => parent.dial(&command)?,
             _ => {}

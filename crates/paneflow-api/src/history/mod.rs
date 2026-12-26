@@ -22,6 +22,7 @@ mod listed_detached;
 mod machines;
 mod moved_surfaces;
 mod navigation;
+mod network_details;
 mod network_plugins;
 mod pairing;
 mod pairing_relay;
@@ -52,7 +53,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = surface_drag::REVISION;
+pub const API_REVISION: u32 = network_details::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -295,6 +296,7 @@ impl History {
                 terminal_launch_options::revision(),
                 empty_workspace::revision(),
                 surface_drag::revision(),
+                network_details::revision(),
             ],
         }
     }

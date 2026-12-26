@@ -87,6 +87,36 @@ pub struct CallerIdentity {
         description = "What the server checked to identify the caller, in order, for troubleshooting"
     )]
     pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Display metadata reported by the network provider for this connection"
+    )]
+    pub network_peer: Option<NetworkPeer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkPeer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Provider labels for this connection. The server does not grant API permissions from these labels"
+    )]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_address: Option<String>,
 }
 
 impl CallerIdentity {
@@ -106,6 +136,7 @@ impl CallerIdentity {
             tags: Vec::new(),
             device_id: None,
             path: Vec::new(),
+            network_peer: None,
         }
     }
 

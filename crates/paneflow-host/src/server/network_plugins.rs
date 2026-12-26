@@ -8,9 +8,10 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use paneflow_api::methods::host::NetworkPluginStatus;
+use paneflow_api::Principal;
+use paneflow_api::methods::host::{NetworkInfo, NetworkPluginStatus};
 use paneflow_api::methods::hosts::network_plugin;
-use paneflow_api::methods::server::CallerIdentity;
+use paneflow_api::methods::server::{CallerIdentity, NetworkPeer};
 use paneflow_api::methods::tailscale;
 use paneflow_wire::client::{Tunnel, Tunnelled, tunnel};
 use paneflow_wire::data::Ticket;
@@ -41,6 +42,52 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn unavailable(reason: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::Conflict, reason)
+}
+
+pub(super) fn visible_dial_error(error: ApiError, principal: &Principal) -> ApiError {
+    if principal.is_outside_every_pane() {
+        error
+    } else {
+        ApiError::new(
+            error.code,
+            "The network provider could not open this connection.",
+        )
+        .with_status(error.status)
+    }
+}
+
+fn auth_url(value: Option<String>) -> Option<String> {
+    let url = url::Url::parse(value.as_deref()?).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
+fn is_label(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
+fn checked_peer(mut peer: NetworkPeer, listener: &str) -> NetworkPeer {
+    for label in [
+        &mut peer.login,
+        &mut peer.node,
+        &mut peer.user_id,
+        &mut peer.display_name,
+        &mut peer.node_id,
+        &mut peer.address,
+        &mut peer.local_address,
+    ] {
+        if label.as_deref().is_some_and(|value| !is_label(value)) {
+            *label = None;
+        }
+    }
+    peer.tags.retain(|tag| is_label(tag));
+    peer.capabilities.retain(|capability| is_label(capability));
+    peer.local_address
+        .get_or_insert_with(|| listener.to_owned());
+    peer
 }
 
 pub(crate) fn endpoint(home: &Path, address: &str) -> io::Result<Endpoint> {
@@ -158,6 +205,7 @@ struct Report {
     auth_url: Option<String>,
     error: Option<String>,
     tailscale: Option<tailscale::Status>,
+    network_info: Option<NetworkInfo>,
 }
 
 impl Report {
@@ -168,6 +216,7 @@ impl Report {
             auth_url: None,
             error: None,
             tailscale: None,
+            network_info: None,
         }
     }
 
@@ -243,17 +292,28 @@ impl Plugin {
 
     fn status(&self, local: bool) -> NetworkPluginStatus {
         let report = lock(&self.status);
+        let mut network_info = report.network_info.clone();
+        if !local && let Some(info) = &mut network_info {
+            info.owner_id = None;
+            info.owner_login = None;
+        }
         NetworkPluginStatus {
             network: self.network.clone(),
             addresses: lock(&self.addresses).clone(),
             state: report.state.clone(),
             address: report.address.clone(),
             auth_url: local.then(|| report.auth_url.clone()).flatten(),
-            error: if local || report.state != "failed" {
+            error: if local {
                 report.error.clone()
-            } else {
+            } else if report.state == "failed" {
                 Some("The network plugin could not run.".into())
+            } else {
+                report
+                    .error
+                    .as_ref()
+                    .map(|_| "The network plugin reported an error.".into())
             },
+            network_info,
         }
     }
 
@@ -316,10 +376,9 @@ impl Plugin {
                 replies
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .map_err(|_| unavailable("The network plugin did not reach this address."))
-            })
-            .and_then(|result| result.map_err(unavailable));
+            });
         lock(&session.pending).remove(&id);
-        TcpLink::new(result?).map_err(|error| unavailable(error.to_string()))
+        TcpLink::new(result??).map_err(|error| unavailable(error.to_string()))
     }
 
     fn run(self: Arc<Self>) {
@@ -463,23 +522,41 @@ impl Plugin {
                     "starting" | "needs_login" | "needs_approval" | "running" | "failed"
                 ) {
                     session.reported.store(true, Ordering::Release);
-                    report.auth_url = report.auth_url.filter(|link| {
-                        url::Url::parse(link).is_ok_and(|url| {
-                            matches!(url.scheme(), "http" | "https")
-                                && url.host().is_some()
-                                && url.username().is_empty()
-                                && url.password().is_none()
-                        })
-                    });
+                    report.auth_url = auth_url(report.auth_url);
+                    if let Some(info) = &mut report.network_info {
+                        for label in [
+                            &mut info.dns_name,
+                            &mut info.owner_id,
+                            &mut info.owner_login,
+                            &mut info.network_name,
+                        ] {
+                            if label.as_deref().is_some_and(|value| !is_label(value)) {
+                                *label = None;
+                            }
+                        }
+                        info.tags.retain(|tag| is_label(tag));
+                        info.listen_on.retain(|address| is_label(address));
+                    }
                     if let Some(tailscale) = &mut report.tailscale {
                         tailscale.auth_url.clone_from(&report.auth_url);
                     }
                     self.report(*report);
                 }
             }
-            Message::Connected { id, error } => {
+            Message::Connected {
+                id,
+                error,
+                auth_url: authentication,
+            } => {
                 if let Some(reply) = lock(&session.pending).remove(&id) {
-                    let _ = reply.send(error.map_or(Ok(stream), Err));
+                    let result = if authentication.is_some() {
+                        Err(unavailable("Sign in to this network first.").with_data(
+                            auth_url(authentication).map(|link| json!({"auth_url": link})),
+                        ))
+                    } else {
+                        error.map_or(Ok(stream), |error| Err(unavailable(error)))
+                    };
+                    let _ = reply.send(result);
                 }
             }
             Message::Reply { id, error } => {
@@ -491,6 +568,7 @@ impl Plugin {
                 caller,
                 listener,
                 device,
+                network_peer,
             } => {
                 let is_listening = lock(&self.addresses).contains(&listener);
                 if is_listening && let Some(host) = self.host.upgrade() {
@@ -502,7 +580,11 @@ impl Plugin {
                         )
                     } else {
                         (
-                            super::identity::of_network_plugin(&self.network, caller.clone()),
+                            super::identity::of_network_plugin(
+                                &self.network,
+                                caller.clone(),
+                                network_peer.map(|peer| checked_peer(*peer, &listener)),
+                            ),
                             None,
                         )
                     };
@@ -513,7 +595,7 @@ impl Plugin {
     }
 }
 
-type DialResult = Result<TcpStream, String>;
+type DialResult = Result<TcpStream, ApiError>;
 type Callers = HashMap<String, (RemoteAccess, paneflow_wire::http::FrontDoor)>;
 
 struct Session {
@@ -618,6 +700,7 @@ enum Message {
     Connected {
         id: u64,
         error: Option<String>,
+        auth_url: Option<String>,
     },
     Reply {
         id: u64,
@@ -627,6 +710,7 @@ enum Message {
         caller: String,
         listener: String,
         device: Option<Box<embedded::Device>>,
+        network_peer: Option<Box<NetworkPeer>>,
     },
 }
 
@@ -648,4 +732,28 @@ fn read_message(mut stream: TcpStream) -> io::Result<(Envelope, TcpStream)> {
         io::ErrorKind::InvalidData,
         "Invalid network plugin envelope.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_error_exposes_sign_in_details_only_outside_a_pane() {
+        let reported = unavailable("Sign in to this network first.").with_data(Some(
+            json!({"auth_url": "https://login.example.test/paneflow"}),
+        ));
+        assert_eq!(
+            visible_dial_error(reported.clone(), &Principal::External),
+            reported
+        );
+        let pane = Principal::Pane {
+            session: "test".into(),
+            workspace: None,
+        };
+        let scoped = visible_dial_error(reported.clone(), &pane);
+        assert_eq!(scoped.code, reported.code);
+        assert_eq!(scoped.status, reported.status);
+        assert!(scoped.data.is_none());
+    }
 }

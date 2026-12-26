@@ -84,6 +84,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -221,6 +232,66 @@
                 ]
               },
               "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
                 "type": [
                   "string",
                   "null"
@@ -433,6 +504,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -657,6 +739,66 @@
               "connected_at",
               "connection_state"
             ],
+            "type": "object"
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
             "type": "object"
           },
           "Transport": {
@@ -741,6 +883,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -965,6 +1118,66 @@
               "connected_at",
               "connection_state"
             ],
+            "type": "object"
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
             "type": "object"
           },
           "Transport": {
@@ -1069,6 +1282,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
               },
               "node": {
                 "description": "The name of the calling Tailscale node",
@@ -1232,6 +1456,66 @@
             },
             "type": "object"
           },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "PerformOutcome": {
             "enum": [
               "performed",
@@ -1372,6 +1656,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -1471,6 +1766,66 @@
               }
             ]
           },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "Transport": {
             "enum": [
               "unix",
@@ -1569,6 +1924,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
               },
               "node": {
                 "description": "The name of the calling Tailscale node",
@@ -1676,6 +2042,66 @@
             ],
             "type": "string"
           },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "Transport": {
             "enum": [
               "unix",
@@ -1779,6 +2205,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -1877,6 +2314,66 @@
                 "type": "string"
               }
             ]
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           },
           "Transport": {
             "enum": [
@@ -4537,6 +5034,55 @@
       "name": "network_plugins_changed",
       "payload": {
         "$defs": {
+          "NetworkInfo": {
+            "properties": {
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "listen_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "listening": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "network_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_id": {
+                "description": "The provider's account ID. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_login": {
+                "description": "The provider's account login. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
           "NetworkPluginStatus": {
             "properties": {
               "address": {
@@ -4565,6 +5111,16 @@
               },
               "network": {
                 "type": "string"
+              },
+              "network_info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "state": {
                 "type": "string"
@@ -9112,6 +9668,55 @@
             ],
             "type": "object"
           },
+          "NetworkInfo": {
+            "properties": {
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "listen_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "listening": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "network_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_id": {
+                "description": "The provider's account ID. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_login": {
+                "description": "The provider's account login. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
           "NetworkPluginStatus": {
             "properties": {
               "address": {
@@ -9140,6 +9745,16 @@
               },
               "network": {
                 "type": "string"
+              },
+              "network_info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "state": {
                 "type": "string"
@@ -20154,6 +20769,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -20252,6 +20878,66 @@
                 "type": "string"
               }
             ]
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           },
           "Transport": {
             "enum": [
@@ -21098,6 +21784,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -21324,6 +22021,66 @@
             ],
             "type": "object"
           },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "Transport": {
             "enum": [
               "unix",
@@ -21442,6 +22199,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
               },
               "node": {
                 "description": "The name of the calling Tailscale node",
@@ -21686,6 +22454,66 @@
               "connected_at",
               "connection_state"
             ],
+            "type": "object"
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
             "type": "object"
           },
           "Transport": {
@@ -22087,6 +22915,17 @@
                   "null"
                 ]
               },
+              "network_peer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkPeer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Display metadata reported by the network provider for this connection"
+              },
               "node": {
                 "description": "The name of the calling Tailscale node",
                 "type": [
@@ -22238,6 +23077,66 @@
               "lost"
             ],
             "type": "string"
+          },
+          "NetworkPeer": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "description": "Provider labels for this connection. The server does not grant API permissions from these labels",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "login": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           },
           "Transport": {
             "enum": [
@@ -28939,6 +29838,55 @@
             ],
             "type": "object"
           },
+          "NetworkInfo": {
+            "properties": {
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "listen_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "listening": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "network_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_id": {
+                "description": "The provider's account ID. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner_login": {
+                "description": "The provider's account login. Visible only to a local caller",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
           "NetworkPluginStatus": {
             "properties": {
               "address": {
@@ -28967,6 +29915,16 @@
               },
               "network": {
                 "type": "string"
+              },
+              "network_info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NetworkInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "state": {
                 "type": "string"

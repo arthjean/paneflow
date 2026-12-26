@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::LazyLock;
 
-use paneflow_api::methods::server::{CallerIdentity, CallerKind, Transport};
+use paneflow_api::methods::server::{CallerIdentity, CallerKind, NetworkPeer, Transport};
 use paneflow_peer::PeerIdentity;
 use paneflow_wire::tailnet::Device;
 
@@ -90,11 +90,20 @@ pub(super) fn user_of(caller: &CallerIdentity) -> Option<String> {
     }
 }
 
-pub(super) fn of_network_plugin(network: &str, caller: String) -> CallerIdentity {
+pub(super) fn of_network_plugin(
+    network: &str,
+    caller: String,
+    network_peer: Option<NetworkPeer>,
+) -> CallerIdentity {
     CallerIdentity {
         device_id: Some(format!("network:{network}:{caller}")),
-        display: Some(caller),
+        display: network_peer
+            .as_ref()
+            .and_then(|peer| peer.display_name.clone())
+            .or(Some(caller)),
+        remote_addr: network_peer.as_ref().and_then(|peer| peer.address.clone()),
         path: vec![network.into()],
+        network_peer,
         ..CallerIdentity::new(CallerKind::NetworkPlugin, Transport::NetworkPlugin)
     }
 }

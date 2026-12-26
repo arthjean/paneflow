@@ -161,6 +161,101 @@ fn named_callers_reach_both_servers_and_a_terminal_through_one_plugin_each() {
 }
 
 #[test]
+fn network_provider_metadata_describes_the_connection_without_granting_permissions() {
+    let remote = App::start(|home| {
+        fixture(home);
+        fs::write(home.join("network-details"), []).unwrap();
+    });
+    let local = App::spawn(
+        |home| {
+            fixture(home);
+        },
+        &[],
+    );
+    let advertised = remote.state("running");
+    let address = advertised["address"].as_str().unwrap();
+    let details = &advertised["network_info"];
+    assert_eq!(details["dns_name"], "lab.fixture.test");
+    assert_eq!(details["network_name"], "Isolated network");
+    assert_eq!(details["owner_id"], "fixture-owner");
+    assert_eq!(details["owner_login"], "owner@example.test");
+    assert_eq!(details["tags"], json!(["test:network"]));
+    assert_eq!(details["listening"], true);
+    assert_eq!(details["listen_on"], json!([address]));
+
+    let connected = local.open(address).unwrap();
+    let who = connected
+        .call("system.whoami", json!({}), PATIENCE)
+        .unwrap();
+    assert_eq!(who["principal"], "external");
+    let identity = &who["identity"];
+    assert_eq!(identity["device_id"], "network:fixture:fixture-device");
+    assert_eq!(identity["display"], "Lab device");
+    let peer = &identity["network_peer"];
+    assert_eq!(peer["login"], "fixture@example.test");
+    assert_eq!(peer["node"], "lab-node");
+    assert_eq!(peer["user_id"], "test-account");
+    assert_eq!(peer["node_id"], "provider-node-1");
+    assert_eq!(peer["tags"], json!(["test:team"]));
+    assert_eq!(peer["capabilities"], json!(["owner"]));
+    assert_eq!(
+        peer["local_address"],
+        address.strip_prefix("fixture://").unwrap()
+    );
+    let arrived: std::net::SocketAddr = peer["address"].as_str().unwrap().parse().unwrap();
+    assert!(arrived.ip().is_loopback());
+    assert_eq!(identity["remote_addr"], peer["address"]);
+    assert!(connected.call("server.stop", json!({}), PATIENCE).is_err());
+    let status = connected
+        .call("server.status", json!({}), PATIENCE)
+        .unwrap();
+    let published = &status["network_plugins"][0]["network_info"];
+    assert_eq!(published["dns_name"], "lab.fixture.test");
+    assert!(published.get("owner_id").is_none());
+    assert!(published.get("owner_login").is_none());
+    connected.close();
+}
+
+#[test]
+fn a_provider_can_return_a_sign_in_link_for_a_local_dial() {
+    let app = App::spawn(
+        |home| {
+            fixture(home);
+        },
+        &[],
+    );
+    let endpoint = paneflow_home::host_endpoint_path(app.home.path());
+    let refused = tunnel(
+        endpoint.as_path(),
+        "/api/net/dial?address=fixture%3A%2F%2Fsign-in",
+        PATIENCE,
+    )
+    .unwrap();
+    let Tunnelled::Refused(refused) = refused else {
+        panic!("authentication required a sign-in response");
+    };
+    assert_eq!(refused.status, 409);
+    let body: Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(
+        body["error"]["data"]["auth_url"],
+        "https://login.example.test/paneflow"
+    );
+    let refused = tunnel(
+        endpoint.as_path(),
+        "/api/net/dial?address=fixture%3A%2F%2Finvalid-sign-in",
+        PATIENCE,
+    )
+    .unwrap();
+    let Tunnelled::Refused(refused) = refused else {
+        panic!("authentication with an unusable sign-in link must still refuse");
+    };
+    assert_eq!(refused.status, 409);
+    let body: Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(body["error"]["message"], "Sign in to this network first.");
+    assert!(body["error"].get("data").is_none());
+}
+
+#[test]
 fn missing_programs_and_unnamed_callers_are_refused_and_a_crash_recovers() {
     let missing = App::start(|_| {});
     assert!(

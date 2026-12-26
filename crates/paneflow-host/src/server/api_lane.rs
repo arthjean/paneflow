@@ -1018,20 +1018,26 @@ fn door(api: HostApi) -> FrontDoor {
 }
 
 impl HostApi {
+    fn local_dial_principal(&self, peer: &Peer) -> Result<Principal, ApiError> {
+        let refused = || ApiError::new(ErrorCode::Refused, "Local control required.");
+        if !matches!(self.origin, Origin::Local) {
+            return Err(refused());
+        }
+        let hello = ClientHello::control(CONTROL_CLAIM);
+        let principal =
+            classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal;
+        if matches!(principal, Principal::Unverified { .. }) {
+            return Err(refused());
+        }
+        Ok(principal)
+    }
+
     fn dial_tailnet(
         &self,
         head: &paneflow_wire::http::Head,
         peer: &Peer,
     ) -> Result<Box<dyn paneflow_wire::transport::RemoteStream>, ApiError> {
-        let hello = ClientHello::control(CONTROL_CLAIM);
-        if !matches!(self.origin, Origin::Local)
-            || matches!(
-                classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal,
-                Principal::Unverified { .. }
-            )
-        {
-            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
-        }
+        let principal = self.local_dial_principal(peer)?;
         let present = self.shared.presence.enter(peer.watch());
         if present.is_turned_away() || self.shutdown.load(Ordering::Acquire) {
             return Err(crate::pairing::stopping());
@@ -1063,6 +1069,7 @@ impl HostApi {
             .network_plugins
             .tailscale
             .dial(&host, port.get(), tls)
+            .map_err(|error| super::network_plugins::visible_dial_error(error, &principal))
     }
 
     fn dial_network(
@@ -1070,15 +1077,7 @@ impl HostApi {
         head: &paneflow_wire::http::Head,
         peer: &Peer,
     ) -> Result<Box<dyn paneflow_wire::transport::RemoteStream>, ApiError> {
-        let hello = ClientHello::control(CONTROL_CLAIM);
-        if !matches!(self.origin, Origin::Local)
-            || matches!(
-                classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal,
-                Principal::Unverified { .. }
-            )
-        {
-            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
-        }
+        let principal = self.local_dial_principal(peer)?;
         let present = self.shared.presence.enter(peer.watch());
         if present.is_turned_away() || self.shutdown.load(Ordering::Acquire) {
             return Err(crate::pairing::stopping());
@@ -1088,7 +1087,10 @@ impl HostApi {
             url::form_urlencoded::parse(head.query.as_deref().unwrap_or_default().as_bytes())
                 .find_map(|(name, value)| (name == "address").then_some(value))
                 .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected address."))?;
-        self.shared.network_plugins.dial(&self.host, &address)
+        self.shared
+            .network_plugins
+            .dial(&self.host, &address)
+            .map_err(|error| super::network_plugins::visible_dial_error(error, &principal))
     }
 
     fn dial_paired(
