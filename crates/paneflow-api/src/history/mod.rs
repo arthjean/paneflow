@@ -30,6 +30,7 @@ mod plugin_lifecycle;
 mod pointer_input;
 mod ports;
 mod program_records;
+mod prompt_responder;
 mod remote_surfaces;
 mod remote_terminal_retry;
 mod repeated_takes;
@@ -53,7 +54,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = network_details::REVISION;
+pub const API_REVISION: u32 = prompt_responder::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -297,6 +298,7 @@ impl History {
                 empty_workspace::revision(),
                 surface_drag::revision(),
                 network_details::revision(),
+                prompt_responder::revision(),
             ],
         }
     }

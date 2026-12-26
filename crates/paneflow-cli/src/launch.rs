@@ -48,8 +48,18 @@ fn verb_after_server_options(args: &[String]) -> Option<&str> {
     None
 }
 
+fn integration_is_read_only(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+        || matches!(args, [action, ..] if action == "list")
+        || matches!(args, [action, rest @ ..] if matches!(action.as_str(), "install" | "remove")
+            && rest.iter().any(|arg| arg == "--dry-run"))
+}
+
 pub fn open_home(args: &[String]) {
-    if verb_after_server_options(args) == Some("terminfo") {
+    if matches!(args, [_, verb, rest @ ..] if verb == "integrations" && integration_is_read_only(rest))
+        || verb_after_server_options(args) == Some("terminfo")
+    {
         return;
     }
     if let Some(home) = paneflow_home::paneflow_home()
@@ -137,6 +147,7 @@ impl Invocation {
             }
             Self::Integrations => {
                 let binaries = (first == Some("install")
+                    && !integration_is_read_only(rest)
                     && rest
                         .get(1)
                         .is_none_or(|slug| paneflow_agent_integrations::needs_hook_helpers(slug)))

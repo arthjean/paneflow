@@ -376,6 +376,11 @@ pub struct PromptOutcome {
     )]
     pub answer: Option<PromptAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The authenticated window that accepted the reply, disclosed only to the requesting connection"
+    )]
+    pub answered_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Why the prompt failed, for status failed only")]
     pub detail: Option<String>,
 }
@@ -386,6 +391,7 @@ impl PromptOutcome {
             status,
             id,
             answer: None,
+            answered_by: None,
             detail: None,
         }
     }
@@ -395,6 +401,7 @@ impl PromptOutcome {
             status: PromptStatus::Failed,
             id,
             answer: None,
+            answered_by: None,
             detail: Some(detail.into()),
         }
     }

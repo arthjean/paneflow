@@ -883,62 +883,159 @@ pub fn remove_integration(slug: &str) -> Result<IntegrationStatus, String> {
     .map_err(format_error)
 }
 
-pub fn run_integrations_cli(args: &[String], binaries: Option<IntegrationBinaries>) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("list") if args.len() == 1 => {
-            for status in list_integrations() {
-                println!("{}\t{}", status.slug, state_label(status.state));
-            }
-            0
-        }
-        Some("install") if args.len() == 2 || (args.len() == 3 && args[2] == FORCE_FLAG) => {
-            let binaries = match binaries {
-                Some(binaries) => binaries,
-                None if !needs_hook_helpers(&args[1]) => IntegrationBinaries::default(),
-                None => {
-                    eprintln!(
-                        "paneflow integrations: embedded integration binaries are unavailable"
-                    );
-                    return 1;
-                }
+#[derive(Default)]
+struct CliOptions {
+    force: bool,
+    dry_run: bool,
+    json: bool,
+}
+
+impl CliOptions {
+    fn parse(action: &str, flags: &[String]) -> Option<Self> {
+        let mut options = Self::default();
+        for flag in flags {
+            let present = match flag.as_str() {
+                FORCE_FLAG if action == "install" => &mut options.force,
+                "--dry-run" if action != "list" => &mut options.dry_run,
+                "--json" => &mut options.json,
+                _ => return None,
             };
-            match install_integration(&args[1], &binaries, args.len() == 3) {
-                Ok(status) => {
-                    println!("{}: installed", status.label);
-                    if let Some(step) = status.post_install_step {
-                        println!("{step}");
-                    }
-                    for note in &status.notes {
-                        eprintln!("{note}");
-                    }
-                    0
-                }
-                Err(error) => {
-                    eprintln!("paneflow integrations: {error}");
-                    1
-                }
+            if std::mem::replace(present, true) {
+                return None;
             }
         }
-        Some("remove") if args.len() == 2 => match remove_integration(&args[1]) {
-            Ok(status) => {
-                println!("{}: not installed", status.label);
-                for note in &status.notes {
-                    eprintln!("{note}");
-                }
-                0
-            }
-            Err(error) => {
-                eprintln!("paneflow integrations: {error}");
-                1
-            }
-        },
-        Some("--help" | "-h") if args.len() == 1 => {
+        Some(options)
+    }
+}
+
+pub fn run_integrations_cli(args: &[String], binaries: Option<IntegrationBinaries>) -> i32 {
+    match args {
+        [help] if matches!(help.as_str(), "--help" | "-h") => {
             print_integrations_help();
+            return 0;
+        }
+        [command, rest @ ..]
+            if rest
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--help" | "-h")) =>
+        {
+            if print_integration_command_help(command) {
+                return 0;
+            }
+        }
+        [list, flags @ ..] if list == "list" => {
+            if let Some(options) = CliOptions::parse(list, flags) {
+                let statuses = list_integrations();
+                if options.json {
+                    let rows: Vec<_> = statuses.iter().map(status_json).collect();
+                    println!("{}", json!({ "integrations": rows }));
+                } else {
+                    for status in statuses {
+                        println!("{}\t{}", status.slug, state_label(status.state));
+                    }
+                }
+                return 0;
+            }
+        }
+        [action, slug, flags @ ..] if matches!(action.as_str(), "install" | "remove") => {
+            if let Some(options) = CliOptions::parse(action, flags) {
+                return change_integration(action, slug, options, binaries);
+            }
+        }
+        _ => {}
+    }
+    print_integrations_help();
+    2
+}
+
+fn status_json(status: &IntegrationStatus) -> Value {
+    json!({
+        "id": status.id,
+        "slug": status.slug,
+        "label": status.label,
+        "state": state_label(status.state),
+        "summary": status.summary,
+        "post_install_step": status.post_install_step,
+        "notes": status.notes,
+    })
+}
+
+fn preview_integration(slug: &str) -> Result<IntegrationStatus, String> {
+    let runtime = integration_runtime(slug).map_err(format_error)?;
+    let paths = ConfigPaths::current().map_err(format_error)?;
+    let status = status_for(runtime, Some(&paths));
+    if matches!(
+        status.state,
+        IntegrationState::DetectionOnly | IntegrationState::UnsupportedPlatform
+    ) {
+        return Err(format!("{}: {}", status.label, state_label(status.state)));
+    }
+    Ok(status)
+}
+
+fn change_integration(
+    action: &str,
+    slug: &str,
+    options: CliOptions,
+    binaries: Option<IntegrationBinaries>,
+) -> i32 {
+    let installing = action == "install";
+    let status = if options.dry_run {
+        preview_integration(slug)
+    } else if installing {
+        let binaries = match binaries {
+            Some(binaries) => binaries,
+            None if !needs_hook_helpers(slug) => IntegrationBinaries::default(),
+            None => {
+                eprintln!("paneflow integrations: embedded integration binaries are unavailable");
+                return 1;
+            }
+        };
+        install_integration(slug, &binaries, options.force)
+    } else {
+        remove_integration(slug)
+    };
+    match status {
+        Ok(status) if options.dry_run => {
+            if options.json {
+                println!(
+                    "{}",
+                    json!({ "dry_run": true, "operation": action, "integration": status_json(&status), "force": options.force })
+                );
+            } else {
+                println!(
+                    "Would {action} {} (currently {}).",
+                    status.label,
+                    state_label(status.state)
+                );
+            }
             0
         }
-        _ => {
-            print_integrations_help();
-            2
+        Ok(status) if options.json => {
+            println!(
+                "{}",
+                json!({ "dry_run": false, "operation": action, "integration": status_json(&status) })
+            );
+            0
+        }
+        Ok(status) => {
+            let state = if installing {
+                "installed"
+            } else {
+                "not installed"
+            };
+            println!("{}: {state}", status.label);
+            if let Some(step) = status.post_install_step.filter(|_| installing) {
+                println!("{step}");
+            }
+            for note in &status.notes {
+                eprintln!("{note}");
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("paneflow integrations: {error}");
+            1
         }
     }
 }
@@ -954,8 +1051,27 @@ pub fn state_label(state: IntegrationState) -> &'static str {
 
 fn print_integrations_help() {
     println!(
-        "Usage: paneflow integrations <COMMAND>\n\nCommands:\n  list\n  install <runtime> [--force]   --force takes over entries another Paneflow home owns\n  remove <runtime>"
+        "Usage: paneflow integrations <COMMAND>\n\nCommands:\n  list  Show installation status\n  install  Install an integration\n  remove  Remove an integration\n\nRun paneflow integrations <COMMAND> --help for command options."
     );
+}
+
+fn print_integration_command_help(command: &str) -> bool {
+    let usage = match command {
+        "list" => "list [OPTIONS]",
+        "install" => "install <runtime> [OPTIONS]",
+        "remove" => "remove <runtime> [OPTIONS]",
+        _ => return false,
+    };
+    println!("Usage: paneflow integrations {usage}\n\nOptions:");
+    println!("  --json     Print the result as JSON");
+    if command != "list" {
+        println!("  --dry-run  Show the requested operation and current installation state");
+    }
+    if command == "install" {
+        println!("  --force    Take over entries owned by another Paneflow home");
+    }
+    println!("  -h, --help  Print help");
+    true
 }
 
 fn remove_integration_at(paths: &ConfigPaths, slug: &str) -> Result<IntegrationStatus> {

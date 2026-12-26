@@ -798,6 +798,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .and_then(to_value)
         })
         .ready::<prompt::ReplyTo>(|worker, call| {
+            let answering_client = worker.control_client_of(call.connection);
             worker
                 .prompts
                 .reply(
@@ -806,6 +807,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                         principal: &call.authority.principal,
                         connection: call.connection,
                     },
+                    answering_client,
                 )
                 .and_then(to_value)
         })

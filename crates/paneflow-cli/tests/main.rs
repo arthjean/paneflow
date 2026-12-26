@@ -20,6 +20,7 @@ mod cli_mcp_tombstone;
 mod cli_navigation;
 mod cli_pair;
 mod cli_ports;
+mod cli_prompt_source;
 mod cli_read_scope;
 mod cli_relay;
 mod cli_terminfo;

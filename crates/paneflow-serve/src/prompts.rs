@@ -26,6 +26,7 @@ struct Open {
     spec: PromptSpec,
     origin: Option<PromptOrigin>,
     requested_by: Principal,
+    requester: ConnectionId,
     asker: PromptAsker,
     only: Option<ConnectionId>,
     asked_by: Option<ConnectionId>,
@@ -57,6 +58,7 @@ impl Open {
 struct Ended {
     outcome: PromptOutcome,
     requested_by: Principal,
+    requester: ConnectionId,
     only: Option<ConnectionId>,
     at_ms: u64,
 }
@@ -242,6 +244,7 @@ impl BrokerState {
             spec,
             origin: params.origin.clone(),
             requested_by: requested_by.principal.clone(),
+            requester: requested_by.connection,
             asker,
             only,
             asked_by: None,
@@ -268,12 +271,18 @@ impl BrokerState {
         }
     }
 
-    pub fn lookup(&mut self, id: u64) -> Lookup {
+    fn lookup(&mut self, id: u64, caller: &Caller<'_>) -> Lookup {
         if self.open.contains_key(&id) {
             return Lookup::Open;
         }
         match self.ended.remove(&id) {
-            Some(ended) => Lookup::Ended(ended.outcome),
+            Some(ended) => {
+                let mut outcome = ended.outcome;
+                if !caller.owns(ended.requester) {
+                    outcome.answered_by = None;
+                }
+                Lookup::Ended(outcome)
+            }
             None => Lookup::Unknown,
         }
     }
@@ -309,6 +318,7 @@ impl BrokerState {
             Ended {
                 outcome,
                 requested_by: open.requested_by,
+                requester: open.requester,
                 only: open.only,
                 at_ms: now_ms,
             },
@@ -372,6 +382,7 @@ impl BrokerState {
                         status: PromptStatus::Answered,
                         id: Some(params.id),
                         answer: Some(answer),
+                        answered_by: None,
                         detail: None,
                     },
                 )
@@ -683,7 +694,9 @@ impl PromptBroker {
             outcome
         };
         match (outcome.status, outcome.id) {
-            (PromptStatus::Pending, Some(id)) => Ok(self.wait_for(id, params.wait_ms.unwrap_or(0))),
+            (PromptStatus::Pending, Some(id)) => {
+                Ok(self.wait_for(id, params.wait_ms.unwrap_or(0), requested_by))
+            }
             _ => Ok(outcome),
         }
     }
@@ -705,17 +718,17 @@ impl PromptBroker {
         if !state.waitable_by(id, caller) {
             return Err(unknown_prompt(id));
         }
-        match state.lookup(id) {
+        match state.lookup(id, caller) {
             Lookup::Unknown => Err(unknown_prompt(id)),
             Lookup::Ended(outcome) => Ok(outcome),
             Lookup::Open => {
                 drop(state);
-                Ok(self.wait_for(id, wait_ms))
+                Ok(self.wait_for(id, wait_ms, caller))
             }
         }
     }
 
-    fn wait_for(&self, id: u64, wait_ms: u64) -> PromptOutcome {
+    fn wait_for(&self, id: u64, wait_ms: u64, caller: &Caller<'_>) -> PromptOutcome {
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let _watch = crate::departure::ring_when_the_caller_leaves(&self.state, &self.changed);
         let mut state = self.lock();
@@ -725,7 +738,7 @@ impl PromptBroker {
             if state.sweep(now) {
                 self.changed.notify_all();
             }
-            match state.lookup(id) {
+            match state.lookup(id, caller) {
                 Lookup::Ended(outcome) => return outcome,
                 Lookup::Unknown => {
                     return PromptOutcome::failed(Some(id), "the prompt's outcome was lost");
@@ -748,8 +761,32 @@ impl PromptBroker {
         }
     }
 
-    pub fn reply(&self, params: ReplyParams, caller: &Caller<'_>) -> Result<Replied, ServeError> {
-        let replied = self.lock().reply(params, caller, Self::now())?;
+    pub fn reply(
+        &self,
+        params: ReplyParams,
+        caller: &Caller<'_>,
+        answering_client: Option<String>,
+    ) -> Result<Replied, ServeError> {
+        let mut state = self.lock();
+        let answering_client = answering_client.filter(|_| {
+            *caller.principal == Principal::Window
+                && params.token.as_deref().is_some_and(|offered| {
+                    state.open.get(&params.id).is_some_and(|open| {
+                        open.tokens.iter().any(|(id, token)| {
+                            state.followers.get(id).is_some_and(|follower| {
+                                follower.connection == caller.connection
+                                    && same_secret(token, offered)
+                            })
+                        })
+                    })
+                })
+        });
+        let replied = state.reply(params, caller, Self::now())?;
+        if replied.reason == EndReason::Answered
+            && let Some(ended) = state.ended.get_mut(&replied.id)
+        {
+            ended.outcome.answered_by = answering_client;
+        }
         self.changed.notify_all();
         Ok(replied)
     }
@@ -912,16 +949,17 @@ mod tests {
             Err(ReplyError::NotPending(id))
         );
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome {
                 status: PromptStatus::Answered,
                 id: Some(id),
                 answer: Some(PromptAnswer::Text("  a b ".into())),
+                answered_by: None,
                 detail: None,
             })
         );
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Unknown,
             "the outcome is taken once"
         );
@@ -952,7 +990,7 @@ mod tests {
             .unwrap();
         assert_eq!(frames(&feed)[1]["reason"], "cancelled");
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::Cancelled, Some(id)))
         );
     }
@@ -972,7 +1010,7 @@ mod tests {
         assert!(state.sweep(301_000));
         assert_eq!(frames(&feed)[1]["reason"], "timeout");
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::Timeout, Some(id)))
         );
         let mut short = input("Quick");
@@ -1021,7 +1059,7 @@ mod tests {
         state.unfollow(second.id, 2);
         assert_eq!(state.pending(), 0);
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::NoClient, Some(id)))
         );
     }
@@ -1109,7 +1147,7 @@ mod tests {
         let id = pending_id(&state.request(&input("Name"), &OUTSIDE, 0).unwrap());
         state.close(1);
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome::failed(Some(id), WORKER_STOPPED))
         );
         assert_eq!(frames(&feed)[1]["reason"], "failed");
@@ -1139,7 +1177,7 @@ mod tests {
         assert!(!state.sweep(ASKER_GRACE_MS * 5 - 1));
         assert!(state.sweep(ASKER_GRACE_MS * 5));
         assert_eq!(
-            state.lookup(id),
+            state.lookup(id, &OUTSIDE),
             Lookup::Ended(PromptOutcome::failed(Some(id), ASKER_GONE))
         );
     }
@@ -1236,11 +1274,11 @@ mod tests {
         assert!(state.cancel_naming("s1", 5));
         assert!(!state.cancel_naming("s1", 6), "nothing left to cancel");
         assert_eq!(
-            state.lookup(mine),
+            state.lookup(mine, &OUTSIDE),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::Cancelled, Some(mine)))
         );
-        assert_eq!(state.lookup(other), Lookup::Open);
-        assert_eq!(state.lookup(unowned), Lookup::Open);
+        assert_eq!(state.lookup(other, &OUTSIDE), Lookup::Open);
+        assert_eq!(state.lookup(unowned, &OUTSIDE), Lookup::Open);
         let ended: Vec<Value> = frames(&feed)
             .into_iter()
             .filter(|frame| frame["type"] == "ended")
@@ -1265,7 +1303,7 @@ mod tests {
         let answering = std::thread::spawn(move || {
             let frame = feed.frames.recv().unwrap();
             let id = frame["id"].as_u64().unwrap();
-            replier.reply(answer(id, "done"), &OUTSIDE).unwrap();
+            replier.reply(answer(id, "done"), &OUTSIDE, None).unwrap();
         });
         let outcome = broker.wait(id, Some(MAX_WAIT_MS), &OUTSIDE).unwrap();
         answering.join().unwrap();
@@ -1298,7 +1336,7 @@ mod tests {
         });
         assert_eq!(outcome.status, PromptStatus::Pending);
         let id = outcome.id.unwrap();
-        broker.reply(answer(id, "done"), &OUTSIDE).unwrap();
+        broker.reply(answer(id, "done"), &OUTSIDE, None).unwrap();
         let kept = broker.wait(id, None, &OUTSIDE).unwrap();
         assert_eq!(kept.answer, Some(PromptAnswer::Text("done".into())));
     }
@@ -1409,7 +1447,7 @@ mod tests {
                 state.reply(cancel_without, &OUTSIDE, 1),
                 Err(ReplyError::NotPending(id))
             );
-            assert_eq!(state.lookup(id), Lookup::Open, "it stays pending");
+            assert_eq!(state.lookup(id, &OUTSIDE), Lookup::Open, "it stays pending");
             assert_eq!(
                 state.reply(with_token(id, "yes", Some(&token)), &OUTSIDE, 2),
                 Ok(Replied {
@@ -1449,11 +1487,11 @@ mod tests {
                     Err(ReplyError::NotPending(id))
                 );
             }
-            assert_eq!(state.lookup(id), Lookup::Open);
+            assert_eq!(state.lookup(id, &OUTSIDE), Lookup::Open);
         }
         state.unfollow(window.id, 2);
         assert_eq!(
-            state.lookup(agent),
+            state.lookup(agent, &OUTSIDE),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::NoClient, Some(agent))),
             "the pane follower left cannot keep an agent prompt alive"
         );
@@ -1521,7 +1559,7 @@ mod tests {
                 );
                 assert!(!state.waitable_by(id, &by(&gone)));
             }
-            assert!(matches!(state.lookup(id), Lookup::Ended(_)));
+            assert!(matches!(state.lookup(id, &OUTSIDE), Lookup::Ended(_)));
             assert!(!state.waitable_by(id, &by(&requested_by)), "it was taken");
         }
     }
@@ -1571,12 +1609,12 @@ mod tests {
                 .unwrap();
             assert!(!state.waitable_by(id, &at(2)));
             assert!(state.waitable_by(id, &at(1)));
-            let Lookup::Ended(outcome) = state.lookup(id) else {
+            let Lookup::Ended(outcome) = state.lookup(id, &OUTSIDE) else {
                 panic!("the asker reads its answer");
             };
             assert_eq!(outcome.answer, Some(PromptAnswer::Text("yes".into())));
             assert!(!format!("{outcome:?}").contains("yes"));
-            assert_eq!(state.lookup(id), Lookup::Unknown);
+            assert_eq!(state.lookup(id, &OUTSIDE), Lookup::Unknown);
             assert!(frames(&window).is_empty() && frames(&late).is_empty());
             assert!(
                 frames(&asker)
@@ -1603,13 +1641,13 @@ mod tests {
         answer(&mut state, unread);
         assert_eq!(state.next_deadline_ms(), Some(1 + ASKER_GRACE_MS));
         state.sweep(1 + ASKER_GRACE_MS);
-        assert_eq!(state.lookup(unread), Lookup::Unknown);
+        assert_eq!(state.lookup(unread, &OUTSIDE), Lookup::Unknown);
 
         let (answered, open) = (ask(&mut state), ask(&mut state));
         answer(&mut state, answered);
         assert!(state.forget_connection(ConnectionId(1), 2));
         for id in [answered, open] {
-            assert_eq!(state.lookup(id), Lookup::Unknown);
+            assert_eq!(state.lookup(id, &OUTSIDE), Lookup::Unknown);
         }
     }
 

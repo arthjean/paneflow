@@ -2876,6 +2876,7 @@ paneflow.prompt.reply = function(params) end
 
 ---@class paneflow.prompt.request.result
 ---@field answer? string|string[]|table
+---@field answered_by? string
 ---@field detail? string
 ---@field id? integer
 ---@field status "answered"|"pending"|"cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"rate_limited"|"failed"
@@ -2893,6 +2894,7 @@ paneflow.prompt.request = function(params) end
 
 ---@class paneflow.prompt.wait.result
 ---@field answer? string|string[]|table
+---@field answered_by? string
 ---@field detail? string
 ---@field id? integer
 ---@field status "answered"|"pending"|"cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"rate_limited"|"failed"

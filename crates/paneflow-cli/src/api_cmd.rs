@@ -595,6 +595,11 @@ Use `paneflow ask --help` for questions addressed to the user in the window and
 `paneflow actions` for the user's declared actions. `paneflow do --help`
 shows how to run an action or resume a suspended script.
 
+Use `paneflow ask --json` when you need the identity of the window that
+answered a question. Read the optional `answered_by` from the outcome of that
+request. Raw terminal input carries no dependable message author. A pane owner
+or another window showing the same pane only identifies a viewer.
+
 ## Work with files, surfaces, and servers
 
 `paneflow hosts --help` lists the saved-server commands.

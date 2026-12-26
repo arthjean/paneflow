@@ -43,6 +43,11 @@ pub(super) struct AskArgs {
         help = "Keep waiting for the question a previous `paneflow ask` printed as `pending <id>`; in a pane, only for a question that same pane asked"
     )]
     resume: Option<u64>,
+    #[arg(
+        long,
+        help = "Print the answer or pending status as JSON, with the answering window when available"
+    )]
+    json: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,7 +216,11 @@ pub(super) fn ask(
     if outcome["status"] == "pending" && outcome.get("id").is_none_or(Value::is_null) {
         outcome["id"] = json!(id);
     }
-    printed(&outcome)
+    let mut displayed = printed(&outcome)?;
+    if args.json {
+        displayed.stdout = vec![outcome.to_string()];
+    }
+    Ok(displayed)
 }
 
 pub(super) fn run(args: &AskArgs, poll: &PollProfile) -> Result<i32, CliError> {
@@ -244,6 +253,7 @@ mod tests {
             question: question.map(str::to_string),
             options: options.iter().map(|option| (*option).to_string()).collect(),
             multiple: false,
+            json: false,
             timeout: timeout.map(str::to_string),
             resume: None,
         }
