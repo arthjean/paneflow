@@ -192,17 +192,27 @@ fn tailscale(
     options: &Value,
     commands: impl Iterator<Item = io::Result<String>>,
 ) -> io::Result<()> {
-    let mut status = json!({
-        "state": "needs_login",
-        "allow_tailnet_members": options["allow_tailnet_members"],
-        "outbound": options["outbound"],
-        "control_url": options["control_url"],
-        "https": {"state": "pending"},
-    });
+    let mut status = match std::fs::read("tailscale-status-fixture.json") {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({
+            "state": "needs_login",
+            "allow_tailnet_members": options["allow_tailnet_members"],
+            "outbound": options["outbound"],
+            "control_url": options["control_url"],
+            "https": {"state": "pending"},
+        }),
+        Err(error) => return Err(error),
+    };
     let send = |status: &Value| {
+        let failed = status["state"] == "disabled" && status["error"].is_string();
+        let state = if failed {
+            "failed"
+        } else {
+            status["state"].as_str().unwrap_or("starting")
+        };
         parent.report(json!({
-            "type": "status", "state": status["state"], "auth_url": status["auth_url"],
-            "tailscale": status,
+            "type": "status", "state": state, "auth_url": status["auth_url"],
+            "error": status["error"], "tailscale": status,
         }))
     };
     send(&status)?;

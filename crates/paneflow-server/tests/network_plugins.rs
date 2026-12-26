@@ -336,19 +336,26 @@ fn sign_in_links_are_visible_on_the_local_socket_but_not_to_a_network_caller() {
     );
 }
 
-#[test]
-fn the_bundled_node_is_off_until_enabled_and_its_login_is_local() {
+fn packaged_server(with_provider: bool) -> (tempfile::TempDir, PathBuf) {
     let package = tempfile::tempdir().unwrap();
     let executable = package
         .path()
         .join(server_executable().file_name().unwrap());
     fs::copy(server_executable(), &executable).unwrap();
-    let name = format!("paneflow-net-tailscale{}", std::env::consts::EXE_SUFFIX);
-    fs::copy(
-        env!("CARGO_BIN_EXE_paneflow-session-fixture"),
-        package.path().join(name),
-    )
-    .unwrap();
+    if with_provider {
+        let name = format!("paneflow-net-tailscale{}", std::env::consts::EXE_SUFFIX);
+        fs::copy(
+            env!("CARGO_BIN_EXE_paneflow-session-fixture"),
+            package.path().join(name),
+        )
+        .unwrap();
+    }
+    (package, executable)
+}
+
+#[test]
+fn the_bundled_node_is_off_until_enabled_and_its_login_is_local() {
+    let (_package, executable) = packaged_server(true);
     let home = tempfile::tempdir().unwrap();
     fixture(home.path());
     let server = serve(
@@ -463,6 +470,114 @@ fn the_bundled_node_is_off_until_enabled_and_its_login_is_local() {
         app.call("server.tailscale.disable", json!({}))["tailscale"]["state"],
         "disabled"
     );
+}
+
+#[test]
+fn tailnet_metadata_reaches_a_subscriber_across_owner_tagged_and_failed_reports() {
+    let (_package, executable) = packaged_server(true);
+    let home = tempfile::tempdir().unwrap();
+    let server = serve(home.path(), &executable, &[]);
+    let app = App {
+        _server: server,
+        home,
+    };
+    drop(control(app.home.path()));
+    let endpoint = paneflow_home::host_endpoint_path(app.home.path());
+    let (link, events) = Link::open_with_channel(
+        &endpoint,
+        LinkHello::new("cli", "status-metadata-fixture", "0"),
+    )
+    .unwrap();
+    link.follow(
+        "events.follow",
+        json!({"types":["tailscale_status_changed"]}),
+    )
+    .unwrap();
+    let path = app.home.path().join("tailscale-status-fixture.json");
+    let owned = json!({
+        "state":"running", "dns_name":"desk.trial.ts.net",
+        "account":{"login_name":"local-owner@example.test"}, "tailnet_name":"Local trial",
+        "allow_tailnet_members":false, "outbound":true,
+        "https":{"state":"available","url":"https://desk.trial.ts.net"},
+        "control_url":"http://127.0.0.1:19876",
+    });
+    let tagged = json!({
+        "state":"running", "dns_name":"lab.trial.ts.net", "tailnet_name":"Local trial",
+        "allow_tailnet_members":true, "tags":["tag:lab"], "outbound":true,
+        "https":{"state":"pending"}, "control_url":"http://127.0.0.1:19876",
+    });
+    for wanted in [owned, tagged] {
+        fs::write(&path, wanted.to_string()).unwrap();
+        assert_eq!(
+            app.call("server.tailscale.enable", json!({}))["tailscale"],
+            wanted
+        );
+        assert_eq!(
+            next_tailnet_report(&events, |status| status["state"] == "running"),
+            wanted
+        );
+        app.call("server.tailscale.disable", json!({}));
+    }
+    fs::write(
+        path,
+        json!({"state":"disabled","allow_tailnet_members":false,"error":"isolated provider startup failure"}).to_string(),
+    )
+    .unwrap();
+    let response = control(app.home.path())
+        .call("server.tailscale.enable", json!({}))
+        .unwrap();
+    assert!(
+        response.get("error").is_some() || response["payload"]["tailscale"]["state"] == "starting",
+        "{response}"
+    );
+    let failed = next_tailnet_report(&events, |status| status.get("error").is_some());
+    assert_eq!(
+        failed,
+        json!({"state":"disabled","allow_tailnet_members":false,"error":"The built-in Tailscale node could not start."})
+    );
+    assert_eq!(
+        app.call("server.status", json!({}))["tailscale"]["error"],
+        "isolated provider startup failure"
+    );
+}
+
+fn next_tailnet_report(
+    events: &std::sync::mpsc::Receiver<LinkEvent>,
+    matches: impl Fn(&Value) -> bool,
+) -> Value {
+    let expires = Instant::now() + PATIENCE;
+    loop {
+        if let LinkEvent::Event { payload, .. } = events
+            .recv_timeout(expires.saturating_duration_since(Instant::now()))
+            .unwrap()
+            && payload["type"] == "tailscale_status_changed"
+            && matches(&payload["data"])
+        {
+            return payload["data"].clone();
+        }
+    }
+}
+
+#[test]
+fn a_saved_tailnet_address_reports_an_unsupported_local_provider() {
+    let (_package, executable) = packaged_server(false);
+    let home = tempfile::tempdir().unwrap();
+    let server = serve(home.path(), &executable, &[]);
+    let app = App {
+        _server: server,
+        home,
+    };
+    app.call(
+        "hosts.put",
+        json!({"host":{"label":"lab","endpoints":["https://lab.trial.ts.net"]}}),
+    );
+    let endpoint = paneflow_home::host_endpoint_path(app.home.path());
+    let path = "/api/tailnet/dial?host=lab.trial.ts.net&port=443&tls=1";
+    let Tunnelled::Refused(reply) = tunnel(&endpoint, path, PATIENCE).unwrap() else {
+        panic!("the server has no bundled provider");
+    };
+    assert_eq!(reply.status, 400);
+    assert_eq!(reply.json().unwrap()["error"]["code"], "not_supported");
 }
 
 #[test]

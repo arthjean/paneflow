@@ -146,7 +146,17 @@ impl Embedded {
         tls: bool,
     ) -> Result<Box<dyn RemoteStream>, ApiError> {
         let off = || ApiError::new(ErrorCode::Conflict, "Outbound built-in Tailscale is off.");
-        let plugin = self.started().map_err(|_| off())?;
+        let plugin = self.started().map_err(|_| {
+            if super::trusted::bundled().is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                ApiError::new(
+                    ErrorCode::NotSupported,
+                    "This server has no bundled Tailscale provider.",
+                )
+            } else {
+                off()
+            }
+        })?;
         let status = plugin.tailnet_status(false);
         if status.state == "disabled" || !status.outbound {
             return Err(off());
