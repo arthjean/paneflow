@@ -135,7 +135,7 @@ struct ServeArgs {
     #[arg(
         long,
         value_name = "URL",
-        help = "Also listen on a loopback address such as tcp://127.0.0.1:0, where port 0 takes a free port that server.status shows (repeatable, needs --allow-anonymous)"
+        help = "Also listen on a loopback TCP address (needs --allow-anonymous) or a configured network such as lab://studio (needs paneflow-net-lab in the state home's network-plugins folder). Repeatable."
     )]
     extra_listen: Vec<String>,
     #[arg(

@@ -61,6 +61,22 @@ pub struct ServerStatusResult {
     pub plugins: Vec<ServerPluginStatus>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub plugins_generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_plugins: Vec<NetworkPluginStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkPluginStatus {
+    pub network: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

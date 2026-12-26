@@ -316,6 +316,9 @@ logged_events! {
     PluginsChanged(PluginsChanged) = "plugins_changed", Config, Nothing,
         "The list of configured plugins changed",
         PluginsChanged { generation: 3 };
+    NetworkPluginsChanged(NetworkPluginsChanged) = "network_plugins_changed", Config, Nothing,
+        "Network plugin states changed. Read server.status on the local socket for a sign-in link.",
+        NetworkPluginsChanged { network_plugins: Vec::new() };
     SurfaceTypesChanged(ChangedTypes) = "surface_types_changed", Config, Nothing,
         "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event.",
         ChangedTypes { generation: 3, types: vec!["meter".into()] };
@@ -518,6 +521,11 @@ pub struct ChangedAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginsChanged {
     pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkPluginsChanged {
+    pub network_plugins: Vec<super::host::NetworkPluginStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

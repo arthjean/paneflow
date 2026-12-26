@@ -172,6 +172,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -273,7 +278,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -515,6 +521,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -654,7 +665,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -817,6 +829,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -956,7 +973,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -1140,6 +1158,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -1258,7 +1281,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -1436,6 +1460,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -1448,7 +1477,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -1628,6 +1658,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -1647,7 +1682,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -1831,6 +1867,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -1843,7 +1884,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -4478,6 +4520,107 @@
         "type": "object"
       },
       "since_revision": 41,
+      "stream": false
+    },
+    {
+      "description": "Network plugin states changed. Read server.status on the local socket for a sign-in link. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "data": {
+            "network_plugins": []
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "network_plugins_changed"
+        }
+      ],
+      "name": "network_plugins_changed",
+      "payload": {
+        "$defs": {
+          "NetworkPluginStatus": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "network": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "network",
+              "state"
+            ],
+            "type": "object"
+          },
+          "NetworkPluginsChanged": {
+            "properties": {
+              "network_plugins": {
+                "items": {
+                  "$ref": "#/$defs/NetworkPluginStatus"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "network_plugins"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/NetworkPluginsChanged"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "network_plugins_changed"
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "since_revision": 45,
       "stream": false
     },
     {
@@ -7900,6 +8043,14 @@
         },
         {
           "data": {
+            "network_plugins": []
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "network_plugins_changed"
+        },
+        {
+          "data": {
             "generation": 3,
             "types": [
               "meter"
@@ -8769,6 +8920,59 @@
             "required": [
               "pid",
               "name"
+            ],
+            "type": "object"
+          },
+          "NetworkPluginStatus": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "network": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "network",
+              "state"
+            ],
+            "type": "object"
+          },
+          "NetworkPluginsChanged": {
+            "properties": {
+              "network_plugins": {
+                "items": {
+                  "$ref": "#/$defs/NetworkPluginStatus"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "network_plugins"
             ],
             "type": "object"
           },
@@ -12117,6 +12321,35 @@
               },
               "type": {
                 "const": "plugins_changed"
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/NetworkPluginsChanged"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "network_plugins_changed"
               }
             },
             "required": [
@@ -19716,6 +19949,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -19728,7 +19966,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -20654,6 +20893,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -20793,7 +21037,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -20993,6 +21238,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -21151,7 +21401,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -21631,6 +21882,11 @@
                 "type": "string"
               },
               {
+                "const": "network_plugin",
+                "description": "A caller identified by a configured network plugin",
+                "type": "string"
+              },
+              {
                 "const": "anonymous",
                 "description": "Nothing proves who the caller is",
                 "type": "string"
@@ -21696,7 +21952,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           },
@@ -28356,6 +28613,45 @@
             ],
             "type": "object"
           },
+          "NetworkPluginStatus": {
+            "properties": {
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "network": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "network",
+              "state"
+            ],
+            "type": "object"
+          },
           "PairedDevice": {
             "properties": {
               "connected": {
@@ -28605,7 +28901,8 @@
               "named_pipe",
               "tcp",
               "tailnet",
-              "pairing"
+              "pairing",
+              "network_plugin"
             ],
             "type": "string"
           }
@@ -28678,6 +28975,12 @@
             "description": "Every address the server listens on",
             "items": {
               "$ref": "#/$defs/ListenerStatus"
+            },
+            "type": "array"
+          },
+          "network_plugins": {
+            "items": {
+              "$ref": "#/$defs/NetworkPluginStatus"
             },
             "type": "array"
           },

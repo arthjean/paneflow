@@ -35,6 +35,7 @@ mod linux_kernel_matrix;
 mod machines;
 mod mouse_selection;
 mod msi_upgrade;
+mod network_plugins;
 mod one_server;
 mod other_account;
 mod own_agent_events;

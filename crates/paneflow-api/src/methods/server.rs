@@ -16,6 +16,8 @@ pub enum CallerKind {
     Tailnet,
     #[schemars(description = "A device paired with this server")]
     PairedDevice,
+    #[schemars(description = "A caller identified by a configured network plugin")]
+    NetworkPlugin,
     #[schemars(description = "Nothing proves who the caller is")]
     Anonymous,
 }
@@ -28,6 +30,7 @@ pub enum Transport {
     Tcp,
     Tailnet,
     Pairing,
+    NetworkPlugin,
 }
 
 impl Transport {

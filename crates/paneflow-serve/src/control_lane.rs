@@ -673,6 +673,21 @@ impl WorkerLane for ControlLane {
             .map_or_else(|| (0, Vec::new()), |worker| worker.plugins.status())
     }
 
+    fn network_plugins_changed(
+        &self,
+        plugins: Vec<paneflow_api::methods::host::NetworkPluginStatus>,
+    ) {
+        use paneflow_api::methods::events::{EventData, EventIds, NetworkPluginsChanged};
+        if let Some(worker) = self.worker.upgrade() {
+            worker.events.append(
+                EventIds::default(),
+                &EventData::NetworkPluginsChanged(NetworkPluginsChanged {
+                    network_plugins: plugins,
+                }),
+            );
+        }
+    }
+
     fn restart_plugin(&self, name: &str) -> Result<(), paneflow_wire::ApiError> {
         let worker = self.worker.upgrade().ok_or_else(|| {
             paneflow_wire::ApiError::new(

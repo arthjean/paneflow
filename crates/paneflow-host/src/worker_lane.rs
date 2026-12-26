@@ -194,6 +194,12 @@ pub trait WorkerLane: Send + Sync {
         (0, Vec::new())
     }
 
+    fn network_plugins_changed(
+        &self,
+        _plugins: Vec<paneflow_api::methods::host::NetworkPluginStatus>,
+    ) {
+    }
+
     fn restart_plugin(&self, _name: &str) -> Result<(), paneflow_wire::ApiError> {
         Err(paneflow_wire::ApiError::new(
             paneflow_wire::ErrorCode::NotFound,

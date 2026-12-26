@@ -19,6 +19,7 @@ mod listed_detached;
 mod machines;
 mod moved_surfaces;
 mod navigation;
+mod network_plugins;
 mod pairing;
 mod pairing_relay;
 mod plugin_lifecycle;
@@ -45,7 +46,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = remote_terminal_retry::REVISION;
+pub const API_REVISION: u32 = network_plugins::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -279,6 +280,7 @@ impl History {
                 file_browser::revision(),
                 file_viewer::revision(),
                 remote_terminal_retry::revision(),
+                network_plugins::revision(),
             ],
         }
     }

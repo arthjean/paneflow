@@ -307,6 +307,7 @@ pub(crate) struct ControlShared {
     pub(super) network: Arc<super::network::Network>,
     pub(super) pairing: crate::pairing::Service,
     pub(super) tunnels: crate::pairing::Tunnels,
+    pub(super) network_plugins: super::network_plugins::Networks,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
@@ -383,6 +384,7 @@ impl ControlShared {
             facts: std::sync::OnceLock::new(),
             pairing: crate::pairing::Service::on(network.clone()),
             tunnels: crate::pairing::Tunnels::on(network.clone()),
+            network_plugins: Default::default(),
             network,
             hosts: Mutex::new(()),
             kept_outputs: Default::default(),
@@ -945,6 +947,7 @@ fn door(api: HostApi) -> FrontDoor {
     });
     let service = Arc::new(api);
     let dialer = Arc::clone(&service);
+    let network = Arc::clone(&service);
     let _ = service.me.set(Arc::downgrade(&service));
     Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
@@ -964,6 +967,10 @@ fn door(api: HostApi) -> FrontDoor {
             crate::pairing::DIAL_PATH,
             Arc::new(move |head, peer| dialer.dial_paired(head, peer)),
         )
+        .tunnel(
+            super::network_plugins::DIAL_PATH,
+            Arc::new(move |head, peer| network.dial_network(head, peer)),
+        )
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
             Arc::new(move |upgrade| {
@@ -973,6 +980,32 @@ fn door(api: HostApi) -> FrontDoor {
 }
 
 impl HostApi {
+    fn dial_network(
+        &self,
+        head: &paneflow_wire::http::Head,
+        peer: &Peer,
+    ) -> Result<Box<dyn paneflow_wire::transport::RemoteStream>, ApiError> {
+        let hello = ClientHello::control(CONTROL_CLAIM);
+        if !matches!(self.origin, Origin::Local)
+            || matches!(
+                classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal,
+                Principal::Unverified { .. }
+            )
+        {
+            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+        }
+        let present = self.shared.presence.enter(peer.watch());
+        if present.is_turned_away() || self.shutdown.load(Ordering::Acquire) {
+            return Err(crate::pairing::stopping());
+        }
+        crate::pairing::may_use(&self.shared.network)?;
+        let address =
+            url::form_urlencoded::parse(head.query.as_deref().unwrap_or_default().as_bytes())
+                .find_map(|(name, value)| (name == "address").then_some(value))
+                .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected address."))?;
+        self.shared.network_plugins.dial(&self.host, &address)
+    }
+
     fn dial_paired(
         &self,
         head: &paneflow_wire::http::Head,
@@ -3221,6 +3254,7 @@ impl HostApi {
                     pairing: local_owner.then(|| self.shared.pairing.status(host.home())),
                     plugins_generation,
                     plugins,
+                    network_plugins: self.shared.network_plugins.status(local_owner),
                     counters,
                     pid: identity.pid,
                     version: identity.version.clone(),

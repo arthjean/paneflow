@@ -140,6 +140,9 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
     if scheme == "ssh" && !paired {
         return ssh_address(address).is_some();
     }
+    if !paired && network_plugin(address).is_some() {
+        return true;
+    }
     if authority.contains(['/', '\\', '?', '#'])
         || authority
             .chars()
@@ -158,6 +161,36 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
         (scheme, host_port(authority)),
         ("ws", Some((_, Some(_)))) | ("wss", Some((_, None)))
     )
+}
+
+pub fn network_plugin(address: &str) -> Option<&str> {
+    let (scheme, address) = address.split_once("://")?;
+    let valid_name = !scheme.is_empty()
+        && scheme.len() <= 32
+        && scheme.as_bytes()[0].is_ascii_lowercase()
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    (valid_name
+        && !matches!(
+            scheme,
+            "http"
+                | "https"
+                | "tcp"
+                | "ws"
+                | "wss"
+                | "ssh"
+                | "unix"
+                | "npipe"
+                | "relay"
+                | "tailnet"
+                | "tailnet-serve"
+                | "login-server"
+        )
+        && !address.is_empty()
+        && address.len() <= 4096
+        && !address.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then_some(scheme)
 }
 
 pub fn label_from_name(name: &str) -> String {

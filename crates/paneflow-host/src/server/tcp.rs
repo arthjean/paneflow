@@ -469,6 +469,7 @@ pub(super) fn bind_requested(
     options
         .listen
         .iter()
+        .filter(|url| paneflow_api::methods::hosts::network_plugin(url).is_none())
         .map(|url| {
             let addr = address(url, allow_anonymous)
                 .map_err(|reason| refused(format!("--extra-listen {url}: {reason}")))?;
@@ -498,6 +499,14 @@ pub(super) fn start(
         }
     }
     let shared = host.control_shared();
+    let plugins: Vec<_> = options
+        .listen
+        .iter()
+        .chain(&server.listen)
+        .filter(|url| paneflow_api::methods::hosts::network_plugin(url).is_some())
+        .cloned()
+        .collect();
+    shared.network_plugins.configure(host, &plugins);
     let active = Arc::new(AtomicUsize::new(0));
     let make_listener = |admission| {
         Arc::new(Listener {
@@ -512,6 +521,9 @@ pub(super) fn start(
     let mut handles = Vec::new();
     let mut loopback = requested;
     for url in server.listen {
+        if paneflow_api::methods::hosts::network_plugin(&url).is_some() {
+            continue;
+        }
         let bound = address(&url, server.allow_anonymous).and_then(|addr| {
             shared
                 .network
@@ -576,6 +588,10 @@ pub(super) fn start(
         Err(error) => log::warn!("server.tailnet disabled: {error}"),
     }
     handles
+}
+
+pub(super) fn plugin_refusal(head: &Head) -> Option<ApiError> {
+    (!admits(head, "network.invalid", &[])).then(refused_by_listener)
 }
 
 fn listen(

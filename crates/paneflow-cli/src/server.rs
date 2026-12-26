@@ -423,6 +423,9 @@ pub(super) fn asking_here() -> Questions {
 }
 
 fn dial(address: &str) -> Result<Server, String> {
+    if paneflow_api::methods::hosts::network_plugin(address).is_some() && autostarts() {
+        local(true).map_err(|error| error.message)?;
+    }
     let questions = asking_here();
     let endpoint = paneflow_host::remote::address_endpoint(address, &questions)?;
     let opened = open(endpoint).map_err(|error| error_text(&error));
@@ -434,6 +437,13 @@ fn saved(host: &Host) -> Result<(Server, String, Vec<String>), CliError> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
     paneflow_host::remote::connect(host, &home, &asking_here(), |endpoint| {
+        if endpoint
+            .destination()
+            .is_some_and(|address| paneflow_api::methods::hosts::network_plugin(address).is_some())
+            && autostarts()
+        {
+            local(true).map_err(|error| error.message)?;
+        }
         open(endpoint).map_err(|error| error_text(&error))
     })
     .map_err(CliError::target)

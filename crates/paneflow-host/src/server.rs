@@ -43,6 +43,7 @@ pub use api_lane::{DeclaredHosts, RemoteAccess, remote_front_door};
 mod identity;
 pub(crate) mod in_process;
 pub(crate) mod network;
+pub(crate) mod network_plugins;
 #[cfg(windows)]
 pub(crate) mod open_pipes;
 mod options;
@@ -379,6 +380,7 @@ pub fn serve_with(
     shutdown.store(true, Ordering::Release);
     shared.pairing.stop();
     shared.tunnels.close();
+    shared.network_plugins.stop();
     for (_, handle) in tcp {
         handle.thread().unpark();
         let _ = handle.join();

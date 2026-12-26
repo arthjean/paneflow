@@ -1,0 +1,270 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use paneflow_api::methods::hosts::Host;
+use paneflow_host::ssh::Questions;
+use paneflow_wire::client::{Tunnelled, tunnel};
+use paneflow_wire::link::{Link, LinkHello};
+use serde_json::{Value, json};
+
+use crate::one_server::{PATIENCE, Server, control, serve, server_executable};
+
+struct App {
+    _server: Server,
+    home: tempfile::TempDir,
+}
+
+fn fixture(home: &Path) -> PathBuf {
+    let plugins = home.join("network-plugins");
+    fs::create_dir(&plugins).unwrap();
+    let name = format!("paneflow-net-fixture{}", std::env::consts::EXE_SUFFIX);
+    let plugin = plugins.join(name);
+    fs::copy(env!("CARGO_BIN_EXE_paneflow-session-fixture"), &plugin).unwrap();
+    plugin
+}
+
+impl App {
+    fn start(prepare: impl FnOnce(&Path)) -> Self {
+        Self::listening(prepare, &[])
+    }
+
+    fn listening(prepare: impl FnOnce(&Path), extra: &[&str]) -> Self {
+        let mut flags = vec!["--extra-listen", "fixture://127.0.0.1:0"];
+        flags.extend_from_slice(extra);
+        Self::spawn(prepare, &flags)
+    }
+
+    fn spawn(prepare: impl FnOnce(&Path), flags: &[&str]) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        fs::write(
+            home.path().join("paneflow.json"),
+            json!({"default_shell":shell, "shell_integration":false}).to_string(),
+        )
+        .unwrap();
+        prepare(home.path());
+        let server = serve(home.path(), &server_executable(), flags);
+        drop(control(home.path()));
+        Self {
+            _server: server,
+            home,
+        }
+    }
+
+    fn call(&self, method: &str, params: Value) -> Value {
+        let response = control(self.home.path()).call(method, params).unwrap();
+        assert!(response.get("error").is_none(), "{method}: {response}");
+        response["payload"].clone()
+    }
+
+    fn state(&self, state: &str) -> Value {
+        wait_for(|| {
+            let result = self.call("server.status", json!({}));
+            let plugin = &result["network_plugins"][0];
+            (plugin["state"] == state).then(|| plugin.clone())
+        })
+    }
+
+    fn address(&self) -> String {
+        self.state("running")["address"].as_str().unwrap().into()
+    }
+
+    fn open(&self, address: &str) -> Result<Link, String> {
+        let host = Host {
+            label: "fixture".into(),
+            endpoints: vec![address.into()],
+            ..Host::default()
+        };
+        let (link, _, _) = paneflow_host::remote::connect(
+            &host,
+            self.home.path(),
+            &Questions::unattended(),
+            |endpoint| {
+                Link::open(
+                    endpoint,
+                    LinkHello::new("cli", "network-test", "0"),
+                    |_, _| {},
+                )
+                .map_err(|error| error.to_string())
+            },
+        )?;
+        Ok(link)
+    }
+}
+
+fn wait_for<T>(mut value: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(result) = value() {
+            return result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Expected network state did not arrive."
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn named_callers_reach_both_servers_and_a_terminal_through_one_plugin_each() {
+    let near = App::start(|home| {
+        fixture(home);
+    });
+    let far = App::start(|home| {
+        fixture(home);
+    });
+    let near_address = near.address();
+    let far_address = far.address();
+    for (from, address) in [(&near, &far_address), (&far, &near_address)] {
+        let link = from.open(address).unwrap();
+        let identified = link.call("system.whoami", json!({}), PATIENCE).unwrap();
+        assert_eq!(identified["principal"], "external");
+        assert_eq!(identified["identity"]["kind"], "network_plugin");
+        assert_eq!(identified["identity"]["display"], "fixture-device");
+        link.close();
+    }
+
+    let made = near.call(
+        "hosts.put",
+        json!({"host":{"label":"lab","endpoints":[far_address]}}),
+    );
+    near.call(
+        "workspace.create",
+        json!({"name":"Network terminal", "cwd":near.home.path()}),
+    );
+    let terminal = near.call(
+        "surface.create",
+        json!({
+            "variant":"terminal.shell", "host":made["host"]["id"], "options":{"cwd":far.home.path()}
+        }),
+    );
+    let session = &terminal["session"];
+    near.call(
+        "session.input",
+        json!({"session":session, "data":"ZWNobyBuZXR3b3JrLWZpeHR1cmUN"}),
+    );
+    wait_for(|| {
+        let content = near.call("terminal.format", json!({"session":session,"unwrap":true}));
+        content["content"]
+            .as_str()
+            .filter(|text| text.lines().any(|line| line == "network-fixture"))
+            .map(str::to_owned)
+    });
+    near.call(
+        "surface.close",
+        json!({"surface_id":terminal["surface_id"]}),
+    );
+}
+
+#[test]
+fn missing_programs_and_unnamed_callers_are_refused_and_a_crash_recovers() {
+    let missing = App::start(|_| {});
+    assert!(
+        missing.state("failed")["error"]
+            .as_str()
+            .unwrap()
+            .contains("paneflow-net-fixture")
+    );
+    let far = App::start(|home| {
+        fixture(home);
+        fs::write(home.join("network-crash"), []).unwrap();
+    });
+    assert!(
+        far.state("failed")["error"]
+            .as_str()
+            .unwrap()
+            .contains("exited")
+    );
+    let near = App::start(|home| {
+        fixture(home);
+        fs::write(home.join("network-unnamed"), []).unwrap();
+    });
+    assert!(near.open(&far.address()).is_err());
+}
+
+#[test]
+fn sign_in_links_are_visible_on_the_local_socket_but_not_to_a_network_caller() {
+    let app = App::listening(
+        |home| {
+            fixture(home);
+            let name = format!("paneflow-net-fixture-login{}", std::env::consts::EXE_SUFFIX);
+            fs::copy(
+                env!("CARGO_BIN_EXE_paneflow-session-fixture"),
+                home.join("network-plugins").join(name),
+            )
+            .unwrap();
+        },
+        &["--extra-listen", "fixture-login://shop"],
+    );
+    let login = wait_for(|| {
+        let status = app.call("server.status", json!({}));
+        let login = &status["network_plugins"][1];
+        (login["state"] == "needs_login").then(|| login.clone())
+    });
+    assert_eq!(login["auth_url"], "https://login.example.test/paneflow");
+    let dialer = App::spawn(
+        |home| {
+            fixture(home);
+        },
+        &[],
+    );
+    assert!(
+        dialer
+            .call("server.status", json!({}))
+            .get("network_plugins")
+            .is_none()
+    );
+    let link = dialer.open(&app.address()).unwrap();
+    assert!(dialer.state("running").get("addresses").is_none());
+    let status = link.call("server.status", json!({}), PATIENCE).unwrap();
+    let login = &status["network_plugins"][1];
+    assert_eq!(login["state"], "needs_login");
+    assert!(login.get("auth_url").is_none());
+    let tunneled = tunnel(
+        link.endpoint().clone(),
+        "/api/net/dial?address=fixture-login%3A%2F%2Fshop",
+        PATIENCE,
+    )
+    .unwrap();
+    let Tunnelled::Refused(refused) = tunneled else {
+        panic!("a remote caller must not dial from the server");
+    };
+    assert_eq!(refused.status, 403);
+    link.close();
+    assert!(
+        app.open("fixture-login://shop").is_err(),
+        "a pending sign-in must prevent dialing"
+    );
+}
+
+#[test]
+fn a_program_writable_by_another_user_is_refused() {
+    let app = App::start(|home| {
+        let path = fixture(home);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let granted = std::process::Command::new("icacls.exe")
+                .arg(path)
+                .args(["/grant", "*S-1-5-32-545:(M)"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success(), "{granted:?}");
+        }
+    });
+    let failed = app.state("failed");
+    let error = failed["error"].as_str().unwrap();
+    let executable = format!(
+        "paneflow-net-fixture{}: another account",
+        std::env::consts::EXE_SUFFIX
+    );
+    assert!(error.contains(&executable), "{error}");
+}

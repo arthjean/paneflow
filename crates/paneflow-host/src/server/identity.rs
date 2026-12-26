@@ -86,6 +86,16 @@ pub(super) fn user_of(caller: &CallerIdentity) -> Option<String> {
             .as_ref()
             .map(|user| format!("tailnet {user}")),
         CallerKind::PairedDevice => caller.device_id.as_ref().map(|id| format!("device {id}")),
+        CallerKind::NetworkPlugin => caller.device_id.clone(),
+    }
+}
+
+pub(super) fn of_network_plugin(network: &str, caller: String) -> CallerIdentity {
+    CallerIdentity {
+        device_id: Some(format!("network:{network}:{caller}")),
+        display: Some(caller),
+        path: vec![network.into()],
+        ..CallerIdentity::new(CallerKind::NetworkPlugin, Transport::NetworkPlugin)
     }
 }
 

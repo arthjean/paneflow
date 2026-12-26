@@ -979,6 +979,12 @@ function buffer.unpack(b, offset, format) end
 ---@field revision integer
 ---@field type "layout.changed"
 
+---Network plugin states changed. Read server.status on the local socket for a sign-in link.
+---Example: `{ network_plugins = {  }, payload = { network_plugins = {  } }, seq = 42, source = "server", type = "network_plugins_changed" }`
+---@class paneflow.event.network_plugins_changed: paneflow.event
+---@field network_plugins table[]
+---@field type "network_plugins_changed"
+
 ---A pane was removed.
 ---Example: `{ payload = {}, seq = 42, source = "session", type = "pane.closed", workspace_id = 1 }`
 ---@class paneflow.event.pane.closed: paneflow.event
@@ -1266,6 +1272,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "config_error", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.config_error)): boolean
 ---@overload fun(event: "keymap_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.keymap_changed)): boolean
 ---@overload fun(event: "layout.changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.layout.changed)): boolean
+---@overload fun(event: "network_plugins_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.network_plugins_changed)): boolean
 ---@overload fun(event: "pane.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.closed)): boolean
 ---@overload fun(event: "pane.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.created)): boolean
 ---@overload fun(event: "pane.focused", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.focused)): boolean
@@ -1520,6 +1527,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
 ---Example: `{ data = { generation = 3 }, seq = 42, ts = 1763600000000, type = "plugins_changed" }`
+---Example: `{ data = { network_plugins = {  } }, seq = 42, ts = 1763600000000, type = "network_plugins_changed" }`
 ---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
 ---Example: `{ data = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
@@ -1535,7 +1543,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"plugins_changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"plugins_changed"|"network_plugins_changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1560,6 +1568,14 @@ function paneflow.on(event, fn) end
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "layout.changed"
 ---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. Network plugin states changed. Read server.status on the local socket for a sign-in link. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ data = { network_plugins = {  } }, seq = 42, ts = 1763600000000, type = "network_plugins_changed" }`
+---@class paneflow.sent.network_plugins_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "network_plugins_changed"
 
 ---The payload a connected client receives; a script does not hear it. A pane was removed. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
 ---Example: `{ data = {}, pane_id = 5, seq = 42, slot_id = 4, tab_id = 2, ts = 1763600000000, type = "pane.closed", workspace_id = 1 }`
@@ -2846,6 +2862,7 @@ paneflow.server.plugin_restart = function(params) end
 ---@field instance_id string
 ---@field limits? table
 ---@field listeners table[]
+---@field network_plugins? table[]
 ---@field pairing? table
 ---@field pid integer
 ---@field plugins? table[]
@@ -2892,6 +2909,21 @@ paneflow.server.stop = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.server.version = function(params) end
+
+---@class paneflow.session
+paneflow.session = {}
+
+---@class paneflow.session.reconnect.params
+---@field session string The session id
+
+---@class paneflow.session.reconnect.result
+
+---Retry a remote terminal connection that needs an SSH answer.
+---@param params paneflow.session.reconnect.params
+---@return paneflow.session.reconnect.result? result
+---@return string? message
+---@return integer? code
+paneflow.session.reconnect = function(params) end
 
 ---@class paneflow.surface.actions.params
 ---@field surface_id integer

@@ -1,0 +1,545 @@
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use paneflow_api::methods::host::NetworkPluginStatus;
+use paneflow_api::methods::hosts::network_plugin;
+use paneflow_wire::client::{Tunnel, Tunnelled, tunnel};
+use paneflow_wire::data::Ticket;
+use paneflow_wire::transport::{Duplex, RemoteStream, TcpLink};
+use paneflow_wire::{ApiError, Endpoint, ErrorCode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{RemoteAccess, SessionHost, remote_front_door};
+
+mod trusted;
+
+pub(crate) const DIAL_PATH: &str = "/api/net/dial";
+const PROTOCOL: &str = "paneflow.network.v1";
+const CONTROL_BYTES: u64 = 16 * 1024;
+const MAX_NETWORKS: usize = 32;
+const MAX_PENDING: usize = 32;
+const MAX_CALLERS: usize = 1024;
+const ASK: Duration = Duration::from_secs(8);
+const ACCEPT: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(50);
+const RETRIES: usize = 6;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn unavailable(reason: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, reason)
+}
+
+pub(crate) fn endpoint(home: &Path, address: &str) -> io::Result<Endpoint> {
+    let local = paneflow_home::host_endpoint_path(home);
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("address", address)
+        .finish();
+    let path = format!("{DIAL_PATH}?{query}");
+    Endpoint::remote_at(address, "network.invalid", move |wait| {
+        match tunnel(&local, &path, wait)? {
+            Tunnelled::Open(stream) => Ok::<Tunnel, _>(stream),
+            Tunnelled::Refused(response) => {
+                let reason = response
+                    .json()
+                    .and_then(|body| Some(body["error"]["message"].as_str()?.to_owned()))
+                    .unwrap_or_else(|| "The local server could not open this network.".into());
+                Err(io::Error::new(io::ErrorKind::NotConnected, reason))
+            }
+        }
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Networks {
+    plugins: Mutex<Vec<Arc<Plugin>>>,
+    stopping: AtomicBool,
+}
+
+impl Networks {
+    pub(super) fn configure(&self, host: &Arc<SessionHost>, addresses: &[String]) {
+        for address in addresses {
+            if let Some(network) = network_plugin(address)
+                && let Err(error) = self.plugin(host, network, Some(address))
+            {
+                log::warn!("paneflow-host: network {network}: {}", error.message);
+            }
+        }
+    }
+
+    fn plugin(
+        &self,
+        host: &Arc<SessionHost>,
+        network: &str,
+        listen: Option<&str>,
+    ) -> Result<Arc<Plugin>, ApiError> {
+        let mut plugins = lock(&self.plugins);
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(unavailable("The server is stopping."));
+        }
+        if let Some(plugin) = plugins.iter().find(|plugin| plugin.network == network) {
+            if let Some(address) = listen {
+                plugin.listen(address);
+            }
+            return Ok(Arc::clone(plugin));
+        }
+        if plugins.len() >= MAX_NETWORKS {
+            return Err(unavailable("Too many network plugins are registered."));
+        }
+        let plugin = Arc::new(Plugin {
+            host: Arc::downgrade(host),
+            home: host.home().to_owned(),
+            network: network.to_owned(),
+            addresses: Mutex::new(listen.into_iter().map(str::to_owned).collect()),
+            status: Mutex::new(Report::starting()),
+            active: Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            supervisor: Mutex::default(),
+            next: AtomicU64::default(),
+        });
+        let runner = Arc::clone(&plugin);
+        let supervisor = std::thread::Builder::new()
+            .name(format!("paneflow-network-{network}"))
+            .spawn(move || runner.run())
+            .map_err(|error| unavailable(error.to_string()))?;
+        *lock(&plugin.supervisor) = Some(supervisor);
+        plugins.push(Arc::clone(&plugin));
+        Ok(plugin)
+    }
+
+    pub(super) fn dial(
+        &self,
+        host: &Arc<SessionHost>,
+        address: &str,
+    ) -> Result<Box<dyn RemoteStream>, ApiError> {
+        let network = network_plugin(address).ok_or_else(|| {
+            ApiError::new(ErrorCode::BadRequest, "Expected a network plugin address.")
+        })?;
+        self.plugin(host, network, None)?
+            .dial(address)
+            .map(|wire| Box::new(wire) as Box<dyn RemoteStream>)
+    }
+
+    pub(super) fn status(&self, local: bool) -> Vec<NetworkPluginStatus> {
+        lock(&self.plugins)
+            .iter()
+            .map(|plugin| plugin.status(local))
+            .collect()
+    }
+
+    pub(super) fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        let plugins = std::mem::take(&mut *lock(&self.plugins));
+        for plugin in &plugins {
+            plugin.stopped.store(true, Ordering::Release);
+            if let Some(session) = lock(&plugin.active).as_ref() {
+                session.stop();
+            }
+        }
+        for plugin in plugins {
+            if let Some(supervisor) = lock(&plugin.supervisor).take() {
+                supervisor.thread().unpark();
+                let _ = supervisor.join();
+            }
+        }
+    }
+}
+
+struct Plugin {
+    host: Weak<SessionHost>,
+    home: PathBuf,
+    network: String,
+    addresses: Mutex<Vec<String>>,
+    status: Mutex<Report>,
+    active: Mutex<Option<Arc<Session>>>,
+    stopped: AtomicBool,
+    supervisor: Mutex<Option<std::thread::JoinHandle<()>>>,
+    next: AtomicU64,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct Report {
+    state: String,
+    address: Option<String>,
+    auth_url: Option<String>,
+    error: Option<String>,
+}
+
+impl Report {
+    fn starting() -> Self {
+        Self {
+            state: "starting".into(),
+            address: None,
+            auth_url: None,
+            error: None,
+        }
+    }
+
+    fn failed(error: String) -> Self {
+        Self {
+            state: "failed".into(),
+            error: Some(error),
+            ..Self::starting()
+        }
+    }
+}
+
+impl Plugin {
+    fn report(&self, report: Report) {
+        {
+            let mut last = lock(&self.status);
+            if *last == report {
+                return;
+            }
+            *last = report;
+        }
+        if let Some(host) = self.host.upgrade()
+            && let Some(lane) = host.worker_lane()
+        {
+            lane.network_plugins_changed(host.control_shared().network_plugins.status(false));
+        }
+    }
+
+    fn status(&self, local: bool) -> NetworkPluginStatus {
+        let report = lock(&self.status);
+        NetworkPluginStatus {
+            network: self.network.clone(),
+            addresses: lock(&self.addresses).clone(),
+            state: report.state.clone(),
+            address: report.address.clone(),
+            auth_url: local.then(|| report.auth_url.clone()).flatten(),
+            error: if local || report.state != "failed" {
+                report.error.clone()
+            } else {
+                Some("The network plugin could not run.".into())
+            },
+        }
+    }
+
+    fn listen(&self, address: &str) {
+        let mut addresses = lock(&self.addresses);
+        if addresses.iter().any(|known| known == address) {
+            return;
+        }
+        addresses.push(address.to_owned());
+        drop(addresses);
+        if let Some(session) = lock(&self.active).as_ref() {
+            let _ = session.send(json!({"type": "listen", "address": address}));
+        }
+    }
+
+    fn dial(&self, address: &str) -> Result<TcpLink, ApiError> {
+        let deadline = Instant::now() + ASK;
+        let session = loop {
+            let status = self.status(true);
+            match status.state.as_str() {
+                "failed" | "needs_approval" | "disabled" => {
+                    return Err(unavailable(
+                        status.error.clone().unwrap_or_else(|| status.state.clone()),
+                    ));
+                }
+                "needs_login" => {
+                    return Err(
+                        unavailable("Sign in to this network first.").with_data(Some(json!({
+                            "auth_url": status.auth_url
+                        }))),
+                    );
+                }
+                "running" => {
+                    if let Some(session) = lock(&self.active).clone() {
+                        break session;
+                    }
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline || self.stopped.load(Ordering::Acquire) {
+                return Err(unavailable("The network plugin did not start."));
+            }
+            std::thread::sleep(POLL);
+        };
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (answer, replies) = mpsc::sync_channel(1);
+        {
+            let mut pending = lock(&session.pending);
+            if pending.len() >= MAX_PENDING {
+                return Err(unavailable(
+                    "The network plugin has too many connections pending.",
+                ));
+            }
+            pending.insert(id, answer);
+        }
+        let result = session
+            .send(json!({"type": "dial", "id": id, "address": address}))
+            .map_err(|error| unavailable(error.to_string()))
+            .and_then(|()| {
+                replies
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| unavailable("The network plugin did not reach this address."))
+            })
+            .and_then(|result| result.map_err(unavailable));
+        lock(&session.pending).remove(&id);
+        TcpLink::new(result?).map_err(|error| unavailable(error.to_string()))
+    }
+
+    fn run(self: Arc<Self>) {
+        for attempt in 0..RETRIES {
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(program) = trusted::program(&self.home, &self.network)
+                .inspect_err(|error| self.report(Report::failed(error.to_string())))
+            else {
+                return;
+            };
+            self.report(Report::starting());
+            let ended = self.run_once(&program);
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            self.report(Report::failed(match ended {
+                Ok(()) => "The network plugin stopped.".into(),
+                Err(error) => error.to_string(),
+            }));
+            let retry = Instant::now() + Duration::from_secs(1 << attempt.min(4));
+            while Instant::now() < retry && !self.stopped.load(Ordering::Acquire) {
+                std::thread::park_timeout(POLL);
+            }
+        }
+    }
+
+    fn run_once(self: &Arc<Self>, program: &Path) -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let mut child = Command::new(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir(&self.home)
+            .spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("Missing network plugin input."))?;
+        let (commands, waiting) = mpsc::sync_channel(MAX_PENDING);
+        let session = Arc::new(Session {
+            commands,
+            token: Ticket::random().encode(),
+            door_stopped: Arc::new(AtomicBool::new(false)),
+            pending: Mutex::default(),
+            callers: Mutex::default(),
+        });
+        let writer = std::thread::Builder::new()
+            .name("paneflow-network-commands".into())
+            .spawn(move || send_commands(input, waiting));
+        let result = writer.and_then(|_| {
+            let mut active = lock(&self.active);
+            let addresses = lock(&self.addresses).clone();
+            session.send(json!({
+                "type": "start", "protocol": PROTOCOL, "address": address.to_string(),
+                "token": session.token, "listen": addresses,
+            }))?;
+            *active = Some(Arc::clone(&session));
+            drop(active);
+            self.pump(&listener, &mut child, &session)
+        });
+        session.stop();
+        let _ = child.kill();
+        let _ = child.wait();
+        *lock(&self.active) = None;
+        result
+    }
+
+    fn pump(
+        &self,
+        listener: &TcpListener,
+        child: &mut Child,
+        session: &Arc<Session>,
+    ) -> io::Result<()> {
+        let report_by = Instant::now() + ASK;
+        while !self.stopped.load(Ordering::Acquire) {
+            if let Some(exit) = child.try_wait()? {
+                return Err(io::Error::other(format!(
+                    "The network plugin exited with {exit}."
+                )));
+            }
+            if Instant::now() >= report_by && lock(&self.status).state == "starting" {
+                return Err(io::Error::other(
+                    "The network plugin did not report its state.",
+                ));
+            }
+            match listener.accept() {
+                Ok((stream, _)) => self.receive(session, stream),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&self, session: &Arc<Session>, stream: TcpStream) {
+        let Ok((message, stream)) = read_message(stream) else {
+            return;
+        };
+        if message.token != session.token {
+            return;
+        }
+        match message.action {
+            Message::Status { mut report } => {
+                if matches!(
+                    report.state.as_str(),
+                    "starting" | "needs_login" | "needs_approval" | "running" | "failed"
+                ) {
+                    report.auth_url = report.auth_url.filter(|link| {
+                        url::Url::parse(link).is_ok_and(|url| {
+                            matches!(url.scheme(), "http" | "https")
+                                && url.host().is_some()
+                                && url.username().is_empty()
+                                && url.password().is_none()
+                        })
+                    });
+                    self.report(report);
+                }
+            }
+            Message::Connected { id, error } => {
+                if let Some(reply) = lock(&session.pending).remove(&id) {
+                    let _ = reply.send(error.map_or(Ok(stream), Err));
+                }
+            }
+            Message::Incoming { caller, listener } => {
+                let is_listening = lock(&self.addresses).contains(&listener);
+                if is_listening && let Some(host) = self.host.upgrade() {
+                    session.serve(host, &self.network, caller, stream);
+                }
+            }
+        }
+    }
+}
+
+type DialResult = Result<TcpStream, String>;
+type Callers = HashMap<String, (RemoteAccess, paneflow_wire::http::FrontDoor)>;
+
+struct Session {
+    commands: SyncSender<Value>,
+    token: String,
+    door_stopped: Arc<AtomicBool>,
+    pending: Mutex<HashMap<u64, SyncSender<DialResult>>>,
+    callers: Mutex<Callers>,
+}
+
+impl Session {
+    fn send(&self, value: Value) -> io::Result<()> {
+        self.commands
+            .try_send(value)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
+    fn stop(&self) {
+        self.door_stopped.store(true, Ordering::Release);
+        for (_, (access, _)) in lock(&self.callers).drain() {
+            access.revoke();
+        }
+        lock(&self.pending).clear();
+    }
+
+    fn serve(&self, host: Arc<SessionHost>, network: &str, caller: String, stream: TcpStream) {
+        if caller.is_empty()
+            || caller.trim() != caller
+            || caller.len() > 256
+            || caller.chars().any(char::is_control)
+        {
+            return;
+        }
+        let door = {
+            let mut callers = lock(&self.callers);
+            if self.door_stopped.load(Ordering::Acquire)
+                || (callers.len() >= MAX_CALLERS && !callers.contains_key(&caller))
+            {
+                return;
+            }
+            callers
+                .entry(caller.clone())
+                .or_insert_with(|| {
+                    let access = RemoteAccess::authenticated(format!("network:{network}:{caller}"));
+                    let door =
+                        remote_front_door(host, Arc::clone(&self.door_stopped), access.clone());
+                    (access, door)
+                })
+                .1
+                .clone()
+        };
+        let Ok(stream) = TcpLink::new(stream) else {
+            return;
+        };
+        let duplex =
+            Duplex::remote_from(stream, super::identity::of_network_plugin(network, caller));
+        let _ = std::thread::Builder::new()
+            .name("paneflow-network-connection".into())
+            .spawn(move || door.serve_unless(duplex, super::tcp::plugin_refusal));
+    }
+}
+
+fn send_commands(mut stdin: ChildStdin, commands: mpsc::Receiver<Value>) {
+    while let Ok(command) = commands.recv() {
+        let written = serde_json::to_writer(&mut stdin, &command)
+            .map_err(io::Error::other)
+            .and_then(|()| stdin.write_all(b"\n"));
+        if written.is_err() {
+            break;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    token: String,
+    #[serde(flatten)]
+    action: Message,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Message {
+    Status {
+        #[serde(flatten)]
+        report: Report,
+    },
+    Connected {
+        id: u64,
+        error: Option<String>,
+    },
+    Incoming {
+        caller: String,
+        listener: String,
+    },
+}
+
+fn read_message(mut stream: TcpStream) -> io::Result<(Envelope, TcpStream)> {
+    stream.set_read_timeout(Some(ACCEPT))?;
+    let mut buffer = Vec::new();
+    let mut byte = [0];
+    let deadline = Instant::now() + ACCEPT;
+    while (buffer.len() as u64) < CONTROL_BYTES && Instant::now() < deadline {
+        stream.read_exact(&mut byte)?;
+        if byte[0] == b'\n' {
+            let envelope = serde_json::from_slice(&buffer).map_err(io::Error::other)?;
+            stream.set_read_timeout(None)?;
+            return Ok((envelope, stream));
+        }
+        buffer.push(byte[0]);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid network plugin envelope.",
+    ))
+}
