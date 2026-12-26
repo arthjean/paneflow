@@ -80,8 +80,23 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with_account(false)
+}
+
+fn harness_with_account(fixture_account: bool) -> Harness {
     let home = tempfile::tempdir().expect("a home");
-    let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
+    if fixture_account {
+        let account = home.path().join("account");
+        std::fs::create_dir(&account).unwrap();
+        command
+            .env("HOME", &account)
+            .env("USERPROFILE", &account)
+            .env("PF_LAUNCH_NULL", "inherited for the launch test")
+            .env("PF_LAUNCH_FALSE", "inherited for the launch test")
+            .env("PANEFLOW_TERM", "vt100");
+    }
+    let child = command
         .arg("--home")
         .arg(home.path())
         .arg("serve")
@@ -503,6 +518,98 @@ fn tinted() -> SessionAppearance {
         palette,
         dark: true,
     }
+}
+
+fn launch_surface(harness: &mut Harness, options: Value) -> SessionId {
+    let mut lane = crate::one_server::control(harness._home.path());
+    let workspace = lane
+        .call(
+            "workspace.create",
+            json!({"name": "Launch test", "cwd": harness._home.path()}),
+        )
+        .unwrap();
+    assert!(workspace.get("error").is_none(), "{workspace}");
+    let anchor = workspace["payload"]["tabs"][0]["panes"][0]["surface"]["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("there is no terminal in {workspace}"));
+    let reply = lane
+        .call(
+            "surface.create",
+            json!({"surface_id": anchor, "variant": "terminal.shell", "options": options}),
+        )
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    serde_json::from_value(reply["payload"]["session"].clone()).unwrap()
+}
+
+#[test]
+fn terminal_shell_launch_options_reach_the_process_and_first_screen() {
+    let mut harness = harness_with_account(true);
+    let command = env!("CARGO_BIN_EXE_paneflow-session-fixture");
+    let session = launch_surface(
+        &mut harness,
+        json!({
+            "shell": "none",
+            "command": [command, "launch-options", "", "two words", "a & b", "\"quoted\""],
+            "env": {"PF_LAUNCH_NUMBER": 31.5, "PF_LAUNCH_NULL": null, "PF_LAUNCH_FALSE": false},
+            "theme": {
+                "foreground": "#ddccbb",
+                "background": "101214",
+                "cursor": "#ff8000",
+                "palette": ["4=#123456"],
+                "scheme": "dark",
+            },
+        }),
+    );
+    for line in [
+        "argument 0: \"\"",
+        "argument 1: \"two words\"",
+        "argument 2: \"a & b\"",
+        r#"argument 3: "\"quoted\"""#,
+        "PF_LAUNCH_NUMBER: Some(\"31.5\")",
+        "PF_LAUNCH_NULL: None",
+        "PF_LAUNCH_FALSE: None",
+    ] {
+        harness.wait_text(&session, line);
+    }
+    harness.wait_text(&session, "TERM: Some(\"vt100\")");
+    let mut reader = harness.open(&session);
+    reader.attach_replica();
+    reader.pump_until_message(&StreamMessage::Theme(tinted()));
+}
+
+#[test]
+fn terminal_shell_launch_options_fall_back_to_the_account_folder() {
+    let mut harness = harness_with_account(true);
+    let missing = harness._home.path().join("a-folder-that-does-not-exist");
+    let account = harness._home.path().join("account");
+    let session = launch_surface(
+        &mut harness,
+        json!({
+            "shell": "none",
+            "command": [env!("CARGO_BIN_EXE_paneflow-session-fixture"), "launch-options"],
+            "cwd": missing,
+            "env": {"PF_LAUNCH_EXPECTED_CWD": account},
+        }),
+    );
+    harness.wait_text(&session, "expected cwd matches: true");
+    assert!(harness.client.inspect(&session).unwrap().live);
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_shell_launch_options_pass_arguments_through_an_absolute_shell() {
+    let mut harness = harness_with_account(true);
+    let session = launch_surface(
+        &mut harness,
+        json!({
+            "shell": "/bin/sh",
+            "login": false,
+            "command": [env!("CARGO_BIN_EXE_paneflow-session-fixture"), "launch-options", "$HOME", "a & b"],
+        }),
+    );
+    harness.wait_text(&session, "argument 0: \"$HOME\"");
+    harness.wait_text(&session, "argument 1: \"a & b\"");
 }
 
 fn reject_of(result: Result<DataStream, OpenError>) -> Reject {

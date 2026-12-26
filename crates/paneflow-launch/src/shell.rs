@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use paneflow_config::schema::{PaneFlowConfig, Shell, ShellInvocation};
@@ -251,6 +252,15 @@ pub struct ResolvedShell {
 }
 
 pub fn resolve_shell(config: &PaneFlowConfig, requested: Option<&str>) -> ResolvedShell {
+    if let Some(path) = requested.filter(|path| Path::new(path).is_absolute())
+        && let Some(program) = configured_shell_if_usable(path)
+    {
+        return ResolvedShell {
+            program,
+            args: Vec::new(),
+            notice: None,
+        };
+    }
     let missing = match config.shell_invocation(requested, configured_shell_if_usable) {
         ShellInvocation::Found { program, args } => {
             return ResolvedShell {

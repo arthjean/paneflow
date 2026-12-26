@@ -31,6 +31,8 @@ pub struct SessionLaunch {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
     pub cols: u16,
     pub rows: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -429,6 +431,7 @@ mod tests {
                 shell: "/bin/sh".to_string(),
                 args: vec![],
                 env: BTreeMap::new(),
+                unset_env: Vec::new(),
                 cols: 80,
                 rows: 24,
                 sandbox: false,

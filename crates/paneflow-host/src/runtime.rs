@@ -70,6 +70,7 @@ pub struct SpawnSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
     pub cols: u16,
     pub rows: u16,
     pub scrollback_lines: usize,
@@ -1491,6 +1492,9 @@ fn start_child(
     command.cwd(&cwd);
     for key in crate::env::inherited_env_keys_to_strip() {
         command.env_remove(&key);
+    }
+    for key in &spec.unset_env {
+        command.env_remove(key);
     }
     for (key, value) in spec
         .env
@@ -3762,6 +3766,7 @@ pub(crate) mod tests {
             args,
             cwd: std::env::temp_dir(),
             env: BTreeMap::from([("TERM".to_string(), "xterm-256color".to_string())]),
+            unset_env: Vec::new(),
             cols,
             rows,
             scrollback_lines: 500,

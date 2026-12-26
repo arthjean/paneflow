@@ -3159,7 +3159,7 @@ paneflow.surface.close = function(params) end
 ---@field host? string The host to run the surface on, as the ID of a record from hosts.list. The surface appears in this layout and the host's server runs it. Leave it out to run it on this server
 ---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused
 ---@field label? string Name of the surface, cut after 64 characters
----@field options? table Checked against the options_schema of the variant
+---@field options? table Checked against the options_schema of the variant. For terminal.shell, command can be a line of shell input or a list of the program and its arguments. Choose shell none to run the list directly.
 ---@field surface_id? integer Create it beside this surface; the shown tab's first pane when absent
 ---@field variant string Full name of the variant, such as terminal.shell; a type name alone means its first variant
 ---@field workspace_id? integer The workspace of a detached surface; the one of surface_id, else the active one, when absent. Only with detached

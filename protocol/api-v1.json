@@ -34434,7 +34434,7 @@
           },
           "options": {
             "additionalProperties": true,
-            "description": "Checked against the options_schema of the variant",
+            "description": "Checked against the options_schema of the variant. For terminal.shell, command can be a line of shell input or a list of the program and its arguments. Choose shell none to run the list directly.",
             "type": [
               "object",
               "null"

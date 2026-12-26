@@ -54,10 +54,11 @@ const TARGETS: &[&str] = &[
 #[serde(deny_unknown_fields)]
 struct TerminalOptions {
     shell: Option<String>,
-    command: Option<String>,
+    command: Option<TerminalCommand>,
     prompt: Option<String>,
     cwd: Option<String>,
-    env: Option<HashMap<String, String>>,
+    env: Option<HashMap<String, Value>>,
+    theme: Option<Map<String, Value>>,
     login: Option<bool>,
     interactive: Option<bool>,
     path_prepend: Option<Vec<String>>,
@@ -65,15 +66,28 @@ struct TerminalOptions {
     exit: Option<paneflow_config::schema::TerminalExitPolicy>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum TerminalCommand {
+    Text(String),
+    Arguments(Vec<String>),
+}
+
 fn options_schema() -> Value {
     let text = |description: &str| json!({"type": "string", "description": description});
     json!({
         "type": "object",
         "properties": {
-            "shell": text("Configured shell identifier; the default when absent"),
-            "command": text("Command typed into the shell once it is ready"),
+            "shell": text("Configured shell identifier or absolute executable; use none to start a command directly"),
+            "command": {
+                "anyOf": [
+                    text("Command typed into the shell once it is ready"),
+                    {"type": "array", "minItems": 1, "items": {"type": "string"}}
+                ],
+                "description": "A command line to type, or a program followed by its separate arguments"
+            },
             "prompt": text("Text typed after the command"),
-            "cwd": text("Folder to start in; the one of the workspace when absent"),
+            "cwd": text("Start in this folder, or the account home if this folder is invalid; omit to use the workspace folder"),
             "login": {"type": "boolean", "description": "Start the shell as a login shell"},
             "interactive": {"type": "boolean", "description": "Read the interactive startup files before running the command"},
             "path_prepend": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Directories to put before the configured PATH"},
@@ -88,8 +102,19 @@ fn options_schema() -> Value {
             },
             "env": {
                 "type": "object",
-                "description": "Environment variables added to the shell",
-                "additionalProperties": {"type": "string"}
+                "description": "Set variables with strings or numbers; remove them with null or false",
+                "additionalProperties": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "null"}, {"const": false}]}
+            },
+            "theme": {
+                "type": "object",
+                "properties": {
+                    "foreground": text("Default foreground as RRGGBB or #RRGGBB"),
+                    "background": text("Default background as RRGGBB or #RRGGBB"),
+                    "cursor": text("Default cursor color as RRGGBB or #RRGGBB"),
+                    "palette": {"type": "array", "items": {"type": "string"}},
+                    "scheme": {"enum": ["light", "dark"]}
+                },
+                "additionalProperties": false
             }
         },
         "additionalProperties": false
@@ -203,13 +228,70 @@ impl SurfaceDriver for Terminal {
     ) -> Result<SurfaceDefinition, ServeError> {
         let parsed: TerminalOptions = serde_json::from_value(Value::Object(options))
             .map_err(|error| ServeError::invalid_params(format!("options: {error}")))?;
+        let direct = parsed.shell.as_deref() == Some("none");
         if parsed.interactive == Some(true) && parsed.command.is_none() {
             return Err(ServeError::invalid_params(
                 "interactive requires a command run through a shell",
             ));
         }
+        let (command, argv) = match parsed.command {
+            Some(TerminalCommand::Arguments(argv))
+                if argv
+                    .first()
+                    .is_some_and(|program| !program.trim().is_empty())
+                    && argv.iter().all(|arg| !arg.contains('\0')) =>
+            {
+                (None, Some(json!(argv)))
+            }
+            Some(TerminalCommand::Arguments(_)) => {
+                return Err(ServeError::invalid_params(
+                    "command requires a program and arguments without NUL bytes",
+                ));
+            }
+            Some(TerminalCommand::Text(text)) => (Some(text), None),
+            None => (None, None),
+        };
+        if direct
+            && (argv.is_none() || parsed.login == Some(true) || parsed.interactive == Some(true))
+        {
+            return Err(ServeError::invalid_params(
+                "shell none needs a command list and cannot read shell startup files",
+            ));
+        }
+        if argv.is_some() && parsed.prompt.is_some() {
+            return Err(ServeError::invalid_params(
+                "prompt needs a command line; use initial_input with a command list",
+            ));
+        }
+        let mut env = HashMap::new();
+        let mut unset = Vec::new();
+        for (key, value) in parsed.env.into_iter().flatten() {
+            if !paneflow_host::env::is_valid_env_name(&key) {
+                return Err(ServeError::invalid_params(
+                    "invalid environment variable name",
+                ));
+            }
+            let value = match value {
+                Value::String(value) if !value.contains('\0') => value,
+                Value::Number(number) => number.to_string(),
+                Value::Null | Value::Bool(false) => {
+                    unset.push(key);
+                    continue;
+                }
+                _ => {
+                    return Err(ServeError::invalid_params(
+                        "invalid environment variable value",
+                    ));
+                }
+            };
+            env.insert(key, value);
+        }
+        unset.sort_unstable();
         let extras = Map::from_iter(
             [
+                ("argv", argv),
+                ("unset_env", (!unset.is_empty()).then(|| json!(unset))),
+                ("theme", parsed.theme.map(Value::Object)),
                 ("login", parsed.login.map(|value| json!(value))),
                 ("interactive", parsed.interactive.map(|value| json!(value))),
                 (
@@ -225,14 +307,13 @@ impl SurfaceDriver for Terminal {
             .into_iter()
             .filter_map(|(key, value)| Some((key.to_owned(), value?))),
         );
-        let cwd = parsed.cwd.filter(|cwd| !cwd.trim().is_empty());
         Ok(SurfaceDefinition {
             shell: parsed.shell,
             options: (!extras.is_empty()).then_some(extras),
             ..terminal_definition(
-                cwd.map(PathBuf::from).as_deref(),
-                parsed.env,
-                parsed.command,
+                parsed.cwd.map(PathBuf::from).as_deref(),
+                Some(env),
+                command,
                 parsed.prompt,
                 None,
             )

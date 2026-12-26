@@ -13,7 +13,18 @@ mod unix;
 #[cfg(unix)]
 pub use unix::{TerminfoHome, terminal_name};
 
+pub fn requested_term() -> Option<String> {
+    std::env::var("PANEFLOW_TERM").ok().filter(|term| {
+        !term.is_empty()
+            && term != "auto"
+            && !term.starts_with('-')
+            && term
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+    })
+}
+
 #[cfg(not(unix))]
 pub fn terminal_name() -> String {
-    FALLBACK.into()
+    requested_term().unwrap_or_else(|| FALLBACK.into())
 }

@@ -93,12 +93,20 @@ impl TerminfoHome {
         self.home.join(".ssh")
     }
 
-    fn entry_dir(&self) -> PathBuf {
+    pub fn entry_dir(&self) -> PathBuf {
         self.home.join(".terminfo")
     }
 
+    pub fn guard_file(&self) -> PathBuf {
+        self.ssh_dir().join(GUARD)
+    }
+
+    pub fn hosts_file(&self) -> PathBuf {
+        self.ssh_dir().join(HOSTS)
+    }
+
     fn include_line(&self) -> io::Result<String> {
-        let guard = self.ssh_dir().join(GUARD);
+        let guard = self.guard_file();
         let path = guard
             .to_str()
             .filter(|path| !path.contains(['"', '\\', '%', '$', '*', '?', '[', ']', '\r', '\n']));
@@ -114,7 +122,7 @@ impl TerminfoHome {
     }
 
     fn hosts(&self) -> io::Result<BTreeSet<SshDestination>> {
-        let content = read_optional(&self.ssh_dir().join(HOSTS))?;
+        let content = read_optional(&self.hosts_file())?;
         content.lines().map(SshDestination::stored).collect()
     }
 
@@ -128,7 +136,7 @@ impl TerminfoHome {
     pub fn guard_present(&self) -> bool {
         let dir = self.ssh_dir();
         let config_path = dir.join("config");
-        let guard_path = dir.join(GUARD);
+        let guard_path = self.guard_file();
         let Ok(line) = self.include_line() else {
             return false;
         };
@@ -253,13 +261,13 @@ impl TerminfoHome {
             .iter()
             .map(|host| format!("{}\n", host.record()))
             .collect::<String>();
-        let path = self.ssh_dir().join(HOSTS);
+        let path = self.hosts_file();
         reject_link(&path)?;
         paneflow_home::write_atomically(&path, content.as_bytes())
     }
 
     fn write_guard(&self, hosts: &BTreeSet<SshDestination>) -> io::Result<()> {
-        let path = self.ssh_dir().join(GUARD);
+        let path = self.guard_file();
         reject_link(&path)?;
         paneflow_home::write_atomically(&path, guard_text(hosts).as_bytes())
     }
@@ -455,8 +463,7 @@ fn with_source(command: &mut Command, name: &str) -> io::Result<()> {
 }
 
 pub fn terminal_name() -> String {
-    let requested = std::env::var("PANEFLOW_TERM").unwrap_or_default();
-    if !requested.is_empty() && requested != "auto" && host_name(&requested).is_ok() {
+    if let Some(requested) = super::requested_term() {
         return requested;
     }
     if TerminfoHome::from_environment()

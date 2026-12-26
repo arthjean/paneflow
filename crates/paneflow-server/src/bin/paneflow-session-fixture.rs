@@ -111,6 +111,7 @@ fn main() -> ExitCode {
         "orphan-relay" => orphan_relay(&args[1..]),
         "outlive-host" => outlive_host(&args[1..]),
         "resume-report" => resume_report(&args[1..]),
+        "launch-options" => launch_options(&args[1..]),
         "argv-dump" | "--resume" | "--session" | "session" => argv_dump(),
         _ => {
             eprintln!("{USAGE}");
@@ -121,6 +122,27 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
     }
+}
+
+fn launch_options(args: &[String]) -> Result<(), u8> {
+    for (index, arg) in args.iter().enumerate() {
+        announce(&format!("argument {index}: {arg:?}"))?;
+    }
+    for key in [
+        "PF_LAUNCH_NUMBER",
+        "PF_LAUNCH_NULL",
+        "PF_LAUNCH_FALSE",
+        "TERM",
+    ] {
+        announce(&format!("{key}: {:?}", std::env::var(key).ok()))?;
+    }
+    if let Some(expected) = std::env::var_os("PF_LAUNCH_EXPECTED_CWD") {
+        let current = std::env::current_dir().and_then(std::fs::canonicalize);
+        let matched = std::fs::canonicalize(expected)
+            .is_ok_and(|expected| current.is_ok_and(|current| current == expected));
+        announce(&format!("expected cwd matches: {matched}"))?;
+    }
+    idle()
 }
 
 const IMPERSONATE_ENV: &str = "PANEFLOW_FIXTURE_IMPERSONATE";

@@ -952,6 +952,9 @@ fn terminal_launch_options_are_discoverable_by_the_previous_api_revision() {
     };
     let now = options(&mut current);
     for field in [
+        "command",
+        "env",
+        "theme",
         "login",
         "interactive",
         "path_prepend",
@@ -960,6 +963,8 @@ fn terminal_launch_options_are_discoverable_by_the_previous_api_revision() {
     ] {
         assert!(now["properties"][field].is_object(), "{field}: {now}");
     }
+    assert_eq!(now["properties"]["command"]["anyOf"][1]["type"], "array");
+    assert_eq!(now["properties"]["theme"]["type"], "object");
     assert_eq!(options(&mut previous), now);
 }
 

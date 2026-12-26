@@ -2204,11 +2204,23 @@ impl SessionHost {
                 "at most {MAX_LAUNCH_ARGS} launch arguments are accepted"
             )));
         }
-        if request.env.len() > MAX_LAUNCH_ENV_ENTRIES {
+        if request.env.len().saturating_add(request.unset_env.len()) > MAX_LAUNCH_ENV_ENTRIES {
             return Err(HostError::InvalidRequest(format!(
                 "at most {MAX_LAUNCH_ENV_ENTRIES} environment entries are accepted"
             )));
         }
+        request
+            .unset_env
+            .retain(|key| crate::env::is_valid_env_name(key));
+        request.env.retain(|key, _| {
+            !request.unset_env.iter().any(|removed| {
+                if cfg!(windows) {
+                    key.eq_ignore_ascii_case(removed)
+                } else {
+                    key == removed
+                }
+            })
+        });
         if let Some(appearance) = &request.appearance {
             appearance.validate()?;
         }
@@ -2266,6 +2278,7 @@ impl SessionHost {
                 .filter(|(key, _)| !crate::env::is_forbidden_child_env_key(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
+            unset_env: request.unset_env.clone(),
             cols,
             rows,
             sandbox: request.sandbox,
@@ -2427,6 +2440,7 @@ impl SessionHost {
             args,
             cwd,
             env,
+            unset_env: request.unset_env,
             cols,
             rows,
             scrollback_lines: request
@@ -2760,6 +2774,7 @@ impl SessionHost {
                 args,
                 cwd,
                 env,
+                unset_env: guard.launch.unset_env.clone(),
                 cols: guard.launch.cols,
                 rows: guard.launch.rows,
                 scrollback_lines: guard

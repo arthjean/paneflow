@@ -10,7 +10,7 @@ pub(super) fn resolve_cwd(requested: Option<&str>) -> PathBuf {
             "paneflow-host: requested cwd {raw:?} is not a directory; using the home directory"
         );
     }
-    dirs_home().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    account_home().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 pub(super) fn launch_cwd(requested: Option<&str>, sandboxed: bool) -> PathBuf {
@@ -23,7 +23,7 @@ pub(super) fn launch_cwd(requested: Option<&str>, sandboxed: bool) -> PathBuf {
     resolve_cwd(requested)
 }
 
-fn dirs_home() -> Option<PathBuf> {
+pub fn account_home() -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = std::env::var_os("USERPROFILE");
     #[cfg(not(windows))]

@@ -343,15 +343,35 @@ fn create_local(
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = None;
     if known.described.process {
+        let account_cwd = definition.is_terminal()
+            && definition
+                .env
+                .as_ref()
+                .is_none_or(|env| !env.contains_key(paneflow_config::schema::SANDBOX_REQUEST_ENV));
+        let asked_cwd = definition.cwd.as_deref();
+        let explicit = match asked_cwd {
+            Some(cwd) if account_cwd && cwd.trim().is_empty() => None,
+            Some(cwd) => match canonical_cwd(cwd) {
+                Ok(cwd) => Some(cwd),
+                Err(_) if account_cwd => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let account_fallback = asked_cwd.is_some() && explicit.is_none();
         let fallback = |workspace: &Workspace| {
-            (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd))
+            if account_fallback {
+                paneflow_host::host::account_home()
+            } else {
+                (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd))
+            }
         };
         let cwd = match &destination {
             Destination::Pane(anchor, _) => {
                 let (index, tab, _) = anchor_slot(state, *anchor)?;
                 let workspace = &state.workspaces[index];
                 decide_split(
-                    definition.cwd.as_deref(),
+                    explicit.as_deref().and_then(Path::to_str),
                     None,
                     tab,
                     &tab_worktrees(workspace),
@@ -359,10 +379,9 @@ fn create_local(
                 )?
                 .cwd
             }
-            Destination::Detached(workspace) => match definition.cwd.as_deref() {
-                Some(cwd) => Some(canonical_cwd(cwd)?),
-                None => state.workspace(*workspace).and_then(fallback),
-            },
+            Destination::Detached(workspace) => {
+                explicit.or_else(|| state.workspace(*workspace).and_then(fallback))
+            }
         };
         definition.cwd = cwd.as_deref().map(|cwd: &Path| cwd.display().to_string());
         let initial_input = if definition.is_terminal() {

@@ -215,7 +215,7 @@ pub fn theme_message(appearance: &SessionAppearance) -> Value {
     })
 }
 
-fn theme_of(message: &Value) -> SessionAppearance {
+pub fn appearance_from_theme(message: &Value) -> SessionAppearance {
     let defaults = ghostty::TerminalAppearance::default();
     let color = |field: &str, fallback: ghostty::Rgb| {
         message[field]
@@ -277,7 +277,7 @@ pub fn parse_message(message: &Value) -> StreamMessage {
             },
             _ => StreamMessage::Unknown,
         },
-        Some("theme") => StreamMessage::Theme(theme_of(message)),
+        Some("theme") => StreamMessage::Theme(appearance_from_theme(message)),
         Some("clear") => StreamMessage::Clear {
             rows_above_cursor: dimension(&message["rows_above_cursor"]).unwrap_or(0),
         },

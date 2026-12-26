@@ -224,26 +224,45 @@ pub fn prepare(
     } else {
         spawn.cwd
     };
-    let (mut launch, shell_notice) = paneflow_launch::resolve(
-        paneflow_launch::LaunchSpec {
-            config: &config,
-            shell: known.definition.shell.as_deref(),
-            working_directory,
-            workspace_id: ws.id.get(),
-            surface_id: surface.get(),
-            initial_size: inputs.size,
-            space_env: space_env.as_ref(),
-            user_env: inputs.env,
-        },
-        paneflow_launch::LaunchHome {
-            shell_integration_dir: Some(paneflow_launch::LaunchHome::shell_integration_dir_in(
-                home,
-            )),
-            helper_bin_dir: support.helper_bin_dir.clone(),
-        },
-    );
-    if let Some(options) = &known.definition.options {
+    let options = known.definition.options.as_ref();
+    let argv = options
+        .and_then(|options| options.get("argv"))
+        .map(|argv| serde_json::from_value::<Vec<String>>(argv.clone()))
+        .transpose()
+        .map_err(|error| LaunchError::Refused(format!("invalid terminal command: {error}")))?;
+    let spec = paneflow_launch::LaunchSpec {
+        config: &config,
+        shell: known.definition.shell.as_deref(),
+        working_directory,
+        workspace_id: ws.id.get(),
+        surface_id: surface.get(),
+        initial_size: inputs.size,
+        space_env: space_env.as_ref(),
+        user_env: inputs.env,
+    };
+    let launch_home = paneflow_launch::LaunchHome {
+        shell_integration_dir: Some(paneflow_launch::LaunchHome::shell_integration_dir_in(home)),
+        helper_bin_dir: support.helper_bin_dir.clone(),
+    };
+    let direct = spec.shell == Some("none");
+    let (mut launch, shell_notice) = if direct {
+        let (program, args) = argv
+            .as_deref()
+            .and_then(<[_]>::split_first)
+            .filter(|(program, _)| !program.trim().is_empty())
+            .ok_or_else(|| LaunchError::Refused("shell none requires a command list".into()))?;
+        (
+            paneflow_launch::resolve_program(spec, launch_home, program, args),
+            None,
+        )
+    } else {
+        paneflow_launch::resolve(spec, launch_home)
+    };
+    if let Some(options) = options {
         configure_terminal_launch(&mut launch, options)?;
+    }
+    if !direct && let Some(argv) = argv {
+        run_in_shell(&mut launch, argv)?;
     }
     let mut notices: Vec<String> = shell_notice.into_iter().collect();
     if let Some(space_env) = &space_env {
@@ -251,16 +270,59 @@ pub fn prepare(
         notices.extend(paneflow_launch::space::ensure_config_dirs(&dirs));
     }
     let durable: Option<WorkspaceId> = ws.extras.durable_id.clone();
-    Ok(Some(PreparedLaunch {
-        request: paneflow_launch::create_request(
-            &launch,
-            session,
-            durable,
-            inputs.appearance,
-            inputs.cell,
-        ),
-        notices,
-    }))
+    let appearance = options
+        .and_then(|options| options.get("theme"))
+        .map(paneflow_host::data_stream::appearance_from_theme)
+        .or(inputs.appearance);
+    let mut request =
+        paneflow_launch::create_request(&launch, session, durable, appearance, inputs.cell);
+    if let Some(unset) = options.and_then(|options| options.get("unset_env")) {
+        request.unset_env = serde_json::from_value(unset.clone()).map_err(|error| {
+            LaunchError::Refused(format!("invalid environment removal: {error}"))
+        })?;
+    }
+    Ok(Some(PreparedLaunch { request, notices }))
+}
+
+fn shell_name(shell: &str) -> String {
+    Path::new(shell)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(shell)
+        .to_ascii_lowercase()
+}
+
+fn run_in_shell(
+    launch: &mut paneflow_launch::Launch,
+    argv: Vec<String>,
+) -> Result<(), LaunchError> {
+    if argv.first().is_none_or(|program| program.trim().is_empty())
+        || argv.iter().any(|arg| arg.contains('\0'))
+    {
+        return Err(LaunchError::Refused(
+            "invalid terminal command arguments".into(),
+        ));
+    }
+    match shell_name(&launch.shell).as_str() {
+        "bash" | "zsh" | "sh" | "dash" | "ksh" => {
+            launch
+                .extra_args
+                .extend(["-c", r#"exec "$@""#, "paneflow"].map(str::to_owned));
+        }
+        "fish" => {
+            launch
+                .extra_args
+                .extend(["-c", "exec $argv"].map(str::to_owned));
+        }
+        _ => {
+            return Err(LaunchError::Refused(format!(
+                "{} does not accept a command list through a shell; use shell none",
+                launch.shell
+            )));
+        }
+    }
+    launch.extra_args.extend(argv);
+    Ok(())
 }
 
 fn configure_terminal_launch(
@@ -269,11 +331,7 @@ fn configure_terminal_launch(
 ) -> Result<(), LaunchError> {
     let enabled = |name| options.get(name).and_then(serde_json::Value::as_bool) == Some(true);
     if enabled("login") || enabled("interactive") {
-        let name = Path::new(&launch.shell)
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or(&launch.shell)
-            .to_ascii_lowercase();
+        let name = shell_name(&launch.shell);
         let posix_options = matches!(
             name.as_str(),
             "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh"

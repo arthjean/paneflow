@@ -42,6 +42,23 @@ pub struct Launch {
 }
 
 pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String>) {
+    resolve_with(spec, home, None)
+}
+
+pub fn resolve_program(
+    spec: LaunchSpec<'_>,
+    home: LaunchHome,
+    program: &str,
+    args: &[String],
+) -> Launch {
+    resolve_with(spec, home, Some((program, args))).0
+}
+
+fn resolve_with(
+    spec: LaunchSpec<'_>,
+    home: LaunchHome,
+    direct: Option<(&str, &[String])>,
+) -> (Launch, Option<String>) {
     let LaunchSpec {
         config,
         shell: requested_shell,
@@ -56,7 +73,14 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
         program: shell,
         args,
         notice: shell_notice,
-    } = resolve_shell(config, requested_shell);
+    } = match direct {
+        Some((program, args)) => ResolvedShell {
+            program: program.to_owned(),
+            args: args.to_vec(),
+            notice: None,
+        },
+        None => resolve_shell(config, requested_shell),
+    };
     log::info!(
         target: "paneflow::terminal::backend",
         "Terminal shell resolved: {shell:?} (requested={requested_shell:?}, default_shell={:?})",
@@ -65,7 +89,7 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
     let global_env = config.terminal.as_ref().and_then(|t| t.env.clone());
     let merged_env = crate::space::layered_env([global_env, space_env.cloned(), user_env]);
     let mut env = HashMap::new();
-    let extra_args = if config.shell_integration.unwrap_or(true) {
+    let extra_args = if direct.is_none() && config.shell_integration.unwrap_or(true) {
         startup_args(
             home.shell_integration_dir.as_deref(),
             &shell,
@@ -92,7 +116,7 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
             "1".into(),
         );
     }
-    if is_wsl_shell(&shell) {
+    if direct.is_none() && is_wsl_shell(&shell) {
         augment_wslenv(&mut env);
     }
     let cwd = working_directory.unwrap_or_else(crate::cwd::implicit_launch_cwd);
@@ -128,6 +152,7 @@ pub fn create_request(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<BTreeMap<_, _>>(),
+        unset_env: Vec::new(),
         cols: u16::try_from(launch.cols).ok().filter(|c| *c > 0),
         rows: u16::try_from(launch.rows).ok().filter(|r| *r > 0),
         title: None,

@@ -1509,6 +1509,7 @@ mod tests {
                 shell: "/bin/sh".to_string(),
                 args: Vec::new(),
                 env: Default::default(),
+                unset_env: Vec::new(),
                 cols: 80,
                 rows: 24,
                 sandbox: false,

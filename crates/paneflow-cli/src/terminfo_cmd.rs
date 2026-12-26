@@ -15,6 +15,12 @@ pub(crate) enum TerminfoCommand {
             help = "Install only the local entry, without changing SSH configuration"
         )]
         entry_only: bool,
+        #[arg(long, conflicts_with = "destination")]
+        dry_run: bool,
+        #[arg(long, conflicts_with_all = ["destination", "entry_only"])]
+        system: bool,
+        #[arg(long, conflicts_with = "destination")]
+        json: bool,
         #[arg(last = true, requires = "destination")]
         ssh_args: Vec<String>,
     },
@@ -26,7 +32,14 @@ pub(crate) enum TerminfoCommand {
     #[command(about = "Print the terminfo source")]
     Show,
     #[command(about = "Remove the local entry and its managed SSH Include")]
-    Remove,
+    Remove {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        system: bool,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(subcommand, about = "Manage SSH hosts where the entry is installed")]
     Host(HostCommand),
 }
@@ -42,7 +55,10 @@ pub(crate) enum HostCommand {
     #[command(about = "Use the fallback again for an SSH host")]
     Forget { destination: String },
     #[command(about = "List SSH hosts where the entry is installed")]
-    Ls,
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub(crate) fn run(command: TerminfoCommand) -> Result<i32, CliError> {
@@ -53,7 +69,7 @@ pub(crate) fn run(command: TerminfoCommand) -> Result<i32, CliError> {
         TerminfoCommand::Status { json } => {
             let term = terminal_name();
             if json {
-                crate::print_json(&serde_json::json!({"term": term}))?;
+                crate::print_json(&status(term))?;
             } else {
                 println!("{term}");
             }
@@ -61,6 +77,43 @@ pub(crate) fn run(command: TerminfoCommand) -> Result<i32, CliError> {
         change => install_or_manage(change)?,
     }
     Ok(EXIT_OK)
+}
+
+#[cfg(unix)]
+fn status(term: String) -> serde_json::Value {
+    use paneflow_host::terminfo::{NAME, TerminfoHome, requested_term};
+    use serde_json::json;
+
+    let overridden = requested_term().is_some();
+    let Ok(home) = TerminfoHome::from_environment() else {
+        return json!({"term": term, "reason": if overridden { "override" } else { "account_unavailable" }});
+    };
+    let entry = home.entry_present();
+    let guard = home.guard_present();
+    let reason = if overridden {
+        "override"
+    } else if term == NAME {
+        "account_ready"
+    } else if !entry {
+        "entry_missing"
+    } else {
+        "guard_missing"
+    };
+    json!({
+        "term": term, "reason": reason, "entry": if entry { "present" } else { "missing" },
+        "searched": [home.entry_dir()], "guard": if guard { "active" } else { "inactive" },
+        "guard_file": home.guard_file(), "hosts_file": home.hosts_file(), "hosts": home.host_labels().ok()
+    })
+}
+
+#[cfg(not(unix))]
+fn status(term: String) -> serde_json::Value {
+    let reason = if paneflow_host::terminfo::requested_term().is_some() {
+        "override"
+    } else {
+        "platform"
+    };
+    serde_json::json!({"term": term, "reason": reason, "entry": "unsupported"})
 }
 
 #[cfg(unix)]
@@ -72,6 +125,7 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
             destination: Some(destination),
             entry_only: false,
             ssh_args,
+            ..
         }
         | TerminfoCommand::Host(HostCommand::Install {
             destination,
@@ -80,8 +134,11 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
         TerminfoCommand::Install {
             destination: None,
             entry_only,
+            dry_run,
+            system,
+            json,
             ..
-        } => home.install_local(entry_only),
+        } => return change_local(&home, true, dry_run, system, json, entry_only),
         TerminfoCommand::Install {
             destination: Some(_),
             entry_only: true,
@@ -91,16 +148,98 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
                 "--entry-only applies only to local installation",
             ));
         }
-        TerminfoCommand::Remove => home.remove(),
+        TerminfoCommand::Remove {
+            dry_run,
+            system,
+            json,
+        } => return change_local(&home, false, dry_run, system, json, false),
         TerminfoCommand::Host(HostCommand::Forget { destination }) => home.forget(&destination),
-        TerminfoCommand::Host(HostCommand::Ls) => home.host_labels().map(|hosts| {
-            for host in hosts {
-                println!("{host}");
+        TerminfoCommand::Host(HostCommand::Ls { json }) => {
+            let hosts = home
+                .host_labels()
+                .map_err(|error| CliError::runtime(error.to_string()))?;
+            if json {
+                crate::print_json(&serde_json::json!({"file": home.hosts_file(), "hosts": hosts}))?;
+            } else {
+                for host in hosts {
+                    println!("{host}");
+                }
             }
-        }),
+            Ok(())
+        }
         TerminfoCommand::Show | TerminfoCommand::Status { .. } => Ok(()),
     };
     result.map_err(|error| CliError::runtime(error.to_string()))
+}
+
+#[cfg(unix)]
+fn change_local(
+    home: &paneflow_host::terminfo::TerminfoHome,
+    install: bool,
+    dry_run: bool,
+    system: bool,
+    json: bool,
+    entry_only: bool,
+) -> Result<(), CliError> {
+    if system && !dry_run {
+        return Err(CliError::runtime(
+            "system terminfo changes are unavailable; use --system --dry-run to inspect the scope",
+        ));
+    }
+    if system && !cfg!(target_os = "linux") {
+        return Err(CliError::runtime(
+            "system terminfo plans are available on Linux",
+        ));
+    }
+    if !dry_run {
+        let result = if install {
+            home.install_local(entry_only)
+        } else {
+            home.remove()
+        };
+        result.map_err(|error| CliError::runtime(error.to_string()))?;
+    }
+    if json {
+        let state = match (dry_run, install) {
+            (true, true) => "would_install",
+            (true, false) => "would_remove",
+            (false, true) => "installed",
+            (false, false) => "removed",
+        };
+        let directory = if system {
+            std::path::PathBuf::from("/usr/share/terminfo")
+        } else {
+            home.entry_dir()
+        };
+        let mut report = serde_json::json!({
+            "dry_run": dry_run,
+            "scope": if system { "system" } else { "account" },
+            "entry": {"directory": directory, "status": state},
+        });
+        if system {
+            report["system_guard"] =
+                serde_json::json!({"directory": "/etc/ssh/ssh_config.d", "status": state});
+        } else if !entry_only {
+            report["guard"] = serde_json::json!({"file": home.guard_file(), "status": if !install && !dry_run { "disabled" } else { state }});
+        }
+        crate::print_json(&report)?;
+    } else if dry_run {
+        let verb = if install { "install" } else { "remove" };
+        if system {
+            println!("Would {verb} the system terminfo entry and SSH guard.");
+        } else if entry_only {
+            println!(
+                "Would {verb} the entry under {}.",
+                home.entry_dir().display()
+            );
+        } else {
+            println!(
+                "Would {verb} the entry under {} and update the account SSH configuration.",
+                home.entry_dir().display()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]

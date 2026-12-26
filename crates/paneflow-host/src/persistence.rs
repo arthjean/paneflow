@@ -724,6 +724,7 @@ mod tests {
                 shell: "/bin/sh".to_string(),
                 args: vec![],
                 env: BTreeMap::new(),
+                unset_env: Vec::new(),
                 cols: 80,
                 rows: 24,
                 sandbox: false,

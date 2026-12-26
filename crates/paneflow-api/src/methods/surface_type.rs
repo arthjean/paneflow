@@ -227,7 +227,9 @@ pub struct CreateParams {
     )]
     pub variant: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Checked against the options_schema of the variant")]
+    #[schemars(
+        description = "Checked against the options_schema of the variant. For terminal.shell, command can be a line of shell input or a list of the program and its arguments. Choose shell none to run the list directly."
+    )]
     pub options: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Name of the surface, cut after 64 characters")]
@@ -512,6 +514,7 @@ method! {
             "The answer comes once the surface runs. A surface that cannot start is not created. A type whose availability says it is unavailable refuses with the code surface_unavailable.",
             "A sandboxed pane creates only the types whose sandbox field is true, and brings back only a surface that stays in its sandbox. It cannot create one on a host.",
             "With host, the variant, its options and paths are those of the host. A host that is unknown, cannot be reached or lacks the type creates nothing, and the error says why.",
+            "The terminal.shell options also accept initial theme colors. An explicit but invalid working directory falls back to the account directory outside a sandbox or worktree. Strings and numbers set environment variables, while false or null remove a variable before Paneflow supplies its managed environment.",
         ],
         params: CreateParams,
         result: Created,
