@@ -1373,7 +1373,7 @@ impl SessionHost {
     pub(crate) fn live_panes(&self) -> Vec<crate::port_watch::LivePane> {
         self.lock_sessions()
             .iter()
-            .filter(|(_, record)| record.is_live())
+            .filter(|(_, record)| record.is_live() && record.far.is_none())
             .filter_map(|(session, record)| {
                 let generation = record.generation();
                 let manifest = record
@@ -1407,9 +1407,21 @@ impl SessionHost {
     }
 
     pub fn announced_ports(&self) -> Vec<Value> {
+        let far: Vec<_> = self
+            .lock_sessions()
+            .iter()
+            .filter(|(_, record)| record.is_live())
+            .filter_map(|(session, record)| {
+                Some((session.clone(), Arc::clone(record.far.as_ref()?)))
+            })
+            .collect();
         self.port_watch
             .announced()
             .into_iter()
+            .chain(
+                far.into_iter()
+                    .filter_map(|(session, far)| Some((session, far.announced_ports()?))),
+            )
             .map(|(session, ports)| ports_frame(&session, &ports))
             .collect()
     }
@@ -2032,7 +2044,18 @@ impl SessionHost {
         workspace: Option<WorkspaceId>,
     ) -> Result<crate::far::FarSession, crate::far::FarError> {
         let record = self.control_shared().known_host(self.home(), host)?;
-        let opened = crate::far::Far::open(&self.machines, &record, self.home(), asked)?;
+        let opened = match crate::far::Far::open(&self.machines, &record, self.home(), asked)? {
+            crate::far::FarOpening::Terminal(terminal) => terminal,
+            crate::far::FarOpening::Block(block, variant) => {
+                block.shown_by(self.weak_self());
+                return Ok(crate::far::FarSession {
+                    created: None,
+                    types_its_command: true,
+                    variant: Some(variant),
+                    block: Some(block),
+                });
+            }
+        };
         if let Err(error) = opened.terminal.save_record(self.home(), &session) {
             opened.terminal.end();
             return Err(HostError::Storage(format!(
@@ -2058,11 +2081,38 @@ impl SessionHost {
         Ok(crate::far::FarSession {
             created,
             types_its_command: opened.types_its_command,
+            variant: opened.variant,
+            block: None,
         })
     }
 
     pub fn host_id_of(&self, record: &str) -> Option<String> {
         self.machines.host_id_of(record)
+    }
+
+    pub fn call_far_surface(
+        &self,
+        session: &SessionId,
+        client: Option<&str>,
+        request: crate::far::FarSurfaceRequest,
+    ) -> Result<Value, crate::far::FarError> {
+        self.far_terminal(session)
+            .ok_or_else(|| HostError::SessionNotLive(session.clone()))?
+            .surface_request(client, request)
+    }
+
+    pub fn stream_far_surface(
+        &self,
+        session: &SessionId,
+        stream: crate::worker_lane::SurfaceStream,
+    ) {
+        if let Some(far) = self.far_terminal(session) {
+            far.surface_stream(stream);
+        } else {
+            stream
+                .bytes
+                .end(paneflow_wire::bytes::EndCode::SurfaceClosed);
+        }
     }
 
     pub(crate) fn note_far_owner(&self, session: &SessionId, owner: Option<&str>) {

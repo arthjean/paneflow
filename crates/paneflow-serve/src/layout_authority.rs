@@ -942,7 +942,9 @@ fn offers_the_new_types(
 ) -> Result<(), ServeError> {
     op.new_ids()
         .into_iter()
-        .filter_map(|id| Some(state.surface(SurfaceId(id))?.type_name()))
+        .filter_map(|id| state.surface(SurfaceId(id)))
+        .filter(|surface| !surfaces.offers_remote(surface))
+        .map(|surface| surface.type_name())
         .try_for_each(|name| match surfaces.get(name) {
             Some(known) => known.check_available(),
             None => Err(op_refused(
@@ -2152,7 +2154,11 @@ impl LayoutAuthority {
 
     fn misplaced_host(&self, state: &paneflow_layout::State, op: &Op) -> Option<String> {
         op.new_ids().into_iter().find_map(|id| {
-            let definition = &state.surface(SurfaceId(id))?.definition;
+            let surface = state.surface(SurfaceId(id))?;
+            if self.surfaces.offers_remote(surface) {
+                return None;
+            }
+            let definition = &surface.definition;
             let host = definition.host.as_ref()?;
             let runs_there = definition
                 .session

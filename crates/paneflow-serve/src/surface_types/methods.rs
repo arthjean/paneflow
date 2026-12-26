@@ -10,7 +10,7 @@ use paneflow_api::methods::surface_type::{
 };
 use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
-use paneflow_host::far::FarRequest;
+use paneflow_host::far::{FarBlock, FarError, FarRequest, FarSurfaceRequest};
 use paneflow_host::protocol::ERR_DEADLINE;
 use paneflow_host::worker_lane::ERR_NOT_FOUND;
 use paneflow_layout::{
@@ -35,6 +35,14 @@ fn not_found(message: String) -> ServeError {
         code: ERR_NOT_FOUND,
         message,
         data: None,
+    }
+}
+
+pub(crate) fn remote_error(error: FarError) -> ServeError {
+    ServeError {
+        code: error.code,
+        message: error.message,
+        data: error.data,
     }
 }
 
@@ -243,20 +251,20 @@ fn create_there(
         .create_far(host, &asked, session.clone(), workspace)
         .map_err(|error| {
             worker.layout.give_up_place(&session);
-            ServeError {
-                code: error.code,
-                message: error.message,
-                data: error.data,
-            }
+            remote_error(error)
         })?;
     let surface = SurfaceId(worker.layout.reserve_id());
+    let remote_variant = started.variant.as_ref();
+    let (kind, short) = remote_variant
+        .and_then(|variant| variant.variant.split_once('.'))
+        .or_else(|| asked.variant.split_once('.'))
+        .unwrap_or((&asked.variant, ""));
     let definition = SurfaceDefinition {
-        variant: asked
-            .variant
-            .split_once('.')
-            .map(|(_, short)| short.to_owned()),
+        surface_type: (kind != paneflow_config::schema::TERMINAL_SURFACE).then(|| kind.to_owned()),
+        variant: (!short.is_empty()).then(|| short.to_owned()),
+        ui: remote_variant.map_or_else(Vec::new, |variant| variant.ui.clone()),
         custom_name: label,
-        session: Some(session.clone()),
+        session: started.block.is_none().then(|| session.clone()),
         host: Some(host.to_owned()),
         options: asked
             .options
@@ -264,6 +272,18 @@ fn create_there(
             .map(|exit| Map::from_iter([("exit".into(), exit.clone())])),
         ..SurfaceDefinition::default()
     };
+    let has_block = started.block.is_some();
+    if let Some(variant) = started.variant
+        && !definition.is_terminal()
+    {
+        worker.surfaces.keep_remote_block(
+            surface.get(),
+            started.block,
+            variant,
+            host.to_owned(),
+            definition.session.clone(),
+        );
+    }
     let built = placement(
         worker,
         &worker.layout.current_state(),
@@ -275,7 +295,7 @@ fn create_there(
     worker.layout.give_up_place(&session);
     let built = built.inspect_err(|_| {
         worker.surfaces.forget(surface.get());
-        if let Err(error) = worker.core.host().stop(&session, None) {
+        if !has_block && let Err(error) = worker.core.host().stop(&session, None) {
             log::warn!("paneflow-serve: {session} on {host} is not closed: {error}");
         }
     })?;
@@ -392,7 +412,7 @@ fn answer_created(worker: &Worker, built: &Built, surface: SurfaceId) -> Result<
         .surface(surface)
         .zip(built.state.workspace_of_surface(surface))
         .map(|(shown, workspace)| {
-            let facts = worker.surfaces.facts(&shown.definition);
+            let facts = worker.surfaces.facts_of(surface.get(), &shown.definition);
             let at = built.state.find_surface(surface);
             Created {
                 surface_id: surface.get(),
@@ -537,17 +557,20 @@ fn shown_in(worker: &Worker, state: &State, workspace: &Workspace, held: &Surfac
     let id = held.id.get();
     let at = state.find_surface(held.id);
     let layer = at.and_then(|at| state.tab(at.tab)?.layer_of(at.slot));
-    let facts = worker.surfaces.facts(&held.definition);
+    let facts = worker.surfaces.facts_of(id, &held.definition);
     let known = worker.surfaces.get(&facts.type_name);
-    let live = match &known {
-        Some(_) if held.has_session() => held
-            .session()
+    let live = if held.has_session() && (known.is_some() || held.definition.host.is_some()) {
+        held.session()
             .and_then(|session| worker.core.host().inspect(session).ok())
-            .is_some_and(|session| session.live),
-        Some(_) => worker.surfaces.runs(id, &facts.type_name),
-        None => false,
+            .is_some_and(|session| session.live)
+    } else if held.definition.host.is_some() {
+        worker.surfaces.remote_block(id).is_some()
+    } else {
+        known.is_some() && worker.surfaces.runs(id, &facts.type_name)
     };
-    let availability = worker.surfaces.availability(id, &facts.type_name);
+    let availability = worker
+        .surfaces
+        .availability_of_definition(id, &held.definition);
     let shown = facts.clone();
     Shown {
         details: SurfaceDetails {
@@ -605,11 +628,15 @@ pub(crate) fn describe(
     call: Call<'_, SurfaceIdParams>,
 ) -> Result<Value, ServeError> {
     let shown = shown(worker, call.params.surface_id)?;
+    let remote_api = worker
+        .surfaces
+        .remote_blocks()
+        .get(&call.params.surface_id)
+        .map(|remote| remote.variant.api.clone());
     to_value(Described {
         surface: shown.details,
-        api: shown
-            .known
-            .map(|known| known.described.api.clone())
+        api: remote_api
+            .or_else(|| shown.known.map(|known| known.described.api.clone()))
             .unwrap_or_default(),
     })
 }
@@ -619,6 +646,17 @@ pub(crate) fn actions(
     call: Call<'_, SurfaceIdParams>,
 ) -> Result<Value, ServeError> {
     let id = call.params.surface_id;
+    if let Some(remote) = remote_surface(worker, id) {
+        call.authority
+            .refuse_in_sandbox("actions of a surface on a host")?;
+        let client = worker.client_of(call.connection);
+        return ask_remote_surface(
+            worker,
+            remote,
+            client.as_deref(),
+            FarSurfaceRequest::Actions,
+        );
+    }
     let shown = shown(worker, id)?;
     let Some(known) = shown.known else {
         return to_value(AvailableActions::default());
@@ -702,6 +740,9 @@ fn asked(worker: &Arc<Worker>, params: &CallParams) -> Result<Asked, ServeError>
 
 pub(crate) fn api_call(worker: &Arc<Worker>, params: &Value) -> Option<(&'static str, Value)> {
     let params: CallParams = serde_json::from_value(params.clone()).ok()?;
+    if remote_surface(worker, params.surface_id).is_some() {
+        return None;
+    }
     let asked = asked(worker, &params).ok()?;
     let method = asked.known.driver.api_method(&params.method)?;
     let mut args = asked.args;
@@ -719,6 +760,21 @@ pub(super) fn caller<P>(worker: &Worker, call: &Call<'_, P>) -> Option<SurfaceCa
 pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<Value, ServeError> {
     let caller = caller(worker, &call);
     let params = call.params;
+    if let Some(remote) = remote_surface(worker, params.surface_id) {
+        call.authority
+            .refuse_in_sandbox("calling a surface on a host")?;
+        return ask_remote_surface(
+            worker,
+            remote,
+            caller
+                .as_ref()
+                .and_then(|caller| caller.client_id.as_deref()),
+            FarSurfaceRequest::Call {
+                method: params.method,
+                args: params.args,
+            },
+        );
+    }
     let asked = asked(worker, &params)?;
     if !asked.known.driver.answers_a_sandboxed_pane() {
         call.authority.refuse_in_sandbox(&format!(
@@ -730,4 +786,41 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
         .surfaces
         .ready(params.surface_id, &asked.shown.facts.type_name)?
         .call(params.method, asked.args, caller)
+}
+
+pub(crate) enum RemoteSurface {
+    Drawn(SessionId),
+    Block(Arc<FarBlock>),
+}
+
+pub(crate) fn remote_surface(worker: &Worker, id: u64) -> Option<RemoteSurface> {
+    let state = worker.layout.current_state();
+    let surface = state
+        .surface(SurfaceId(id))
+        .filter(|surface| surface.definition.host.is_some() && !surface.definition.is_terminal())?;
+    surface
+        .session()
+        .cloned()
+        .map(RemoteSurface::Drawn)
+        .or_else(|| worker.surfaces.remote_block(id).map(RemoteSurface::Block))
+}
+
+fn ask_remote_surface(
+    worker: &Worker,
+    remote: RemoteSurface,
+    client: Option<&str>,
+    request: FarSurfaceRequest,
+) -> Result<Value, ServeError> {
+    if let Some(order) = OrderHold::current() {
+        order.release();
+    }
+    paneflow_wire::step_aside();
+    match remote {
+        RemoteSurface::Drawn(session) => worker
+            .core
+            .host()
+            .call_far_surface(&session, client, request),
+        RemoteSurface::Block(block) => block.request(client, request),
+    }
+    .map_err(remote_error)
 }

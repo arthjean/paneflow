@@ -56,6 +56,7 @@ pub enum ControlError {
     Params(String),
     NoController(&'static str),
     Host(HostError),
+    Far(crate::far::FarError),
 }
 
 impl From<HostError> for ControlError {
@@ -520,10 +521,18 @@ fn answer(
         }
         "surface.ports" => {
             let session = resolve_session(aliases, params)?;
-            let ports = match params.get("id").and_then(Value::as_str) {
+            let id = params.get("id").and_then(Value::as_str);
+            let offset = param_usize(params, "offset").unwrap_or(0);
+            if let Some(far) = host.far_terminal(&session) {
+                let ports = far
+                    .ports(id.map(|id| (id, offset)))
+                    .map_err(ControlError::Far)?;
+                return Ok(json!(ports));
+            }
+            let ports = match id {
                 None => host.ports(&session)?,
                 Some(id) => host
-                    .stored_ports(&session, id, param_usize(params, "offset").unwrap_or(0))
+                    .stored_ports(&session, id, offset)
                     .ok_or_else(|| {
                         ControlError::Params(
                             "no list with this id is kept for this surface; call surface.ports without id"

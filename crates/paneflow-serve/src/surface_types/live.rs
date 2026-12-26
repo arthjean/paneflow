@@ -451,6 +451,9 @@ impl Surfaces {
     }
 
     pub(crate) fn runs(&self, surface: u64, type_name: &str) -> bool {
+        if self.remote_block(surface).is_some() {
+            return true;
+        }
         match self.live().get(&surface) {
             Some(instance) => matches!(instance.stage, Stage::Starting | Stage::Running(_)),
             None => self.outage_of(type_name).is_none(),
@@ -616,6 +619,10 @@ impl Surfaces {
 
     pub(crate) fn forget(&self, surface: u64) {
         self.set_remote_outage(surface, None);
+        if let Some(streams) = self.remote_streams().remove(&surface) {
+            streams.close(paneflow_wire::bytes::EndCode::SurfaceClosed);
+        }
+        self.remote_blocks().remove(&surface);
         let removed = self.live().remove(&surface);
         if let Some(Stage::Running(running)) = removed.map(|instance| instance.stage) {
             stop_running(&running);
@@ -906,12 +913,29 @@ impl Worker {
             .settling
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let wanted: HashMap<u64, WantedSurface> = self
-            .layout
-            .surfaces_without_a_process()
-            .into_iter()
-            .map(|wanted| (wanted.surface, wanted))
-            .collect();
+        let wanted: HashMap<u64, WantedSurface> = {
+            let mut remote_streams = self.surfaces.remote_streams();
+            let wanted: HashMap<_, _> = self
+                .layout
+                .surfaces_without_a_process()
+                .into_iter()
+                .map(|wanted| (wanted.surface, wanted))
+                .collect();
+            remote_streams.retain(|surface, streams| {
+                let keep = wanted.contains_key(surface);
+                if !keep {
+                    streams.close(paneflow_wire::bytes::EndCode::SurfaceClosed);
+                }
+                keep
+            });
+            wanted
+        };
+        self.surfaces.remote_blocks().retain(|surface, held| {
+            let present = wanted.contains_key(surface);
+            let keep = present || !held.placed;
+            held.placed |= present;
+            keep
+        });
         let (mut stopped, mut ended, mut missing) = (Vec::new(), Vec::new(), Vec::new());
         let mut live = self.surfaces.live();
         let before = live.len();
@@ -932,6 +956,9 @@ impl Worker {
                 None => Some(0),
             };
             if let Some(failures) = failures {
+                if wanted.definition.host.is_some() {
+                    continue;
+                }
                 let registered = self
                     .surfaces
                     .get(wanted.definition.type_name())

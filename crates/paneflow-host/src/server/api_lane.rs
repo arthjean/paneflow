@@ -1100,6 +1100,10 @@ fn authorize_perform(
 }
 
 impl SessionHost {
+    pub(crate) fn knows_remote_surface_client(&self, client: &str) -> bool {
+        self.control_shared().roster.get(client).is_some()
+    }
+
     pub fn perform_on_client(
         &self,
         principal: &Principal,
@@ -2753,6 +2757,7 @@ impl Service for HostApi {
         self.shared.client_ended(client_id);
         self.shared.client_left(client_id);
         self.host.transfers().client_left(client_id);
+        self.host.machines().client_ended(client_id);
         if let Some(lane) = self.host.worker_lane() {
             lane.client_ended(client_id);
         }
@@ -3070,7 +3075,12 @@ impl HostApi {
             let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
             if let Some(answered) = host.worker_lane().and_then(|lane| {
-                lane.surface_event(asked.workspace_id, asked.surface_id, &asked.event)
+                lane.surface_event(
+                    call.client_id,
+                    asked.workspace_id,
+                    asked.surface_id,
+                    &asked.event,
+                )
             }) {
                 return answered
                     .map(|sent| serde_json::json!({"sent": sent}))

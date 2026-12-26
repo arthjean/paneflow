@@ -260,7 +260,8 @@ impl ViewBook {
         for workspace in &state.workspaces {
             for surface in workspace.surfaces() {
                 held.insert(surface.id.get());
-                let availability = surfaces.availability(surface.id.get(), surface.type_name());
+                let availability =
+                    surfaces.availability_of_definition(surface.id.get(), &surface.definition);
                 if self.availabilities.get(&surface.id.get()) != availability.as_ref() {
                     if primed && let Some(ids) = surface_ids(state, surface.id) {
                         announced.availabilities.push((ids, availability.clone()));
@@ -378,7 +379,7 @@ fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
 fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
     let Shown { surfaces, owners } = shown;
     let surface = &pane.surface;
-    let facts = surfaces.facts(&surface.definition);
+    let facts = surfaces.facts_of(surface.id.get(), &surface.definition);
     let instance = !surface.has_session() && !surfaces.is_process(surface.type_name());
     ViewPane {
         pane_id: pane.id.get(),
@@ -386,7 +387,8 @@ fn view_pane(pane: &Pane, shown: &Shown<'_>) -> ViewPane {
         surface: ViewSurface {
             surface_id: surface.id.get(),
             live: instance.then(|| surfaces.runs(surface.id.get(), &facts.type_name)),
-            availability: surfaces.availability(surface.id.get(), &facts.type_name),
+            availability: surfaces
+                .availability_of_definition(surface.id.get(), &surface.definition),
             type_name: facts.type_name,
             variant: facts.variant,
             ui: facts.ui,

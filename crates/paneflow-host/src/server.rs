@@ -1142,6 +1142,7 @@ fn control_error_to_envelope(id: &Value, error: ControlError) -> Value {
         ControlError::Params(message) => error_envelope(id, ERR_INVALID_PARAMS, message, None),
         ControlError::NoController(message) => error_envelope(id, ERR_NO_CONTROLLER, message, None),
         ControlError::Host(error) => error_to_envelope(id, DispatchError::Host(error)),
+        ControlError::Far(error) => error_envelope(id, error.code, error.message, error.data),
     }
 }
 

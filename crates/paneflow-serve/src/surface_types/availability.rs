@@ -130,6 +130,21 @@ impl Surfaces {
     }
 
     pub(crate) fn availability(&self, surface: u64, type_name: &str) -> Option<Availability> {
+        self.availability_with(surface, Some(type_name))
+    }
+
+    pub(crate) fn availability_of_definition(
+        &self,
+        surface: u64,
+        definition: &paneflow_config::schema::SurfaceDefinition,
+    ) -> Option<Availability> {
+        self.availability_with(
+            surface,
+            definition.host.is_none().then(|| definition.type_name()),
+        )
+    }
+
+    fn availability_with(&self, surface: u64, type_name: Option<&str>) -> Option<Availability> {
         if let Some(failed) = self.failed_restore(surface) {
             return Some(failed);
         }
@@ -150,7 +165,7 @@ impl Surfaces {
                 Stage::Ended => None,
             };
         }
-        self.outage_of(type_name)
+        type_name.and_then(|type_name| self.outage_of(type_name))
     }
 
     pub(crate) fn set_remote_outage(&self, surface: u64, outage: Option<Availability>) -> bool {

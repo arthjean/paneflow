@@ -4,6 +4,8 @@ use std::time::Duration;
 
 #[path = "session-fixture/network_plugin.rs"]
 mod network_plugin;
+#[path = "session-fixture/surface_plugin.rs"]
+mod surface_plugin;
 
 const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         "ask-password" => ask_password(),
         "echo-enter" => echo_enter(),
         "pointer-reports" => pointer_reports(),
+        "surface-plugin" => surface_plugin::run(),
         "record-input" => record_input(&args[1..]),
         #[cfg(unix)]
         "input-reports" => input_reports(),

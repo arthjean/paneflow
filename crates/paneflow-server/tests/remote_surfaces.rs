@@ -71,8 +71,12 @@ fn asked(client: &mut Control, method: &str, payload: Value) -> Value {
     answer["payload"].clone()
 }
 
-fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + PATIENCE;
+fn wait_for<T>(what: &str, ready: impl FnMut() -> Option<T>) -> T {
+    wait_within(what, PATIENCE, ready)
+}
+
+fn wait_within<T>(what: &str, patience: Duration, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + patience;
     loop {
         if let Some(value) = ready() {
             return value;
@@ -1421,6 +1425,238 @@ fn a_terminal_of_another_host_takes_the_colors_of_each_owner() {
 }
 
 #[test]
+fn one_local_tab_draws_a_terminal_browser_and_viewer_from_another_host() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let folder = far.home.path().join("remote only");
+    std::fs::create_dir(&folder).unwrap();
+    let note = folder.join("lab-note.txt");
+    std::fs::write(&note, "The viewer read this file on the other server.\n").unwrap();
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, anchor) = client.open_workspace(near.home.path());
+    let create = |client: &mut Client, variant, options| {
+        client.call(
+            "surface.create",
+            json!({"variant": variant, "host": host, "surface_id": anchor,
+                "direction": "vertical", "options": options}),
+        )
+    };
+    let terminal = create(&mut client, "terminal.shell", json!({"cwd": folder}));
+    let browser = create(&mut client, "files.browser", json!({"cwd": folder}));
+    let viewer = create(&mut client, "viewer.file", json!({"path": note}));
+    let rows = client.surfaces(workspace);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (surface, kind) in [
+        (&terminal, "terminal"),
+        (&browser, "files"),
+        (&viewer, "viewer"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["surface_id"] == surface["surface_id"])
+            .unwrap();
+        assert_eq!(row["type"], kind, "{row}");
+        assert_eq!(row["tab_id"], rows[0]["tab_id"], "{row}");
+        assert_eq!(row["host"], host, "{row}");
+        assert_eq!(row["live"], true, "{row}");
+    }
+    wait_for("the rendered browser listing", || {
+        client
+            .typed_in(&browser)
+            .contains("lab-note.txt")
+            .then_some(())
+    });
+    let selected = client.call(
+        "surface.call",
+        json!({"surface_id": browser["surface_id"], "method": "selected"}),
+    );
+    assert_eq!(selected["items"][0]["name"], "lab-note.txt", "{selected}");
+    wait_for("the rendered viewer text", || {
+        client
+            .typed_in(&viewer)
+            .contains("The viewer read this file")
+            .then_some(())
+    });
+    let image = folder.join("sample.png");
+    std::fs::write(
+        &image,
+        [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0xf0, 0x76, 0x7f, 0x97, 0x00, 0x00, 0x00, 0x16, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xd0, 0x0d, 0xa8, 0xf8, 0x4f, 0x09, 0x66, 0x18, 0x35, 0xe0, 0xff, 0x30,
+            0x30, 0x00, 0x00, 0x51, 0x5b, 0xfa, 0x01, 0x07, 0x49, 0x2e, 0xbf, 0x00, 0x00, 0x00,
+            0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ],
+    )
+    .unwrap();
+    client.call("surface.call", json!({
+        "surface_id": viewer["surface_id"], "method": "open", "args": {"items": [{"path": image}], "index": 0}
+    }));
+    wait_for("the image in the remote viewer", || {
+        client
+            .typed_in(&viewer)
+            .contains("Image · 16 × 8")
+            .then_some(())
+    });
+    let mut stream = client.follow(&viewer["session"]);
+    let (screen, _) =
+        paneflow_host::data_stream::read_snapshot(&mut stream, PATIENCE, &|| false).unwrap();
+    let replica = paneflow_host::data_stream::restore_snapshot(
+        &screen,
+        paneflow_host::host::CellSize {
+            width: 8,
+            height: 16,
+        },
+        1000,
+        paneflow_terminal_ghostty::TerminalAppearance::default(),
+    )
+    .unwrap();
+    let graphics = replica.kitty_graphics().unwrap().unwrap();
+    let mut placements = graphics.placements().unwrap();
+    assert!(
+        placements.advance(),
+        "the near terminal replica shows the image"
+    );
+    let image = graphics.image(placements.image_id().unwrap()).unwrap();
+    let info = image.info().unwrap();
+    assert!(info.height >= 8);
+    assert_eq!(info.width, info.height * 2);
+    let pixels = image.pixels().unwrap().unwrap();
+    assert_eq!(&pixels[..3], &[45, 80, 120]);
+}
+
+#[test]
+fn a_type_offered_only_by_the_far_server_keeps_its_state_through_undo() {
+    let near = Machine::start(&[]);
+    let command = format!(
+        "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",
+        fixture()
+    );
+    let far = Machine::scripted(
+        &command,
+        &["--allow-anonymous", "--extra-listen", "tcp://127.0.0.1:0"],
+    );
+    let mut client = Client::of(&near);
+    let catalogue = client.call("surface_type.list", json!({}));
+    assert!(
+        catalogue["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|kind| kind["name"] != "opaque")
+    );
+    let mut far_client = Client::of(&far);
+    wait_for("the far-only type", || {
+        let catalogue = far_client.call("surface_type.list", json!({}));
+        catalogue["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "opaque")
+            .then_some(())
+    });
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "opaque.counter", "host": host}),
+    );
+    let surface = &created["surface_id"];
+    assert_eq!(created["type"], "opaque", "{created}");
+    assert!(created["session"].is_null(), "{created}");
+    let described = client.call("surface.describe", json!({"surface_id": surface}));
+    assert_eq!(described["surface"]["live"], true, "{described}");
+    assert!(
+        described["api"]["methods"]["increment"].is_object(),
+        "{described}"
+    );
+    let reference = client.call(
+        "surface.call",
+        json!({
+            "surface_id": surface, "method": "reserve_bytes"
+        }),
+    );
+    assert_eq!(reference, "counter-bytes");
+    let mut second = Client::of(&near);
+    second.call("workspace.attach", json!({"workspace_id": workspace}));
+    let refused = second.sends(&created, &reference, b"");
+    assert_eq!(refused, (EndCode::RefNotFound, String::new()));
+    let transferred = client.sends(&created, &reference, b"sample bytes both ways");
+    assert_eq!(transferred, (EndCode::Ok, "sample bytes both ways".into()));
+    let increment = |client: &mut Client| {
+        client.call(
+            "surface.call",
+            json!({
+                "surface_id": surface, "method": "increment"
+            }),
+        )
+    };
+    assert_eq!(increment(&mut client), 1);
+    client.call(
+        "surface.close",
+        json!({"surface_id": surface, "undoable_for_secs": 600}),
+    );
+    assert_eq!(client.surfaces(workspace).len(), 1);
+    assert_eq!(far_workspaces(&far), 1);
+    let back = client.call("client.undo_close", json!({}));
+    assert_eq!(back["surface_id"], *surface);
+    assert_eq!(increment(&mut client), 2);
+    let reference = client.call(
+        "surface.call",
+        json!({"surface_id": surface, "method": "reserve_bytes"}),
+    );
+    let stream = client.bytes(&created, &reference);
+    stream.write_all(b"active").unwrap();
+    let mut echoed = [0; 6];
+    (&stream).read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"active");
+    client.call("surface.close", json!({"surface_id": surface}));
+    let end = wait_for("the open stream to close with the surface", || {
+        stream.ended()
+    });
+    assert_eq!(end, EndCode::SurfaceClosed);
+    wait_for("remote block and workspace cleanup", || {
+        (far_workspaces(&far) == 0).then_some(())
+    });
+}
+
+#[test]
+fn ports_of_a_terminal_on_another_host_are_read_and_announced_here() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{}", far.address()));
+    client.open_workspace(near.home.path());
+    let (_link, events) = following(&near, "events.follow");
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host}),
+    );
+    let (session, surface) = (created["session"].clone(), created["surface_id"].clone());
+    let mut stream = client.follow(&session);
+    client.type_in(&session, &format!("\"{}\" listen", fixture()));
+    shows(&mut stream, "fixture listen");
+    client.type_in(&session, "127.0.0.1:0");
+    shows(&mut stream, " listens on ");
+
+    let listed = client.call("surface.ports", json!({"session": session}));
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let port = &listed["ports"][0];
+    assert!(port["port"].as_u64().is_some_and(|port| port > 0));
+    assert_eq!(port["address"], "127.0.0.1");
+    let changed = heard_about(&events, "terminal.ports_changed", &surface);
+    assert_eq!(changed["session"], session);
+    assert_eq!(changed["data"], listed);
+    let mut remote = Client::of(&far);
+    let there = far.sessions()[0]["session"].clone();
+    assert_ne!(there, session);
+    assert_eq!(
+        remote.call("surface.ports", json!({"session": there})),
+        listed
+    );
+}
+
+#[test]
 fn what_a_program_announces_on_another_host_is_told_and_taken_once_here() {
     let (near, far) = (Machine::start(&[]), Machine::listening());
     let mut client = Client::of(&near);
@@ -1712,14 +1948,18 @@ fn a_drop_on_another_server_that_is_cut_or_refused_leaves_nothing_there() {
         },
     );
     shows(&mut stream, "ready");
-    let is_empty = || {
-        wait_for("the far folder is empty", || {
-            std::fs::read_dir(folder.path())
-                .unwrap()
-                .next()
-                .is_none()
-                .then_some(())
-        });
+    let is_empty = |stage, patience| {
+        wait_within(
+            &format!("the far folder is empty after {stage}"),
+            patience,
+            || {
+                std::fs::read_dir(folder.path())
+                    .unwrap()
+                    .next()
+                    .is_none()
+                    .then_some(())
+            },
+        );
     };
     let item = |name: &str| json!({"kind": "file", "name": name, "size": 300_000});
     let refused = client.try_call(
@@ -1735,32 +1975,44 @@ fn a_drop_on_another_server_that_is_cut_or_refused_leaves_nothing_there() {
         asked["send"].as_array().unwrap().clone()
     };
     let one = packed(&[("one", Some(&vec![1; 300_000]))]);
+    let two = packed(&[("two", Some(&vec![2; 300_000]))]);
     let send = drop_two(&mut client);
     assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
     let (code, why) = client.sends(&created, &send[1]["ref"], &packed(&[("two", None)]));
     assert_eq!(code, EndCode::Policy);
     assert!(why.contains("\"two\""), "the reason is told here: {why}");
-    is_empty();
+    is_empty("the second item is refused", PATIENCE);
 
-    let send = drop_two(&mut client);
-    assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
-    let half = client.bytes(&created, &send[1]["ref"]);
-    half.write_all(&one[..one.len() / 2]).unwrap();
+    let send_part_of_two = |client: &mut Client| {
+        let send = drop_two(client);
+        assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
+        let half = client.bytes(&created, &send[1]["ref"]);
+        half.write_all(&two[..two.len() / 2]).unwrap();
+        wait_for("the second file to be staged on the far server", || {
+            std::fs::read_dir(folder.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().join("two").is_file())
+                .then_some(())
+        });
+        half
+    };
+    let half = send_part_of_two(&mut client);
     drop(half);
-    is_empty();
+    is_empty("the client cancels", PATIENCE);
     let shown = client.typed_in(&created);
     assert!(
         !shown.contains("./one") && !shown.contains(".\\one"),
         "{shown}"
     );
 
-    let send = drop_two(&mut client);
-    assert_eq!(client.sends(&created, &send[0]["ref"], &one).0, EndCode::Ok);
-    let half = client.bytes(&created, &send[1]["ref"]);
-    half.write_all(&one[..one.len() / 2]).unwrap();
+    let half = send_part_of_two(&mut client);
     for link in links.lock().unwrap().drain(..) {
         let _ = link.shutdown(Shutdown::Both);
     }
     drop(half);
-    is_empty();
+    is_empty(
+        "the route is cut",
+        PATIENCE + paneflow_wire::data::RESUME_WINDOW,
+    );
 }

@@ -7,8 +7,11 @@ use paneflow_api::history::{
     DETACHED_SURFACES_REVISION, REMOTE_SURFACES_REVISION, SURFACE_TYPES_REVISION,
     TERMINAL_FILES_REVISION,
 };
+use paneflow_api::methods::events::{EVENTS_FOLLOW, TERMINAL_PORTS_CHANGED};
 use paneflow_api::methods::facts::ForegroundProcess;
 use paneflow_api::methods::hosts::Host;
+use paneflow_api::methods::ports::TerminalPorts;
+use paneflow_api::methods::surface_type::SurfaceApi;
 use paneflow_config::schema::SessionId;
 use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream};
 use paneflow_wire::data::{DataStream, InbandScanner, Piece, StreamRead, Ticket};
@@ -26,6 +29,7 @@ use crate::worker_lane::ERR_NOT_FOUND;
 mod heard;
 mod records;
 mod relay;
+mod surface_data;
 mod terminal;
 
 pub(crate) use terminal::{FarChild, FarPty};
@@ -51,7 +55,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FarError {
     pub code: i64,
     pub message: String,
@@ -105,12 +109,97 @@ pub struct FarRequest {
 pub struct FarTerminal {
     pub terminal: Arc<Far>,
     pub types_its_command: bool,
+    pub variant: Option<FarVariant>,
 }
 
 #[derive(Debug)]
 pub struct FarSession {
     pub created: Option<CreatedSession>,
     pub types_its_command: bool,
+    pub variant: Option<FarVariant>,
+    pub block: Option<FarBlock>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FarVariant {
+    pub variant: String,
+    #[serde(default)]
+    pub ui: Vec<String>,
+    #[serde(default)]
+    pub drag: Vec<String>,
+    #[serde(default)]
+    pub drop: Vec<String>,
+    #[serde(skip)]
+    pub api: SurfaceApi,
+}
+
+pub enum FarSurfaceRequest {
+    Actions,
+    Event(paneflow_api::methods::surface::SurfaceEvent),
+    Call {
+        method: String,
+        args: Option<Map<String, Value>>,
+    },
+}
+
+pub(crate) enum FarOpening {
+    Terminal(FarTerminal),
+    Block(FarBlock, FarVariant),
+}
+
+#[derive(Debug)]
+pub struct FarBlock {
+    machine: Arc<Machine>,
+    surface: u64,
+    workspace: u64,
+    host: OnceLock<Weak<SessionHost>>,
+}
+
+impl FarBlock {
+    pub(crate) fn shown_by(&self, host: Weak<SessionHost>) {
+        let _ = self.host.set(host);
+    }
+
+    pub fn request(
+        &self,
+        client: Option<&str>,
+        request: FarSurfaceRequest,
+    ) -> Result<Value, FarError> {
+        self.machine.surface_request(
+            self.surface,
+            client.map(|client| (client, self.workspace, self.host.get())),
+            request,
+        )
+    }
+
+    pub fn stream(&self, stream: crate::worker_lane::SurfaceStream) {
+        surface_data::relay(
+            &self.machine,
+            self.surface,
+            self.workspace,
+            self.host.get(),
+            stream,
+        );
+    }
+}
+
+impl Drop for FarBlock {
+    fn drop(&mut self) {
+        let machine = Arc::clone(&self.machine);
+        let surface = self.surface;
+        let host = self.host.get().cloned();
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-far-surface-close".into())
+            .spawn(move || {
+                machine.close_block(surface, host.as_ref());
+                machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
+                machine.close_if_unused();
+            });
+        if let Err(error) = spawned {
+            self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
+            log::warn!("paneflow-host: could not close remote surface {surface}: {error}");
+        }
+    }
 }
 
 impl From<paneflow_wire::ApiError> for FarError {
@@ -145,6 +234,8 @@ pub struct Machine {
     workspace: Mutex<Option<u64>>,
     terminals: Arc<Terminals>,
     opening: AtomicUsize,
+    live_blocks: AtomicUsize,
+    surface_clients: surface_data::SurfaceClients,
     relays: Arc<Relays>,
 }
 
@@ -211,6 +302,25 @@ pub struct Machines {
 }
 
 impl Machines {
+    pub(crate) fn client_ended(&self, client: &str) {
+        let slots: Vec<_> = lock(&self.known).values().cloned().collect();
+        if !slots.is_empty() {
+            let client = client.to_string();
+            let _ = std::thread::Builder::new()
+                .name("paneflow-far-client-close".into())
+                .spawn(move || {
+                    for slot in slots {
+                        let machine = lock(&slot).machine.upgrade();
+                        if let Some(machine) = machine {
+                            for link in machine.surface_clients.take_client(&client) {
+                                link.close();
+                            }
+                        }
+                    }
+                });
+        }
+    }
+
     fn reach(&self, record: &Host, home: &std::path::Path) -> Result<Arc<Machine>, FarError> {
         let asked_at = Instant::now();
         let slot = Arc::clone(lock(&self.known).entry(record.id.clone()).or_default());
@@ -304,6 +414,11 @@ struct Remote {
     workspace: Option<u64>,
 }
 
+enum Placement {
+    Terminal(Remote),
+    Block { surface: u64, workspace: u64 },
+}
+
 impl Machine {
     fn open(
         record: &Host,
@@ -341,6 +456,9 @@ impl Machine {
         if let Err(error) = link.follow(AGENT_FOLLOW, json!({})) {
             log::warn!("paneflow-host: {label} does not report its agents: {error}");
         }
+        if let Err(error) = link.follow(EVENTS_FOLLOW, json!({"types": [TERMINAL_PORTS_CHANGED]})) {
+            log::debug!("paneflow-host: {label} does not report its ports: {error}");
+        }
         Ok(Self {
             record: record.id.clone(),
             label,
@@ -354,6 +472,8 @@ impl Machine {
             workspace: Mutex::new(None),
             terminals,
             opening: AtomicUsize::new(0),
+            live_blocks: AtomicUsize::new(0),
+            surface_clients: surface_data::SurfaceClients::default(),
             relays: Arc::clone(relays),
         })
     }
@@ -368,7 +488,37 @@ impl Machine {
             .map_err(|error| FarError::answered(&self.label, error))
     }
 
-    fn check(&self, asked: &str) -> Result<(), FarError> {
+    fn surface_request(
+        &self,
+        surface_id: u64,
+        client: Option<(&str, u64, Option<&Weak<SessionHost>>)>,
+        request: FarSurfaceRequest,
+    ) -> Result<Value, FarError> {
+        let (method, params) = match request {
+            FarSurfaceRequest::Actions => ("surface.actions", json!({"surface_id": surface_id})),
+            FarSurfaceRequest::Event(event) => {
+                let (_, workspace, _) =
+                    client.ok_or_else(|| FarError::invalid("a surface event needs a client"))?;
+                (
+                    "surface.event",
+                    json!({"surface_id": surface_id, "workspace_id": workspace, "event": event}),
+                )
+            }
+            FarSurfaceRequest::Call { method, args } => (
+                "surface.call",
+                json!({"surface_id": surface_id, "method": method, "args": args}),
+            ),
+        };
+        if let Some((client, workspace, host)) = client {
+            let link = self.surface_clients.link(self, client, workspace, host)?;
+            link.call(method, params, CALL_TIMEOUT)
+                .map_err(|error| FarError::answered(&self.label, error))
+        } else {
+            self.call(method, params)
+        }
+    }
+
+    fn variant(&self, asked: &str) -> Result<Option<FarVariant>, FarError> {
         let (type_name, short) = match asked.split_once('.') {
             Some((type_name, short)) => (type_name, Some(short)),
             None => (asked, None),
@@ -377,7 +527,7 @@ impl Machine {
             || FarError::not_found(format!("{} has no surface variant {asked}", self.label));
         if self.revision < SURFACE_TYPES_REVISION {
             return if type_name == TERMINAL_TYPE && short.is_none_or(|short| short == "shell") {
-                Ok(())
+                Ok(None)
             } else {
                 Err(missing())
             };
@@ -389,23 +539,23 @@ impl Machine {
             .flatten()
             .find(|known| known["name"] == type_name)
             .ok_or_else(missing)?;
-        let offered = known["variants"].as_array().is_some_and(|variants| {
-            variants
-                .iter()
-                .any(|variant| short.is_none_or(|short| variant["name"] == short))
-        });
-        if !offered {
-            return Err(missing());
-        }
-        if type_name != TERMINAL_TYPE {
-            return Err(FarError::invalid(format!(
-                "only a terminal can start on another machine, not a surface of type {type_name}"
-            )));
-        }
-        Ok(())
+        let offered = known["variants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|variant| short.is_none_or(|short| variant["name"] == short))
+            .ok_or_else(missing)?;
+        let mut variant: FarVariant = serde_json::from_value(offered.clone()).map_err(|_| {
+            FarError::invalid(format!(
+                "{} returned an invalid surface variant",
+                self.label
+            ))
+        })?;
+        variant.api = serde_json::from_value(known["api"].clone()).unwrap_or_default();
+        Ok(Some(variant))
     }
 
-    fn create(&self, asked: &FarRequest) -> Result<Remote, FarError> {
+    fn create(&self, asked: &FarRequest) -> Result<Placement, FarError> {
         if self.revision >= DETACHED_SURFACES_REVISION {
             return self.create_surface(asked);
         }
@@ -432,14 +582,14 @@ impl Machine {
             .as_str()
             .or_else(|| created["manifest"]["session"].as_str())
             .ok_or_else(|| self.unexpected("session.create"))?;
-        Ok(Remote {
+        Ok(Placement::Terminal(Remote {
             session: session.to_owned(),
             surface: None,
             workspace: None,
-        })
+        }))
     }
 
-    fn create_surface(&self, asked: &FarRequest) -> Result<Remote, FarError> {
+    fn create_surface(&self, asked: &FarRequest) -> Result<Placement, FarError> {
         let mut workspace = lock(&self.workspace);
         let held = *workspace;
         let mut into = match held {
@@ -464,14 +614,20 @@ impl Machine {
             created = place(into);
         }
         created.and_then(|created| {
-            let session = created["session"]
-                .as_str()
-                .ok_or_else(|| self.unexpected("surface.create"))?;
-            Ok(Remote {
-                session: session.to_owned(),
-                surface: created["surface_id"].as_u64(),
-                workspace: Some(into),
-            })
+            let surface = created["surface_id"].as_u64();
+            match created["session"].as_str() {
+                Some(session) => Ok(Placement::Terminal(Remote {
+                    session: session.to_owned(),
+                    surface,
+                    workspace: Some(into),
+                })),
+                None => surface
+                    .map(|surface| Placement::Block {
+                        surface,
+                        workspace: into,
+                    })
+                    .ok_or_else(|| self.unexpected("surface.create")),
+            }
         })
     }
 
@@ -526,7 +682,9 @@ impl Machine {
     fn holds_nothing(&self) -> bool {
         let mut terminals = lock(&self.terminals);
         terminals.retain(|_, terminal| terminal.strong_count() > 0);
-        terminals.is_empty() && self.opening.load(Ordering::Acquire) == 0
+        terminals.is_empty()
+            && self.opening.load(Ordering::Acquire) == 0
+            && self.live_blocks.load(Ordering::Acquire) == 0
     }
 
     fn close_if_unused(&self) {
@@ -572,6 +730,42 @@ impl Machine {
         lock(&self.terminals).remove(&remote.session);
         self.close_if_unused();
         closed
+    }
+
+    fn close_block(&self, surface: u64, host: Option<&Weak<SessionHost>>) {
+        let params = json!({"surface_id": surface});
+        loop {
+            match self
+                .link
+                .call("surface.close", params.clone(), CLOSE_TIMEOUT)
+            {
+                Ok(_) => return,
+                Err(error)
+                    if matches!(
+                        crate::client::legacy_code(&error),
+                        ERR_NOT_FOUND | crate::protocol::ERR_SURFACE_GONE
+                    ) =>
+                {
+                    return;
+                }
+                Err(error)
+                    if error.is_transport()
+                        && !self.link.is_closed()
+                        && host
+                            .and_then(Weak::upgrade)
+                            .is_some_and(|host| !host.is_shutting_down()) =>
+                {
+                    std::thread::park_timeout(RECONNECT_FIRST);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "paneflow-host: could not close remote surface {surface} on {}: {error}",
+                        self.label
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     fn stop_terminal(&self, remote: &Remote, retry: bool) -> bool {
@@ -639,6 +833,17 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
                 terminal.hear(payload);
             }
         }
+        LinkEvent::Event {
+            event_type,
+            mut payload,
+        } if event_type == EVENTS_FOLLOW && payload["type"] == TERMINAL_PORTS_CHANGED => {
+            let terminal = payload["session"]
+                .as_str()
+                .and_then(|session| lock(terminals).get(session)?.upgrade());
+            if let Some(terminal) = terminal {
+                terminal.hear_ports(payload["data"].take());
+            }
+        }
         LinkEvent::Disconnected | LinkEvent::Connected { .. } => {
             let held: Vec<_> = lock(terminals).values().filter_map(Weak::upgrade).collect();
             for terminal in held {
@@ -681,6 +886,7 @@ pub struct Far {
     outbox: Mutex<Outbox>,
     changed: Condvar,
     foreground: Mutex<Option<ForegroundProcess>>,
+    ports: Mutex<Option<TerminalPorts>>,
     shown_by: OnceLock<(Weak<SessionHost>, SessionId)>,
 }
 
@@ -708,18 +914,45 @@ impl Far {
         record: &Host,
         home: &std::path::Path,
         asked: &FarRequest,
-    ) -> Result<FarTerminal, FarError> {
+    ) -> Result<FarOpening, FarError> {
         let machine = machines.reach(record, home)?;
-        machine.check(asked.variant.trim())?;
+        let variant = machine.variant(asked.variant.trim())?;
+        if variant.as_ref().is_some_and(|variant| {
+            machine.revision < DETACHED_SURFACES_REVISION
+                && !variant.variant.starts_with("terminal.")
+        }) {
+            return Err(FarError::invalid(format!(
+                "{} cannot place this surface remotely",
+                machine.label
+            )));
+        }
         let opening = Opening::on(&machine);
-        let made = Self::start(&machine, asked);
+        let made = machine.create(asked).and_then(|placed| match placed {
+            Placement::Terminal(remote) => {
+                Self::attach(&machine, remote, true).map(|mut started| {
+                    started.variant = variant;
+                    FarOpening::Terminal(started)
+                })
+            }
+            Placement::Block { surface, workspace } => {
+                let Some(variant) = variant else {
+                    machine.close_block(surface, None);
+                    return Err(machine.unexpected("surface.create"));
+                };
+                machine.live_blocks.fetch_add(1, Ordering::AcqRel);
+                Ok(FarOpening::Block(
+                    FarBlock {
+                        machine: Arc::clone(&machine),
+                        surface,
+                        workspace,
+                        host: OnceLock::new(),
+                    },
+                    variant,
+                ))
+            }
+        });
         drop(opening);
         made.inspect_err(|_| machine.close_if_unused())
-    }
-
-    fn start(machine: &Arc<Machine>, asked: &FarRequest) -> Result<FarTerminal, FarError> {
-        let remote = machine.create(asked)?;
-        Self::attach(machine, remote, true)
     }
 
     fn attach(
@@ -744,6 +977,7 @@ impl Far {
             outbox: Mutex::default(),
             changed: Condvar::new(),
             foreground: Mutex::default(),
+            ports: Mutex::default(),
             shown_by: OnceLock::new(),
             machine: Arc::clone(machine),
         });
@@ -768,6 +1002,7 @@ impl Far {
         Ok(FarTerminal {
             terminal,
             types_its_command,
+            variant: None,
         })
     }
 
@@ -802,6 +1037,70 @@ impl Far {
         self.surface_with_files()?;
         params["session"] = json!(self.remote.session);
         self.machine.call(method, params).map(heard::data)
+    }
+
+    pub(crate) fn surface_request(
+        &self,
+        client: Option<&str>,
+        request: FarSurfaceRequest,
+    ) -> Result<Value, FarError> {
+        let surface_id = self.remote.surface.ok_or_else(|| {
+            FarError::invalid(format!(
+                "{} has no surface for this terminal",
+                self.machine.label
+            ))
+        })?;
+        let caller = client
+            .zip(self.remote.workspace)
+            .map(|(client, workspace)| {
+                (client, workspace, self.shown_by.get().map(|(host, _)| host))
+            });
+        self.machine.surface_request(surface_id, caller, request)
+    }
+
+    pub(crate) fn surface_stream(&self, stream: crate::worker_lane::SurfaceStream) {
+        if let Some((surface, workspace)) = self.remote.surface.zip(self.remote.workspace) {
+            surface_data::relay(
+                &self.machine,
+                surface,
+                workspace,
+                self.shown_by.get().map(|(host, _)| host),
+                stream,
+            );
+        } else {
+            stream.bytes.end(paneflow_wire::bytes::EndCode::RefNotFound);
+        }
+    }
+
+    pub(crate) fn ports(&self, page: Option<(&str, usize)>) -> Result<TerminalPorts, FarError> {
+        let mut params = json!({"session": self.remote.session});
+        if let Some((id, offset)) = page {
+            params["id"] = json!(id);
+            params["offset"] = json!(offset);
+        }
+        let answer = self.machine.call("surface.ports", params)?;
+        decode_ports(answer).ok_or_else(|| {
+            FarError::unreachable(format!(
+                "{} answered with an invalid port list",
+                self.machine.label
+            ))
+        })
+    }
+
+    pub(crate) fn announced_ports(&self) -> Option<TerminalPorts> {
+        lock(&self.ports).clone()
+    }
+
+    fn hear_ports(&self, data: Value) {
+        let Some(ports) = decode_ports(data) else {
+            return;
+        };
+        *lock(&self.ports) = Some(ports.clone());
+        if let Some((host, session)) = self.shown_by.get()
+            && let Some(host) = host.upgrade()
+        {
+            host.announce_ports(session, &ports);
+        }
     }
 
     pub(crate) fn open_bytes(&self, reference: &str) -> Result<ByteStream, FarError> {
@@ -960,4 +1259,8 @@ impl Far {
             );
         }
     }
+}
+
+fn decode_ports(answer: Value) -> Option<TerminalPorts> {
+    serde_json::from_value(heard::data(answer)).ok()
 }

@@ -24,9 +24,11 @@ use paneflow_api::methods::surface_type::{
     AvailableAction, SurfaceType, SurfaceTypeList, SurfaceVariant,
 };
 use paneflow_config::schema::{
-    ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SurfaceDefinition, TERMINAL_SURFACE,
+    ProfileSandbox, SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionId, SurfaceDefinition,
+    TERMINAL_SURFACE,
 };
 use paneflow_host::drawn::Screen;
+use paneflow_host::far::{FarBlock, FarVariant};
 use paneflow_host::host::InheritedSandbox;
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
@@ -250,11 +252,21 @@ pub struct Surfaces {
     streaming: Arc<AtomicUsize>,
     failed_restores: Mutex<HashMap<u64, FailedRestore>>,
     remote_outages: Mutex<HashMap<u64, Availability>>,
+    remote_blocks: Mutex<HashMap<u64, RemoteBlock>>,
+    remote_streams: Mutex<HashMap<u64, streams::OpenStreams>>,
     restored: OnceLock<Restored>,
     saved_sessions: Mutex<HashMap<u64, SavedSession>>,
     unread_sessions: Mutex<HashMap<u64, UnreadSession>>,
     saving_sessions: AtomicBool,
     session_saves: Mutex<()>,
+}
+
+struct RemoteBlock {
+    block: Option<Arc<FarBlock>>,
+    variant: FarVariant,
+    host: String,
+    session: Option<SessionId>,
+    placed: bool,
 }
 
 fn check(described: &SurfaceType) -> Result<(), String> {
@@ -303,6 +315,56 @@ fn check(described: &SurfaceType) -> Result<(), String> {
 }
 
 impl Surfaces {
+    fn remote_blocks(&self) -> MutexGuard<'_, HashMap<u64, RemoteBlock>> {
+        self.remote_blocks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keep_remote_block(
+        &self,
+        surface: u64,
+        block: Option<FarBlock>,
+        variant: FarVariant,
+        host: String,
+        session: Option<SessionId>,
+    ) {
+        self.remote_blocks().insert(
+            surface,
+            RemoteBlock {
+                block: block.map(Arc::new),
+                variant,
+                host,
+                session,
+                placed: false,
+            },
+        );
+    }
+
+    fn remote_block(&self, surface: u64) -> Option<Arc<FarBlock>> {
+        self.remote_blocks()
+            .get(&surface)
+            .and_then(|held| held.block.clone())
+    }
+
+    pub(crate) fn offers_remote(&self, surface: &paneflow_layout::Surface) -> bool {
+        let definition = &surface.definition;
+        self.remote_blocks()
+            .get(&surface.id.get())
+            .is_some_and(|held| {
+                definition.host.as_deref() == Some(held.host.as_str())
+                    && definition.session == held.session
+                    && held
+                        .variant
+                        .variant
+                        .split_once('.')
+                        .is_some_and(|(kind, name)| {
+                            definition.type_name() == kind
+                                && definition.variant.as_deref() == Some(name)
+                        })
+            })
+    }
+
     pub fn with(extra: Vec<Arc<dyn SurfaceDriver>>) -> Self {
         let surfaces = Self::default();
         let built_in: [Arc<dyn SurfaceDriver>; 3] = [
@@ -427,6 +489,15 @@ impl Surfaces {
             drag: variant.map_or_else(Vec::new, |variant| variant.drag.clone()),
             drop: variant.map_or_else(Vec::new, |variant| variant.drop.clone()),
         }
+    }
+
+    pub(crate) fn facts_of(&self, surface: u64, definition: &SurfaceDefinition) -> Facts {
+        let mut facts = self.facts(definition);
+        if let Some(remote) = self.remote_blocks().get(&surface) {
+            facts.drag.clone_from(&remote.variant.drag);
+            facts.drop.clone_from(&remote.variant.drop);
+        }
+        facts
     }
 
     fn changes_to_announce(&self) -> Announce {

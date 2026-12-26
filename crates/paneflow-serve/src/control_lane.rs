@@ -582,12 +582,27 @@ impl WorkerLane for ControlLane {
 
     fn surface_event(
         &self,
+        client: &str,
         workspace: u64,
         surface: u64,
         event: &paneflow_api::methods::surface::SurfaceEvent,
     ) -> Option<Result<bool, LaneError>> {
         let worker = self.worker.upgrade()?;
         let (_, type_name) = type_without_a_process(&worker, surface, Some(workspace))?;
+        use crate::surface_types::methods::{RemoteSurface, remote_error, remote_surface};
+        if let Some(RemoteSurface::Block(block)) = remote_surface(&worker, surface) {
+            if let Some(order) = OrderHold::current() {
+                order.release();
+            }
+            paneflow_wire::step_aside();
+            let request = paneflow_host::far::FarSurfaceRequest::Event(event.clone());
+            return Some(
+                block
+                    .request(Some(client), request)
+                    .map(|response| response["sent"].as_bool().unwrap_or(false))
+                    .map_err(|error| lane_error(remote_error(error))),
+            );
+        }
         let sent = worker
             .surfaces
             .callers
@@ -618,12 +633,17 @@ impl WorkerLane for ControlLane {
             return Ok(None);
         };
         let type_name = shown.type_name();
-        if worker.surfaces.is_process(type_name) || shown.definition.host.is_some() {
+        if worker.surfaces.is_process(type_name) {
             return Ok(None);
         }
         let workspace = state
             .workspace_of_surface(id)
             .map(|workspace| workspace.id.get());
+        if shown.definition.host.is_some() {
+            return Ok(
+                crate::surface_types::methods::remote_surface(&worker, surface).and(workspace),
+            );
+        }
         match worker.surfaces.ready(surface, type_name) {
             Ok(_) => Ok(workspace),
             Err(error) if error.code == paneflow_host::protocol::ERR_SESSION_NOT_LIVE => Ok(None),
@@ -637,9 +657,30 @@ impl WorkerLane for ControlLane {
         link: paneflow_wire::bytes::StreamLink,
         stream: paneflow_host::worker_lane::SurfaceStream,
     ) {
-        match self.worker.upgrade() {
-            Some(worker) => worker.surfaces.serve_stream(surface, link, stream),
-            None => link.end(paneflow_wire::bytes::EndCode::Aborted),
+        let Some(worker) = self.worker.upgrade() else {
+            link.end(paneflow_wire::bytes::EndCode::Aborted);
+            return;
+        };
+        use crate::surface_types::methods::{RemoteSurface, remote_surface};
+        match remote_surface(&worker, surface) {
+            Some(RemoteSurface::Drawn(session)) => {
+                let host = Arc::clone(worker.core.host());
+                worker.surfaces.serve_remote_stream(
+                    &worker,
+                    surface,
+                    link,
+                    stream,
+                    move |stream| host.stream_far_surface(&session, stream),
+                );
+            }
+            Some(RemoteSurface::Block(block)) => {
+                worker
+                    .surfaces
+                    .serve_remote_stream(&worker, surface, link, stream, move |stream| {
+                        block.stream(stream)
+                    })
+            }
+            None => worker.surfaces.serve_stream(surface, link, stream),
         }
     }
 

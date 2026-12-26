@@ -187,6 +187,7 @@ pub trait WorkerLane: Send + Sync {
 
     fn surface_event(
         &self,
+        client: &str,
         workspace: u64,
         surface: u64,
         event: &SurfaceEvent,
