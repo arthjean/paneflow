@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 pub(crate) use paneflow_launch::cwd::run_bounded;
 
 pub(crate) fn open_without_indirect_shares(path: &Path) -> std::io::Result<std::fs::File> {
-    let _shares =
-        paneflow_git::shares::refuse_indirect_shares(path).map_err(std::io::Error::other)?;
+    let _shares = paneflow_git::user_open::refuse_a_hidden_share(path)?;
     paneflow_home::open_for_reading(path)
 }
 

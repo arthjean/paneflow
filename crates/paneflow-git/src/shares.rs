@@ -8,7 +8,7 @@ use std::time::Duration;
 use paneflow_process::{BoundedOutput, Launch, NoNetworkShares, ProcError};
 
 use crate::command::{GitProfile, git};
-use crate::pointers::{is_absent, is_on_a_share};
+use crate::pointers::{is_absent, is_on_a_share, is_openly_on_a_share};
 
 const QUESTION_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
@@ -21,7 +21,7 @@ pub struct SharesRefused {
 }
 
 pub fn refuse_indirect_shares(path: &Path) -> Result<Option<SharesRefused>, String> {
-    if cfg!(windows) && !is_on_a_share(path) {
+    if cfg!(windows) && !is_openly_on_a_share(path) {
         refused_here().map(Some)
     } else {
         Ok(None)

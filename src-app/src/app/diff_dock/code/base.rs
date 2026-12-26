@@ -36,7 +36,14 @@ impl Base {
 }
 
 pub(crate) fn load_base_blocking(path: &Path) -> Base {
-    let Some(parent) = path
+    let checked = match paneflow_git::user_open::place_for_another_program(path) {
+        Ok(checked) => checked,
+        Err(err) => {
+            log::debug!("editor base: {}: {err}", path.display());
+            return Base::None;
+        }
+    };
+    let Some(parent) = checked
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     else {
@@ -97,6 +104,7 @@ fn relative_git_path(toplevel: &Path, path: &Path) -> Option<String> {
     let relative = match path.strip_prefix(toplevel) {
         Ok(relative) => relative.to_path_buf(),
         Err(_) => {
+            let _shares = paneflow_git::user_open::refuse_a_hidden_share(path).ok()?;
             let canonical_top = std::fs::canonicalize(toplevel).ok()?;
             let canonical_path = std::fs::canonicalize(path).ok()?;
             canonical_path

@@ -14,7 +14,7 @@ const PATIENCE: Duration = Duration::from_secs(3);
 
 const ONLY_READ_BY_GIT: &[&str] = &["hooks", "info", "modules"];
 
-const MOST_LINKS: usize = 64;
+pub(crate) const MOST_LINKS: usize = 64;
 
 #[cfg(windows)]
 const NETWORK_DEVICES: &[&str] = &[
@@ -465,7 +465,7 @@ fn followed(path: &Path) -> Followed {
 }
 
 #[cfg(not(windows))]
-fn without_substituted_drives(path: PathBuf) -> PathBuf {
+pub(crate) fn without_substituted_drives(path: PathBuf) -> PathBuf {
     path
 }
 
@@ -488,7 +488,7 @@ pub(crate) fn is_on_a_network_drive(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn without_substituted_drives(mut path: PathBuf) -> PathBuf {
+pub(crate) fn without_substituted_drives(mut path: PathBuf) -> PathBuf {
     for _ in 0..MOST_LINKS {
         match behind_its_substituted_drive(&path) {
             Some(behind) => path = behind,

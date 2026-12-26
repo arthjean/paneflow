@@ -324,6 +324,22 @@ pub(crate) fn is_on_a_share(path: &Path) -> bool {
     names_a_share(&path.to_string_lossy()) || crate::work_tree::is_on_a_network_drive(path)
 }
 
+pub(crate) fn is_openly_on_a_share(path: &Path) -> bool {
+    let named = path.to_string_lossy().replace('/', r"\");
+    let device = [r"\\?\", r"\\.\", r"\??\"]
+        .iter()
+        .find_map(|prefix| named.strip_prefix(prefix));
+    match device {
+        Some(device) => {
+            device
+                .get(..4)
+                .is_some_and(|start| start.eq_ignore_ascii_case(r"UNC\"))
+                || crate::work_tree::is_on_a_network_drive(Path::new(device))
+        }
+        None => is_on_a_share(path),
+    }
+}
+
 fn names_a_share(path: &str) -> bool {
     let path = path.replace('/', r"\");
     let climbs = |part: &str| part.len() > 1 && part.trim_matches([' ', '.']).is_empty();

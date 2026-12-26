@@ -219,11 +219,6 @@ impl CodeView {
             return;
         }
         self.disk_stamp = stamp;
-        if stamp.is_none() {
-            self.state = CodeLoadState::Failed(CodeLoadError::NotFound);
-            cx.notify();
-            return;
-        }
         self.spawn_open(true, cx);
     }
 

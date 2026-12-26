@@ -6843,6 +6843,52 @@ mod tests {
         assert_eq!(*events.borrow(), vec!["open-alternate:main.rs".to_owned()]);
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn hovering_and_clicking_a_local_path_never_visits_the_share_it_hides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let planted = paneflow_git::fixture::LinkToAShare::planted();
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        for name in ["code.rs", "notes.md"] {
+            let link = planted.at(name);
+            let shown = link.display().to_string();
+            let columns: Vec<usize> = (0..shown.chars().count()).collect();
+            let visits = planted.share.visits_during(|| {
+                drop(resolve_hover_links(&shown, Line(0), &columns, None));
+            });
+            assert_eq!(visits, 0, "looking for links in {shown}");
+            terminal.update(cx, |view, _cx| {
+                view.terminal
+                    .write_output(format!("\x1b[2J\x1b[H{shown}\r\n").as_bytes());
+            });
+            settle_until(cx, "the output", |cx| {
+                terminal.read_with(cx, |view, _| {
+                    view.terminal
+                        .session_backend()
+                        .line_text_at(Point::new(0, 0))
+                        .is_some_and(|line| line.text.contains(name))
+                })
+            });
+            let clicked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let sink = clicked.clone();
+            let _subscription = cx.update(|_window, cx| {
+                cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| {
+                    if let TerminalEvent::OpenCodePath { path, .. }
+                    | TerminalEvent::OpenMarkdownPath(path) = event
+                    {
+                        sink.borrow_mut().push(path.clone());
+                    }
+                })
+            });
+            let visits = planted
+                .share
+                .visits_during(|| click_link(&terminal, link_modifiers(), cx));
+            assert_eq!((visits, clicked.take()), (0, vec![link]));
+        }
+    }
+
     #[gpui::test]
     fn a_path_shown_by_another_host_is_never_looked_for_on_this_one(cx: &mut gpui::TestAppContext) {
         fn look_here(

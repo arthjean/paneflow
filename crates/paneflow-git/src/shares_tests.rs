@@ -230,3 +230,26 @@ fn git_never_visits_a_share_a_live_pane_names_after_every_check() {
 
     assert_eq!(visits, 0);
 }
+
+#[test]
+fn git_is_refused_in_a_checked_folder_a_pane_swaps_for_a_link_to_a_share() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let inside = repo.join("inside");
+    write(&inside, "notes.txt", "notes");
+    let alias = bench.at("alias");
+    fixture::link_directory(&inside, &alias);
+    bench.give_to_a_sandbox(&repo);
+    let checked = crate::user_open::place_for_another_program(&alias.join("notes.txt")).unwrap();
+
+    std::fs::remove_dir_all(&inside).unwrap();
+    std::os::windows::fs::symlink_dir(r"\\127.0.0.1\pipe", &inside).unwrap();
+
+    let mut command = crate::command::git(GitProfile::Probe, ["rev-parse", "--show-toplevel"]);
+    command.current_dir(checked.parent().unwrap());
+    let outcome = crate::command::run(command, Duration::from_secs(600), 4096);
+    assert!(
+        matches!(outcome, Err(paneflow_process::ProcError::Refused(_))),
+        "{outcome:?}"
+    );
+}

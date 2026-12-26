@@ -80,6 +80,8 @@ mod tab_text;
 use paneflow_scroll as _;
 mod search;
 mod settings;
+#[cfg(target_os = "windows")]
+mod shell_item;
 mod space_avatar;
 mod space_env;
 mod startup_trace;

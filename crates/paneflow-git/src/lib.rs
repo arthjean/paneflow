@@ -27,6 +27,7 @@ mod snapshot;
 pub mod status;
 pub mod submodules;
 mod unsaved;
+pub mod user_open;
 pub mod work_tree;
 pub mod worktree;
 mod worktree_content;

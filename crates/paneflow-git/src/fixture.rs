@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 use crate::command::{GitProfile, git};
 
 #[cfg(windows)]
+mod link_to_a_share;
+#[cfg(windows)]
 mod watched_share;
+#[cfg(windows)]
+pub use link_to_a_share::LinkToAShare;
 #[cfg(windows)]
 pub use watched_share::WatchedShare;
 

@@ -35,6 +35,22 @@ pub(crate) fn link_reveal(line: Option<u32>, col: Option<u32>) -> Option<FileRev
     })
 }
 
+pub(crate) fn find_file(path: &Path, when_missing: &str) -> Result<(), String> {
+    let _shares = paneflow_git::user_open::refuse_a_hidden_share(path)
+        .map_err(|error| cannot_open(&error, when_missing))?;
+    path.is_file()
+        .then_some(())
+        .ok_or_else(|| when_missing.to_owned())
+}
+
+fn cannot_open(error: &std::io::Error, when_missing: &str) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        when_missing.to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 pub(crate) struct CodeLink {
     pub(crate) path: PathBuf,
     pub(crate) line: Option<u32>,
@@ -73,27 +89,31 @@ impl PaneFlowApp {
             .unwrap_or_default();
         if link_target(setting, alternate) == LinkTarget::ExternalEditor {
             let preference = self.cached_config.external_editor.clone();
-            cx.background_executor()
-                .spawn(async move {
+            cx.spawn(async move |this, cx| {
+                let opened = smol::unblock(move || {
+                    let path = paneflow_git::user_open::path_for_another_program(&path)
+                        .map_err(|error| cannot_open(&error, FILE_NOT_FOUND))?;
                     crate::editor::open_at_location(&path, line, col, preference.as_deref());
+                    Ok::<_, String>(())
                 })
-                .detach();
+                .await;
+                if let Err(reason) = opened {
+                    let _ = this.update(cx, |app, cx| app.show_toast(reason, cx));
+                }
+            })
+            .detach();
             return;
         }
         let root = self.terminal_root(terminal, cx);
         cx.spawn(async move |this, cx| {
             let probe = path.clone();
-            let exists = cx
-                .background_executor()
-                .spawn(async move { probe.is_file() })
-                .await;
+            let found = smol::unblock(move || find_file(&probe, FILE_NOT_FOUND)).await;
             let _ = window.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |app, cx| {
-                    if exists {
+                let _ = this.update(cx, |app, cx| match found {
+                    Ok(()) => {
                         app.open_code_link_in_dock(path, root, link_reveal(line, col), window, cx);
-                    } else {
-                        app.show_toast(FILE_NOT_FOUND, cx);
                     }
+                    Err(reason) => app.show_toast(reason, cx),
                 });
             });
         })

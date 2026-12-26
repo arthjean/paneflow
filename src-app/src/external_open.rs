@@ -69,6 +69,12 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     open_url_impl(url)
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    crate::shell_item::open_with_its_program(path)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     open_target(path.as_os_str())
 }
@@ -78,7 +84,7 @@ fn open_target(target: &std::ffi::OsStr) -> std::io::Result<()> {
     open::that_detached(target)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn open_target(target: &std::ffi::OsStr) -> std::io::Result<()> {
     open::that(target)
 }

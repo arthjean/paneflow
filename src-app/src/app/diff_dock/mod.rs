@@ -23,6 +23,8 @@ pub(crate) use model::{
     DiffDockTab, DiffHover,
 };
 pub(crate) use tab_menu::DiffTabMenu;
+#[cfg(all(test, windows))]
+pub(crate) use tabs::ClosedFileTab;
 pub(crate) use tabs::{ClosedFileTabs, FilePositions};
 
 use gpui::{

@@ -490,11 +490,16 @@ impl PaneFlowApp {
         let probe = closed.path.clone();
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let exists = smol::unblock(move || probe.is_file()).await;
+                let found = smol::unblock(move || {
+                    crate::app::terminal_links::find_file(&probe, "File no longer exists")
+                })
+                .await;
                 cx.update(|cx| {
                     let _ = window.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |app, cx| {
-                            if exists {
+                            if let Err(reason) = found {
+                                app.show_toast(reason, cx);
+                            } else {
                                 app.diff_dock.picker = false;
                                 app.diff_dock.picked = true;
                                 app.open_diff_file_tab_at(
@@ -504,8 +509,6 @@ impl PaneFlowApp {
                                     window,
                                     cx,
                                 );
-                            } else {
-                                app.show_toast("File no longer exists", cx);
                             }
                         });
                     });

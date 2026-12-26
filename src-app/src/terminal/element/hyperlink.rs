@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use paneflow_git::user_open::OpenRefused;
+
 pub use crate::terminal::types::{HyperlinkSource, HyperlinkZone};
 
 pub use paneflow_terminal_ghostty::has_openable_scheme as is_url_scheme_openable;
@@ -136,7 +138,7 @@ fn expand_tilde_path(path_str: &str) -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(rest))
 }
 
-fn resolve_path(path_str: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+fn named_path(path_str: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let candidate = if let Some(expanded) = expand_tilde_path(path_str) {
         expanded
     } else if is_posix_absolute(path_str) || is_windows_absolute(path_str) {
@@ -145,10 +147,23 @@ fn resolve_path(path_str: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         let cwd = cwd?;
         cwd.join(path_str)
     };
-    candidate
-        .canonicalize()
-        .ok()
-        .map(crate::runtime_paths::strip_verbatim_prefix)
+    Some(candidate)
+}
+
+fn existing_file(candidate: &Path) -> Option<PathBuf> {
+    let _shares = match paneflow_git::user_open::refuse_a_hidden_share(candidate) {
+        Ok(shares) => shares,
+        Err(error) => {
+            let is_refused = OpenRefused::behind(&error) == Some(&OpenRefused::LeadsToAShare);
+            return is_refused
+                .then(|| std::path::absolute(candidate).ok())
+                .flatten();
+        }
+    };
+    let found = candidate.canonicalize().ok()?;
+    found
+        .is_file()
+        .then(|| paneflow_git::user_open::in_its_usual_form(found))
 }
 
 fn canonical_has_md_extension(path: &Path) -> bool {
@@ -175,10 +190,7 @@ fn validated_path_candidate(
     if !has_path_separator(path_str) && stem_len(path_str) < MIN_BARE_STEM_LEN {
         return None;
     }
-    let resolved = resolve_path(path_str, cwd)?;
-    if !resolved.is_file() {
-        return None;
-    }
+    let resolved = existing_file(&named_path(path_str, cwd)?)?;
     if !extension_ok(&resolved) {
         return None;
     }
@@ -530,12 +542,9 @@ pub fn match_loose_path(
     project: Option<(&Path, &[String])>,
 ) -> Option<LooseMatch> {
     if let Some(root) = root
-        && let Ok(resolved) = root.join(path).canonicalize()
-        && resolved.is_file()
+        && let Some(found) = existing_file(&root.join(path))
     {
-        return Some(LooseMatch::Unique(
-            crate::runtime_paths::strip_verbatim_prefix(resolved),
-        ));
+        return Some(LooseMatch::Unique(found));
     }
     let wanted = forward_slashes(path);
     if wanted.is_empty() || wanted.split('/').any(|part| part == "..") {
@@ -587,6 +596,31 @@ mod tests {
 
     fn line0() -> crate::terminal::types::Line {
         crate::terminal::types::Line(0)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_name_windows_shortens_keeps_naming_the_checked_file() {
+        let planted = paneflow_git::fixture::LinkToAShare::planted();
+        let folder = planted.folder();
+        fs::create_dir(folder.join("plain")).unwrap();
+        fs::rename(planted.at("moved"), folder.join("plain").join("file.txt")).unwrap();
+        let dotted = PathBuf::from(format!(r"\\?\{}\plain.", folder.display()));
+        fs::create_dir(&dotted).unwrap();
+        fs::write(dotted.join("file.txt"), "checked").unwrap();
+        fs::create_dir(folder.join("real")).unwrap();
+        let spaced = PathBuf::from(format!(r"\\?\{}\real ", folder.display()));
+        std::os::windows::fs::symlink_dir(&dotted, &spaced).unwrap();
+        let link = folder.join("notes.txt");
+        std::os::windows::fs::symlink_file(folder.join("real ").join("file.txt"), &link).unwrap();
+
+        let mut read = None;
+        let visits = planted.share.visits_during(|| {
+            read = existing_file(&link).and_then(|found| fs::read_to_string(found).ok());
+        });
+        fs::remove_dir(&spaced).unwrap();
+        fs::remove_dir_all(&dotted).unwrap();
+        assert_eq!((visits, read.as_deref()), (0, Some("checked")));
     }
 
     fn ascii_map(text: &str) -> Vec<usize> {

@@ -21,6 +21,7 @@ pub(crate) enum CodeLoadError {
     NotFound,
     PermissionDenied,
     NotAFile,
+    Refused { reason: String },
     Io { detail: String },
 }
 
@@ -39,6 +40,7 @@ impl CodeLoadError {
             }
             Self::PermissionDenied => "Permission denied - this file cannot be read.".to_string(),
             Self::NotAFile => "This path is not a file.".to_string(),
+            Self::Refused { reason } => reason.clone(),
             Self::Io { detail } => format!("This file could not be read: {detail}."),
         }
     }
@@ -46,7 +48,11 @@ impl CodeLoadError {
     pub(crate) fn is_retriable(&self) -> bool {
         matches!(
             self,
-            Self::NotFound | Self::PermissionDenied | Self::NotAFile | Self::Io { .. }
+            Self::NotFound
+                | Self::PermissionDenied
+                | Self::NotAFile
+                | Self::Refused { .. }
+                | Self::Io { .. }
         )
     }
 }
@@ -76,8 +82,8 @@ pub(crate) struct DiskText {
 }
 
 pub(crate) fn read_disk_text(path: &Path) -> Result<DiskText, CodeLoadError> {
-    let _shares = paneflow_git::shares::refuse_indirect_shares(path)
-        .map_err(|error| io_error(&std::io::Error::other(error)))?;
+    let _shares =
+        paneflow_git::user_open::refuse_a_hidden_share(path).map_err(|err| io_error(&err))?;
     let path_meta = std::fs::metadata(path).map_err(|err| io_error(&err))?;
     if !path_meta.is_file() {
         return Err(CodeLoadError::NotAFile);
@@ -177,6 +183,11 @@ fn is_read_only(meta: &std::fs::Metadata) -> bool {
 }
 
 pub(crate) fn io_error(err: &std::io::Error) -> CodeLoadError {
+    if let Some(refused) = paneflow_git::user_open::OpenRefused::behind(err) {
+        return CodeLoadError::Refused {
+            reason: refused.to_string(),
+        };
+    }
     match err.kind() {
         ErrorKind::NotFound => CodeLoadError::NotFound,
         ErrorKind::PermissionDenied => CodeLoadError::PermissionDenied,

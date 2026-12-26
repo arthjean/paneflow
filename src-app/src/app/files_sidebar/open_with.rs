@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use paneflow_git::user_open::{OpenRefused, path_for_another_program, place_for_another_program};
+
 pub(crate) const OPEN_WITH_DEFAULT_LABEL: &str = "Open with Default App";
 pub(crate) const OPEN_WITH_LABEL: &str = "Open With";
 
@@ -20,9 +22,11 @@ fn file_manager_name() -> &'static str {
 }
 
 pub(crate) async fn open_with_default_app(path: PathBuf) -> Result<(), String> {
-    smol::unblock(move || crate::external_open::open_path(&path))
-        .await
-        .map_err(|error| format!("Couldn't open with the default app: {error}"))
+    smol::unblock(move || {
+        path_for_another_program(&path).and_then(|path| crate::external_open::open_path(&path))
+    })
+    .await
+    .map_err(|error| explained("Couldn't open with the default app", &error))
 }
 
 pub(crate) async fn open_in_editor(
@@ -32,15 +36,17 @@ pub(crate) async fn open_in_editor(
 ) -> Result<(), String> {
     let name = crate::app::workspace_ops::editor_toast_label(label);
     let launch = smol::unblock(move || {
+        let path = path_for_another_program(&path)?;
         let binary = crate::app::workspace_ops::resolve_editor_binary(command);
         let mut launch = std::process::Command::new(binary);
         if let Some(parent) = path.parent() {
             launch.current_dir(parent);
         }
         launch.arg(&path);
-        launch
+        Ok(launch)
     })
-    .await;
+    .await
+    .map_err(|error| explained(&format!("Couldn't open in {name}"), &error))?;
     match crate::external_open::run_workspace_command(launch).await {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!(
@@ -51,9 +57,23 @@ pub(crate) async fn open_in_editor(
 }
 
 pub(crate) async fn reveal_in_file_manager(path: PathBuf) -> Result<(), String> {
-    reveal(&path)
-        .await
-        .map_err(|error| format!("Couldn't reveal in {}: {error}", file_manager_name()))
+    let revealed = async {
+        let path = smol::unblock(move || place_for_another_program(&path)).await?;
+        reveal(&path).await
+    };
+    revealed.await.map_err(|error| {
+        explained(
+            &format!("Couldn't reveal in {}", file_manager_name()),
+            &error,
+        )
+    })
+}
+
+fn explained(what_failed: &str, error: &std::io::Error) -> String {
+    match OpenRefused::behind(error) {
+        Some(refused) => refused.to_string(),
+        None => format!("{what_failed}: {error}"),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -70,29 +90,9 @@ async fn reveal(path: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "windows")]
 async fn reveal(path: &Path) -> std::io::Result<()> {
-    let path = crate::runtime_paths::strip_verbatim_prefix(path.to_path_buf());
+    let path = path.to_path_buf();
     log::info!("workspace reveal: {}", path.display());
-    smol::unblock(move || select_in_explorer(&path)).await
-}
-
-#[cfg(target_os = "windows")]
-fn select_in_explorer(path: &Path) -> std::io::Result<()> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
-
-    let name = windows::core::HSTRING::from(path);
-    let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let mut item: *mut ITEMIDLIST = std::ptr::null_mut();
-    let outcome = unsafe { SHParseDisplayName(&name, None, &mut item, 0, None) }
-        .and_then(|()| unsafe { SHOpenFolderAndSelectItems(item, None, 0) });
-    if !item.is_null() {
-        unsafe { ILFree(Some(item)) };
-    }
-    if entered {
-        unsafe { CoUninitialize() };
-    }
-    outcome.map_err(|error| std::io::Error::other(error.message()))
+    smol::unblock(move || crate::shell_item::select_in_explorer(&path)).await
 }
 
 #[cfg(target_os = "linux")]
@@ -192,6 +192,41 @@ mod tests {
         assert!(
             message.starts_with("Couldn't reveal in File Explorer: "),
             "{message}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn no_other_program_is_sent_to_a_share_hidden_behind_a_local_file() {
+        let planted = paneflow_git::fixture::LinkToAShare::planted();
+        let link = planted.at("notes.txt");
+        let mut answers = Vec::new();
+        let visits = planted.share.visits_during(|| {
+            answers = vec![
+                smol::block_on(open_in_editor(link.clone(), "sort", "Open in Sort")),
+                smol::block_on(open_with_default_app(link.clone())),
+                smol::block_on(reveal_in_file_manager(link.clone())),
+                smol::block_on(reveal_in_file_manager(link.join("below.txt"))),
+            ];
+        });
+        let reason = "This path is on your computer but leads to a network share, so Paneflow \
+                      didn't open it.";
+        assert_eq!((visits, answers), (0, vec![Err(reason.to_owned()); 4]));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_revealed_link_is_shown_where_it_is_in_its_real_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let real =
+            crate::runtime_paths::strip_verbatim_prefix(folder.path().canonicalize().unwrap());
+        let inside = real.join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        paneflow_git::fixture::link_directory(&inside, &real.join("alias"));
+        std::os::windows::fs::symlink_file(real.join("gone.txt"), inside.join("link.txt")).unwrap();
+        assert_eq!(
+            place_for_another_program(&real.join("alias").join("link.txt")).unwrap(),
+            inside.join("link.txt")
         );
     }
 

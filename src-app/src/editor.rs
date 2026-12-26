@@ -9,6 +9,7 @@ enum EditorKind {
     Zed,
     Sublime,
     VimFamily,
+    GVim,
     Helix,
     Emacs,
     VisualStudio,
@@ -27,7 +28,8 @@ impl EditorKind {
             "code" | "code-insiders" | "codium" | "cursor" => Self::VsCodeLike,
             "zed" | "zed-preview" | "zed-nightly" => Self::Zed,
             "subl" | "sublime_text" => Self::Sublime,
-            "nvim" | "vim" | "vi" | "nvim-qt" | "gvim" | "mvim" => Self::VimFamily,
+            "nvim" | "vim" | "vi" | "nvim-qt" | "mvim" => Self::VimFamily,
+            "gvim" => Self::GVim,
             "hx" | "helix" => Self::Helix,
             "emacs" | "emacsclient" => Self::Emacs,
             "devenv" => Self::VisualStudio,
@@ -53,6 +55,13 @@ impl EditorKind {
                     args.push(format!("+{l}"));
                 }
                 args.push(path_str);
+                args
+            }
+            Self::GVim => {
+                let mut args = Self::VimFamily.argv_for(path, line, col);
+                if cfg!(windows) {
+                    args.insert(0, "--literal".to_string());
+                }
                 args
             }
             Self::Emacs => {
@@ -372,6 +381,55 @@ mod tests {
     fn argv_vim_uses_plus_line_no_col() {
         let args = EditorKind::VimFamily.argv_for(p("/tmp/x.rs"), Some(42), Some(7));
         assert_eq!(args, vec!["+42".to_string(), "/tmp/x.rs".to_string()]);
+    }
+
+    #[test]
+    fn gvim_reads_brackets_in_a_windows_path_as_they_are_written() {
+        let args = EditorKind::from_binary_name("gvim.exe").argv_for(p("n[ab].rs"), Some(4), None);
+        let expected: &[&str] = if cfg!(windows) {
+            &["--literal", "+4", "n[ab].rs"]
+        } else {
+            &["+4", "n[ab].rs"]
+        };
+        assert_eq!(args, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_wrapper_passes_the_exact_path_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let wrapper = folder.path().join("wrapper.cmd");
+        std::fs::write(
+            &wrapper,
+            "@\"%SystemRoot%\\System32\\sort.exe\" %* > \"%~dp0got.tmp\"\r\n\
+             @ren \"%~dp0got.tmp\" got.txt\r\n",
+        )
+        .unwrap();
+        let got = folder.path().join("got.txt");
+        for (checked, lookalike) in [
+            ("n[ab].txt", "na.txt"),
+            ("n%OS%.txt", "nWindows_NT.txt"),
+            ("one&two.txt", "one"),
+            ("one^two.txt", "onetwo.txt"),
+            ("one!OS!.txt", "oneWindows_NT.txt"),
+            ("one two,three;four=(1).txt", "one"),
+        ] {
+            std::fs::write(folder.path().join(lookalike), "lookalike").unwrap();
+            std::fs::write(folder.path().join(checked), "checked").unwrap();
+            let args = EditorKind::Unknown.argv_for(&folder.path().join(checked), None, None);
+            assert!(try_spawn(&wrapper.to_string_lossy(), &args));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !got.exists() {
+                assert!(std::time::Instant::now() < deadline, "{checked}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(
+                std::fs::read_to_string(&got).unwrap().trim(),
+                "checked",
+                "{checked}"
+            );
+            std::fs::remove_file(&got).unwrap();
+        }
     }
 
     #[test]

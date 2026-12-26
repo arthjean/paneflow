@@ -656,3 +656,77 @@ fn a_kotlin_file_opens_colored_in_the_editor_and_its_minimap(cx: &mut TestAppCon
         }
     });
 }
+
+#[cfg(windows)]
+mod hidden_shares {
+    use paneflow_git::fixture::LinkToAShare;
+
+    use super::*;
+
+    const REASON: &str =
+        "This path is on your computer but leads to a network share, so Paneflow didn't open it.";
+
+    fn failure(opened: &mut Opened<'_>) -> Option<String> {
+        opened
+            .view
+            .read_with(opened.cx, |view, _| match &view.state {
+                CodeLoadState::Failed(error) => Some(error.message()),
+                _ => None,
+            })
+    }
+
+    #[gpui::test]
+    fn no_kind_of_preview_visits_a_share_hidden_behind_a_local_file(cx: &mut TestAppContext) {
+        let planted = LinkToAShare::planted();
+        for name in [
+            "main.rs",
+            "notes.md",
+            "data.csv",
+            "shot.png",
+            "logo.svg",
+            "files.zip",
+            "tool.exe",
+        ] {
+            let link = planted.at(name);
+            let mut shown = None;
+            let visits = planted.share.visits_during(|| {
+                let mut opened = open_path(cx, tempfile::tempdir().expect("tempdir"), link);
+                settle(&mut opened);
+                shown = failure(&mut opened);
+                stop_watching(&mut opened);
+            });
+            assert_eq!((visits, shown.as_deref()), (0, Some(REASON)), "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_shown_file_swapped_for_a_link_never_visits_the_share(cx: &mut TestAppContext) {
+        let planted = LinkToAShare::planted();
+        for (name, bytes) in [
+            ("main.rs", b"fn main() {}\n".to_vec()),
+            ("shot.png", png_bytes(4, 4)),
+        ] {
+            let path = planted.folder().join(name);
+            std::fs::write(&path, bytes).expect("seed");
+            let mut opened = open_path(cx, tempfile::tempdir().expect("tempdir"), path);
+            settle(&mut opened);
+            assert_eq!(failure(&mut opened), None, "{name}");
+            let mut shown = None;
+            let visits = planted.share.visits_during(|| {
+                planted.at(name);
+                opened.view.update(opened.cx, |view, cx| {
+                    if view.preview_active() {
+                        view.preview_disk_changed(FileStamp::read(&view.path), cx);
+                    } else {
+                        let read = super::super::disk_sync::read_for_reload(&view.path);
+                        view.disk_unreadable(read.err().expect("a refused read"), false, cx);
+                    }
+                });
+                settle(&mut opened);
+                shown = failure(&mut opened);
+            });
+            assert_eq!((visits, shown.as_deref()), (0, Some(REASON)), "{name}");
+            stop_watching(&mut opened);
+        }
+    }
+}

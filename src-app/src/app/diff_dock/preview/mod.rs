@@ -134,8 +134,8 @@ pub(crate) enum OpenedFile {
 pub(crate) type FileOpenOutcome = Result<OpenedFile, CodeLoadError>;
 
 pub(crate) fn open_file_blocking(path: &Path, syntax: DiffSyntax) -> FileOpenOutcome {
-    let _shares = paneflow_git::shares::refuse_indirect_shares(path)
-        .map_err(|error| io_error(&std::io::Error::other(error)))?;
+    let _shares =
+        paneflow_git::user_open::refuse_a_hidden_share(path).map_err(|err| io_error(&err))?;
     let meta = std::fs::metadata(path).map_err(|err| io_error(&err))?;
     if meta.is_dir() {
         return Err(CodeLoadError::NotAFile);

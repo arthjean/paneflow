@@ -2,6 +2,8 @@ mod accounts;
 mod activity;
 mod create_close;
 mod groups;
+#[cfg(windows)]
+mod hidden_shares;
 mod ids;
 mod key_modes;
 mod keyboard_copy;

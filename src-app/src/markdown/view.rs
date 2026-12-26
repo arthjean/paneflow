@@ -850,6 +850,8 @@ enum ReadOutcome {
     Bytes(Vec<u8>),
     TooLarge(usize),
     Symlink,
+    #[cfg(windows)]
+    Refused(String),
     NotFound,
     Other(std::io::Error),
 }
@@ -890,9 +892,9 @@ fn read_no_follow(path: &std::path::Path) -> ReadOutcome {
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
         };
 
-        let _shares = match paneflow_git::shares::refuse_indirect_shares(path) {
+        let _shares = match paneflow_git::user_open::refuse_a_hidden_share(path) {
             Ok(shares) => shares,
-            Err(error) => return ReadOutcome::Other(std::io::Error::other(error)),
+            Err(error) => return ReadOutcome::Refused(error.to_string()),
         };
         let file = match std::fs::OpenOptions::new()
             .read(true)
@@ -942,6 +944,8 @@ fn load_from_disk(path: &std::path::Path) -> (Option<Vec<MdNode>>, Option<Shared
                 Some("File path was replaced by a symlink - refusing to read.".into()),
             );
         }
+        #[cfg(windows)]
+        ReadOutcome::Refused(reason) => return (None, Some(reason.into())),
         ReadOutcome::NotFound => return (None, Some("File deleted".into())),
         ReadOutcome::Other(e) => return (None, Some(format!("Could not read file: {}", e).into())),
     };
@@ -1266,14 +1270,22 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.executor().allow_parking();
-        let share = paneflow_git::fixture::WatchedShare::open();
-        assert!(share.this_computer_serves_it());
-        let data = std::env::var_os("ProgramData").unwrap();
-        let folder = tempfile::tempdir_in(data).unwrap();
-        let parent = folder.path().join("parent");
-        std::os::windows::fs::symlink_file(share.path().replace('/', r"\"), &parent).unwrap();
-        let path = parent.join("notes.md");
-        let visits = share.visits_during(|| {
+        let planted = paneflow_git::fixture::LinkToAShare::planted();
+        for path in [
+            planted.at("notes.md"),
+            planted.at("parent").join("notes.md"),
+        ] {
+            opens_no_indirect_share(&planted, path, cx);
+        }
+    }
+
+    #[cfg(windows)]
+    fn opens_no_indirect_share(
+        planted: &paneflow_git::fixture::LinkToAShare,
+        path: std::path::PathBuf,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let visits = planted.share.visits_during(|| {
             let (view, cx) = cx.add_window_view(|_window, cx| MarkdownView::open(path, cx));
             let deadline = Instant::now() + Duration::from_secs(30);
             while view.read_with(cx, |view, _| view.error.as_deref() == Some("Loading...")) {
@@ -1281,9 +1293,14 @@ mod tests {
                 cx.run_until_parked();
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(view.read_with(cx, |view, _| view.error.is_some()));
+            assert_eq!(
+                view.read_with(cx, |view, _| view.error.clone()).as_deref(),
+                Some(
+                    "This path is on your computer but leads to a network share, so Paneflow \
+                     didn't open it."
+                )
+            );
         });
-        fs::remove_file(&parent).unwrap();
         assert_eq!(visits, 0, "opening Markdown contacted an indirect share");
     }
 
