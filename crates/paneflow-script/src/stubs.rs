@@ -605,6 +605,10 @@ function paneflow.client.queue(name, args, options) end
 ---@return paneflow.client.server.handle
 function paneflow.client.server(name) end
 
+---List the server names supplied by the client that started this action, in the order it supplied them.
+---@return string[]
+function paneflow.client.servers() end
+
 ---@class paneflow.ui
 paneflow.ui = {}
 

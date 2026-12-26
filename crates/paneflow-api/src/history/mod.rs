@@ -3,6 +3,7 @@ mod answered_pings;
 mod arrangement;
 mod availability;
 mod client_scripts;
+mod client_server_names;
 mod data_streams;
 mod detached_surfaces;
 mod event_schemas;
@@ -37,7 +38,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = answered_pings::REVISION;
+pub const API_REVISION: u32 = client_server_names::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -263,6 +264,7 @@ impl History {
                 moved_surfaces::revision(),
                 terminal_files::revision(),
                 answered_pings::revision(),
+                client_server_names::revision(),
             ],
         }
     }

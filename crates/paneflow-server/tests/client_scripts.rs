@@ -747,10 +747,12 @@ fn every_way_to_ask_a_client_is_announced_with_its_requester_and_its_outcome() {
 #[test]
 fn an_action_reads_who_asked_and_reaches_a_named_client_and_another_server_through_it() {
     let bench = Bench::open(
-        "paneflow.action{ name = 'where', title = 'Where', args = { n = 'integer?' },\n\
+        "assert(#paneflow.client.servers() == 0)\n\
+         paneflow.action{ name = 'where', title = 'Where', args = { n = 'integer?' },\n\
            run = function(ctx, args)\n\
              return { workspace = ctx.workspace_id, surface = ctx.surface_id, origin = ctx.origin,\n\
-                      client = ctx.client_id, server = ctx.server, n = args.n }\n\
+                      client = ctx.client_id, server = ctx.server, n = args.n,\n\
+                      names = table.concat(paneflow.client.servers(), ',') }\n\
            end }\n\
          paneflow.action{ name = 'remote', title = 'Remote', run = function()\n\
              local answer, why = paneflow.client.server('build').call('system.ping', { a = 1 })\n\
@@ -766,7 +768,10 @@ fn an_action_reads_who_asked_and_reaches_a_named_client_and_another_server_throu
            end }",
     );
     let (mut client, mut app) = (bench.client(None), bench.client(None));
-    let servers = json!([{"name": "build", "id": "srv-1"}]);
+    let servers = json!([
+        {"name": "workstation", "id": "srv-2"},
+        {"name": "build", "id": "srv-1"},
+    ]);
     let seen = bench.act(
         &mut client,
         "where",
@@ -777,9 +782,11 @@ fn an_action_reads_who_asked_and_reaches_a_named_client_and_another_server_throu
         seen["result"],
         json!({
             "workspace": bench.workspace, "surface": bench.surface, "origin": "palette",
-            "client": client.client_id(), "server": "build", "n": 4,
+            "client": client.client_id(), "server": "build", "n": 4, "names": "workstation,build",
         })
     );
+    let other = bench.act(&mut app, "where", json!({}));
+    assert_eq!(other["result"]["names"], "", "{other}");
     let listed = asked(&mut client, "action.list", json!({}));
     let schema = listed["actions"]
         .as_array()

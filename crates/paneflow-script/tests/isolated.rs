@@ -429,6 +429,7 @@ const COUNTED_BY_THE_PATTERN_BUDGET: &[&str] = &[
     "string.match",
 ];
 const CAPPED_IN_VALUES_OR_BYTES: &[&str] = &[
+    "paneflow.client.servers",
     "paneflow.json.array",
     "paneflow.json.decode",
     "paneflow.json.encode",

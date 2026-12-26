@@ -1384,6 +1384,25 @@ async fn queue(
     }
 }
 
+fn servers(lua: &Lua, (): ()) -> mlua::Result<Table> {
+    let shared = shared(lua)?;
+    let names = current_task(&shared)
+        .and_then(|task| {
+            let tasks = shared.tasks.borrow();
+            let scope = tasks.get(&task)?;
+            scope.client_id.as_ref()?;
+            Some(
+                scope
+                    .servers
+                    .iter()
+                    .map(|server| server.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    lua.create_sequence_from(names)
+}
+
 fn server(lua: &Lua, name: String) -> mlua::Result<Table> {
     let shared = shared(lua)?;
     let found = current_task(&shared).and_then(|task| {
@@ -1464,6 +1483,7 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Re
         crate::guard::guarded(guard, "paneflow.client.queue", queue)?,
     )?;
     client.set("server", lua.create_function(server)?)?;
+    client.set("servers", lua.create_function(servers)?)?;
     paneflow.set("client", client)?;
     Ok(())
 }
