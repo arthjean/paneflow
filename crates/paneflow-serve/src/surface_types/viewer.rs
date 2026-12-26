@@ -3,15 +3,17 @@ mod preview;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
-    OpenFormat, OpenRank, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
+    INLINE_DATA, OpenFormat, OpenRank, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
 };
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend};
 use paneflow_config::schema::SurfaceDefinition;
@@ -29,6 +31,7 @@ use crate::registry::ServeError;
 
 const STATE: &str = "viewer.json";
 const UPLOAD: &str = "content";
+const DROPPED_TEXT: &str = "Dropped text";
 const MAX_SAVED: u64 = 4 * 1024 * 1024;
 const MAX_DROP: u64 = 100_000_000;
 const MAX_STORED: u64 = 2 * 1024 * 1024 * 1024;
@@ -84,6 +87,8 @@ fn items_schema(open: bool) -> Value {
     });
     if open {
         properties["index"] = json!({"type": "integer", "minimum": 0});
+    } else {
+        properties["items"]["items"]["properties"]["data"]["description"] = json!(INLINE_DATA);
     }
     json!({"type": "object", "required": ["items"], "properties": properties, "additionalProperties": false})
 }
@@ -191,7 +196,7 @@ impl Item {
             .as_deref()
             .or_else(|| self.path.as_deref()?.file_name()?.to_str())
             .unwrap_or(if self.data.is_some() {
-                "Dropped text"
+                DROPPED_TEXT
             } else {
                 "Untitled item"
             })
@@ -266,6 +271,7 @@ enum ReceivedContent {
         _temporary: Option<RetainedFile>,
     },
     Folder(RetainedFolder),
+    Inline(Vec<u8>),
 }
 
 struct Space {
@@ -554,14 +560,18 @@ impl RunningSurface for Running {
                 if !item.supported() {
                     return Ok(json!({"declined": true}));
                 }
-                if item.path.is_some() || item.data.is_some() {
+                let upload = if let Some(encoded) = item.data.take() {
+                    item.name.get_or_insert_with(|| DROPPED_TEXT.into());
+                    Some(Arc::new(self.decode(&encoded)?))
+                } else if item.path.is_some() {
                     item.check()?;
-                    lock(&self.view).replace(vec![item], 0, None);
-                    self.handle.changed();
-                    Ok(json!({}))
+                    None
                 } else {
-                    self.await_drop(item, caller)
-                }
+                    return self.await_drop(item, caller);
+                };
+                lock(&self.view).replace(vec![item], 0, upload);
+                self.handle.changed();
+                Ok(json!({}))
             }
             _ => Err(show_error("Unknown viewer method.")),
         }
@@ -677,6 +687,9 @@ impl RunningSurface for Running {
                     io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file())
                         .map_err(show_error)?;
                 }
+                ReceivedContent::Inline(bytes) => {
+                    output.file().write_all(bytes).map_err(show_error)?;
+                }
                 ReceivedContent::Folder(retained) => {
                     let share = self.budget.share().map_err(show_error)?;
                     let plan =
@@ -706,6 +719,15 @@ impl RunningSurface for Running {
 }
 
 impl Running {
+    fn decode(&self, encoded: &str) -> Result<Received, ServeError> {
+        let bytes = STANDARD.decode(encoded).map_err(show_error)?;
+        let space = Space::take(&self.stored, bytes.len() as u64)?;
+        Ok(Received {
+            content: ReceivedContent::Inline(bytes),
+            _space: space,
+        })
+    }
+
     fn await_drop(&self, item: Item, caller: Option<SurfaceCaller>) -> Result<Value, ServeError> {
         if !matches!(item.kind.as_deref(), Some("file" | "directory")) {
             return Err(show_error(
@@ -871,6 +893,14 @@ impl Frame {
         }
         if let Some(upload) = &self.upload {
             return match &upload.content {
+                ReceivedContent::Inline(bytes) => preview::file(
+                    Cursor::new(bytes),
+                    Path::new(item.title()),
+                    None,
+                    self.offset,
+                    rows,
+                    cols,
+                ),
                 ReceivedContent::File { file, .. } => preview::file(
                     lock(file).try_clone()?,
                     Path::new(item.title()),

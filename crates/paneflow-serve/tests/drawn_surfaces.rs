@@ -863,7 +863,7 @@ fn a_surface_that_is_starting_keeps_no_other_request_of_the_connection_waiting()
 }
 
 #[test]
-fn a_drawn_surface_of_another_host_is_refused_and_starts_nothing_there() {
+fn a_refused_or_misdirected_drawn_surface_starts_nothing_on_another_host() {
     let (near, far) = (Bench::open(), Bench::open());
     let door = remote_front_door(
         Arc::clone(far.server.as_ref().unwrap().worker().core.host()),
@@ -889,26 +889,55 @@ fn a_drawn_surface_of_another_host_is_refused_and_starts_nothing_there() {
     )["host"]["id"]
         .clone();
     let before = layout(&link);
-    for variant in ["roster", "roster.plain"] {
+    let there = far.client().0;
+    let refuses = |host: &Value, variant: &str, options: Value, beside: u64, code: &str| {
         let refused = link
             .call(
                 "surface.create",
-                json!({"variant": variant, "host": host, "surface_id": shown.terminal}),
+                json!({"variant": variant, "host": host, "options": options,
+                    "surface_id": beside}),
                 WAIT,
             )
             .unwrap_err();
-        assert_eq!(refused.code, "bad_request", "{refused}");
-        assert!(
-            refused
-                .message
-                .contains("only a terminal can start on another machine"),
-            "{refused}"
-        );
+        assert_eq!(refused.code, code, "{variant}: {refused}");
+        assert_eq!(layout(&link), before, "{variant}");
+        assert_eq!(far.roster.starts.load(Ordering::Acquire), 0, "{variant}");
+        assert_eq!(near.roster.starts.load(Ordering::Acquire), 0, "{variant}");
+        let sessions = call(&there, "session.list", json!({}));
+        assert_eq!(sessions["sessions"], json!([]), "{variant}");
+    };
+    let terminal = shown.terminal;
+    refuses(&host, "roster.missing", json!({}), terminal, "not_found");
+    refuses(&host, "roster", json!({"cube": 1}), terminal, "bad_request");
+    refuses(&host, "roster.plain", json!({}), u64::MAX, "bad_request");
+    refuses(
+        &json!("host:none"),
+        "roster",
+        json!({}),
+        terminal,
+        "not_found",
+    );
+    far.remove();
+    for variant in ["roster", "roster.plain"] {
+        refuses(&host, variant, json!({}), terminal, "not_found");
     }
-    assert_eq!(layout(&link), before);
+    far.offer_again();
+
+    let here = create(&link, terminal, "roster");
+    shows(&link, &session_of(&link, here), "> Ada");
+    assert_eq!(near.roster.starts.load(Ordering::Acquire), 1);
     assert_eq!(far.roster.starts.load(Ordering::Acquire), 0);
-    let there = call(&far.client().0, "session.list", json!({}));
-    assert_eq!(there["sessions"], json!([]));
+    for (variant, starts) in [("roster", 1), ("roster.plain", 2)] {
+        let made = call(
+            &link,
+            "surface.create",
+            json!({"variant": variant, "host": host, "surface_id": terminal}),
+        );
+        assert_eq!(made["host"], host, "{made}");
+        shows(&link, made["session"].as_str().unwrap(), "> Ada");
+        assert_eq!(far.roster.starts.load(Ordering::Acquire), starts);
+    }
+    assert_eq!(near.roster.starts.load(Ordering::Acquire), 1);
 }
 
 #[test]

@@ -3,6 +3,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use paneflow_serve::surface_types::Restored;
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Value, json};
@@ -62,6 +64,10 @@ fn pane(client: &mut Client, variant: &str, path: Option<&Path>) -> Value {
     )
 }
 
+fn inline(content: impl AsRef<[u8]>) -> Value {
+    json!({"kind": "data", "data": STANDARD.encode(content)})
+}
+
 fn show(client: &mut Client, made: &Value, items: Value, index: usize) {
     ok(
         client,
@@ -91,6 +97,23 @@ fn visible(client: &mut Client, made: &Value, expected: &str) -> String {
         assert!(
             Instant::now() < deadline,
             "wanted {expected:?}; saw {read:?}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn scrolls_to(client: &mut Client, made: &Value, expected: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = ok(client, "surface.read", json!({"session": made["session"]}));
+        if read["text"].as_str().unwrap_or_default().contains(expected) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {expected:?} in {read}");
+        ok(
+            client,
+            "surface.send_text",
+            json!({"session": made["session"], "text": "j"}),
         );
         std::thread::sleep(Duration::from_millis(40));
     }
@@ -354,9 +377,20 @@ fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() 
     }), WAIT);
     assert!(declined.is_err(), "{declined:?}");
     visible(&mut client, &made, "folder entry marker.txt");
-    drop(
-        &mut client,
-        json!([{"kind":"data","data":"initial text marker"}]),
+    drop(&mut client, json!([inline("initial text marker")]));
+    visible(&mut client, &made, "initial text marker");
+    let unencoded = client.call(
+        "surface.call",
+        json!({"surface_id": made["surface_id"], "method": "drop", "args": {
+            "items": [{"kind": "data", "data": "text that is not encoded"}]
+        }}),
+        WAIT,
+    );
+    assert!(
+        unencoded.as_ref().is_err_and(|error| {
+            error["code"] == "bad_request" && error.to_string().contains("base64")
+        }),
+        "{unencoded:?}"
     );
     visible(&mut client, &made, "initial text marker");
 
@@ -369,7 +403,13 @@ fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() 
     let replaced_stream = open_stream(&*bench.endpoint(), issued).unwrap();
     drop(
         &mut client,
-        json!([{"kind":"data","data":"replacement text marker"}, {"kind":"data","data":"ignored second item"}]),
+        json!([
+            inline(format!(
+                "replacement text marker\n{}replacement last line",
+                "Scroll through this line.\n".repeat(60)
+            )),
+            inline("ignored second item")
+        ]),
     );
     assert_ne!(replaced_stream.wait_for_the_end(), EndCode::Ok);
     let replaced = visible(&mut client, &made, "replacement text marker");
@@ -390,7 +430,12 @@ fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() 
     let reference = pending["send"][0]["ref"].as_str().unwrap();
     let issued = ticket(&mut client, made["surface_id"].as_u64().unwrap(), reference);
     let stream = open_stream(&*bench.endpoint(), issued).unwrap();
-    archive.pack(&mut &stream).unwrap();
+    let mut packed = Vec::new();
+    archive.pack(&mut packed).unwrap();
+    let (last, first) = packed.split_last().unwrap();
+    stream.write_all(first).unwrap();
+    scrolls_to(&mut client, &made, "replacement last line");
+    stream.write_all(&[*last]).unwrap();
     stream.finish_writing();
     assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
     visible(&mut client, &made, content);
@@ -398,6 +443,81 @@ fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() 
     std::mem::drop(client);
     bench.restart();
     visible(&mut bench.client(), &made, content);
+}
+
+#[test]
+fn inline_content_is_shown_by_its_type_and_survives_restart() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([45, 80, 120, 255]))
+        .write_to(&mut picture, image::ImageFormat::Png)
+        .unwrap();
+    let shown = [
+        (inline("Déjà vu"), "Déjà vu"),
+        (inline(picture.into_inner()), "Image · 16 × 8"),
+        (inline([0x01, 0x02, 0x00, 0xFF]), "Binary file · 4 bytes"),
+    ]
+    .map(|(item, expected)| {
+        let made = pane(&mut client, "viewer.file", None);
+        ok(
+            &mut client,
+            "surface.call",
+            json!({"surface_id": made["surface_id"], "method": "drop", "args": {"items": [item]}}),
+        );
+        let text = visible(&mut client, &made, expected);
+        assert!(text.contains("Dropped text"), "{text}");
+        (made, expected)
+    });
+
+    std::mem::drop(client);
+    bench.restart();
+    let mut client = bench.client();
+    for (made, expected) in &shown {
+        visible(&mut client, made, expected);
+    }
+}
+
+#[test]
+fn text_that_starts_like_an_image_is_read_and_a_damaged_image_is_reported() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let text = "BMW is a car brand";
+    let path = bench.home.path().join("brands.txt");
+    std::fs::write(&path, text).unwrap();
+    let opened = pane(&mut client, "viewer.file", Some(&path));
+    visible(&mut client, &opened, text);
+
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([45, 80, 120, 255]))
+        .write_to(&mut picture, image::ImageFormat::Png)
+        .unwrap();
+    let damaged = &picture.get_ref()[..40];
+    let shown = [
+        (inline(text), text),
+        (inline(damaged), "unexpected end of file"),
+    ]
+    .map(|(item, expected)| {
+        let made = pane(&mut client, "viewer.file", None);
+        ok(
+            &mut client,
+            "surface.call",
+            json!({"surface_id": made["surface_id"], "method": "drop", "args": {"items": [item]}}),
+        );
+        let read = visible(&mut client, &made, expected);
+        assert!(!read.contains("Binary file"), "{read}");
+        (made, expected)
+    });
+
+    std::mem::drop(client);
+    bench.restart();
+    let mut client = bench.client();
+    visible(&mut client, &opened, text);
+    for (made, expected) in &shown {
+        visible(&mut client, made, expected);
+    }
 }
 
 #[test]

@@ -140,6 +140,7 @@ pub struct DragCell {
 }
 
 pub const ERR_DRAG_REFUSED: i64 = -32064;
+pub const INLINE_DATA: &str = "Small content such as text, base64 encoded. At most 64 KiB in total for all the items of one drag, once decoded";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +164,7 @@ pub struct DragItem {
     )]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = INLINE_DATA)]
     pub data: Option<String>,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     #[schemars(

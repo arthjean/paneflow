@@ -76,7 +76,7 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
 }
 
 fn image(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     size: u64,
     format: ImageFormat,
     width: u32,
@@ -145,14 +145,14 @@ fn binary(sample: &[u8]) -> bool {
 }
 
 pub(super) fn file(
-    mut file: File,
+    mut file: impl Read + Seek,
     name: &Path,
     mime: Option<&str>,
     at: u64,
     rows: usize,
     cols: usize,
 ) -> io::Result<Page> {
-    let size = file.metadata()?.len();
+    let size = file.seek(SeekFrom::End(0))?;
     file.seek(SeekFrom::Start(0))?;
     let mut sample = Vec::new();
     (&mut file).take(SAMPLE_BYTES).read_to_end(&mut sample)?;
@@ -167,17 +167,22 @@ pub(super) fn file(
             (cols as u32) * 8,
             (rows as u32) * 16,
         );
-        return Ok(match graphic {
-            Ok((graphic, (width, height))) => Page {
-                lines: vec![clean(&format!("Image · {width} × {height}"), cols)],
-                graphic: Some(graphic),
-                ..Page::default()
-            },
-            Err(error) => Page {
-                lines: vec![clean(&error.to_string(), cols)],
-                ..Page::default()
-            },
-        });
+        match graphic {
+            Ok((graphic, (width, height))) => {
+                return Ok(Page {
+                    lines: vec![clean(&format!("Image · {width} × {height}"), cols)],
+                    graphic: Some(graphic),
+                    ..Page::default()
+                });
+            }
+            Err(error) if binary(&sample) => {
+                return Ok(Page {
+                    lines: vec![clean(&error.to_string(), cols)],
+                    ..Page::default()
+                });
+            }
+            Err(_) => {}
+        }
     }
     let text_mime = mime.is_some_and(|mime| mime.starts_with("text/"));
     if !text_mime && binary(&sample) {
