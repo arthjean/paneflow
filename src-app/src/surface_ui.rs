@@ -22,7 +22,7 @@ fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
     }
     match definition.type_name() {
         TERMINAL_SURFACE => vec!["terminal"],
-        DOCUMENT_SURFACE => vec!["document"],
+        DOCUMENT_SURFACE => vec!["document", "terminal"],
         _ => Vec::new(),
     }
 }
@@ -30,10 +30,21 @@ fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
 #[derive(Clone)]
 pub(crate) struct DeclaredType(SurfaceDefinition);
 
+#[derive(Clone, Copy)]
+pub(crate) enum SurfaceDrop {
+    AllFiles,
+    FirstFile,
+}
+
 impl DeclaredType {
-    pub(crate) fn is_files_browser(&self) -> bool {
-        self.0.type_name() == paneflow_api::methods::files::FILES_SURFACE
-            && matches!(self.0.variant.as_deref(), Some("browser" | "files.browser"))
+    pub(crate) fn surface_drop(&self) -> Option<SurfaceDrop> {
+        match (self.0.type_name(), self.0.variant.as_deref()) {
+            (paneflow_api::methods::files::FILES_SURFACE, Some("browser" | "files.browser")) => {
+                Some(SurfaceDrop::AllFiles)
+            }
+            ("viewer", Some("file" | "viewer.file")) => Some(SurfaceDrop::FirstFile),
+            _ => None,
+        }
     }
 
     pub(crate) fn of(definition: &SurfaceDefinition) -> Option<Self> {
@@ -80,7 +91,7 @@ pub(crate) fn as_declared(
 pub(crate) fn known_ui(definition: &SurfaceDefinition) -> Option<KnownUi> {
     interfaces(definition).into_iter().find_map(|ui| match ui {
         "terminal" => Some(KnownUi::Terminal),
-        "document" => definition
+        "document" if definition.host.is_none() => definition
             .path
             .as_ref()
             .map(|path| KnownUi::Document(PathBuf::from(path))),
@@ -259,6 +270,8 @@ mod tests {
     #[test]
     fn a_window_uses_the_first_interface_it_knows() {
         let document = Some(KnownUi::Document(PathBuf::from("a.md")));
+        let mut remote = definition("document", &["document", "terminal"], Some("a.md"));
+        remote.host = Some("remote".into());
         for (shown, expected) in [
             (definition("terminal", &[], None), Some(KnownUi::Terminal)),
             (definition("document", &[], Some("a.md")), document.clone()),
@@ -271,7 +284,8 @@ mod tests {
                 definition("report", &["terminal"], None),
                 Some(KnownUi::Terminal),
             ),
-            (definition("document", &[], None), None),
+            (definition("document", &[], None), Some(KnownUi::Terminal)),
+            (remote, Some(KnownUi::Terminal)),
             (definition("report", &[], None), None),
         ] {
             assert_eq!(known_ui(&shown), expected, "{shown:?}");

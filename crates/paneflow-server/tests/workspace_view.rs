@@ -1536,9 +1536,8 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
         .cloned()
         .unwrap();
     assert_eq!(entry["type"], "document", "{shown}");
-    assert_eq!(entry["ui"], json!(["document"]), "{shown}");
-    assert_eq!(entry["live"], true, "{shown}");
-    assert_eq!(entry["session"], Value::Null, "{shown}");
+    assert_eq!(entry["ui"], json!(["document", "terminal"]), "{shown}");
+    assert!(entry["session"].is_string(), "{shown}");
     link.close();
 }
 

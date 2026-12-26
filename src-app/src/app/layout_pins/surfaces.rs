@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use gpui::TestAppContext;
 use paneflow_config::schema::{LayoutNode, SessionId, SessionState, SurfaceDefinition};
 
@@ -113,6 +115,59 @@ fn pin_a_restored_surface_the_server_draws_is_shown_as_a_terminal(cx: &mut TestA
         crate::pane::Pane::terminal_surface_title(&view, cx)
     });
     assert_eq!(title, "Roster of 3");
+}
+
+#[gpui::test]
+fn pin_a_local_markdown_pane_uses_the_native_window_with_a_drawn_session(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_local_markdown_pane_uses_the_native_window_with_a_drawn_session,
+    ) {
+        return;
+    }
+    cx.executor().allow_parking();
+    let files = tempfile::tempdir().unwrap();
+    let markdown = files.path().join("notes.md");
+    std::fs::write(&markdown, "# Native document\n").unwrap();
+    let document = SurfaceDefinition {
+        surface_type: Some("document".into()),
+        ui: vec!["document".into(), "terminal".into()],
+        path: Some(markdown.display().to_string()),
+        session: Some(SessionId::new()),
+        focus: Some(true),
+        ..SurfaceDefinition::default()
+    };
+    let mut rig = Rig::mount_restored_rendered(cx, &saved_with(vec![document.clone()]));
+    let view = rig.act(|app, _, cx| {
+        let pane = &app.workspaces[0].tabs()[0].collect_panes()[0];
+        let PaneSurface::Markdown(view) = pane.read(cx).panes()[0].surface() else {
+            panic!("the local pane did not mount the native Markdown view");
+        };
+        view.clone()
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !view.read_with(rig.cx, |view, _| {
+        view.rendered_text()
+            .is_some_and(|text| text.contains("Native document"))
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the Markdown pane never rendered the document"
+        );
+        rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let session = rig.act(|app, _, _| {
+        app.layout
+            .model()
+            .state()
+            .surfaces()
+            .next()
+            .unwrap()
+            .definition
+            .session
+            .clone()
+    });
+    assert_eq!(session, document.session);
 }
 
 #[gpui::test]

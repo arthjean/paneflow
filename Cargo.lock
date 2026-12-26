@@ -6308,7 +6308,9 @@ dependencies = [
 name = "paneflow-serve"
 version = "0.20.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.4.3",
+ "image",
  "jiff",
  "log",
  "mime_guess",
@@ -6319,6 +6321,7 @@ dependencies = [
  "paneflow-config",
  "paneflow-files",
  "paneflow-git",
+ "paneflow-highlights",
  "paneflow-home",
  "paneflow-host",
  "paneflow-ipc-client",
@@ -6329,6 +6332,7 @@ dependencies = [
  "paneflow-script",
  "paneflow-terminal-ghostty",
  "paneflow-wire",
+ "pulldown-cmark",
  "ratatui-core",
  "ratatui-widgets",
  "regex",
@@ -6338,6 +6342,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "unicode-width",
  "uuid",
  "which",
  "windows-sys 0.59.0",

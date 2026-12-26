@@ -228,6 +228,14 @@ impl PaneFlowApp {
             .map(|known| known.definition.clone())
             .unwrap_or_default();
         let held = self.layout.held.remove(&session);
+        if matches!(
+            crate::surface_ui::known_ui(&definition),
+            Some(crate::surface_ui::KnownUi::Document(_))
+        ) && let Some(view) = crate::surface_ui::view_without_terminal(&definition, cx)
+        {
+            self.layout.register_surface(surface, view);
+            return;
+        }
         let cwd = held
             .as_ref()
             .and_then(|held| held.cwd.clone())

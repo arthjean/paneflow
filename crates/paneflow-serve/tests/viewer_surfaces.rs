@@ -1,0 +1,418 @@
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use paneflow_serve::surface_types::Restored;
+use paneflow_wire::bytes::EndCode;
+use serde_json::{Value, json};
+
+use crate::support::{self, Client, Server};
+use crate::surface_streams::{ok, open as open_stream, ticket};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Bench {
+    home: tempfile::TempDir,
+    server: Option<Server>,
+}
+
+impl Bench {
+    fn open() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let server = support::open(home.path()).unwrap();
+        Self {
+            home,
+            server: Some(server),
+        }
+    }
+
+    fn endpoint(&self) -> PathBuf {
+        paneflow_home::host_endpoint_path(self.home.path())
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.endpoint(), "viewer-tests").unwrap()
+    }
+
+    fn workspace(&self, client: &mut Client) {
+        ok(
+            client,
+            "workspace.create",
+            json!({"name": "Viewer", "cwd": self.home.path()}),
+        );
+    }
+
+    fn restart(&mut self) {
+        self.server.take().unwrap().stop();
+        let server = support::open(self.home.path()).unwrap();
+        server
+            .worker()
+            .restore_sessions(Restored::DrawnByTheServer, || ());
+        self.server = Some(server);
+    }
+}
+
+fn pane(client: &mut Client, variant: &str, path: Option<&Path>) -> Value {
+    let options = path.map_or_else(|| json!({}), |path| json!({"path": path}));
+    ok(
+        client,
+        "surface.create",
+        json!({"variant": variant, "options": options}),
+    )
+}
+
+fn show(client: &mut Client, made: &Value, items: Value, index: usize) {
+    ok(
+        client,
+        "surface.call",
+        json!({
+            "surface_id": made["surface_id"],
+            "method": "open",
+            "args": {"items": items, "index": index}
+        }),
+    );
+}
+
+fn visible(client: &mut Client, made: &Value, expected: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = client.call("surface.read", json!({"session": made["session"]}), WAIT);
+        match &read {
+            Ok(read) => {
+                let text = read["text"].as_str().unwrap_or_default();
+                if text.contains(expected) {
+                    return text.to_string();
+                }
+            }
+            Err(error) if error["data"]["reason"] == "launch_pending" => {}
+            Err(error) => panic!("surface.read: {error}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "wanted {expected:?}; saw {read:?}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn sparse_file(path: &Path) {
+    let mut file = File::create(path).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+        let mut returned = 0;
+        assert_ne!(
+            unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_SET_SPARSE,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
+    file.set_len(1024 * 1024 * 1024).unwrap();
+    file.write_all("Sparse text marker\n".repeat(256).as_bytes())
+        .unwrap();
+}
+
+#[test]
+fn a_viewer_reads_code_markdown_an_image_and_a_sparse_gibibyte_in_the_terminal() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let root = bench.home.path();
+    let code = root.join("sample.rs");
+    let markdown = root.join("sample.md");
+    let image = root.join("sample.png");
+    let binary = root.join("sample.bin");
+    let large = root.join("large.txt");
+    std::fs::write(&code, "fn chosen_code() {}\n").unwrap();
+    std::fs::write(&markdown, "# Rendered Markdown\n\nA **small example**.").unwrap();
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([45, 80, 120, 255]))
+        .save(&image)
+        .unwrap();
+    std::fs::write(&binary, [0x01, 0x02, 0x00, 0xFF]).unwrap();
+    sparse_file(&large);
+
+    let made = pane(&mut client, "viewer.file", None);
+    let advertised = ok(&mut client, "surface_type.list", json!({}));
+    let viewer = advertised["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ty| ty["name"] == "viewer")
+        .unwrap();
+    let variant = &viewer["variants"][0];
+    assert_eq!(variant["variant"], "viewer.file");
+    assert_eq!(
+        variant["options_schema"]["properties"]["path"]["type"],
+        "string"
+    );
+    assert!(variant["options_schema"]["required"].is_null());
+    assert_eq!(
+        variant["open"],
+        json!([{"types":["*/*"], "rank":"fallback", "many":true}])
+    );
+    assert_eq!(variant["drop"], json!(["file", "directory", "text/plain"]));
+    visible(&mut client, &made, "No file is open.");
+    let items = json!([{"path": code}, {"path": markdown}, {"path": image}, {"path": binary}, {"path": large}]);
+    show(&mut client, &made, items.clone(), 0);
+    visible(&mut client, &made, "chosen_code");
+    let styled = ok(
+        &mut client,
+        "terminal.format",
+        json!({"session": made["session"], "format": "vt"}),
+    );
+    let styled = styled["content"].as_str().unwrap();
+    assert!(
+        styled.contains("\x1b[95mfn") || styled.contains("\x1b[38;5;13mfn"),
+        "{styled:?}"
+    );
+    show(&mut client, &made, items.clone(), 1);
+    let text = visible(&mut client, &made, "A small example.");
+    assert!(text.contains("Rendered Markdown"));
+    assert!(!text.contains("**small example**"));
+    show(&mut client, &made, items.clone(), 2);
+    visible(&mut client, &made, "Image · 16 × 8");
+    show(&mut client, &made, items.clone(), 3);
+    let description = visible(&mut client, &made, "Binary file · 4 bytes");
+    assert!(description.contains("01 02 00 FF"), "{description}");
+    show(&mut client, &made, items, 4);
+    visible(&mut client, &made, "Sparse text marker");
+    ok(&mut client, "server.status", json!({}));
+}
+
+#[test]
+fn the_viewer_loads_items_on_navigation_and_restores_the_selected_item_after_restart() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let first = bench.home.path().join("first.txt");
+    let next = bench.home.path().join("next.txt");
+    let absent = bench.home.path().join("absent.txt");
+    std::fs::write(&first, "first content marker").unwrap();
+    std::fs::write(
+        &next,
+        format!(
+            "second content marker\n{}",
+            "Scroll through this line.\n".repeat(60)
+        ),
+    )
+    .unwrap();
+
+    let made = pane(&mut client, "viewer.file", Some(&first));
+    visible(&mut client, &made, "first content marker");
+    show(
+        &mut client,
+        &made,
+        json!([{"path":first}, {"path":next}, {"path":absent}]),
+        0,
+    );
+    visible(&mut client, &made, "first content marker");
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session":made["session"],"text":"]"}),
+    );
+    visible(&mut client, &made, "second content marker");
+    OpenOptions::new()
+        .append(true)
+        .open(&next)
+        .unwrap()
+        .write_all(b"\nfile growth marker")
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let grown = loop {
+        let read = ok(
+            &mut client,
+            "surface.read",
+            json!({"session": made["session"]}),
+        );
+        let text = read["text"].as_str().unwrap_or_default();
+        if text.contains("file growth marker") {
+            break text.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the viewer never reached the appended line: {read}"
+        );
+        ok(
+            &mut client,
+            "surface.send_text",
+            json!({"session":made["session"],"text":"j"}),
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    assert!(!grown.contains("second content marker"), "{grown}");
+
+    drop(client);
+    bench.restart();
+    let mut client = bench.client();
+    let restored = visible(&mut client, &made, "file growth marker");
+    assert!(!restored.contains("second content marker"), "{restored}");
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session":made["session"],"text":"]"}),
+    );
+    let failed = visible(&mut client, &made, "3/3");
+    assert!(!failed.contains("second content marker"), "{failed}");
+}
+
+#[test]
+fn a_viewer_hides_and_shows_its_navigator_without_leaving_the_item() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let first = bench.home.path().join("first.txt");
+    let next = bench.home.path().join("next.txt");
+    std::fs::write(&first, "first content marker").unwrap();
+    std::fs::write(&next, "second content marker").unwrap();
+    let made = pane(&mut client, "viewer.file", None);
+    ok(
+        &mut client,
+        "workspace.attach",
+        json!({"workspace_id": made["workspace_id"]}),
+    );
+    ok(
+        &mut client,
+        "surface.own",
+        json!({"session": made["session"], "mode": "take", "preferred_size":
+            {"cols": 100, "rows": 25, "cell": {"width": 10, "height": 20}}}),
+    );
+    show(&mut client, &made, json!([{"path":first},{"path":next}]), 0);
+    let shown = visible(&mut client, &made, "next.txt");
+    assert!(shown.contains("first content marker"), "{shown}");
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session":made["session"],"text":"n"}),
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = ok(
+            &mut client,
+            "surface.read",
+            json!({"session": made["session"]}),
+        );
+        let text = read["text"].as_str().unwrap_or_default();
+        if text.contains("first content marker") && !text.contains("next.txt") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the navigator stayed on screen: {read}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session":made["session"],"text":"n"}),
+    );
+    visible(&mut client, &made, "next.txt");
+}
+
+#[test]
+fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    let drop = |client: &mut Client, items| {
+        ok(
+            client,
+            "surface.call",
+            json!({
+                "surface_id": made["surface_id"], "method": "drop", "args":{"items":items}
+            }),
+        )
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let marker = folder.path().join("folder entry marker.txt");
+    std::fs::write(&marker, "a file in the dropped folder").unwrap();
+    drop(
+        &mut client,
+        json!([{"kind":"directory","path":folder.path()}]),
+    );
+    visible(&mut client, &made, "folder entry marker.txt");
+    let declined = client.call("surface.call", json!({
+        "surface_id":made["surface_id"],"method":"open","args":{"items":[{"path":folder.path().join("missing.txt")}]}
+    }), WAIT);
+    assert!(declined.is_err(), "{declined:?}");
+    visible(&mut client, &made, "folder entry marker.txt");
+    drop(
+        &mut client,
+        json!([{"kind":"data","data":"initial text marker"}]),
+    );
+    visible(&mut client, &made, "initial text marker");
+
+    let superseded = drop(
+        &mut client,
+        json!([{"kind":"file","name":"aborted.txt","size":4096}]),
+    );
+    let reference = superseded["send"][0]["ref"].as_str().unwrap();
+    let issued = ticket(&mut client, made["surface_id"].as_u64().unwrap(), reference);
+    let replaced_stream = open_stream(&*bench.endpoint(), issued).unwrap();
+    drop(
+        &mut client,
+        json!([{"kind":"data","data":"replacement text marker"}, {"kind":"data","data":"ignored second item"}]),
+    );
+    assert_ne!(replaced_stream.wait_for_the_end(), EndCode::Ok);
+    let replaced = visible(&mut client, &made, "replacement text marker");
+    assert!(!replaced.contains("ignored second item"), "{replaced}");
+
+    let content = "streamed content marker";
+    let pending = drop(
+        &mut client,
+        json!([{"kind":"file","name":"drop.txt","size":content.len()}]),
+    );
+    visible(&mut client, &made, "replacement text marker");
+    let local = tempfile::tempdir().unwrap();
+    let file = local.path().join("drop.txt");
+    std::fs::write(&file, content).unwrap();
+    let budget = std::sync::Arc::<paneflow_files::Budget>::default();
+    let archive =
+        paneflow_files::Plan::new(&[file], true, budget.share().unwrap(), &|| true).unwrap();
+    let reference = pending["send"][0]["ref"].as_str().unwrap();
+    let issued = ticket(&mut client, made["surface_id"].as_u64().unwrap(), reference);
+    let stream = open_stream(&*bench.endpoint(), issued).unwrap();
+    archive.pack(&mut &stream).unwrap();
+    stream.finish_writing();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+    visible(&mut client, &made, content);
+
+    std::mem::drop(client);
+    bench.restart();
+    visible(&mut bench.client(), &made, content);
+}
+
+#[test]
+fn a_terminal_client_reads_a_document_with_the_native_markdown_interface() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let document = bench.home.path().join("document.md");
+    std::fs::write(&document, "# Markdown fallback marker").unwrap();
+    let made = pane(&mut client, "document.markdown", Some(&document));
+    visible(&mut client, &made, "Markdown fallback marker");
+    let details = ok(
+        &mut client,
+        "surface.describe",
+        json!({"surface_id": made["surface_id"]}),
+    );
+    assert_eq!(details["surface"]["ui"], json!(["document", "terminal"]));
+}

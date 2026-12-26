@@ -20,7 +20,9 @@ name = "snapshot_retention"
 path = "tests/snapshot_retention.rs"
 
 [dependencies]
+base64 = "0.22"
 getrandom = "0.4.3"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "jpeg", "gif", "webp", "ico"] }
 jiff = { workspace = true, features = ["serde"] }
 log.workspace = true
 mime_guess = "2.0.5"
@@ -30,6 +32,7 @@ paneflow-api.workspace = true
 paneflow-config.workspace = true
 paneflow-files.workspace = true
 paneflow-home.workspace = true
+paneflow-highlights.workspace = true
 paneflow-host.workspace = true
 paneflow-ipc-client.workspace = true
 paneflow-git.workspace = true
@@ -41,6 +44,7 @@ paneflow-process.workspace = true
 paneflow-script.workspace = true
 paneflow-terminal-ghostty = { path = "../paneflow-terminal-ghostty", features = ["native"] }
 paneflow-wire.workspace = true
+pulldown-cmark = { version = "0.10", default-features = false }
 rusqlite.workspace = true
 regex = "1"
 ratatui-core = { version = "0.1.2", default-features = false, features = ["std", "underline-color"] }
@@ -49,6 +53,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 tempfile.workspace = true
 thiserror.workspace = true
+unicode-width = "0.2"
 which.workspace = true
 uuid.workspace = true
 
@@ -64,6 +69,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

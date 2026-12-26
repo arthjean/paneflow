@@ -928,7 +928,7 @@ fn the_list_describes_the_terminal_and_the_document_with_their_schemas() {
     let markdown = &document["variants"][0];
     assert_eq!(document["process"], false);
     assert_eq!(markdown["variant"], "document.markdown");
-    assert_eq!(markdown["ui"], json!(["document"]));
+    assert_eq!(markdown["ui"], json!(["document", "terminal"]));
     assert_eq!(markdown["options_schema"]["required"], json!(["path"]));
     assert_eq!(markdown["open"][0]["types"], json!(["md", "markdown"]));
 }

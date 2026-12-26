@@ -191,8 +191,15 @@ pub(crate) fn assemble(
     } else {
         None
     };
+    let viewer: Arc<dyn crate::surface_types::SurfaceDriver> = Arc::new(
+        crate::surface_types::viewer::Viewer::hosted(home, host.copies_budget()),
+    );
     let surfaces = Arc::new(crate::surface_types::Surfaces::with(
-        files.into_iter().chain(launching.surface_types).collect(),
+        files
+            .into_iter()
+            .chain([viewer])
+            .chain(launching.surface_types)
+            .collect(),
     ));
     let layout = Arc::new(crate::layout_authority::LayoutAuthority::open_with(
         home,

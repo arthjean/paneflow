@@ -497,7 +497,9 @@ impl SurfaceDefinition {
     }
 
     pub fn has_session(&self) -> bool {
-        self.is_terminal() || self.ui.iter().any(|shown| shown == TERMINAL_UI)
+        self.is_terminal()
+            || self.type_name() == DOCUMENT_SURFACE
+            || self.ui.iter().any(|shown| shown == TERMINAL_UI)
     }
 
     pub fn type_name(&self) -> &str {

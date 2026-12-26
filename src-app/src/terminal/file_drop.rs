@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::host_link::HostRoute;
 use super::{TerminalEvent, TerminalView};
 use crate::app::diff_dock::code::spawn_blocking_then;
+use crate::surface_ui::{DeclaredType, SurfaceDrop};
 
 const ANSWER: Duration = Duration::from_secs(30);
 const SENT_TOGETHER: usize = 8;
@@ -40,7 +41,7 @@ struct Target {
     session: String,
     surface: u64,
     reads_this_disk: bool,
-    browser: bool,
+    surface_drop: Option<SurfaceDrop>,
 }
 
 impl Target {
@@ -52,12 +53,18 @@ impl Target {
     fn give(&self, given: &Given) -> Result<Outcome, String> {
         match given {
             Given::Paths(paths) => self.drop_paths(paths),
-            Given::Image(path) if self.browser => self.drop_paths(std::slice::from_ref(path)),
+            Given::Image(path) if self.surface_drop.is_some() => {
+                self.drop_paths(std::slice::from_ref(path))
+            }
             Given::Image(path) => self.upload(path),
         }
     }
 
     fn drop_paths(&self, paths: &[PathBuf]) -> Result<Outcome, String> {
+        let paths = match self.surface_drop {
+            Some(SurfaceDrop::FirstFile) => &paths[..paths.len().min(1)],
+            _ => paths,
+        };
         if !self.reads_this_disk && paths.len() > MOST_ITEMS_DROPPED {
             return Err(format!(
                 "You can drop {MOST_ITEMS_DROPPED} items at a time, and this is {}",
@@ -79,7 +86,7 @@ impl Target {
             items.push(described(path, plan.as_ref())?);
             plans.push(plan);
         }
-        let answer = if self.browser {
+        let answer = if self.surface_drop.is_some() {
             self.link
                 .call_if_supported(
                     "surface.call",
@@ -249,9 +256,7 @@ impl TerminalView {
         let session = self.terminal.session_id.to_string();
         let surface = self.surface_id();
         let runs_far = self.terminal.on_another_host;
-        let browser = self
-            .declared_type()
-            .is_some_and(crate::surface_ui::DeclaredType::is_files_browser);
+        let surface_drop = self.declared_type().and_then(DeclaredType::surface_drop);
         spawn_blocking_then(
             cx,
             move || {
@@ -265,7 +270,7 @@ impl TerminalView {
                             reads_this_disk,
                             session,
                             surface,
-                            browser,
+                            surface_drop,
                         }
                         .give(&given)
                     });
@@ -276,7 +281,7 @@ impl TerminalView {
                     view.terminal.session_backend().clear_selection();
                     view.show_what_was_pasted(cx);
                 }
-                Ok(Outcome::Unsupported) if browser => {
+                Ok(Outcome::Unsupported) if surface_drop.is_some() => {
                     cx.emit(TerminalEvent::Notice(SERVER_TOO_OLD.into()));
                 }
                 Ok(Outcome::Unsupported) => view.paste_paths_here(&given, cx),
@@ -371,14 +376,14 @@ mod tests {
             endpoint: impl FnOnce(&TestServer) -> paneflow_wire::Endpoint,
             cx: &mut TestAppContext,
         ) -> (Self, &mut VisualTestContext) {
-            Self::open_surface(endpoint, false, cx)
+            Self::open_surface(endpoint, None, cx)
         }
 
-        fn open_surface(
+        fn open_surface<'a>(
             endpoint: impl FnOnce(&TestServer) -> paneflow_wire::Endpoint,
-            browser: bool,
-            cx: &mut TestAppContext,
-        ) -> (Self, &mut VisualTestContext) {
+            variant: Option<&str>,
+            cx: &'a mut TestAppContext,
+        ) -> (Self, &'a mut VisualTestContext) {
             cx.executor().allow_parking();
             let home = tempfile::tempdir().unwrap();
             let shell_folder = tempfile::tempdir().unwrap();
@@ -399,10 +404,15 @@ mod tests {
             )["workspace_id"]
                 .as_u64()
                 .unwrap();
-            let browser_id = browser.then(|| {
+            let drawn_id = variant.map(|variant| {
+                let options = if variant == "files.browser" {
+                    json!({"cwd": shell_folder.path()})
+                } else {
+                    json!({})
+                };
                 call(
                     "surface.create",
-                    json!({"variant":"files.browser", "options":{"cwd": shell_folder.path()}}),
+                    json!({"variant": variant, "options": options}),
                 )["surface_id"]
                     .as_u64()
                     .unwrap()
@@ -413,7 +423,7 @@ mod tests {
                 let panes = shown["tabs"][0]["panes"].as_array().unwrap();
                 if let Some(surface) = panes.iter().map(|pane| &pane["surface"]).find(|surface| {
                     surface["session"].is_string()
-                        && browser_id.is_none_or(|id| surface["surface_id"] == id)
+                        && drawn_id.is_none_or(|id| surface["surface_id"] == id)
                 }) {
                     break surface.clone();
                 }
@@ -422,7 +432,7 @@ mod tests {
             };
             let session: SessionId = serde_json::from_value(surface["session"].clone()).unwrap();
             let id = surface["surface_id"].as_u64().unwrap();
-            let definition = if browser {
+            let definition = if drawn_id.is_some() {
                 let shown = call("workspace.view", json!({"workspace_id": workspace}));
                 let layout: paneflow_layout::Workspace =
                     serde_json::from_value(shown["layout"].clone()).unwrap();
@@ -472,7 +482,7 @@ mod tests {
                     view.terminal.host_link == HostLinkState::Attached
                 })
             });
-            if browser {
+            if drawn_id.is_some() {
                 return (pane, cx);
             }
             pane.type_in(if cfg!(windows) {
@@ -542,7 +552,7 @@ mod tests {
 
     #[gpui::test]
     fn a_desktop_drop_reaches_a_browser_on_another_server(cx: &mut TestAppContext) {
-        let (mut pane, cx) = Pane::open_surface(on_another_machine, true, cx);
+        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("files.browser"), cx);
         fs::write(pane.desktop.path().join(PHOTO), "a photo").unwrap();
         pane.drop_from_the_desktop(&[PHOTO], cx);
         pane.until(
@@ -555,6 +565,23 @@ mod tests {
                     == Some("a photo")
             },
         );
+        pane.close(cx);
+    }
+
+    #[gpui::test]
+    fn a_desktop_drop_replaces_a_viewer_on_another_server(cx: &mut TestAppContext) {
+        let (mut pane, cx) = Pane::open_surface(on_another_machine, Some("viewer.file"), cx);
+        fs::write(pane.desktop.path().join(PHOTO), "Uploaded photo marker").unwrap();
+        fs::write(
+            pane.desktop.path().join("ignored.txt"),
+            "Ignored second file",
+        )
+        .unwrap();
+        pane.drop_from_the_desktop(&[PHOTO, "ignored.txt"], cx);
+        pane.until("the file never reached the viewer", cx, |pane, _| {
+            pane.text().contains("Uploadedphotomarker")
+        });
+        assert!(!pane.text().contains("Ignoredsecondfile"));
         pane.close(cx);
     }
 

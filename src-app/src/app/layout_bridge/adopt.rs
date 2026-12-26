@@ -93,7 +93,9 @@ impl LayoutBridge {
             }
         }
         definition.custom_name = live.custom_name;
-        definition.session = live.session;
+        if !drawn_by_the_server || live.session.is_some() {
+            definition.session = live.session;
+        }
         definition.font_size = live.font_size;
         if live.agent.is_some() {
             definition.agent = live.agent;

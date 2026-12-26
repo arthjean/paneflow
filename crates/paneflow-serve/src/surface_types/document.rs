@@ -6,7 +6,9 @@ use paneflow_api::methods::surface_type::{
 use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition};
 use serde_json::{Map, Value, json};
 
-use super::SurfaceDriver;
+use std::sync::Arc;
+
+use super::{RunningSurface, Starting, SurfaceDriver};
 use crate::registry::ServeError;
 
 pub(super) struct Document;
@@ -33,7 +35,7 @@ impl SurfaceDriver for Document {
                     },
                     "additionalProperties": false
                 })),
-                ui: vec!["document".into()],
+                ui: vec!["document".into(), "terminal".into()],
                 drag: Vec::new(),
                 drop: Vec::new(),
                 open: vec![OpenFormat {
@@ -63,8 +65,13 @@ impl SurfaceDriver for Document {
         }
         Ok(SurfaceDefinition {
             surface_type: Some(DOCUMENT_SURFACE.into()),
+            ui: vec!["document".into(), "terminal".into()],
             path: Some(path.to_string()),
             ..SurfaceDefinition::default()
         })
+    }
+
+    fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
+        super::viewer::markdown(starting)
     }
 }

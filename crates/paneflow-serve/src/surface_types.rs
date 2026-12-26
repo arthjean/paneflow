@@ -9,6 +9,7 @@ mod restores;
 mod saving;
 mod streams;
 mod terminal;
+pub(crate) mod viewer;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -302,8 +303,11 @@ fn check(described: &SurfaceType) -> Result<(), String> {
 impl Surfaces {
     pub fn with(extra: Vec<Arc<dyn SurfaceDriver>>) -> Self {
         let surfaces = Self::default();
-        let built_in: [Arc<dyn SurfaceDriver>; 2] =
-            [Arc::new(terminal::Terminal), Arc::new(document::Document)];
+        let built_in: [Arc<dyn SurfaceDriver>; 3] = [
+            Arc::new(terminal::Terminal),
+            Arc::new(document::Document),
+            Arc::new(viewer::Viewer::default()),
+        ];
         for driver in built_in.into_iter().chain(extra) {
             if let Err(problem) = surfaces.register(driver) {
                 log::error!("paneflow-serve: {problem}");

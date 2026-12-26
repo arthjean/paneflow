@@ -25,7 +25,7 @@ pub use rename::{New, create, rename};
 pub use staging::{left_behind, remove_tree_counted, sweep};
 pub use trash::{SystemTrash, Trash};
 pub use unpack::{
-    Destination, Failure, Parked, Placed, Received, Refusal, Report, Staged, numbered,
+    Destination, Failure, Parked, Placed, Received, Refusal, Report, RetainedFile, Staged, numbered,
 };
 pub use working::Working;
 
