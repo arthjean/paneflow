@@ -21,7 +21,7 @@ use crate::registry::ServeError;
 use crate::server::Worker;
 use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
-use super::action::{Invocation, SurfaceAction};
+use super::action::{CreatorTarget, Invocation, SurfaceAction};
 use super::data::Data;
 
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -47,6 +47,7 @@ struct State {
     closed: Option<Failure>,
     scoped_window: Option<ScopedWindow>,
     subscribe_renames: bool,
+    invoke_creator_methods: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -111,6 +112,7 @@ struct Pending {
 enum ScopedOperation {
     Follow(ScopedFollow),
     Invoke(SurfaceAction),
+    CreatorMethod(SurfaceAction, String),
 }
 
 struct ScopedFollow {
@@ -236,6 +238,7 @@ impl Connection {
                 welcome: Some(first),
                 scoped_window: scoped.then(ScopedWindow::default),
                 subscribe_renames: scoped && declaration.subscribe_renames,
+                invoke_creator_methods: declaration.invoke_creator_methods.clone(),
                 ..State::default()
             })),
             scoped,
@@ -503,6 +506,14 @@ impl Connection {
         }
     }
 
+    pub fn restrict_creator_methods(&self, allowed: &BTreeSet<String>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .invoke_creator_methods
+            .retain(|name| allowed.contains(name));
+    }
+
     pub fn deliver_renames(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.subscribe_renames || state.closed.is_some() {
@@ -649,9 +660,27 @@ impl Connection {
         let call_id = action.call_id;
         let request = action.id;
         let invocation = Invocation::from_action(action)?;
-        if self.invoke_creator_actions.contains(&invocation.name) {
-            let (dispatch, operation) = invocation.resolve_creator(&handle, &caller)?;
-            self.register_operation(block, call_id, ScopedOperation::Invoke(operation))?;
+        let creator_target = if self.invoke_creator_actions.contains(&invocation.name) {
+            Some(CreatorTarget::Action)
+        } else if self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .invoke_creator_methods
+            .contains(&invocation.name)
+        {
+            Some(CreatorTarget::Method)
+        } else {
+            None
+        };
+        if let Some(target) = creator_target {
+            let method = matches!(target, CreatorTarget::Method).then(|| invocation.name.clone());
+            let (dispatch, operation) = invocation.resolve_creator(&handle, &caller, target)?;
+            let operation = match method {
+                Some(name) => ScopedOperation::CreatorMethod(operation, name),
+                None => ScopedOperation::Invoke(operation),
+            };
+            self.register_operation(block, call_id, operation)?;
             let result = self.finish_operation(
                 call_id,
                 block,
@@ -832,19 +861,31 @@ impl Connection {
     ) -> Result<(), String> {
         let bytes = scoped_reply_bytes(block, request, Ok(value))?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let pending = state.pending.get_mut(&call_id).ok_or(ended)?;
+        let State {
+            pending,
+            invoke_creator_methods,
+            ..
+        } = &mut *state;
+        let pending = pending.get_mut(&call_id).ok_or(ended)?;
         let scope = pending
             .scope
             .as_ref()
             .filter(|scope| pending.began.elapsed() < scope.timeout)
             .ok_or(ended)?;
         let operation = pending.operation.as_ref().ok_or(ended)?;
+        if let ScopedOperation::CreatorMethod(_, name) = operation
+            && !invoke_creator_methods.contains(name)
+        {
+            return Err(
+                "this Lua plugin no longer has permission to call that creator method".into(),
+            );
+        }
         let enqueue = || match operation {
             ScopedOperation::Follow(follow) => {
                 let _worker = follow.worker.upgrade().ok_or(ended)?;
                 self.enqueue(bytes)
             }
-            ScopedOperation::Invoke(action) => action
+            ScopedOperation::Invoke(action) | ScopedOperation::CreatorMethod(action, _) => action
                 .lifetime
                 .while_active(|| self.enqueue(bytes))
                 .ok_or(ended)?,

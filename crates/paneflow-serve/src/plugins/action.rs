@@ -21,6 +21,11 @@ pub(super) struct Invocation {
     wait_ms: u64,
 }
 
+pub(super) enum CreatorTarget {
+    Action,
+    Method,
+}
+
 impl Invocation {
     pub(super) fn from_action(action: ApiAction) -> Result<Self, String> {
         if action.target.is_some() {
@@ -80,13 +85,17 @@ impl Invocation {
         self,
         handle: &SurfaceHandle,
         caller: &SurfaceCaller,
+        target: CreatorTarget,
     ) -> Result<(Value, SurfaceAction), String> {
         let (worker, _) = action_caller(handle, caller)?;
         let operation = SurfaceAction::watch(&worker, handle.id(), self.wait_ms)?;
         let described = handle.surface_type();
-        let (creator, name) = self.name.split_once('.').ok_or("expected creator.action")?;
+        let (creator, name) = self
+            .name
+            .split_once('.')
+            .ok_or("expected a qualified creator name")?;
         if creator != described.name {
-            return Err("a creator action must belong to this block's creator".into());
+            return Err("the action or method must belong to this block's creator".into());
         }
         let mut matches = described.api.methods.iter().flat_map(|(method, info)| {
             info.actions
@@ -94,16 +103,38 @@ impl Invocation {
                 .filter(move |action| action.name == name)
                 .map(move |action| (method, info, action))
         });
-        let (method, info, action) = matches
-            .next()
-            .ok_or("unknown action for this block's creator")?;
-        if matches.next().is_some() {
-            return Err("the creator action name matches more than one declaration".into());
-        }
-        if !self.args.is_empty() {
-            return Err("this creator action takes only its fixed arguments".into());
-        }
-        let params = Value::Object(action.args.clone().unwrap_or_default());
+        let (method, info, params) = match target {
+            CreatorTarget::Action => {
+                let (method, info, action) = matches
+                    .next()
+                    .ok_or("unknown action for this block's creator")?;
+                if matches.next().is_some() {
+                    return Err("the creator action name matches more than one declaration".into());
+                }
+                if !self.args.is_empty() {
+                    return Err("this creator action takes only its fixed arguments".into());
+                }
+                (
+                    method.as_str(),
+                    info,
+                    Value::Object(action.args.clone().unwrap_or_default()),
+                )
+            }
+            CreatorTarget::Method => {
+                if matches.next().is_some() {
+                    return Err("a named creator action already uses this method name".into());
+                }
+                if matches!(name, "drag" | "drop") {
+                    return Err("drag and drop use the surface's data transfer calls".into());
+                }
+                let info = described
+                    .api
+                    .methods
+                    .get(name)
+                    .ok_or("unknown method for this block's creator")?;
+                (name, info, Value::Object(self.args))
+            }
+        };
         paneflow_api::schema::validate(&info.input_schema, &params)
             .map_err(|error| format!("{method}: {error}"))?;
         action_caller(handle, caller)?;

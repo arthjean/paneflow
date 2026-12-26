@@ -129,6 +129,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
         && a.lua_source == b.lua_source
         && a.invoke_actions == b.invoke_actions
         && a.invoke_creator_actions == b.invoke_creator_actions
+        && a.invoke_creator_methods == b.invoke_creator_methods
         && a.subscribe_renames == b.subscribe_renames
 }
 
@@ -333,6 +334,14 @@ impl Plugins {
                     if let Some(link) = &entry.link {
                         link.revoke_renames();
                     }
+                }
+                let methods = &mut entry.declaration.invoke_creator_methods;
+                let previous = methods.len();
+                methods.retain(|name| declaration.invoke_creator_methods.contains(name));
+                if methods.len() != previous
+                    && let Some(link) = &entry.link
+                {
+                    link.restrict_creator_methods(methods);
                 }
             }
             if !declaration.enabled {
@@ -827,6 +836,7 @@ mod tests {
             lua_source: None,
             invoke_actions: Default::default(),
             invoke_creator_actions: Default::default(),
+            invoke_creator_methods: Default::default(),
             subscribe_renames: false,
         });
         entry.program_stamp = stamp(&entry.declaration);
@@ -857,6 +867,7 @@ mod tests {
             lua_source: None,
             invoke_actions: Default::default(),
             invoke_creator_actions: Default::default(),
+            invoke_creator_methods: Default::default(),
             subscribe_renames: false,
         };
         let mut entry = Entry::new(declaration);

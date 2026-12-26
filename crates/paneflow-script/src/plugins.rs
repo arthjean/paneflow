@@ -23,6 +23,7 @@ pub struct Declaration {
     pub lua_source: Option<PathBuf>,
     pub invoke_actions: BTreeSet<String>,
     pub invoke_creator_actions: BTreeSet<String>,
+    pub invoke_creator_methods: BTreeSet<String>,
     pub subscribe_renames: bool,
 }
 
@@ -97,6 +98,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
                 | "auto_update"
                 | "invoke_actions"
                 | "invoke_creator_actions"
+                | "invoke_creator_methods"
                 | "subscribe_events"
         ) {
             return Err(format!("unknown member {key:?}"));
@@ -116,6 +118,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
     for member in [
         "invoke_actions",
         "invoke_creator_actions",
+        "invoke_creator_methods",
         "subscribe_events",
     ] {
         if read(&spec, member)? != LuaValue::Nil {
@@ -182,6 +185,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         lua_source: None,
         invoke_actions: BTreeSet::new(),
         invoke_creator_actions: BTreeSet::new(),
+        invoke_creator_methods: BTreeSet::new(),
         subscribe_renames: false,
     })
 }
@@ -235,6 +239,7 @@ fn lua_module(
     let mut declaration = lua_declaration(name, root, &file, settings, enabled(spec)?, source)?;
     declaration.invoke_actions = member_names(spec, "invoke_actions", "action")?;
     declaration.invoke_creator_actions = member_names(spec, "invoke_creator_actions", "action")?;
+    declaration.invoke_creator_methods = member_names(spec, "invoke_creator_methods", "method")?;
     let events = member_names(spec, "subscribe_events", "event")?;
     if events.iter().any(|name| name != "surface.renamed") {
         return Err(
@@ -243,9 +248,7 @@ fn lua_module(
     }
     declaration.subscribe_renames = events.contains("surface.renamed");
     for name in &declaration.invoke_creator_actions {
-        if !name.split_once('.').is_some_and(|(creator, action)| {
-            !creator.trim().is_empty() && !action.trim().is_empty()
-        }) {
+        if !qualified(name) {
             return Err(format!(
                 "creator action {name:?} must have the form creator.action"
             ));
@@ -256,7 +259,26 @@ fn lua_module(
             ));
         }
     }
+    for name in &declaration.invoke_creator_methods {
+        if !qualified(name) {
+            return Err(format!(
+                "creator method {name:?} must have the form creator.method"
+            ));
+        }
+        if declaration.invoke_actions.contains(name)
+            || declaration.invoke_creator_actions.contains(name)
+        {
+            return Err(format!(
+                "{name:?} cannot be granted as both a method and an action"
+            ));
+        }
+    }
     Ok(declaration)
+}
+
+fn qualified(name: &str) -> bool {
+    name.split_once('.')
+        .is_some_and(|(creator, name)| !creator.trim().is_empty() && !name.trim().is_empty())
 }
 
 fn member_names(spec: &Table, member: &str, kind: &str) -> Result<BTreeSet<String>, String> {
@@ -317,6 +339,7 @@ fn lua_declaration(
         lua_source: Some(validated.1),
         invoke_actions: BTreeSet::new(),
         invoke_creator_actions: BTreeSet::new(),
+        invoke_creator_methods: BTreeSet::new(),
         subscribe_renames: false,
     })
 }

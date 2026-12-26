@@ -1075,6 +1075,190 @@ fn a_lua_surface_invokes_only_named_actions_of_its_own_creator() {
 }
 
 #[test]
+fn lua_creator_method_grants_validate_arguments_and_can_be_withdrawn() {
+    let (home, _) = setup(
+        r#"
+        if settings.fail then error('the replacement module cannot start') end
+        local function report(self, args, caller)
+            self.cache.hits = (self.cache.hits or 0) + 1
+            local _, nested = paneflow.call('surface.describe')
+            return { id = self.id, label = args.label, client = caller.client_id, nested = nested }
+        end
+        paneflow.surface_type {
+            name = 'method_owner',
+            draw = function() end,
+            create = function(self)
+                local _, denied = paneflow.invoke('method_owner.report', { label = 'create' })
+                self.cache.creation = denied
+            end,
+            methods = {
+                report = {
+                    args = { label = 'string' },
+                    actions = { { name = 'shadow', title = 'Shadow', args = { label = 'fixed' } } },
+                    run = report,
+                },
+                shadow = function() return 'unexpected method' end,
+                retained = function() return 'still granted' end,
+                invoke = function(self, params)
+                    local action, denial = paneflow.invoke(params.name, params.values)
+                    return { action = action, denial = denial, hits = self.cache.hits or 0,
+                             creation = self.cache.creation }
+                end,
+            },
+        }
+        paneflow.surface_type {
+            name = 'neighbor_creator',
+            draw = function() end,
+            methods = {
+                report = { args = { label = 'string' }, run = report },
+                hits = function(self) return { count = self.cache.hits or 0 } end,
+            },
+        }
+    "#,
+    );
+    let config = home.path().join("init.lua");
+    std::fs::write(
+        &config,
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list',
+            invoke_creator_methods = { 'method_owner.report', 'method_owner.retained',
+                                       'method_owner.shadow', 'neighbor_creator.report' },
+        }
+    "#,
+    )
+    .unwrap();
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let mut requester = connect(home.path());
+    let server_pid = until("the Lua creator method plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut owner, home.path());
+    let surface = create(&mut owner, terminal, "method_owner.plain");
+    let neighbor = create(&mut owner, terminal, "neighbor_creator.plain");
+    let request = |name: &str, values: Value| json!({"surface_id":surface,"method":"invoke","args":{"name":name,"values":values}});
+    let invoke = |client: &mut Control, name: &str, values: Value| {
+        call(client, "surface.call", request(name, values))
+    };
+    let allowed = invoke(
+        &mut requester,
+        "method_owner.report",
+        json!({"label":"input"}),
+    );
+    assert_eq!(
+        allowed["action"],
+        json!({"id":surface.to_string(),"label":"input","client":requester.client_id(),
+               "nested":"no authenticated surface call is active"})
+    );
+    assert_eq!(
+        allowed["creation"],
+        "no authenticated surface call is active"
+    );
+    assert_eq!(allowed["hits"], 1);
+    for (name, args, denial) in [
+        ("method_owner.report", json!({"label":23}), "label"),
+        ("method_owner.shadow", Value::Null, "named creator action"),
+        (
+            "neighbor_creator.report",
+            json!({"label":"elsewhere"}),
+            "this block's creator",
+        ),
+    ] {
+        let refused = invoke(&mut requester, name, args);
+        assert!(refused["action"].is_null(), "{refused}");
+        assert!(
+            refused["denial"].as_str().unwrap().contains(denial),
+            "{refused}"
+        );
+        assert_eq!(refused["hits"], 1);
+    }
+    assert_eq!(
+        call(
+            &mut owner,
+            "surface.call",
+            json!({"surface_id":neighbor,"method":"hits"})
+        )["count"],
+        0
+    );
+    let command = Link::open(
+        &paneflow_home::host_endpoint_path(home.path()),
+        LinkHello::new("cli", "creator method consumer", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let unprivileged = command
+        .call(
+            "surface.call",
+            request("method_owner.report", json!({"label":"outside"})),
+            PATIENCE,
+        )
+        .unwrap();
+    assert_eq!(
+        unprivileged["denial"],
+        "only a window can authorize this surface action"
+    );
+    assert_eq!(unprivileged["hits"], 1);
+    command.close();
+
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":surface,"undoable_for_secs":60}),
+    );
+    let closed = requester
+        .call(
+            "surface.call",
+            request("method_owner.report", json!({"label":"closed"})),
+        )
+        .unwrap();
+    assert!(closed["error"].is_object(), "{closed}");
+    assert_eq!(
+        call(&mut owner, "client.undo_close", json!({}))["surface_id"],
+        surface
+    );
+    assert_eq!(
+        invoke(
+            &mut owner,
+            "method_owner.report",
+            json!({"label":"restored"})
+        )["hits"],
+        2
+    );
+
+    std::fs::write(
+        config,
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { fail = true },
+            invoke_creator_methods = { 'method_owner.retained' },
+        }
+    "#,
+    )
+    .unwrap();
+    let failed = call(&mut owner, "config.reload", json!({}));
+    assert!(
+        failed["problems"].to_string().contains("plugin list"),
+        "{failed}"
+    );
+    assert_eq!(list_plugin(&mut owner)["pid"], server_pid);
+    let revoked = invoke(
+        &mut requester,
+        "method_owner.report",
+        json!({"label":"revoked"}),
+    );
+    assert_eq!(
+        revoked["denial"],
+        "this Lua plugin has not been granted that action"
+    );
+    assert_eq!(revoked["hits"], 2);
+    let retained = invoke(&mut requester, "method_owner.retained", Value::Null);
+    assert_eq!(retained["action"], "still granted");
+    assert_eq!(retained["hits"], 2);
+    stop_server(server);
+}
+
+#[test]
 fn lua_rename_subscriptions_are_local_to_each_surface_and_follow_owner_consent() {
     let (home, _) = setup(
         r#"
