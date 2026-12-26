@@ -1,6 +1,7 @@
 use super::set_aside::spoil;
 use super::undo::{idle, live_pid, undo, wait_for_end};
 use super::*;
+use paneflow_api::methods::config::WORKTREE_REPLY_DEADLINE;
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let done = Command::new("git")
@@ -15,9 +16,9 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 struct Bench {
+    server: Server,
     home: tempfile::TempDir,
     root: tempfile::TempDir,
-    server: Server,
     link: Link,
     stays: u64,
     feature: u64,
@@ -42,13 +43,14 @@ impl Bench {
         let server = start_server(home.path());
         let (link, _events) = open_link(&server, "app");
         let stays = create_workspace(&link, "stays", Some(idle()));
-        call(
-            &link,
+        link.call(
             "workspace.up",
             json!({"name": "feature", "panes": [
                 {"cwd": repo, "worktree": {"branch": "feat/undo"}, "command": idle()}
             ]}),
-        );
+            WORKTREE_REPLY_DEADLINE,
+        )
+        .unwrap();
         let listed = call(&link, "workspace.list", json!({}));
         let feature = listed["workspaces"][1]["workspace_id"].as_u64().unwrap();
         let session = bound_session(&link, feature);
@@ -87,7 +89,7 @@ impl Bench {
     }
 
     fn is_removed(&self) {
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
         while self.path.exists() {
             assert!(Instant::now() < deadline, "the folder is never removed");
             std::thread::sleep(Duration::from_millis(50));
@@ -395,7 +397,7 @@ fn a_server_killed_between_the_snapshot_and_the_deletion_loses_nothing_and_ends_
     std::fs::write(held.join("file"), "x\n").unwrap();
     let blocked = Blocked::from_deletion(&held);
     bench.close(&bench.link, bench.feature, 0);
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
     while bench.snapshots().is_empty() {
         assert!(Instant::now() < deadline, "no snapshot is taken");
         std::thread::sleep(Duration::from_millis(5));

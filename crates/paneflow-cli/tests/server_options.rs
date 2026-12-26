@@ -404,6 +404,17 @@ fn an_idle_program_sleeps_in_a_file_and_answers_when_asked() {
         .call("session.create", shell_running(home, script))
         .unwrap();
     let session = &created["session"];
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let shown = client
+            .call("session.text", json!({"session": session}))
+            .unwrap();
+        if shown.to_string().contains("WITNESS") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let mut until_asleep = || {
         let deadline = Instant::now() + PATIENCE;
         loop {

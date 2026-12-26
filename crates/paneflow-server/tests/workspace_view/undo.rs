@@ -39,8 +39,8 @@ pub(super) fn wait_for_end(link: &Link, session: &str) {
 }
 
 pub(super) struct Bench {
-    _home: tempfile::TempDir,
     server: Server,
+    _home: tempfile::TempDir,
     pub(super) link: Link,
     pub(super) workspace: u64,
     pub(super) anchor: u64,

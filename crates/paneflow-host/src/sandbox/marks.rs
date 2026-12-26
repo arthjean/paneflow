@@ -31,6 +31,8 @@ struct Mark {
     is_complete: bool,
     is_walked: bool,
     files: Vec<FileId>,
+    #[serde(default)]
+    earlier_programs: String,
 }
 
 fn marks_dir(home: &Path) -> PathBuf {
@@ -114,12 +116,14 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
     let sandbox = windows::sandbox_of(workdir.sid())?;
     let earlier = match read_mark(&mark_path(home, workdir.sid())) {
         Ok(earlier) => earlier,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Mark {
+            earlier_programs: paneflow_home::EarlierPrograms::all_running_now().to_string(),
+            ..Mark::default()
+        },
         Err(error)
             if matches!(
                 error.kind(),
-                std::io::ErrorKind::NotFound
-                    | std::io::ErrorKind::InvalidData
-                    | std::io::ErrorKind::UnexpectedEof
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
             ) =>
         {
             Mark::default()
@@ -136,6 +140,7 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
         is_complete: false,
         is_walked: false,
         files: earlier.files,
+        earlier_programs: earlier.earlier_programs,
     };
     mark.add_files(folder.volume.everything_in(folder.id));
     write_mark(home, &mark)?;
@@ -190,7 +195,8 @@ fn close_to_the_sandbox(home: &Path, mark: &mut Mark) -> Result<(), String> {
     if Presence::exists_in(&mark.sid).map_err(|error| error.to_string())? {
         return Err("another Paneflow server has a sandboxed pane there".into());
     }
-    if let Some(program) = paneflow_home::program_of_a_sandboxed_folder(home, &mark.sid)
+    let earlier = paneflow_home::EarlierPrograms::parse(&mark.earlier_programs);
+    if let Some(program) = paneflow_home::program_of_a_sandboxed_folder(home, &mark.sid, &earlier)
         .map_err(|error| error.to_string())?
     {
         return Err(format!(
@@ -403,6 +409,21 @@ mod tests {
         }
     }
 
+    fn move_once_nothing_reads_it(folder: &Path, to: &Path) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            match std::fs::rename(folder, to) {
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => assert!(
+                    std::time::Instant::now() < deadline,
+                    "another program still reads {}: {error}",
+                    folder.display()
+                ),
+                moved => return moved.unwrap(),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn work_in(bench: &Bench) {
         std::fs::create_dir_all(bench.at("app/src/made/deep")).unwrap();
         for name in ["app/src/made.exe", "app/src/made/deep/file", "app/made"] {
@@ -417,7 +438,7 @@ mod tests {
             let folder = bench.at("outside").join("moved");
             std::fs::create_dir_all(folder.join("deep")).unwrap();
             std::fs::write(folder.join("deep/file"), "moved").unwrap();
-            std::fs::rename(folder, bench.at(place)).unwrap();
+            move_once_nothing_reads_it(&folder, &bench.at(place));
         }
     }
 
@@ -542,7 +563,7 @@ mod tests {
         std::fs::remove_file(bench.at("app/shared.exe")).unwrap();
         std::fs::hard_link(bench.at("app/src/main.rs"), bench.at("outside/linked")).unwrap();
         std::fs::remove_file(bench.at("app/src/main.rs")).unwrap();
-        std::fs::rename(bench.at("app/src/deep"), bench.at("outside/deep")).unwrap();
+        move_once_nothing_reads_it(&bench.at("app/src/deep"), &bench.at("outside/deep"));
         std::fs::write(bench.at("outside/deep/made.exe"), "").unwrap();
         drop(presence);
         bench.close("home");
@@ -628,6 +649,30 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_program_that_ran_before_the_pane_never_keeps_its_folder_marked() {
+        let bench = Bench::new();
+        let before = bench.rights();
+        let mut hidden = std::process::Command::new("ping.exe")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _lifetime = paneflow_peer::PaneJob::contain(hidden.id(), None).unwrap();
+        crate::process::tests::deny_every_access_to(&hidden);
+        drop(bench.open("home", "app"));
+        drop(bench.open("home", "app"));
+        bench.close("home");
+        let still_ran = hidden.try_wait().unwrap().is_none();
+        hidden.kill().unwrap();
+        hidden.wait().unwrap();
+        assert!(
+            still_ran,
+            "the folder is closed only once the program ended"
+        );
+        assert_eq!(bench.rights(), before);
+    }
+
+    #[test]
     fn a_folder_stays_open_while_a_sandboxed_pane_holds_it() {
         let bench = Bench::new();
         let before = bench.rights();
@@ -659,7 +704,7 @@ mod tests {
         drop(bench.open("home", "app"));
         let path = bench.mark_of("app");
         let mark = std::fs::read(&path).unwrap();
-        std::fs::rename(bench.at("app"), bench.at("moved")).unwrap();
+        move_once_nothing_reads_it(&bench.at("app"), &bench.at("moved"));
         std::fs::create_dir(bench.at("app")).unwrap();
         bench.close("home");
         assert_eq!(rights_at(&bench.at("moved/tool.exe")), before);

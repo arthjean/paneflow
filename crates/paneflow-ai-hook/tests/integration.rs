@@ -645,7 +645,8 @@ fn unix_reporter_script_passes_the_same_event_contract() {
     let script = directory.path().join("paneflow-ai-hook.sh");
     std::fs::write(
         &script,
-        include_bytes!("../../../runtimes/claude-code/assets/hooks/lifecycle.sh"),
+        include_str!("../../../runtimes/claude-code/assets/hooks/lifecycle.sh")
+            .replace("\r\n", "\n"),
     )
     .expect("write script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))

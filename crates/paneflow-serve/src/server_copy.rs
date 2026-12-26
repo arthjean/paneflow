@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(windows)]
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use paneflow_host::bootstrap::{LEGACY_HOST_EXECUTABLE_FILE_NAME, SERVER_EXECUTABLE_FILE_NAME};
@@ -120,32 +122,98 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     let _publication = publication_lock(&root)?;
     let target =
         paneflow_home::server_build_dir_in(home, VERSION, &format!("{:x}", digest.finalize()));
-    let stage = if target.try_exists().map_err(at(&target))? {
-        None
-    } else {
-        Some(tempfile::tempdir_in(&root).map_err(at(&root))?)
-    };
-    let dir = stage
-        .as_ref()
-        .map_or(target.as_path(), tempfile::TempDir::path);
+    publish_files(&root, &target, &files, &aliases)?;
+    Ok(target.join(SERVER_EXECUTABLE_FILE_NAME))
+}
+
+#[cfg(not(windows))]
+fn publish_files(
+    root: &Path,
+    target: &Path,
+    files: &[(PathBuf, PathBuf, String)],
+    aliases: &[String],
+) -> Result<(), String> {
+    if target.try_exists().map_err(at(target))? {
+        fill_or_check(target, files, aliases, false)?;
+        let lease = target.join(LEASE);
+        if !lease.symlink_metadata().map_err(at(&lease))?.is_file() {
+            return Err(format!("invalid server lock at {}", lease.display()));
+        }
+        return Ok(());
+    }
+    let stage = tempfile::tempdir_in(root).map_err(at(root))?;
+    fill_or_check(stage.path(), files, aliases, true)?;
+    fs::rename(stage.path(), target).map_err(at(target))
+}
+
+#[cfg(windows)]
+fn publish_files(
+    _: &Path,
+    target: &Path,
+    files: &[(PathBuf, PathBuf, String)],
+    aliases: &[String],
+) -> Result<(), String> {
+    let is_new = !is_published(target)?;
+    if is_new {
+        make_room_for(target)?;
+    }
+    let checked = fill_or_check(target, files, aliases, is_new);
+    if is_new && checked.is_err() {
+        let _ = fs::remove_dir_all(target);
+    }
+    checked
+}
+
+#[cfg(windows)]
+fn is_published(target: &Path) -> Result<bool, String> {
+    let lease = target.join(LEASE);
+    match lease.symlink_metadata() {
+        Ok(found) if found.is_file() => Ok(true),
+        Ok(_) => Err(format!("invalid server lock at {}", lease.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(&lease)(error)),
+    }
+}
+
+#[cfg(windows)]
+fn make_room_for(target: &Path) -> Result<(), String> {
+    match target.symlink_metadata() {
+        Ok(_) => {
+            check_directory(target)?;
+            fs::remove_dir_all(target).map_err(at(target))?;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(at(target)(error)),
+    }
+    fs::create_dir(target).map_err(at(target))
+}
+
+fn fill_or_check(
+    dir: &Path,
+    files: &[(PathBuf, PathBuf, String)],
+    aliases: &[String],
+    is_new: bool,
+) -> Result<(), String> {
     check_directory(dir)?;
-    let helpers = dir.join(bin);
-    if stage.is_some() {
+    let helpers = dir.join("bin");
+    if is_new {
         fs::create_dir(&helpers).map_err(at(&helpers))?;
     }
     check_directory(&helpers)?;
-    for (source, relative, hash) in &files {
+    for (source, relative, hash) in files {
         let path = dir.join(relative);
-        if stage.is_some() {
+        if is_new {
             fs::copy(source, &path).map_err(at(&path))?;
+            #[cfg(all(test, windows))]
+            tests::copy_made(&path);
         }
         verify(&path, hash)?;
     }
     let shim = helpers.join(file_name(SHIM));
     let shim_hash = fingerprint(&shim)?;
-    for name in &aliases {
+    for name in aliases {
         let alias = helpers.join(name);
-        if stage.is_some() {
+        if is_new {
             fs::hard_link(&shim, &alias)
                 .or_else(|_| fs::copy(&shim, &alias).map(|_| ()))
                 .map_err(at(&alias))?;
@@ -161,16 +229,11 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     if fs::read_dir(&helpers).map_err(at(&helpers))?.count() != aliases.len() + 3 {
         return Err(format!("unexpected files in {}", helpers.display()));
     }
-    if stage.is_some() {
+    if is_new {
         let lease = dir.join(LEASE);
         fs::File::create_new(&lease).map_err(at(&lease))?;
-        fs::rename(dir, &target).map_err(at(&target))?;
     }
-    let lock = target.join(LEASE);
-    if !lock.symlink_metadata().map_err(at(&lock))?.is_file() {
-        return Err(format!("invalid server lock at {}", lock.display()));
-    }
-    Ok(target.join(SERVER_EXECUTABLE_FILE_NAME))
+    Ok(())
 }
 
 pub(crate) fn running_build_id(home: &Path) -> Option<String> {
@@ -297,6 +360,65 @@ mod tests {
                 .unwrap_err()
                 .contains(&alias.display().to_string())
         );
+    }
+
+    #[cfg(windows)]
+    type CopyObserver = Box<dyn FnOnce(&Path)>;
+
+    #[cfg(windows)]
+    thread_local! {
+        static OBSERVE_COPY: std::cell::RefCell<Option<CopyObserver>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(windows)]
+    pub(super) fn copy_made(path: &Path) {
+        if let Some(observe) = OBSERVE_COPY.take() {
+            observe(path);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_reads_each_new_file_never_stops_a_publication() {
+        use std::cell::RefCell;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::rc::Rc;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let held = Rc::new(RefCell::new(None));
+        let observer = Rc::clone(&held);
+        OBSERVE_COPY.set(Some(Box::new(move |path| {
+            assert_eq!(path.file_name().unwrap(), SERVER_EXECUTABLE_FILE_NAME);
+            let file = fs::File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .unwrap();
+            *observer.borrow_mut() = Some(file);
+        })));
+        let copy = publish(root, &host, root).unwrap();
+        assert!(held.borrow().is_some(), "nothing read the new copy");
+        assert_eq!(fs::read(copy).unwrap(), fs::read(host).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_whose_publication_was_interrupted_is_published_again() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let copy = publish(root, &host, root).unwrap();
+        let dir = copy.parent().unwrap();
+        fs::remove_file(dir.join(LEASE)).unwrap();
+        fs::remove_file(&copy).unwrap();
+        fs::write(&copy, b"cut").unwrap();
+        fs::remove_file(dir.join("bin").join(file_name(AI_HOOK_STEM))).unwrap();
+        assert_eq!(publish(root, &host, root).unwrap(), copy);
+        assert_eq!(fingerprint(&copy).unwrap(), fingerprint(&host).unwrap());
+        assert!(dir.join(LEASE).is_file());
     }
 
     #[test]

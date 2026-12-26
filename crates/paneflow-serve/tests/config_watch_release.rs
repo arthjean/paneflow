@@ -234,6 +234,10 @@ fn the_home_can_be_deleted_while_a_stopped_server_still_releases_its_config_watc
         within_deadline(|| RELEASE_HELD.load(SeqCst)),
         "the stopped server never released its config watch"
     );
+    drop(
+        paneflow_host::bootstrap::OwnerLock::acquire(&home, DEADLINE)
+            .expect("the stopped server lets go of its home"),
+    );
     let deleted = std::fs::remove_dir_all(&home);
     let left_behind = home.exists();
     let still_watched = !FOLDER_CLOSED.load(SeqCst);

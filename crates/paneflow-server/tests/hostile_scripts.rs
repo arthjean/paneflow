@@ -76,8 +76,8 @@ fn capped(mut command: Command) -> (Child, Cap) {
 }
 
 struct Bench {
-    _home: tempfile::TempDir,
     server: Server,
+    _home: tempfile::TempDir,
     pid: u32,
     _cap: Cap,
 }
@@ -535,7 +535,7 @@ fn a_stopped_script_tells_its_client(stop: fn(u32), expected: &str) {
         !lists_f5(&mut client),
         "a stopped script keeps its shortcut"
     );
-    assert!(!runs(scripts[0]));
+    until("the stopped script ends", || !runs(scripts[0]));
     still_loads(&mut client, "the stopped script");
     assert!(lists_f5(&mut client));
     client.close();

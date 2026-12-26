@@ -35,7 +35,7 @@ filter = "package(paneflow-app) | package(paneflow-cli) | package(paneflow-host)
 list-wrapper = "list-tests"
 
 [[profile.default.overrides]]
-filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane)"
+filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane) | test(a_hidden_program_that_ran_before_the_pane)"
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
@@ -43,7 +43,7 @@ filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | tes
 success-output = "immediate"
 
 [[profile.ci.overrides]]
-filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane)"
+filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane) | test(a_hidden_program_that_ran_before_the_pane)"
 threads-required = "num-test-threads"
 
 [[profile.ci.overrides]]

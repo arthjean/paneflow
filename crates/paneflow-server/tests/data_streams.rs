@@ -72,8 +72,8 @@ fn stop_child(home: &Path, mut server: Child) {
 }
 
 struct Harness {
-    _home: tempfile::TempDir,
     _server: Box<dyn std::any::Any>,
+    _home: tempfile::TempDir,
     endpoint: PathBuf,
     client: HostClient,
     lane: Box<Control>,
@@ -1043,7 +1043,6 @@ impl Harness {
 #[test]
 fn a_large_copy_crosses_a_slow_link_and_a_trickle_is_refused() {
     const MIB: usize = 1024 * 1024;
-    const PROGRESS_TIMEOUT: Duration = Duration::from_secs(2);
     let mut harness = harness();
     let home = harness._home.path();
     std::fs::write(
@@ -1059,23 +1058,29 @@ fn a_large_copy_crosses_a_slow_link_and_a_trickle_is_refused() {
     harness.client.input(&session, generation, b"go\r").unwrap();
     harness.wait_text_for(&session, "fixture replay done", 4 * PATIENCE);
 
-    let enough = 3 * MIB;
-    let copy = harness
-        .snapshot_over_a_slow_link(&session, enough, PROGRESS_TIMEOUT)
-        .expect("a copy that keeps arriving is read to its end");
+    let asked = Instant::now();
+    let at_full_speed = harness
+        .snapshot_over_a_slow_link(&session, usize::MAX, PATIENCE)
+        .expect("the copy is read");
+    let progress_timeout = Duration::from_secs(2) + 2 * asked.elapsed();
+    let in_one_timeout = 6 * MIB;
     assert!(
-        copy.len() > enough * PROGRESS_TIMEOUT.as_secs() as usize,
-        "the copy takes longer than one progress timeout: {}",
-        copy.len()
+        at_full_speed.len() > in_one_timeout,
+        "the slow copy takes longer than one progress timeout: {}",
+        at_full_speed.len()
     );
+    let enough = (in_one_timeout as f64 / progress_timeout.as_secs_f64()) as usize;
+    let copy = harness
+        .snapshot_over_a_slow_link(&session, enough, progress_timeout)
+        .expect("a copy that keeps arriving is read to its end");
     let mut terminal =
         restore_snapshot(&copy, CELL, 50_000, ghostty::TerminalAppearance::default())
             .expect("the copy decodes");
     assert_eq!(screen(&mut terminal), harness.server_screen(&session));
 
-    let trickle = SNAPSHOT_PROGRESS_BYTES / 16;
+    let trickle = enough * SNAPSHOT_PROGRESS_BYTES / in_one_timeout / 8;
     let refused = harness
-        .snapshot_over_a_slow_link(&session, trickle, PROGRESS_TIMEOUT)
+        .snapshot_over_a_slow_link(&session, trickle, progress_timeout)
         .expect_err("a server that only trickles bytes cannot hold a window");
     assert!(
         matches!(&refused, StreamOpenError::Io(message) if message.contains("did not arrive in time")),

@@ -1096,8 +1096,8 @@ paneflow.action{ name = 'init_timer_outcome', title = 'Init timer outcome', run 
 end }"#;
 
 struct DeferredRig {
-    home: tempfile::TempDir,
     server: Server,
+    home: tempfile::TempDir,
     session: String,
     surface: u64,
     window: Box<Control>,

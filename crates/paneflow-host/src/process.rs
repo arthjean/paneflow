@@ -1096,7 +1096,7 @@ fn command_line_to_argv(command_line: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1286,7 +1286,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn deny_every_access_to(process: &std::process::Child) {
+    pub(crate) fn deny_every_access_to(process: &std::process::Child) {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Security::{
             ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl,

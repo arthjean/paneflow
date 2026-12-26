@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::left_behind::{Trace, programs_left_by, this_boot};
-use crate::{FolderPlace, LeftBehind, create_private_dir_all, read_regular_capped};
+use crate::{
+    EarlierPrograms, FolderPlace, LeftBehind, create_private_dir_all, read_regular_capped,
+};
 
 const CLAIMS_DIR_NAME: &str = "work-tree-claims";
 
@@ -26,6 +28,8 @@ const SESSION_MARK: &str = "session:";
 const FOLDER_SID_MARK: &str = "folder-sid:";
 
 const BOOT_MARK: &str = "boot:";
+
+const EARLIER_MARK: &str = "earlier:";
 
 const REGISTRY_PATIENCE: Duration = Duration::from_secs(5);
 
@@ -56,6 +60,7 @@ impl Claimant<'_> {
             } => Some(Trace {
                 session: session.into(),
                 folder_sid: folder_sid.map(str::to_owned),
+                earlier: EarlierPrograms::all_running_now(),
             }),
             Self::GitAction => None,
         }
@@ -203,6 +208,8 @@ fn claim_now(
     }
     let record = dir.join(format!("{}.{}", new_name(), claimant.kind()));
     let lock_path = lock_path_of(&record);
+    let trace = claimant.trace();
+    let text = rendered(trace.as_ref(), folders)?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -213,12 +220,12 @@ fn claim_now(
         record,
         lock_path,
         home: home.to_path_buf(),
-        trace: claimant.trace(),
+        trace,
     };
     if let Some(lock) = &claim.lock {
         lock.try_lock().map_err(io::Error::from)?;
     }
-    std::fs::write(&claim.record, rendered(claimant, folders)?)?;
+    std::fs::write(&claim.record, text)?;
     Ok(claim)
 }
 
@@ -254,6 +261,7 @@ struct Held {
     session: Option<String>,
     folder_sid: Option<String>,
     boot: Option<String>,
+    earlier: EarlierPrograms,
 }
 
 impl Held {
@@ -266,6 +274,8 @@ impl Held {
                 held.folder_sid = Some(sid.into());
             } else if let Some(boot) = entry.strip_prefix(BOOT_MARK) {
                 held.boot = Some(boot.into());
+            } else if let Some(earlier) = entry.strip_prefix(EARLIER_MARK) {
+                held.earlier = EarlierPrograms::parse(earlier);
             } else {
                 held.folders.push(entry.into());
             }
@@ -282,6 +292,7 @@ impl Held {
         Some(Trace {
             session: self.session?,
             folder_sid: self.folder_sid,
+            earlier: self.earlier,
         })
     }
 }
@@ -309,17 +320,14 @@ fn read_record(record: &Path) -> io::Result<Option<(Held, bool)>> {
     }
 }
 
-fn rendered(claimant: Claimant<'_>, folders: &[PathBuf]) -> io::Result<String> {
+fn rendered(trace: Option<&Trace>, folders: &[PathBuf]) -> io::Result<String> {
     let mut text = String::new();
-    if let Some(Trace {
-        session,
-        folder_sid,
-    }) = claimant.trace()
-    {
+    if let Some(trace) = trace {
         let marks = [
-            (SESSION_MARK, Some(session)),
-            (FOLDER_SID_MARK, folder_sid),
+            (SESSION_MARK, Some(trace.session.clone())),
+            (FOLDER_SID_MARK, trace.folder_sid.clone()),
             (BOOT_MARK, this_boot()),
+            (EARLIER_MARK, Some(trace.earlier.to_string())),
         ];
         for (mark, value) in marks {
             if let Some(value) = value {
@@ -396,7 +404,8 @@ mod tests {
         };
         for (name, claimant) in [("1-1-1.pane", pane), ("1-1-2.action", Claimant::GitAction)] {
             let record = dir.join(name);
-            let held = rendered(claimant, &[home.path().join("repo")]).unwrap();
+            let trace = claimant.trace();
+            let held = rendered(trace.as_ref(), &[home.path().join("repo")]).unwrap();
             std::fs::write(&record, held).unwrap();
             std::fs::write(lock_path_of(&record), "").unwrap();
         }
@@ -421,15 +430,73 @@ mod tests {
             session: "s-1",
             folder_sid: Some("S-1-9-1347-2-1"),
         };
-        let recorded = rendered(pane, &[PathBuf::from("repo")]).unwrap();
+        let trace = pane.trace();
+        let recorded = rendered(trace.as_ref(), &[PathBuf::from("repo")]).unwrap();
         let now = this_boot().unwrap();
         let earlier = recorded.replace(&format!("{BOOT_MARK}{now}"), "boot:earlier");
 
-        assert_eq!(
-            Held::parse(&recorded).into_trace_of_this_boot(),
-            pane.trace()
-        );
+        assert_eq!(Held::parse(&recorded).into_trace_of_this_boot(), trace);
         assert_eq!(Held::parse(&earlier).into_trace_of_this_boot(), None);
+    }
+
+    #[cfg(windows)]
+    fn close_to_every_program(process: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Security::{
+            ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl,
+            InitializeSecurityDescriptor, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+            SetSecurityDescriptorDacl,
+        };
+
+        let mut nobody: ACL = unsafe { std::mem::zeroed() };
+        let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let descriptor = (&raw mut descriptor).cast();
+        let closed = unsafe {
+            InitializeAcl(&mut nobody, size_of::<ACL>() as u32, ACL_REVISION) != 0
+                && InitializeSecurityDescriptor(descriptor, 1) != 0
+                && SetSecurityDescriptorDacl(descriptor, 1, &nobody, 0) != 0
+                && SetKernelObjectSecurity(
+                    process.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    descriptor,
+                ) != 0
+        };
+        assert!(closed, "{}", io::Error::last_os_error());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_program_that_ran_before_the_pane_never_keeps_its_folder_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let mut hidden = std::process::Command::new("ping.exe")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _lifetime = paneflow_peer::PaneJob::contain(hidden.id(), None).unwrap();
+        close_to_every_program(&hidden);
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: Some("S-1-9-1347-2-1"),
+        };
+
+        let opened = claim(home.path(), pane, "repo").unwrap();
+        let interrupted = std::fs::read_dir(home.path().join(CLAIMS_DIR_NAME))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension() == Some(PANE.as_ref()))
+            .map(|record| (std::fs::read(&record).unwrap(), record))
+            .unwrap();
+        drop(opened);
+        let after_its_end = claim(home.path(), Claimant::GitAction, "repo").map(drop);
+        let (text, record) = interrupted;
+        std::fs::write(record, text).unwrap();
+        let after_a_crash = claim(home.path(), Claimant::GitAction, "repo").map(drop);
+
+        hidden.kill().unwrap();
+        hidden.wait().unwrap();
+        after_its_end.unwrap();
+        after_a_crash.unwrap();
     }
 
     #[cfg(windows)]
@@ -444,7 +511,7 @@ mod tests {
             session: "s-1",
             folder_sid: Some("S-1-9-1347-2-1"),
         };
-        let recorded = rendered(pane, &[home.path().join("repo")]).unwrap();
+        let recorded = rendered(pane.trace().as_ref(), &[home.path().join("repo")]).unwrap();
         let done = AtomicBool::new(false);
         let claimed: Vec<_> = std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().unwrap().get() {

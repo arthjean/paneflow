@@ -24,8 +24,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 type Heard = Arc<Mutex<Vec<u8>>>;
 
 pub(crate) struct Machine {
-    home: tempfile::TempDir,
     server: Server,
+    home: tempfile::TempDir,
 }
 
 impl Machine {

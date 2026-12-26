@@ -509,6 +509,9 @@ fn supersede_queued_metadata(queue: &mut Queue, record: &ManifestRevision) {
 }
 
 fn retain_pending_final(queue: &mut Queue, record: ManifestRevision) {
+    if record.state.is_removed() {
+        return;
+    }
     let newer_pending = queue
         .pending_final
         .get(&record.session)
@@ -1015,6 +1018,37 @@ mod tests {
         service.drain(Duration::from_secs(30)).unwrap();
         assert!(manifest::manifest_path(home.path(), &session).is_file());
         assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn the_record_of_a_removed_session_never_keeps_the_server_from_stopping() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Persistence::start(home.path()).unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        service.spawn_exclusive(move || {
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            Ok(())
+        });
+        held_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let session = SessionId::new();
+        let state = Arc::new(SessionPersistence::default());
+        service.remove(&session, &state);
+        let drained = std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| service.drain(Duration::from_secs(30)));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while service.report().queued_jobs < 2 {
+                assert!(Instant::now() < deadline, "the stop never waits its turn");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let unwritten = encode(&sample(&session, "gone"), &state, WriteClass::Final);
+            retain_pending_final(&mut service.lock(), unwritten);
+            release_tx.send(()).unwrap();
+            stopping.join().unwrap()
+        });
+        assert_eq!(drained, Ok(()));
+        assert!(!manifest::manifest_path(home.path(), &session).exists());
     }
 
     #[test]

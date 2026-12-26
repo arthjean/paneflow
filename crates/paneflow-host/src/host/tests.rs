@@ -1824,6 +1824,40 @@ fn a_stop_of_generation_one_never_writes_exited_into_generation_two() {
 }
 
 #[test]
+fn a_stop_whose_session_is_removed_meanwhile_answers_that_it_ended() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("removed-stop"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let weak = Arc::downgrade(&host);
+    let ended = session.clone();
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ManifestPersist
+            && let Some(host) = weak.upgrade()
+        {
+            let _ = host.remove(&ended);
+        }
+    }));
+    let stopped = host.stop(&session, None);
+    assert!(
+        matches!(host.inspect(&session), Err(HostError::SessionNotFound(_))),
+        "the session is removed before the stop answers"
+    );
+    let stopped = stopped.unwrap();
+    assert_eq!(stopped.manifest.session, session);
+    assert!(!stopped.live);
+    assert!(!stopped.manifest.lifecycle.is_running());
+    assert!(matches!(
+        host.stop(&session, None),
+        Err(HostError::SessionNotFound(_))
+    ));
+}
+
+#[test]
 fn a_restart_whose_persist_fails_restores_the_prior_record_without_a_stranded_start() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(
@@ -2427,11 +2461,12 @@ fn a_queued_create_whose_id_appears_meanwhile_returns_session_exists_without_lau
 #[test]
 fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     let home = tempfile::tempdir().unwrap();
-    const ADMITTED_AFTER: Duration = Duration::from_millis(300);
-    const RESPONSE_BUDGET: Duration = Duration::from_millis(600);
-    const SPAWN_DELAY: Duration = Duration::from_millis(1_500);
+    const RESPONSE_BUDGET: Duration = Duration::from_secs(3);
+    const TEST_DEADLINE: Duration = Duration::from_secs(60);
     let timings = HostTimings {
         launch_response_budget: RESPONSE_BUDGET,
+        launch_admission_deadline: TEST_DEADLINE,
+        critical_write_deadline: TEST_DEADLINE,
         ..HostTimings::DEFAULT
     };
     let host = SessionHost::open(home.path(), Path::new("admission-budget"), timings).unwrap();
@@ -2439,34 +2474,29 @@ fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     let releasing = Arc::clone(&host);
     let (fake, operation) = held[0].clone();
     let release = std::thread::spawn(move || {
-        std::thread::sleep(ADMITTED_AFTER);
+        std::thread::sleep(RESPONSE_BUDGET);
         let _ = releasing.fail_launch(&fake, operation, "released by the test".into());
     });
     let id = SessionId::new();
-    let mut request = CreateSession {
+    let (answer_given, answer) = std::sync::mpsc::channel();
+    let answer = Mutex::new(answer);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ChildStarting {
+            let _ = answer.lock().unwrap().recv_timeout(TEST_DEADLINE);
+        }
+    }));
+    let answered = host.create(CreateSession {
         session: Some(id.clone()),
         ..shell_request(80, 24)
-    };
-    request.env.insert(
-        "PANEFLOW_TEST_SPAWN_DELAY_MS".into(),
-        SPAWN_DELAY.as_millis().to_string(),
-    );
-    let started = Instant::now();
-    let answered = host.create(request);
-    let elapsed = started.elapsed();
+    });
+    answer_given.send(()).unwrap();
     release.join().unwrap();
     assert!(
         matches!(&answered, Err(HostError::LaunchPending(session)) if *session == id),
         "{:?}",
         answered.as_ref().err()
     );
-    assert!(elapsed >= ADMITTED_AFTER, "{elapsed:?}");
-    assert!(
-        elapsed <= RESPONSE_BUDGET + Duration::from_millis(300),
-        "{elapsed:?}"
-    );
-    assert!(elapsed < crate::protocol::REQUEST_DEADLINE, "{elapsed:?}");
-    assert!(wait_until(Duration::from_secs(10), || {
+    assert!(wait_until(TEST_DEADLINE, || {
         host.inspect(&id)
             .is_ok_and(|summary| !summary.pending_launch)
     }));

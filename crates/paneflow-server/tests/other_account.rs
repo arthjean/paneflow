@@ -85,9 +85,9 @@ fn call_the_server_from_here() {
 }
 
 struct Bench {
+    server: Option<Server>,
     folder: tempfile::TempDir,
     endpoint: PathBuf,
-    server: Option<Server>,
 }
 
 impl Bench {

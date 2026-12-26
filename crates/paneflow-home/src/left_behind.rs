@@ -43,6 +43,52 @@ impl fmt::Display for LeftBehind {
 pub(crate) struct Trace {
     pub(crate) session: String,
     pub(crate) folder_sid: Option<String>,
+    pub(crate) earlier: EarlierPrograms,
+}
+
+const MOST_EARLIER_PROGRAMS: usize = 4096;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EarlierPrograms(Vec<Lifetime>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lifetime {
+    pid: u32,
+    started_at: u64,
+}
+
+impl EarlierPrograms {
+    pub fn all_running_now() -> Self {
+        let mut running = system::running_programs();
+        running.truncate(MOST_EARLIER_PROGRAMS);
+        Self(running)
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let lifetime = |entry: &str| {
+            let (pid, started_at) = entry.split_once(':')?;
+            Some(Lifetime {
+                pid: u32::from_str_radix(pid, 16).ok()?,
+                started_at: u64::from_str_radix(started_at, 16).ok()?,
+            })
+        };
+        Self(text.split(',').filter_map(lifetime).collect())
+    }
+
+    #[cfg(windows)]
+    fn include(&self, program: Lifetime) -> bool {
+        self.0.contains(&program)
+    }
+}
+
+impl fmt::Display for EarlierPrograms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, Lifetime { pid, started_at }) in self.0.iter().enumerate() {
+            let separator = if at == 0 { "" } else { "," };
+            write!(f, "{separator}{pid:x}:{started_at:x}")?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -58,10 +104,15 @@ pub(crate) fn programs_left_by(home: &Path, traces: &[&Trace]) -> io::Result<Vec
     system::programs_left_by(home, traces)
 }
 
-pub fn program_of_a_sandboxed_folder(home: &Path, folder_sid: &str) -> io::Result<Option<Program>> {
+pub fn program_of_a_sandboxed_folder(
+    home: &Path,
+    folder_sid: &str,
+    earlier: &EarlierPrograms,
+) -> io::Result<Option<Program>> {
     let trace = Trace {
         session: String::new(),
         folder_sid: Some(folder_sid.into()),
+        earlier: earlier.clone(),
     };
     Ok(programs_left_by(home, &[&trace])?.pop().flatten())
 }
@@ -147,9 +198,13 @@ pub(crate) use system::this_boot;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
-    use super::{Program, Trace};
+    use super::{Lifetime, Program, Trace};
     use std::io;
     use std::path::Path;
+
+    pub(super) fn running_programs() -> Vec<Lifetime> {
+        Vec::new()
+    }
 
     pub(super) fn programs_left_by(
         _home: &Path,
@@ -165,7 +220,7 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{Listing, Program, Trace, settled};
+    use super::{Lifetime, Listing, Program, Trace, settled};
     use std::ffi::{CString, c_char, c_int};
     use std::io;
     use std::os::unix::ffi::OsStrExt as _;
@@ -239,6 +294,10 @@ mod system {
         String::from_utf8_lossy(&name[..length]).into_owned()
     }
 
+    pub(super) fn running_programs() -> Vec<Lifetime> {
+        Vec::new()
+    }
+
     pub(super) fn programs_left_by(
         home: &Path,
         traces: &[&Trace],
@@ -309,7 +368,8 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::{
-        MOST_LISTINGS, Processes, Program, Rights, Trace, examine_every_process, too_busy,
+        EarlierPrograms, Lifetime, MOST_LISTINGS, Processes, Program, Rights, Trace,
+        examine_every_process, too_busy,
     };
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
@@ -317,8 +377,8 @@ mod system {
     use std::rc::Rc;
 
     use windows_sys::Win32::Foundation::{
-        CompareObjectHandles, DuplicateHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
-        LocalFree, NTSTATUS, RtlNtStatusToDosError, STATUS_NO_MORE_ENTRIES, WAIT_OBJECT_0,
+        CompareObjectHandles, DuplicateHandle, FILETIME, HANDLE, LocalFree, NTSTATUS,
+        RtlNtStatusToDosError, STATUS_NO_MORE_ENTRIES, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -326,12 +386,8 @@ mod system {
         TokenRestrictedSids,
     };
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetProcessId, OpenProcess, OpenProcessToken,
+        GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
         WaitForSingleObject,
     };
@@ -456,12 +512,68 @@ mod system {
         path.rsplit('\\').next().unwrap_or_default().to_owned()
     }
 
-    struct Search {
-        sought: Vec<Vec<Sid>>,
+    fn start_of(process: &OwnedHandle) -> Option<u64> {
+        let mut times = [FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        }; 4];
+        let [started, ended, in_kernel, in_user] = &mut times;
+        let read =
+            unsafe { GetProcessTimes(process.as_raw_handle(), started, ended, in_kernel, in_user) };
+        let started_at = u64::from(started.dwHighDateTime) << 32 | u64::from(started.dwLowDateTime);
+        (read != 0 && started_at != 0).then_some(started_at)
+    }
+
+    pub(super) fn running_programs() -> Vec<Lifetime> {
+        paneflow_peer::windows_processes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|listed| {
+                Some(Lifetime {
+                    pid: listed.pid,
+                    started_at: listed.started_at?,
+                })
+            })
+            .collect()
+    }
+
+    struct Sought<'a> {
+        sids: Vec<Sid>,
+        earlier: &'a EarlierPrograms,
+    }
+
+    struct Search<'a> {
+        sought: Vec<Sought<'a>>,
         programs: Vec<Option<Program>>,
     }
 
-    impl Processes for Search {
+    struct Hidden {
+        program: Program,
+        started_at: Option<u64>,
+    }
+
+    impl Hidden {
+        fn may_belong_to(&self, sought: &Sought) -> bool {
+            self.started_at.is_none_or(|started_at| {
+                !sought.earlier.include(Lifetime {
+                    pid: self.program.pid,
+                    started_at,
+                })
+            })
+        }
+    }
+
+    impl Search<'_> {
+        fn notice_hidden(&mut self, hidden: &Hidden) {
+            for (program, sought) in self.programs.iter_mut().zip(&self.sought) {
+                if program.is_none() && hidden.may_belong_to(sought) {
+                    *program = Some(hidden.program.clone());
+                }
+            }
+        }
+    }
+
+    impl Processes for Search<'_> {
         type Process = OwnedHandle;
 
         fn next_after(
@@ -493,20 +605,26 @@ mod system {
         }
 
         fn examine(&mut self, process: &OwnedHandle) {
-            let examined = examine(process);
-            for (program, sids) in self.programs.iter_mut().zip(&self.sought) {
-                let hidden = match &examined {
-                    Process::Restricted(by) if sids.iter().any(|sid| by.include(sid)) => false,
-                    Process::Hidden => true,
-                    _ => continue,
-                };
-                if program.as_ref().is_none_or(|found| found.hidden && !hidden) {
-                    *program = Some(Program {
-                        pid: unsafe { GetProcessId(process.as_raw_handle()) },
-                        name: name_of(process),
-                        hidden,
-                    });
+            let program = |hidden| Program {
+                pid: unsafe { GetProcessId(process.as_raw_handle()) },
+                name: name_of(process),
+                hidden,
+            };
+            match examine(process) {
+                Process::Restricted(by) => {
+                    for (found, sought) in self.programs.iter_mut().zip(&self.sought) {
+                        if found.as_ref().is_none_or(|found| found.hidden)
+                            && sought.sids.iter().any(|sid| by.include(sid))
+                        {
+                            *found = Some(program(false));
+                        }
+                    }
                 }
+                Process::Hidden => self.notice_hidden(&Hidden {
+                    program: program(true),
+                    started_at: start_of(process),
+                }),
+                Process::OfSomeoneElse | Process::Ended => {}
             }
         }
     }
@@ -517,36 +635,29 @@ mod system {
         })
     }
 
-    fn first_running_of(processes: &[Rc<OwnedHandle>]) -> io::Result<Option<Program>> {
-        let listed = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if listed == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
+    fn those_running_of(processes: &[Rc<OwnedHandle>]) -> io::Result<Vec<Hidden>> {
+        if processes.is_empty() {
+            return Ok(Vec::new());
         }
-        let listed = unsafe { OwnedHandle::from_raw_handle(listed) };
-        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = unsafe { Process32FirstW(listed.as_raw_handle(), &mut entry) };
-        while more != 0 {
-            let pid = entry.th32ProcessID;
-            let opened = unsafe { OpenProcess(READ_CONTROL, 0, pid) };
-            if !opened.is_null() {
-                let opened = unsafe { OwnedHandle::from_raw_handle(opened) };
-                if is_one_of(processes, &opened) {
-                    let name = entry.szExeFile.split(|unit| *unit == 0).next();
-                    return Ok(Some(Program {
-                        pid,
-                        name: String::from_utf16_lossy(name.unwrap_or_default()),
-                        hidden: true,
-                    }));
-                }
+        let mut running = Vec::new();
+        for listed in paneflow_peer::windows_processes()? {
+            let opened = unsafe { OpenProcess(READ_CONTROL, 0, listed.pid) };
+            if opened.is_null() {
+                continue;
             }
-            more = unsafe { Process32NextW(listed.as_raw_handle(), &mut entry) };
+            let opened = unsafe { OwnedHandle::from_raw_handle(opened) };
+            if is_one_of(processes, &opened) {
+                running.push(Hidden {
+                    program: Program {
+                        pid: listed.pid,
+                        name: listed.name,
+                        hidden: true,
+                    },
+                    started_at: listed.started_at,
+                });
+            }
         }
-        let stopped = io::Error::last_os_error();
-        if stopped.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-            return Err(stopped);
-        }
-        Ok(None)
+        Ok(running)
     }
 
     pub(super) fn programs_left_by(
@@ -555,26 +666,30 @@ mod system {
     ) -> io::Result<Vec<Option<Program>>> {
         let sought = traces
             .iter()
-            .map(|trace| Sid::all_of(trace))
+            .map(|trace| {
+                Ok(Sought {
+                    sids: Sid::all_of(trace)?,
+                    earlier: &trace.earlier,
+                })
+            })
             .collect::<io::Result<Vec<_>>>()?;
         let mut search = Search {
             sought,
             programs: vec![None; traces.len()],
         };
-        let mut ended = Vec::new();
+        let mut known = Vec::new();
         for _ in 0..MOST_LISTINGS {
             let mut unreadable = examine_every_process(&mut search)?;
-            unreadable.retain(|process| !is_one_of(&ended, process));
-            if unreadable.is_empty() || search.programs.iter().all(Option::is_some) {
+            unreadable.retain(|process| !is_one_of(&known, process));
+            let running = those_running_of(&unreadable)?;
+            for hidden in &running {
+                search.notice_hidden(hidden);
+            }
+            let has_ended_ones = running.len() < unreadable.len();
+            if !has_ended_ones || search.programs.iter().all(Option::is_some) {
                 return Ok(search.programs);
             }
-            if let Some(hidden) = first_running_of(&unreadable)? {
-                for program in &mut search.programs {
-                    program.get_or_insert_with(|| hidden.clone());
-                }
-                return Ok(search.programs);
-            }
-            ended.append(&mut unreadable);
+            known.append(&mut unreadable);
         }
         Err(too_busy())
     }
@@ -825,6 +940,7 @@ mod tests {
         Trace {
             session: session.into(),
             folder_sid: None,
+            earlier: EarlierPrograms::default(),
         }
     }
 
@@ -1019,30 +1135,40 @@ mod tests {
         let own = Trace {
             session: "s-relay".into(),
             folder_sid: None,
+            earlier: EarlierPrograms::default(),
         };
         let other = Trace {
             session: "s-other".into(),
             folder_sid: None,
+            earlier: EarlierPrograms::default(),
         };
         let left = || programs_left_by(folder.path(), &[&own, &other]);
         start_relay_in(folder.path(), &own.session);
 
-        let checks: Vec<_> = (0..100).map(|_| left()).collect();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut checks = Vec::new();
+        let mut programs = std::collections::BTreeSet::new();
+        while checks.len() < 100 || programs.len() < 2 {
+            assert!(Instant::now() < deadline, "the relay never passed on");
+            let check = left();
+            if let Ok([Some(program), _]) = check.as_deref()
+                && !program.hidden
+            {
+                programs.insert(program.pid);
+            }
+            checks.push(check);
+        }
 
         std::fs::remove_file(&goes_on).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
         while !matches!(left().as_deref(), Ok([None, None])) {
             assert!(Instant::now() < deadline, "the relay never ends");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let mut pids = Vec::new();
         for (at, check) in checks.into_iter().enumerate() {
             let [of_pane, of_other] = check.unwrap().try_into().unwrap();
             let program = of_pane.filter(|program| !program.hidden);
-            pids.push(program.ok_or(at).unwrap().pid);
+            assert!(program.is_some(), "check {at}");
             assert!(of_other.is_none_or(|program| program.hidden), "check {at}");
         }
-        pids.dedup();
-        assert!(pids.len() > 1, "the relay never passed on");
     }
 }

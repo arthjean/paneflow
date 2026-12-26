@@ -3239,7 +3239,7 @@ impl SessionHost {
         if let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by) {
             log::warn!("paneflow-host: the stop of session {session} is not saved yet: {unsaved}");
         }
-        self.inspect(session)
+        self.inspect_ended(session, &manifest, &durability)
     }
 
     pub fn stop_and_keep_record(&self, session: &SessionId) -> Result<SessionSummary, HostError> {
@@ -3344,7 +3344,36 @@ impl SessionHost {
             self.end_session(session, generation, deadline, SavedPrograms::Keep)?;
         self.close_attempt_never_taken(session);
         self.persist_final(&manifest, &durability);
-        self.inspect(session)
+        self.inspect_ended(session, &manifest, &durability)
+    }
+
+    fn inspect_ended(
+        &self,
+        session: &SessionId,
+        manifest: &Mutex<SessionManifest>,
+        durability: &Durability,
+    ) -> Result<SessionSummary, HostError> {
+        match self.inspect(session) {
+            Err(HostError::SessionNotFound(_)) => {
+                let mut manifest = manifest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                manifest.program_resume.forget_variables();
+                Ok(SessionSummary {
+                    owned: manifest.host_instance == self.identity.host_instance,
+                    manifest,
+                    live: false,
+                    pending_launch: false,
+                    launch_operation: None,
+                    descendants_unresolved: 0,
+                    durability_error: durability.unsaved_reason(),
+                    resume_candidate: None,
+                    resume_attempt: None,
+                })
+            }
+            found => found,
+        }
     }
 
     fn close_attempt_never_taken(&self, session: &SessionId) {
