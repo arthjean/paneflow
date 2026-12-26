@@ -1,6 +1,9 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
 use paneflow_agent_integrations::IntegrationBinaries;
 
-use crate::{Edition, tmux_shim};
+use crate::{CliError, Edition, tmux_shim};
 
 const USAGE: i32 = 2;
 
@@ -160,7 +163,7 @@ impl Invocation {
                 .flatten();
                 paneflow_agent_integrations::run_integrations_cli(rest, binaries)
             }
-            Self::Verb => crate::run(),
+            Self::Verb => crate::run_edition(edition),
             Self::Unknown => {
                 eprintln!(
                     "{}",
@@ -197,6 +200,108 @@ pub fn headless() -> i32 {
         paneflow_bootstrap::process::guard_process_tree();
     }
     invocation.run(&args, Edition::Headless)
+}
+
+const APP_ENV: &str = "PANEFLOW_APP";
+
+pub(super) fn open_desktop(edition: Edition, directory: Option<&Path>) -> Result<(), CliError> {
+    let program = desktop_program(edition)?;
+    let mut launch = Command::new(&program);
+    launch
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(directory) = directory {
+        let directory = directory
+            .canonicalize()
+            .map_err(|error| CliError::target(format!("{}: {error}", directory.display())))?;
+        if !directory.is_dir() {
+            return Err(CliError::target(format!(
+                "{} is not a directory",
+                directory.display()
+            )));
+        }
+        launch.current_dir(directory);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+        };
+        launch.creation_flags(
+            CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
+        );
+    }
+    launch.spawn().map(|_| ()).map_err(|error| {
+        CliError::runtime(format!("could not open {}: {error}", program.display()))
+    })
+}
+
+fn desktop_program(edition: Edition) -> Result<PathBuf, CliError> {
+    if let Some(override_path) = std::env::var_os(APP_ENV) {
+        let path = PathBuf::from(override_path);
+        let executable = path
+            .canonicalize()
+            .map_err(|error| CliError::target(format!("{APP_ENV} {}: {error}", path.display())))?;
+        if !executable.is_file() {
+            return Err(CliError::target(
+                "PANEFLOW_APP must name an executable file",
+            ));
+        }
+        return Ok(executable);
+    }
+    let current = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| {
+            CliError::runtime(format!("cannot locate the current executable: {error}"))
+        })?;
+    if edition == Edition::Desktop {
+        return Ok(current);
+    }
+
+    desktop_candidates(&current)
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .find(|path| *path != current && path.is_file())
+        .ok_or_else(|| {
+            CliError::runtime(format!(
+                "cannot find the Paneflow desktop app. Set {APP_ENV} to its executable path."
+            ))
+        })
+}
+
+#[cfg(windows)]
+fn desktop_candidates(current: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![current.with_file_name("paneflow.exe")];
+    candidates.extend(
+        ["ProgramW6432", "ProgramFiles"]
+            .into_iter()
+            .filter_map(|name| {
+                Some(PathBuf::from(std::env::var_os(name)?).join("PaneFlow/paneflow.exe"))
+            }),
+    );
+    candidates
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_candidates(_: &Path) -> Vec<PathBuf> {
+    let binary = "Applications/PaneFlow.app/Contents/MacOS/paneflow";
+    let mut candidates = vec![Path::new("/").join(binary)];
+    candidates.extend(dirs::home_dir().map(|home| home.join(binary)));
+    candidates
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn desktop_candidates(_: &Path) -> Vec<PathBuf> {
+    let mut candidates: Vec<_> = dirs::home_dir()
+        .map(|home| home.join(".local/paneflow.app/bin/paneflow"))
+        .into_iter()
+        .collect();
+    if Path::new("/usr/share/applications/paneflow.desktop").is_file() {
+        candidates.push(PathBuf::from("/usr/bin/paneflow"));
+    }
+    candidates
 }
 
 fn extract_integration_binaries(command: &str) -> Option<IntegrationBinaries> {

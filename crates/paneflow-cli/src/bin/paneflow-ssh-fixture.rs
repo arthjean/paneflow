@@ -69,6 +69,17 @@ fn trust() {
 }
 
 fn main() {
+    if let Some(path) = std::env::var_os("PANEFLOW_TEST_APP_WITNESS") {
+        std::fs::write(
+            path,
+            std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .as_bytes(),
+        )
+        .unwrap();
+        return;
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(args[0], "-T");
     assert!(!args.iter().any(|arg| arg.contains("BatchMode")));

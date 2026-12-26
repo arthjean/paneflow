@@ -78,6 +78,7 @@ const TARGET_HELP: &str = "Target: surface id, name, `position:<n>` in its tab, 
 
 const VERBS: &[&str] = &[
     "api",
+    "app",
     "do",
     "actions",
     "keymap",
@@ -545,6 +546,14 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         words: Vec<String>,
     },
+    #[command(about = "Open the Paneflow desktop app on this machine")]
+    App {
+        #[arg(
+            value_name = "DIRECTORY",
+            help = "Start the application in this directory"
+        )]
+        directory: Option<std::path::PathBuf>,
+    },
     #[command(flatten)]
     Layout(layout_cmd::LayoutCommand),
     #[command(
@@ -893,6 +902,10 @@ pub fn dial_stdio() -> i32 {
 }
 
 pub fn run() -> i32 {
+    run_edition(Edition::Headless)
+}
+
+fn run_edition(edition: Edition) -> i32 {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -922,6 +935,19 @@ pub fn run() -> i32 {
             };
         }
         _ => {}
+    }
+    if let Commands::App { directory } = command {
+        if cli.server.is_some() {
+            eprintln!("paneflow: -S cannot target a local-only command");
+            return EXIT_TARGET;
+        }
+        return match launch::open_desktop(edition, directory.as_deref()) {
+            Ok(()) => EXIT_OK,
+            Err(error) => {
+                eprintln!("paneflow: {}", error.message);
+                error.code
+            }
+        };
     }
     server::set_no_prompt(cli.no_prompt);
     server::set_connection_options(cli.autostart, cli.timeout);
@@ -1302,6 +1328,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             types,
             events_only,
         } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
+        Commands::App { .. } => Err(CliError::runtime("the desktop launcher was not dispatched")),
         Commands::Api(command) => api_cmd::run(command),
         Commands::Ask(args) => ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()),
         Commands::Do(args) => Ok(do_cmd::run(args)),
