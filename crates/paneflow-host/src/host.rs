@@ -383,6 +383,7 @@ pub struct SessionHost {
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
     pane_endpoints: crate::pane_endpoint::PaneEndpoints,
+    agent_sockets: crate::agent_socket::Agents,
     genuine_callers: crate::genuine::GenuineCallers,
     sandbox_helper: Mutex<Option<PathBuf>>,
     submit_paste_delay: std::time::Duration,
@@ -405,6 +406,10 @@ pub struct SessionHost {
     checkpoint_estimate_floor: AtomicUsize,
     weak: Weak<Self>,
     _owner: OwnerLock,
+}
+
+pub struct ForwardedSshAgent {
+    _forwarded: crate::agent_socket::Forwarded,
 }
 
 pub const INACTIVE_ROWS_PER_WORKSPACE: usize = 5;
@@ -583,6 +588,7 @@ impl SessionHost {
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
+            agent_sockets: crate::agent_socket::Agents::new(),
             genuine_callers: crate::genuine::GenuineCallers::for_home(home),
             sandbox_helper: Mutex::new(None),
             submit_paste_delay,
@@ -1555,8 +1561,39 @@ impl SessionHost {
             sandbox_env(&mut env, &self.home, session);
         } else {
             env.insert("TERM".into(), crate::terminfo::terminal_name());
+            if workspace.is_some() && !user.contains_key("SSH_AUTH_SOCK") {
+                let weak = self.weak.clone();
+                let tracked = session.clone();
+                let path = self
+                    .agent_sockets
+                    .ensure(&self.home, session, generation, move || {
+                        let host = weak.upgrade()?;
+                        let sessions = host.lock_sessions();
+                        let manifest = sessions
+                            .get(&tracked)?
+                            .manifest
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        host.agent_sockets.target(manifest.workspace.as_ref())
+                    });
+                if let Ok(path) = path {
+                    env.insert("SSH_AUTH_SOCK".into(), path.to_string_lossy().into_owned());
+                }
+            }
         }
         env
+    }
+
+    pub fn forward_ssh_agent(
+        &self,
+        workspace: &WorkspaceId,
+        socket: PathBuf,
+    ) -> std::io::Result<ForwardedSshAgent> {
+        self.agent_sockets
+            .forward(workspace, socket)
+            .map(|forwarded| ForwardedSshAgent {
+                _forwarded: forwarded,
+            })
     }
 
     fn sandbox_plan(
@@ -1726,6 +1763,7 @@ impl SessionHost {
 
     pub fn close_pane_endpoint(&self, session: &SessionId) {
         self.pane_endpoints.close(session.as_str());
+        self.agent_sockets.close(session);
     }
 
     pub fn pane_endpoint_open(&self, session: &SessionId) -> bool {
@@ -2036,6 +2074,13 @@ impl SessionHost {
         self.create_with(request, drawn, created_as, None)
     }
 
+    pub fn known_server(
+        &self,
+        id: &str,
+    ) -> Result<paneflow_api::methods::hosts::Host, paneflow_wire::ApiError> {
+        self.control_shared().known_host(self.home(), id)
+    }
+
     pub fn create_far(
         &self,
         host: &str,
@@ -2043,7 +2088,7 @@ impl SessionHost {
         session: SessionId,
         workspace: Option<WorkspaceId>,
     ) -> Result<crate::far::FarSession, crate::far::FarError> {
-        let record = self.control_shared().known_host(self.home(), host)?;
+        let record = self.known_server(host)?;
         let opened = match crate::far::Far::open(&self.machines, &record, self.home(), asked)? {
             crate::far::FarOpening::Terminal(terminal) => terminal,
             crate::far::FarOpening::Block(block, variant) => {
@@ -3668,6 +3713,8 @@ impl SessionHost {
         if let Some(holder) = endpoint_holder {
             self.pane_endpoints.close_held_by(session.as_str(), holder);
         }
+        self.agent_sockets
+            .close_generation(session, removed.generation);
         self.agent_bus
             .broadcast(&json!({"type": "session_removed", "session": session}));
         self.persistence.remove_and_wait(
@@ -5055,6 +5102,7 @@ impl SessionHost {
             );
             if lifecycle_settled {
                 host.release_retired_runtime(&session, generation);
+                host.agent_sockets.close_generation(&session, generation);
                 host.pane_endpoints
                     .close_held_by(session.as_str(), operation);
                 #[cfg(test)]

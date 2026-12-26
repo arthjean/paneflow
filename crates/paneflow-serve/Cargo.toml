@@ -71,6 +71,9 @@ uuid.workspace = true
 ratatui-widgets = { version = "0.3.2", default-features = false, features = ["std"] }
 paneflow-git = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(windows)'.dependencies]
+interprocess.workspace = true
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

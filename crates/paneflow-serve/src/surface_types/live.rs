@@ -159,6 +159,7 @@ struct Leaving {
     surface: Arc<dyn RunningSurface>,
     presence: Arc<Presence>,
     canvas: Arc<Canvas>,
+    removed: bool,
 }
 
 impl Leaving {
@@ -168,6 +169,7 @@ impl Leaving {
             surface: running.surface,
             presence: running.presence,
             canvas: running.canvas,
+            removed: false,
         }
     }
 
@@ -197,7 +199,11 @@ fn stop_all(surfaces: Vec<Leaving>, name: &str, wait: bool) {
                     .name("paneflow-serve-surface-stop".into())
                     .spawn(move || {
                         leaving.canvas.interrupt();
-                        leaving.surface.stop();
+                        if leaving.removed {
+                            leaving.surface.removed();
+                        } else {
+                            leaving.surface.stop();
+                        }
                         drop(leaving.canvas.take());
                         leaving.presence.end();
                         drop(leaving);
@@ -377,6 +383,52 @@ pub struct SurfaceHandle {
 }
 
 impl SurfaceHandle {
+    pub(crate) fn client_is_connected(&self, client: &str) -> bool {
+        self.worker
+            .upgrade()
+            .is_some_and(|worker| worker.connection_of_client(client).is_some())
+    }
+
+    pub(crate) fn close(&self) -> Result<Value, ServeError> {
+        let worker = self
+            .worker
+            .upgrade()
+            .ok_or_else(|| not_running(self.surface))?;
+        if !worker
+            .surfaces
+            .live()
+            .get(&self.surface)
+            .is_some_and(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))
+        {
+            return Err(not_running(self.surface));
+        }
+        worker.apply_layout_op(
+            ConnectionId::INTERNAL,
+            serde_json::json!(Op::CloseSurface {
+                surface: SurfaceId(self.surface),
+                keep_last: false,
+                undoable_for_secs: 0,
+            }),
+            None,
+        )?;
+        Ok(serde_json::json!({}))
+    }
+
+    pub(crate) fn durable_workspace(
+        &self,
+        workspace: u64,
+    ) -> Option<paneflow_config::schema::WorkspaceId> {
+        let worker = self.worker.upgrade()?;
+        let snapshot = worker.layout.snapshot();
+        let workspace = paneflow_layout::WorkspaceId(workspace);
+        snapshot
+            .state
+            .workspace(workspace)?
+            .extras
+            .durable_id
+            .clone()
+    }
+
     pub(crate) fn open_file(&self, path: &std::path::Path) -> Result<Value, ServeError> {
         let worker = self
             .worker
@@ -717,6 +769,7 @@ impl Worker {
                             surface,
                             presence: Arc::new(presence),
                             canvas: Arc::default(),
+                            removed: false,
                         })
                     },
                     Leaving::stop,
@@ -833,7 +886,12 @@ impl Worker {
     pub(crate) fn settle_surfaces(self: &Arc<Self>) -> bool {
         let (stopped, ended, missing) = self.compare_with_layout();
         for running in stopped {
-            stop_running(&running);
+            running.streams.close(EndCode::SurfaceClosed);
+            Leaving {
+                removed: true,
+                ..Leaving::of(running)
+            }
+            .stop();
         }
         let started: Vec<u64> = missing
             .iter()

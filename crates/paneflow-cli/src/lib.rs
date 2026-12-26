@@ -30,6 +30,7 @@ mod flow_cmd;
     reason = "each step state and the parser establish the value first"
 )]
 mod flow_spec;
+mod forward_cmd;
 mod headless;
 mod host_cmd;
 mod hosts_cmd;
@@ -91,6 +92,7 @@ const VERBS: &[&str] = &[
     "focus",
     "key",
     "flow",
+    "forward",
     "host",
     "client",
     "hosts",
@@ -356,6 +358,8 @@ struct StopArgs {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(subcommand, about = "Manage server-owned port and socket forwards")]
+    Forward(forward_cmd::ForwardCommand),
     #[command(subcommand, about = "List, add, remove, or check saved servers")]
     Hosts(hosts_cmd::HostsCommand),
     #[command(
@@ -1040,6 +1044,7 @@ const CLIENT_NAME: &str = "paneflow-cli";
 
 fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
     match command {
+        Commands::Forward(command) => forward_cmd::run(client, command),
         Commands::Open {
             paths,
             opener,

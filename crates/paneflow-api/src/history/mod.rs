@@ -42,13 +42,15 @@ mod targets;
 mod terminal_files;
 mod terminal_launch;
 mod terminal_reads;
+mod tunnels;
 mod undo_closes;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = embedded_tailscale::REVISION;
+pub const API_REVISION: u32 = tunnels::REVISION;
+pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -285,6 +287,7 @@ impl History {
                 network_plugins::revision(),
                 file_open::revision(),
                 embedded_tailscale::revision(),
+                tunnels::revision(),
             ],
         }
     }

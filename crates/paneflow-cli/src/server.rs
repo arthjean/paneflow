@@ -533,7 +533,7 @@ fn dial(address: &str) -> Result<Server, String> {
     opened
 }
 
-fn saved(host: &Host) -> Result<(Server, String, Vec<String>), CliError> {
+pub(super) fn saved(host: &Host) -> Result<(Server, String, Vec<String>), CliError> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
     paneflow_host::remote::connect(host, &home, &asking_here(), |endpoint| {

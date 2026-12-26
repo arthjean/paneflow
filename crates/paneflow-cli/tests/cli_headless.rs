@@ -634,6 +634,356 @@ fn a_detached_terminal_is_listed_and_closed_from_the_command_line() {
     server.stop();
 }
 
+#[test]
+fn forward_open_keeps_serving_after_the_command_exits_and_closes_by_id() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "forwarding"]);
+    let site = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}/tunnel", site.local_addr().unwrap());
+    let bound = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = ok_text(
+        home.path(),
+        &[
+            "forward",
+            "open",
+            &target,
+            "--url-only",
+            "--session",
+            "forwarding",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &bound.port().to_string(),
+        ],
+    );
+    assert_eq!(url.trim(), format!("http://{bound}/tunnel"));
+    let address = url
+        .trim()
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/tunnel")
+        .unwrap();
+    let list = ok(home.path(), &["forward", "ls", "--json", "--all"]);
+    assert_eq!(list[0]["address"], address);
+    let selected = ok_text(
+        home.path(),
+        &["forward", "ls", "--session", "forwarding", "--quiet"],
+    );
+    assert_eq!(selected.trim(), list[0]["surface_id"].to_string());
+    let site = std::thread::spawn(move || {
+        let (mut client, _) = site.accept().unwrap();
+        client.set_read_timeout(Some(SETTLE)).unwrap();
+        let mut request = String::new();
+        BufReader::new(&client).read_line(&mut request).unwrap();
+        assert_eq!(request, "GET /tunnel HTTP/1.1\r\n");
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nsite")
+            .unwrap();
+    });
+    let mut through = TcpStream::connect(address).unwrap();
+    through.set_read_timeout(Some(SETTLE)).unwrap();
+    through.write_all(b"GET /tunnel HTTP/1.1\r\n").unwrap();
+    let mut response = Vec::new();
+    through.read_to_end(&mut response).unwrap();
+    assert!(response.ends_with(b"site"));
+    site.join().unwrap();
+    ok(
+        home.path(),
+        &["forward", "close", &list[0]["surface_id"].to_string()],
+    );
+    assert_eq!(
+        ok(home.path(), &["forward", "ls", "--json", "--all"]),
+        json!([])
+    );
+    server.stop();
+}
+
+#[test]
+fn forward_new_and_share_connect_two_saved_servers_in_both_directions() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let machine = |name| {
+        let address = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let home = configured_home(
+            json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{address}")]}}),
+        );
+        let server = start_remote_server(home.path());
+        ok(home.path(), &["new", "--name", name]);
+        (home, server, format!("ws://{address}"))
+    };
+    let (here, here_server, here_address) = machine("here");
+    let (there, there_server, there_address) = machine("there");
+    ok(here.path(), &["hosts", "add", "there", &there_address]);
+    ok(there.path(), &["hosts", "add", "here", &here_address]);
+
+    let site = |content: &'static [u8]| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            client.set_read_timeout(Some(SETTLE)).unwrap();
+            let mut request = String::new();
+            BufReader::new(&client).read_line(&mut request).unwrap();
+            assert_eq!(request, "GET / HTTP/1.1\r\n");
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            client.write_all(content).unwrap();
+        });
+        (address, worker)
+    };
+    let fetch = |address: &str, content: &[u8]| {
+        let mut client = TcpStream::connect(address).unwrap();
+        client.set_read_timeout(Some(SETTLE)).unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        assert!(reply.ends_with(content), "{reply:?}");
+    };
+
+    let (far_site, far_worker) = site(b"there");
+    let local = ok(
+        here.path(),
+        &[
+            "forward",
+            "new",
+            "--local",
+            &format!("0:{far_site}"),
+            "--host",
+            "there",
+            "--session",
+            "here",
+        ],
+    );
+    fetch(local["address"].as_str().unwrap(), b"there");
+    far_worker.join().unwrap();
+    ok(
+        here.path(),
+        &["forward", "close", &local["surface_id"].to_string()],
+    );
+    let deadline = Instant::now() + SETTLE;
+    while ok(there.path(), &["forward", "ls", "--json", "--all"]) != json!([]) {
+        assert!(
+            Instant::now() < deadline,
+            "the CLI left the provisioned dial in the peer workspace"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
+    let (near_site, near_worker) = site(b"here");
+    let external = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = ok_text(
+        here.path(),
+        &[
+            "forward",
+            "share",
+            &near_site.to_string(),
+            "--host",
+            "there",
+            "--return-host",
+            "here",
+            "--session",
+            "there",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &external.port().to_string(),
+        ],
+    );
+    assert_eq!(url.trim(), format!("http://{external}"));
+    fetch(url.trim().strip_prefix("http://").unwrap(), b"here");
+    near_worker.join().unwrap();
+    let remote = ok(there.path(), &["forward", "ls", "--json", "--all"]);
+    assert_eq!(remote[0]["flavor"], "listen");
+    ok(
+        there.path(),
+        &["forward", "close", &remote[0]["surface_id"].to_string()],
+    );
+
+    let (near_site, near_worker) = site(b"remote-rule");
+    let remote = ok(
+        here.path(),
+        &[
+            "forward",
+            "new",
+            "--remote",
+            &format!("0:{near_site}"),
+            "--host",
+            "there",
+            "--return-host",
+            "here",
+        ],
+    );
+    fetch(remote["address"].as_str().unwrap(), b"remote-rule");
+    near_worker.join().unwrap();
+    ok(
+        there.path(),
+        &["forward", "close", &remote["surface_id"].to_string()],
+    );
+    here_server.stop();
+    there_server.stop();
+}
+
+fn synthetic_ssh_agent(
+    home: &Path,
+    label: &'static str,
+    count: usize,
+) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+    use interprocess::local_socket::prelude::*;
+
+    fn string(out: &mut Vec<u8>, value: &[u8]) {
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+
+    let path = paneflow_home::host_endpoint_path(home);
+    let listener = paneflow_host::server::bind_owner_only(&path, "synthetic-agent").unwrap();
+    let worker = std::thread::spawn(move || {
+        let public_key = [4; 32];
+        let mut key = Vec::new();
+        string(&mut key, b"ssh-ed25519");
+        string(&mut key, &public_key);
+        let mut identity = vec![12, 0, 0, 0, 1];
+        string(&mut identity, &key);
+        string(&mut identity, label.as_bytes());
+        let mut reply = (identity.len() as u32).to_be_bytes().to_vec();
+        reply.extend(identity);
+        for _ in 0..count {
+            let mut socket =
+                paneflow_wire::Duplex::accepted(listener.accept().unwrap(), Vec::new()).unwrap();
+            let mut request = [0; 5];
+            read_agent_bytes(&mut socket, &mut request);
+            assert_eq!(request, [0, 0, 0, 1, 11]);
+            socket.send_half().send_all(&reply, SETTLE).unwrap();
+            let _ = socket.recv_half().recv(&mut [0], Instant::now() + SETTLE);
+        }
+    });
+    (path, worker)
+}
+
+#[test]
+fn forward_ssh_agent_reuses_the_existing_terminal_address_and_returns_to_the_original_agent() {
+    let home = configured_home(json!({}));
+    let original_home = tempfile::tempdir().unwrap();
+    let forwarded_home = tempfile::tempdir().unwrap();
+    let (original, original_agent) =
+        synthetic_ssh_agent(original_home.path(), "original-test-agent", 2);
+    let (forwarded, forwarded_agent) =
+        synthetic_ssh_agent(forwarded_home.path(), "forwarded-test-agent", 1);
+    let started = command(home.path(), &["new", "--name", "forwarding"])
+        .env_remove(paneflow_home::SERVER_ENV)
+        .env("SSH_AUTH_SOCK", &original)
+        .output()
+        .unwrap();
+    let server = ServerProcess::adopt(home.path());
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let panes = ok(home.path(), &["ls"]);
+    let pane = panes["surfaces"][0]["surface_id"].to_string();
+    #[cfg(windows)]
+    let echo = "echo agent-path:%SSH_AUTH_SOCK%";
+    #[cfg(unix)]
+    let echo = "echo agent-path:$SSH_AUTH_SOCK";
+    let terminal_agent = || {
+        ok(home.path(), &["send", &pane, echo, "--submit"]);
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let shown = ok_text(home.path(), &["read", &pane]);
+            if let Some(path) = shown
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("agent-path:"))
+                .find(|path| path.starts_with(['/', '\\']))
+            {
+                break std::path::PathBuf::from(path);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the workspace terminal did not expose its SSH agent: {shown}"
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    let socket = terminal_agent();
+    assert_ne!(socket, original);
+    assert_agent_identity(&socket, "original-test-agent");
+    let tunnel = ok(
+        home.path(),
+        &[
+            "forward",
+            "ssh-agent",
+            "--agent",
+            forwarded.to_str().unwrap(),
+            "--session",
+            "forwarding",
+        ],
+    );
+    assert_eq!(tunnel["ssh_agent"], true);
+    assert_agent_identity(&socket, "forwarded-test-agent");
+    ok(
+        home.path(),
+        &["forward", "close", &tunnel["surface_id"].to_string()],
+    );
+    assert_agent_identity(&socket, "original-test-agent");
+    original_agent.join().unwrap();
+    forwarded_agent.join().unwrap();
+    server.stop();
+}
+
+#[cfg(unix)]
+fn assert_agent_identity(socket: &Path, label: &str) {
+    let identities = Command::new("ssh-add")
+        .arg("-l")
+        .env("SSH_AUTH_SOCK", socket)
+        .env_remove("SSH_AGENT_PID")
+        .output()
+        .unwrap();
+    assert!(
+        identities.status.success(),
+        "{}",
+        String::from_utf8_lossy(&identities.stderr)
+    );
+    assert!(String::from_utf8_lossy(&identities.stdout).contains(label));
+}
+
+#[cfg(windows)]
+fn assert_agent_identity(socket: &Path, label: &str) {
+    let mut agent = paneflow_wire::Duplex::connect(socket, SETTLE).unwrap();
+    agent
+        .send_half()
+        .send_all(&[0, 0, 0, 1, 11], SETTLE)
+        .unwrap();
+    let mut length = [0; 4];
+    read_agent_bytes(&mut agent, &mut length);
+    let mut identities = vec![0; u32::from_be_bytes(length) as usize];
+    read_agent_bytes(&mut agent, &mut identities);
+    assert_eq!(&identities[..5], &[12, 0, 0, 0, 1]);
+    assert!(identities.ends_with(label.as_bytes()), "{identities:?}");
+}
+
+fn read_agent_bytes(agent: &mut paneflow_wire::Duplex, mut bytes: &mut [u8]) {
+    let deadline = Instant::now() + SETTLE;
+    while !bytes.is_empty() {
+        let count = agent.recv_half().recv(bytes, deadline).unwrap();
+        assert_ne!(count, 0, "the agent closed before its reply");
+        bytes = &mut bytes[count..];
+    }
+}
+
 struct Outsider {
     home: tempfile::TempDir,
     work: tempfile::TempDir,

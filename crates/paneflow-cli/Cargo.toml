@@ -30,6 +30,7 @@ ctrlc.workspace = true
 dirs.workspace = true
 env_logger = "0.11"
 log.workspace = true
+open = "5"
 paneflow-agent-config.workspace = true
 paneflow-agent-integrations.workspace = true
 paneflow-agents.workspace = true
@@ -52,6 +53,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml = "0.8"
 url = "2"
+uuid.workspace = true
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -65,6 +67,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+interprocess.workspace = true
 paneflow-peer = { path = "../paneflow-peer" }
 paneflow-relay = { path = "../paneflow-relay" }
 portable-pty = "0.9.0"

@@ -9,6 +9,7 @@
 )]
 
 pub mod agent;
+mod agent_socket;
 mod announcement_feed;
 pub mod bootstrap;
 pub mod client;

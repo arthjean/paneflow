@@ -194,10 +194,12 @@ pub(crate) fn assemble(
     let viewer: Arc<dyn crate::surface_types::SurfaceDriver> = Arc::new(
         crate::surface_types::viewer::Viewer::hosted(home, host.copies_budget()),
     );
+    let tunnel: Arc<dyn crate::surface_types::SurfaceDriver> =
+        Arc::new(crate::surface_types::tunnel::Tunnel::new(host));
     let surfaces = Arc::new(crate::surface_types::Surfaces::with(
         files
             .into_iter()
-            .chain([viewer])
+            .chain([viewer, tunnel])
             .chain(launching.surface_types)
             .collect(),
     ));

@@ -10,6 +10,7 @@ mod restores;
 mod saving;
 mod streams;
 mod terminal;
+pub(crate) mod tunnel;
 pub(crate) mod viewer;
 
 use std::collections::{BTreeSet, HashMap};
@@ -108,6 +109,10 @@ pub trait RunningSurface: Send + Sync {
     }
 
     fn stop(&self) {}
+
+    fn removed(&self) {
+        self.stop();
+    }
 }
 
 struct Inert;
