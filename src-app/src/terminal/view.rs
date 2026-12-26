@@ -233,6 +233,7 @@ pub struct TerminalView {
     pub(super) integrated_glyphs_enabled: bool,
     pub(super) color_emoji_enabled: bool,
     pub(super) minimum_contrast: f32,
+    pub(crate) smooth_cursor_movement: bool,
     was_focused: bool,
     action_origin: gpui::EntityId,
     pub(super) held_keys: super::held_keys::HeldKeys,
@@ -996,6 +997,7 @@ impl TerminalView {
             integrated_glyphs_enabled,
             color_emoji_enabled,
             minimum_contrast,
+            smooth_cursor_movement: terminal_config.resolved_smooth_cursor_movement(),
             was_focused: false,
             action_origin: cx.entity_id(),
             held_keys: Default::default(),
@@ -2260,6 +2262,9 @@ impl Render for TerminalView {
             scroll_target,
             #[cfg(debug_assertions)]
             keystroke_at,
+        )
+        .with_smooth_cursor_movement(
+            self.smooth_cursor_movement && focused && self.terminal.has_keyboard_input(),
         )
         .with_copy_flash(copy_flash)
         .with_search_dim(self.search_active && !self.search_query.is_empty())
@@ -3638,6 +3643,38 @@ mod tests {
                 PaintStep::KittyAboveText,
                 PaintStep::Cursor,
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_program_moving_the_cursor_across_the_grid_glides_from_its_last_painted_cell(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::element::take_painted_cursor;
+
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal.write_to_pty(b"x".to_vec());
+        });
+        focus_terminal(&terminal, cx);
+        publish_a_change(&terminal, cx, b"\x1b[2;2Hone\x1b[2;2H");
+        redraw(cx);
+        terminal.update(cx, |view, _| view.smooth_cursor_movement = true);
+        take_painted_cursor();
+        redraw(cx);
+        let start = take_painted_cursor().expect("the focused terminal paints its cursor");
+
+        publish_a_change(&terminal, cx, b"\x1b[3;20Htwo\x1b[3;20H");
+        redraw(cx);
+        let moving = take_painted_cursor().expect("the program moved the painted cursor");
+
+        terminal.update(cx, |view, _| view.smooth_cursor_movement = false);
+        redraw(cx);
+        let settled = take_painted_cursor().expect("the cursor paints at its target");
+        assert!(settled.x > start.x && settled.y > start.y);
+        assert!(
+            moving.x >= start.x && moving.x < settled.x,
+            "the first animated paint is between the previous and destination cells",
         );
     }
 

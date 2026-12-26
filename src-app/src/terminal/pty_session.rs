@@ -982,6 +982,11 @@ impl TerminalState {
             .unwrap_or_default()
     }
 
+    pub(super) fn has_keyboard_input(&self) -> bool {
+        self.keyboard_input_sent
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn write_to_pty(&self, input: impl Into<Cow<'static, [u8]>>) -> BackendInputResult {
         self.keyboard_input_sent
             .store(true, std::sync::atomic::Ordering::Relaxed);

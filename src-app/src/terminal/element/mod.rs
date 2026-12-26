@@ -21,8 +21,11 @@ mod face_tables;
 mod font;
 mod geometry;
 mod hyperlink;
+mod motion;
 mod oklab;
 mod paint;
+#[cfg(test)]
+pub(crate) use paint::cursor::take_painted_cursor;
 #[cfg(debug_assertions)]
 pub(super) mod pixel_probe;
 mod sprites;
@@ -555,6 +558,7 @@ pub(crate) struct LayoutCacheKey {
 pub(crate) struct TerminalRenderCache {
     layout: Option<(LayoutCacheKey, Arc<LayoutState>)>,
     match_ticks: paint::scrollbar::MatchTickCache,
+    motion: motion::Motion,
     rows: RowLayoutCache,
 }
 
@@ -648,6 +652,7 @@ pub struct TerminalElement {
     scroll_target: Option<ScrollTarget>,
     copy_flash: Option<f32>,
     searching: bool,
+    smooth_cursor_movement: bool,
     pointer_hitbox: PointerHitbox,
     painted_rows: Arc<Mutex<ViewportRows>>,
 }
@@ -710,11 +715,17 @@ impl TerminalElement {
             scroll_target,
             copy_flash: None,
             searching: false,
+            smooth_cursor_movement: false,
             pointer_hitbox: PointerHitbox::default(),
             painted_rows: Arc::default(),
             #[cfg(debug_assertions)]
             last_keystroke_at,
         }
+    }
+
+    pub fn with_smooth_cursor_movement(mut self, enabled: bool) -> Self {
+        self.smooth_cursor_movement = enabled;
+        self
     }
 
     pub fn with_copy_flash(mut self, progress: Option<f32>) -> Self {
@@ -1847,6 +1858,21 @@ impl Element for TerminalElement {
         let font_size = self.frame_metrics.font_size;
 
         let geom = CellGeometry::new(origin, self.frame_metrics.metrics);
+        let (cursor_shift, cursor_moving) = {
+            let mut cache = self.layout_cache.lock().unwrap_or_else(|p| p.into_inner());
+            cache.motion.shift(
+                layout
+                    .cursor
+                    .as_ref()
+                    .map(|cursor| geom.cell_origin(cursor.line, cursor.col)),
+                motion::Grid::from(&geom),
+                self.smooth_cursor_movement && !crate::ui_primitives::reduce_motion(),
+                std::time::Instant::now(),
+            )
+        };
+        if cursor_moving {
+            window.request_animation_frame();
+        }
         let cell_width = geom.cell_width;
         let line_height = geom.line_height;
 
@@ -1958,7 +1984,15 @@ impl Element for TerminalElement {
 
             if self.cursor_visible {
                 paint::record_step(paint::PaintStep::Cursor);
-                paint::cursor::paint_cursor(&layout, &geom, base_font, font_size, window, cx);
+                paint::cursor::paint_cursor(
+                    &layout,
+                    &geom,
+                    base_font,
+                    font_size,
+                    cursor_shift,
+                    window,
+                    cx,
+                );
             }
 
             let metrics = paint::scrollbar::scrollbar_metrics(

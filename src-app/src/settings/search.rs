@@ -113,6 +113,10 @@ pub(crate) const MINIMUM_CONTRAST: SettingCopy = SettingCopy {
     description: "Raises text contrast against its background. Auto uses 60 on every theme and \
                   never changes the theme's own colors.",
 };
+pub(crate) const SMOOTH_CURSOR_MOVEMENT: SettingCopy = SettingCopy {
+    title: "Smooth movement",
+    description: "Glide the terminal cursor between cells.",
+};
 pub(crate) const SCROLLBAR: SettingCopy = SettingCopy {
     title: "Scrollbar",
     description: "Overlay scrollbar that appears while scrolling or hovering the right edge. \
@@ -287,6 +291,7 @@ const TERMINAL_COPIES: &[&SettingCopy] = &[
     &FONT_WEIGHT,
     &INTEGRATED_GLYPHS,
     &COLOR_EMOJI,
+    &SMOOTH_CURSOR_MOVEMENT,
     &SCROLLBAR,
     &MINIMUM_CONTRAST,
 ];

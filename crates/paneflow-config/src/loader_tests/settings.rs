@@ -49,6 +49,7 @@ fn test_terminal_integrated_glyphs_default_on_and_false_opt_out() {
             scrollback_lines: None,
             cursor_shape: None,
             cursor_blink: None,
+            smooth_cursor_movement: None,
             env: None,
             scroll_multiplier: None,
             minimum_contrast: None,
@@ -94,6 +95,7 @@ fn test_terminal_color_emoji_default_on_and_false_opt_out() {
             scrollback_lines: None,
             cursor_shape: None,
             cursor_blink: None,
+            smooth_cursor_movement: None,
             env: None,
             scroll_multiplier: None,
             minimum_contrast: None,
@@ -117,6 +119,21 @@ fn test_terminal_color_emoji_default_on_and_false_opt_out() {
 }
 
 #[test]
+fn test_terminal_smooth_cursor_movement_is_opt_in() {
+    for (json, enabled) in [
+        (r#"{"terminal": {}}"#, false),
+        (r#"{"terminal": {"smooth_cursor_movement": false}}"#, false),
+        (r#"{"terminal": {"smooth_cursor_movement": true}}"#, true),
+    ] {
+        let config = parse_and_validate(json);
+        assert_eq!(
+            config.terminal.unwrap().resolved_smooth_cursor_movement(),
+            enabled
+        );
+    }
+}
+
+#[test]
 fn test_terminal_scrollback_lines_resolves_to_default_when_absent() {
     let config = parse_and_validate(r#"{"terminal": {}}"#);
     let tc = config.terminal.expect("terminal block present");
@@ -136,6 +153,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         scrollback_lines: Some(50),
         cursor_shape: None,
         cursor_blink: None,
+        smooth_cursor_movement: None,
         env: None,
         scroll_multiplier: None,
         minimum_contrast: None,
@@ -159,6 +177,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         scrollback_lines: Some(20_000_000),
         cursor_shape: None,
         cursor_blink: None,
+        smooth_cursor_movement: None,
         env: None,
         scroll_multiplier: None,
         minimum_contrast: None,

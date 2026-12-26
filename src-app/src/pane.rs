@@ -245,6 +245,10 @@ fn apply_terminal_render_config(
         terminal.set_integrated_glyphs_enabled(integrated_glyphs_enabled, cx);
         terminal.set_color_emoji_enabled(color_emoji_enabled, cx);
         terminal.set_minimum_contrast(minimum_contrast, cx);
+        terminal.smooth_cursor_movement = config
+            .terminal
+            .as_ref()
+            .is_some_and(paneflow_config::schema::TerminalConfig::resolved_smooth_cursor_movement);
         terminal.set_cursor_color_override(cursor_color_override, cx);
         cx.notify();
     });

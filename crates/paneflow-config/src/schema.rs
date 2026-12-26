@@ -170,6 +170,7 @@ mod tests {
                 scrollback_lines: Some(10_000),
                 cursor_shape: Some(CursorShapeConfig::Block),
                 cursor_blink: Some(CursorBlinkConfig::TerminalControlled),
+                smooth_cursor_movement: Some(false),
                 env: Some(HashMap::new()),
                 scroll_multiplier: Some(1.0),
                 minimum_contrast: Some(0.0),

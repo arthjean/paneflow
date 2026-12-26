@@ -242,6 +242,8 @@ pub struct TerminalConfig {
     pub cursor_shape: Option<CursorShapeConfig>,
     #[serde(default, deserialize_with = "lenient_opt_cursor_blink")]
     pub cursor_blink: Option<CursorBlinkConfig>,
+    #[serde(default, deserialize_with = "lenient_opt_bool")]
+    pub smooth_cursor_movement: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -314,6 +316,10 @@ impl TerminalConfig {
 
     pub fn resolved_color_emoji(&self) -> bool {
         self.color_emoji.unwrap_or(true)
+    }
+
+    pub fn resolved_smooth_cursor_movement(&self) -> bool {
+        self.smooth_cursor_movement.unwrap_or(false)
     }
 
     pub fn resolved_scrollbar_visible(&self) -> bool {

@@ -138,6 +138,9 @@ looks the same in every window. A server restart ends running processes.
   worktree, update task status in the main checkout (`C:\dev\paneflow` on
   Windows or `~/dev/paneflow` on Linux) before reporting completion.
   Keep a commit message to about 15 lines.
+- When porting behavior from a supplied codebase, trace the rendering path and
+  its pinned dependencies before implementing the behavior. Preserve the
+  behavior demonstrated by the source.
 - For scope and design, trust the code and the owner's latest message. Briefs,
   PRDs, and plans record past intent: do not cite their scope cuts as limits.
 - Use branches like `feat/description` and atomic commits like

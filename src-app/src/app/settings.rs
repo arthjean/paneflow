@@ -786,7 +786,11 @@ pub(crate) fn normalized_shell_setting(shell: Option<&str>) -> &str {
 fn terminal_key_repaints_open_terminals(key: &str) -> bool {
     matches!(
         key,
-        "integrated_glyphs" | "color_emoji" | "cursor_color" | "minimum_contrast"
+        "integrated_glyphs"
+            | "color_emoji"
+            | "cursor_color"
+            | "minimum_contrast"
+            | "smooth_cursor_movement"
     )
 }
 
@@ -968,6 +972,7 @@ mod tests {
             "color_emoji",
             "cursor_color",
             "minimum_contrast",
+            "smooth_cursor_movement",
         ] {
             assert!(terminal_key_repaints_open_terminals(key), "{key}");
         }

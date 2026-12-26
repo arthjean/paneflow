@@ -307,6 +307,17 @@ impl PaneFlowApp {
                     ink,
                     cx,
                 ),
+            )
+            .row(
+                &search::SMOOTH_CURSOR_MOVEMENT,
+                self.terminal_toggle_row(
+                    "term-smooth-cursor-movement",
+                    &search::SMOOTH_CURSOR_MOVEMENT,
+                    terminal.resolved_smooth_cursor_movement(),
+                    "smooth_cursor_movement",
+                    ink,
+                    cx,
+                ),
             );
 
         let rendering_card = SearchCard::new()
