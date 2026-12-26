@@ -18,6 +18,7 @@ pub struct Declaration {
     pub env: BTreeMap<String, String>,
     pub settings: Option<Value>,
     pub enabled: bool,
+    pub auto_update: bool,
     pub source: String,
     pub lua_source: Option<PathBuf>,
 }
@@ -89,6 +90,11 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
             return Err(format!("unknown member {key:?}"));
         }
     }
+    let auto_update = match read(&spec, "auto_update")? {
+        LuaValue::Nil => false,
+        LuaValue::Boolean(value) => value,
+        _ => return Err("auto_update must be a boolean".into()),
+    };
     if let module @ LuaValue::String(_) = read(&spec, "module")? {
         return lua_module(lua, &spec, string(module, "module")?, source);
     }
@@ -143,12 +149,6 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         value @ LuaValue::Table(_) => Some(crate::json::to_json(lua, &value)?),
         _ => return Err("settings must be a table".into()),
     };
-    if !matches!(
-        read(&spec, "auto_update")?,
-        LuaValue::Nil | LuaValue::Boolean(_)
-    ) {
-        return Err("auto_update must be a boolean".into());
-    }
     Ok(Declaration {
         name,
         program,
@@ -156,6 +156,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         env,
         settings,
         enabled: enabled(&spec)?,
+        auto_update,
         source,
         lua_source: None,
     })
@@ -241,6 +242,7 @@ fn lua_declaration(
         env: BTreeMap::new(),
         settings,
         enabled,
+        auto_update: false,
         source,
         lua_source: Some(validated.1),
     })

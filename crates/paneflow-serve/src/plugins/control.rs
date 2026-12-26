@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_plugin::protocol::{
-    API_MAX, API_MIN, BlockNotice, DATA_REVISION, Hello, HostFrame, MAX_FRAME, Welcome,
-    read_control,
+    API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, DATA_REVISION, DELEGATION_REVISION,
+    Hello, HostFrame, MAX_FRAME, PluginFrame, ReplyError, TicketResult, Welcome, read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
 use serde_json::{Map, Value, json};
 
 use crate::registry::ServeError;
-use crate::surface_types::SurfaceHandle;
+use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
 use super::data::Data;
 
@@ -21,6 +21,8 @@ pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 32;
+const MAX_DELEGATED_REQUESTS: u8 = 8;
+const NO_API_GRANT: &str = "this plugin connection grants no server API permissions";
 const MAX_EVENTS_WITHOUT_ACK: usize = 256;
 const PING_EVERY: Duration = Duration::from_secs(15);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,6 +44,13 @@ struct Pending {
     ready: SyncSender<Result<Value, String>>,
     block: Option<String>,
     began: Instant,
+    scope: Option<CallScope>,
+}
+
+struct CallScope {
+    caller: SurfaceCaller,
+    remaining: u8,
+    timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -202,7 +211,20 @@ impl Connection {
         self.revision.load(Ordering::Acquire) >= DATA_REVISION
     }
 
-    pub fn request(&self, mut frame: Value, timeout: Duration) -> Result<Value, ServeError> {
+    pub fn supports_delegation(&self) -> bool {
+        self.revision.load(Ordering::Acquire) >= DELEGATION_REVISION
+    }
+
+    pub fn request(&self, frame: Value, timeout: Duration) -> Result<Value, ServeError> {
+        self.request_with_caller(frame, timeout, None)
+    }
+
+    pub fn request_with_caller(
+        &self,
+        mut frame: Value,
+        timeout: Duration,
+        caller: Option<SurfaceCaller>,
+    ) -> Result<Value, ServeError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (ready, reply) = mpsc::sync_channel(1);
         {
@@ -224,6 +246,17 @@ impl Connection {
                         _ => None,
                     },
                     began: Instant::now(),
+                    scope: caller
+                        .filter(|caller| {
+                            self.supports_delegation()
+                                && frame["type"] == "block.call"
+                                && caller.client_id.is_some()
+                        })
+                        .map(|caller| CallScope {
+                            caller,
+                            remaining: MAX_DELEGATED_REQUESTS,
+                            timeout,
+                        }),
                 },
             );
         }
@@ -290,6 +323,14 @@ impl Connection {
             .filter(|(_, block)| block.ready)
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .surfaces
+            .is_empty()
     }
 
     pub fn ready(&self, id: &str) {
@@ -369,16 +410,118 @@ impl Connection {
                 Some("checkpoint") => handle.changed(),
                 Some("api") => {
                     if let Some(request) = body["id"].as_u64().filter(|id| *id != 0) {
-                        let _ = self.event(id, json!({
-                            "type": "api_response",
-                            "payload": {"id": request, "result": null, "error": "this plugin connection grants no server API permissions"}
-                        }));
+                        let (result, error) = match self.describe(id, body) {
+                            Ok(result) => (Some(result), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        let _ = self.event(
+                            id,
+                            json!({
+                                "type": "api_response",
+                            "payload": ApiResponse {id: request, result, error}
+                            }),
+                        );
                     }
                 }
                 _ => {}
             }
         }
         self.send(&json!({"type": "ack", "block_id": id, "seq": seq}))
+    }
+
+    fn scope(
+        &self,
+        id: &str,
+        call_id: u64,
+    ) -> Result<(SurfaceHandle, SurfaceCaller), &'static str> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let handle = state
+            .surfaces
+            .get(id)
+            .filter(|surface| surface.ready)
+            .ok_or(NO_API_GRANT)?
+            .handle
+            .clone();
+        let pending = state.pending.get_mut(&call_id).ok_or(NO_API_GRANT)?;
+        let scope = pending
+            .scope
+            .as_mut()
+            .filter(|scope| {
+                pending.block.as_deref() == Some(id) && pending.began.elapsed() < scope.timeout
+            })
+            .ok_or(NO_API_GRANT)?;
+        scope.remaining = scope
+            .remaining
+            .checked_sub(1)
+            .ok_or("the plugin's call has used its server request allowance")?;
+        Ok((handle, scope.caller.clone()))
+    }
+
+    fn describe(&self, block: &str, body: &Value) -> Result<Value, String> {
+        let action: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
+        let (handle, caller) = self.scope(block, action.call_id)?;
+        if action
+            .target
+            .as_deref()
+            .is_some_and(|target| target != block)
+            || action.method != "surface.describe"
+            || !action.args.is_empty()
+        {
+            return Err("only surface.describe of this block is available during the call".into());
+        }
+        handle.describe_for(&caller).map_err(|error| error.message)
+    }
+
+    fn issue_ticket(&self, frame: Value) -> Result<(), String> {
+        let PluginFrame::IssueTicket {
+            id,
+            call_id,
+            block_id,
+            reference,
+            subprotocol,
+        } = serde_json::from_value(frame).map_err(|error| error.to_string())?
+        else {
+            return Err("the plugin sent an invalid ticket request".into());
+        };
+        let (result, error) =
+            match self.ticket(&block_id, call_id, &reference, subprotocol.as_deref()) {
+                Ok(ticket) => (Some(ticket), None),
+                Err(message) => (
+                    None,
+                    Some(ReplyError {
+                        code: "refused".into(),
+                        message,
+                    }),
+                ),
+            };
+        let reply = serde_json::to_value(HostFrame::Reply { id, result, error })
+            .map_err(|error| error.to_string())?;
+        self.send(&reply)
+    }
+
+    fn ticket(
+        &self,
+        block: &str,
+        call_id: u64,
+        reference: &str,
+        subprotocol: Option<&str>,
+    ) -> Result<TicketResult, String> {
+        let (handle, caller) = self.scope(block, call_id)?;
+        handle.worker_for(&caller).map_err(|error| error.message)?;
+        let issued = caller
+            .ticket_issuer
+            .ok_or(NO_API_GRANT)?
+            .issue(reference, subprotocol)?;
+        let ticket = issued["ticket"]
+            .as_str()
+            .ok_or("the server issued no ticket")?;
+        let expires_ms = issued["expires_in_ms"]
+            .as_u64()
+            .ok_or("the server issued no ticket lifetime")?;
+        Ok(TicketResult {
+            ticket: ticket.into(),
+            expires_ms,
+        })
     }
 
     pub fn failure(&self) -> Option<Failure> {
@@ -495,6 +638,7 @@ impl Connection {
                 }
             }
             Some("block.action") => self.action(&frame)?,
+            Some("host.issue_ticket") if self.supports_delegation() => self.issue_ticket(frame)?,
             Some("block.fault") => {
                 let id = frame
                     .get("block_id")
@@ -565,7 +709,7 @@ impl Connection {
                 if let Some(id) = frame.get("id").and_then(Value::as_u64) {
                     self.send(&json!({"type": "reply", "id": id, "error": {
                         "code": "permission_denied",
-                        "message": "this plugin connection grants no server API permissions"
+                        "message": NO_API_GRANT
                     }}))?;
                 }
             }

@@ -281,7 +281,7 @@ impl Runtime {
                 self.blocks.clear();
                 return Ok(false);
             }
-            HostFrame::Ack { .. } | HostFrame::Cancel { .. } => {}
+            HostFrame::Ack { .. } | HostFrame::Cancel { .. } | HostFrame::Reply { .. } => {}
             HostFrame::Hello(_) => return Err(io::Error::other("duplicate hello")),
         }
         Ok(true)

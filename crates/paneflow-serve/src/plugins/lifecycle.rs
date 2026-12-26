@@ -69,6 +69,7 @@ struct Entry {
     warned: BTreeSet<String>,
     blocked: Blocks,
     program_stamp: Option<(SystemTime, u64)>,
+    attempted_program_stamp: Option<(SystemTime, u64)>,
     observed_lua_stamp: Option<(SystemTime, u64)>,
     next_file_check: Instant,
 }
@@ -96,6 +97,7 @@ impl Entry {
             warned: BTreeSet::new(),
             blocked: Arc::default(),
             program_stamp: None,
+            attempted_program_stamp: None,
             observed_lua_stamp: None,
             next_file_check: Instant::now(),
         }
@@ -318,11 +320,10 @@ impl Plugins {
                 break;
             }
             let name = &declaration.name;
-            if self
-                .entries()
-                .get(name)
-                .is_some_and(|entry| same(&entry.declaration, &declaration))
+            if let Some(entry) = self.entries().get_mut(name)
+                && same(&entry.declaration, &declaration)
             {
+                entry.declaration.auto_update = declaration.auto_update;
                 continue;
             }
             if !declaration.enabled {
@@ -453,6 +454,7 @@ impl Plugins {
                     entry.retry = None;
                     entry.launched_at = Instant::now();
                     entry.program_stamp = stamp(&declaration);
+                    entry.attempted_program_stamp = None;
                     entry.observed_lua_stamp = lua_stamp.flatten();
                     entry.declaration = declaration;
                     entry.warned.clear();
@@ -601,7 +603,18 @@ impl Plugins {
                 continue;
             }
             if !self.health(worker, &name, &link, now) {
-                link.ping(now);
+                let (changed, update) = self.check_program(&name, now, link.is_idle());
+                if changed {
+                    self.changed(worker);
+                }
+                if let Some(update) = update {
+                    if worker.shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let _ = self.start(worker, update, false);
+                } else {
+                    link.ping(now);
+                }
             }
         }
         let due: Vec<_> = self
@@ -618,14 +631,14 @@ impl Plugins {
         }
     }
 
-    fn check_program(&self, name: &str, now: Instant) -> bool {
+    fn check_program(&self, name: &str, now: Instant, idle: bool) -> (bool, Option<Declaration>) {
         let declaration = {
             let mut rows = self.entries();
             let Some(entry) = rows.get_mut(name) else {
-                return false;
+                return (false, None);
             };
             if entry.declaration.lua_source.is_some() || now < entry.next_file_check {
-                return false;
+                return (false, None);
             }
             entry.next_file_check = now + Duration::from_secs(1);
             entry.declaration.clone()
@@ -633,10 +646,19 @@ impl Plugins {
         let current = stamp(&declaration);
         let mut rows = self.entries();
         let Some(entry) = rows.get_mut(name) else {
-            return false;
+            return (false, None);
         };
         let updated = entry.program_stamp != current;
-        std::mem::replace(&mut entry.status.update_pending, updated) != updated
+        let changed = std::mem::replace(&mut entry.status.update_pending, updated) != updated;
+        let update = (updated
+            && current.is_some()
+            && current != entry.attempted_program_stamp
+            && (idle || declaration.auto_update))
+            .then(|| {
+                entry.attempted_program_stamp = current;
+                declaration
+            });
+        (changed, update)
     }
 
     fn changed_lua_sources(&self, now: Instant) -> Vec<Declaration> {
@@ -680,7 +702,6 @@ impl Plugins {
             self.changed(worker);
         }
         let stalls = link.stalls();
-        let changed = self.check_program(name, now);
         let (warning, restart, stopped) = {
             let mut rows = self.entries();
             let Some(entry) = rows.get_mut(name) else {
@@ -730,9 +751,6 @@ impl Plugins {
         }
         if restart {
             link.interrupt("A surface stopped answering its plugin calls.".into());
-        }
-        if changed {
-            self.changed(worker);
         }
         !stalls.is_empty()
     }
@@ -794,6 +812,7 @@ mod tests {
             env: BTreeMap::new(),
             settings: None,
             enabled: true,
+            auto_update: false,
             source: String::new(),
             lua_source: None,
         });
@@ -801,10 +820,13 @@ mod tests {
         let plugins = Plugins::default();
         plugins.entries().insert("counter".into(), entry);
         let now = Instant::now();
-        assert!(!plugins.check_program("counter", now));
+        assert_eq!(plugins.check_program("counter", now, false), (false, None));
         assert!(!plugins.status().1[0].update_pending);
         std::fs::write(&program, "new program").expect("new program");
-        assert!(plugins.check_program("counter", now + Duration::from_secs(1)));
+        assert_eq!(
+            plugins.check_program("counter", now + Duration::from_secs(1), false),
+            (true, None)
+        );
         assert!(plugins.status().1[0].update_pending);
     }
 
@@ -817,6 +839,7 @@ mod tests {
             env: BTreeMap::new(),
             settings: None,
             enabled: true,
+            auto_update: false,
             source: String::new(),
             lua_source: None,
         };

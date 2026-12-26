@@ -781,6 +781,8 @@ pub(super) fn caller<P>(worker: &Worker, call: &Call<'_, P>) -> Option<SurfaceCa
     (call.connection != crate::layout_authority::ConnectionId::INTERNAL).then(|| SurfaceCaller {
         client_id: worker.client_of(call.connection),
         principal: call.authority.principal.clone(),
+        connection: call.connection,
+        ticket_issuer: call.authority.ticket_issuer.clone(),
     })
 }
 

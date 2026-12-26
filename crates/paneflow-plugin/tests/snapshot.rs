@@ -1,13 +1,15 @@
 use std::path::Path;
 
-use paneflow_plugin::protocol::{API_MAX, API_MIN, DATA_REVISION, MAX_FRAME, Protocol};
+use paneflow_plugin::protocol::{
+    API_MAX, API_MIN, DATA_REVISION, DELEGATION_REVISION, MAX_FRAME, Protocol,
+};
 use serde_json::json;
 
 #[test]
 fn the_plugin_protocol_snapshot_matches_the_codec_and_messages() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/plugin-v1.json");
     let documentation = json!({
-        "revision": {"min": API_MIN, "max": API_MAX, "data": DATA_REVISION},
+        "revision": {"min": API_MIN, "max": API_MAX, "data": DATA_REVISION, "delegation": DELEGATION_REVISION},
         "control": {"encoding": "utf-8 json per newline", "maximum_payload_bytes": MAX_FRAME},
         "data": {
             "opening": "one control-encoded stream_open on the endpoint from hello",

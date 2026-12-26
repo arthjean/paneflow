@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 
 pub const API_MIN: u64 = 1;
 pub const DATA_REVISION: u64 = 3;
-pub const API_MAX: u64 = DATA_REVISION;
+pub const DELEGATION_REVISION: u64 = 4;
+pub const API_MAX: u64 = DELEGATION_REVISION;
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const DATA_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -307,6 +308,14 @@ pub enum HostFrame {
         #[serde(flatten)]
         open: TerminalOpen,
     },
+    #[serde(rename = "reply")]
+    Reply {
+        id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<TicketResult>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<ReplyError>,
+    },
     #[serde(rename = "ping")]
     Ping { id: u64, timeout_ms: u64 },
     #[serde(rename = "cancel")]
@@ -342,12 +351,45 @@ pub enum PluginFrame {
         message: String,
         stack: Option<String>,
     },
+    #[serde(rename = "host.issue_ticket")]
+    IssueTicket {
+        id: u64,
+        call_id: u64,
+        block_id: String,
+        #[serde(rename = "ref")]
+        reference: String,
+        subprotocol: Option<String>,
+    },
     #[serde(rename = "ack")]
     Ack { block_id: String, seq: u64 },
     #[serde(rename = "stopping")]
     Stopping,
     #[serde(rename = "bye")]
     Bye { reason: String },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct TicketResult {
+    pub ticket: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApiAction {
+    pub id: u64,
+    pub call_id: u64,
+    pub target: Option<String>,
+    pub method: String,
+    #[serde(default)]
+    pub args: Map<String, Value>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct ApiResponse {
+    pub id: u64,
+    pub result: Option<Value>,
+    pub error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -461,4 +503,6 @@ pub struct Protocol {
     pub stream_open: StreamKey,
     pub framed_data_event: StreamEvent,
     pub block_notice: BlockNotice,
+    pub api_action_payload: ApiAction,
+    pub api_response_payload: ApiResponse,
 }

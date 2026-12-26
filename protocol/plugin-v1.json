@@ -19,11 +19,67 @@
   },
   "revision": {
     "data": 3,
-    "max": 3,
+    "delegation": 4,
+    "max": 4,
     "min": 1
   },
   "schema": {
     "$defs": {
+      "ApiAction": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "default": {},
+            "type": "object"
+          },
+          "call_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "call_id",
+          "method"
+        ],
+        "type": "object"
+      },
+      "ApiResponse": {
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result": true
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "BlockNotice": {
         "oneOf": [
           {
@@ -782,6 +838,44 @@
           },
           {
             "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReplyError"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "result": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TicketResult"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "reply",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -1001,6 +1095,44 @@
               "type",
               "block_id",
               "message"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "block_id": {
+                "type": "string"
+              },
+              "call_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "subprotocol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "host.issue_ticket",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "call_id",
+              "block_id",
+              "ref"
             ],
             "type": "object"
           },
@@ -1353,6 +1485,23 @@
         ],
         "type": "object"
       },
+      "TicketResult": {
+        "properties": {
+          "expires_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_ms"
+        ],
+        "type": "object"
+      },
       "Welcome": {
         "properties": {
           "api_revision": {
@@ -1382,6 +1531,12 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+      "api_action_payload": {
+        "$ref": "#/$defs/ApiAction"
+      },
+      "api_response_payload": {
+        "$ref": "#/$defs/ApiResponse"
+      },
       "block_notice": {
         "$ref": "#/$defs/BlockNotice"
       },
@@ -1403,7 +1558,9 @@
       "plugin_control",
       "stream_open",
       "framed_data_event",
-      "block_notice"
+      "block_notice",
+      "api_action_payload",
+      "api_response_payload"
     ],
     "title": "Protocol",
     "type": "object"

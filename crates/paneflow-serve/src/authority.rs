@@ -7,6 +7,7 @@ use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
 use paneflow_api::{Decision, Descriptor, Principal, Refusal};
 use paneflow_host::host::InheritedSandbox;
+use paneflow_host::worker_lane::SurfaceTicketIssuer;
 use paneflow_wire::OrderHold;
 use serde_json::Value;
 
@@ -17,11 +18,12 @@ use crate::server::Worker;
 
 const ACTING_PREFIX: &str = "acting:";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Authority {
     pub(crate) principal: Principal,
     pub(crate) sandbox: Option<InheritedSandbox>,
     pub(crate) client: Option<ConnectionId>,
+    pub(crate) ticket_issuer: Option<SurfaceTicketIssuer>,
 }
 
 impl Authority {
@@ -157,6 +159,7 @@ pub(crate) fn authorize_call(
                 principal: principal.clone(),
                 sandbox,
                 client: None,
+                ticket_issuer: None,
             })
         }
     }

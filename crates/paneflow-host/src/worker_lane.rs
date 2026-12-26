@@ -24,6 +24,30 @@ pub struct LaneCaller<'a> {
     pub user: Option<String>,
 }
 
+type TicketRequest = dyn Fn(&str, Option<&str>) -> Result<Value, String> + Send + Sync;
+
+#[derive(Clone)]
+pub struct SurfaceTicketIssuer(std::sync::Arc<TicketRequest>);
+
+impl SurfaceTicketIssuer {
+    pub(crate) fn new(
+        request: impl Fn(&str, Option<&str>) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(request))
+    }
+
+    pub fn issue(&self, reference: &str, subprotocol: Option<&str>) -> Result<Value, String> {
+        (self.0)(reference, subprotocol)
+    }
+}
+
+impl std::fmt::Debug for SurfaceTicketIssuer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurfaceTicketIssuer")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaneError {
     pub code: i64,
@@ -256,6 +280,16 @@ pub trait WorkerLane: Send + Sync {
         method: &str,
         params: Value,
     ) -> Result<Value, LaneError>;
+
+    fn call_with_tickets(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        _issuer: SurfaceTicketIssuer,
+    ) -> Result<Value, LaneError> {
+        self.call(caller, method, params)
+    }
 
     fn set_script(
         &self,

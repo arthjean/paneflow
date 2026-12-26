@@ -65,7 +65,7 @@ use super::{
 };
 use crate::host::WriteTarget;
 use crate::protocol::ClientHello;
-use crate::worker_lane::{BindingOutcome, LaneCaller};
+use crate::worker_lane::{BindingOutcome, LaneCaller, SurfaceTicketIssuer};
 use paneflow_relay_protocol::Identity as DeviceKey;
 
 const KEYS_CALL_BUDGET: Duration = Duration::from_secs(1);
@@ -1729,8 +1729,62 @@ impl HostApi {
             ));
         };
         let caller = call.principal.on_the_lane(call.client_id);
+        if method == "surface.call"
+            && call.forwarded.is_none()
+            && let Some(surface) = call.payload["surface_id"].as_u64()
+            && let Some(issuer) =
+                self.surface_ticket_issuer(call.client_id, call.principal, surface)
+        {
+            return lane
+                .call_with_tickets(&caller, method, std::mem::take(&mut call.payload), issuer)
+                .map_err(worker_error);
+        }
         lane.call(&caller, method, std::mem::take(&mut call.payload))
             .map_err(worker_error)
+    }
+
+    fn surface_ticket_issuer(
+        &self,
+        client_id: &str,
+        caller: &Caller,
+        surface: u64,
+    ) -> Option<SurfaceTicketIssuer> {
+        let api = self.me.get()?.clone();
+        let client_id = client_id.to_owned();
+        let caller = Caller {
+            principal: caller.principal.clone(),
+            client: caller.client.clone(),
+            peer: caller.peer.clone(),
+            identity: None,
+            present: None,
+            _control: None,
+            doubt: None,
+        };
+        Some(SurfaceTicketIssuer::new(move |reference, subprotocol| {
+            let api = api.upgrade().ok_or("the server connection has closed")?;
+            if api
+                .shared
+                .roster
+                .get(&client_id)
+                .is_none_or(|known| known.is_lost())
+            {
+                return Err("the client connection has closed".into());
+            }
+            api.surface_connect(
+                (&client_id, &caller),
+                None,
+                data::Address {
+                    surface,
+                    reference: reference.to_owned(),
+                },
+                Channel {
+                    subprotocol: named_subprotocol(subprotocol).map_err(|error| error.message)?,
+                    nonce: None,
+                    forwarded: None,
+                },
+            )
+            .map_err(|error| error.message)
+        }))
     }
 
     fn answer_control(

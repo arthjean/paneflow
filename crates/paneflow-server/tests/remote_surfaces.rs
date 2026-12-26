@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::host::ServerPluginStatus;
 use paneflow_files::{Entry, Kind, Writer};
 use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, ByteStream, EndCode};
 use paneflow_wire::client::{Control, Received};
@@ -1524,6 +1525,141 @@ fn one_local_tab_draws_a_terminal_browser_and_viewer_from_another_host() {
     assert_eq!(info.width, info.height * 2);
     let pixels = image.pixels().unwrap().unwrap();
     assert_eq!(&pixels[..3], &[45, 80, 120]);
+}
+
+#[test]
+fn a_plugin_uses_the_callers_scope_and_opens_its_data_stream() {
+    let command = format!(
+        "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",
+        fixture()
+    );
+    let machine = Machine::scripted(&command, &[]);
+    let mut client = Client::of(&machine);
+    wait_for("the local plugin type", || {
+        client.call("surface_type.list", json!({}))["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "opaque")
+            .then_some(())
+    });
+    client.open_workspace(machine.home.path());
+    let created = client.call("surface.create", json!({"variant": "opaque.counter"}));
+    let surface = &created["surface_id"];
+    let result = client.call(
+        "surface.call",
+        json!({
+            "surface_id": surface, "method": "delegate", "args": {"subprotocol": BYTES_SUBPROTOCOL},
+        }),
+    );
+    assert_eq!(
+        result["description"],
+        client.call("surface.describe", json!({"surface_id": surface}))
+    );
+    let principal = client.call("system.whoami", json!({}));
+    assert_eq!(
+        result["caller"]["principal"]["kind"],
+        principal["principal"]
+    );
+    assert!(
+        result["caller"]["client_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert!(result["caller"].get("forwarded_for").is_none());
+    assert_eq!(
+        result["denied"],
+        "only surface.describe of this block is available during the call"
+    );
+    assert!(result["data_error"].is_null(), "{}", result["data_error"]);
+    assert!(
+        result["data"]["expires_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms > 0)
+    );
+    let ticket = Ticket::decode(result["data"]["ticket"].as_str().unwrap()).unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(machine.home.path());
+    let stream = bytes::open(endpoint.as_path(), BYTES_SUBPROTOCOL, ticket, PATIENCE).unwrap();
+    stream
+        .write_all(b"bytes issued during the block call")
+        .unwrap();
+    stream.finish_writing();
+    let mut echoed = String::new();
+    (&stream).read_to_string(&mut echoed).unwrap();
+    assert_eq!(echoed, "bytes issued during the block call");
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+}
+
+#[test]
+fn a_plugin_updates_when_idle_or_when_auto_update_is_enabled_with_an_open_block() {
+    for auto_update in [false, true] {
+        let bundle = tempfile::tempdir().unwrap();
+        let program = bundle.path().join(if cfg!(windows) {
+            "counter.exe"
+        } else {
+            "counter"
+        });
+        std::fs::copy(fixture(), &program).unwrap();
+        let file = std::fs::File::open(&program).unwrap();
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES;
+            drop(file);
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .open(&program)
+                .unwrap()
+        };
+        let reference = std::fs::metadata(&program).unwrap().modified().unwrap();
+        let command = format!(
+            "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}, auto_update={auto_update}}}",
+            program
+        );
+        let machine = Machine::scripted(&command, &[]);
+        let mut client = Client::of(&machine);
+        let plugin_status = |client: &mut Client| {
+            client.call("server.status", json!({}))["plugins"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["name"] == "test"))
+                .map(|row| serde_json::from_value::<ServerPluginStatus>(row.clone()).unwrap())
+        };
+        let before = wait_for("the first plugin process", || {
+            plugin_status(&mut client).filter(|status| status.pid.is_some())
+        });
+        client.open_workspace(machine.home.path());
+        let created = client.call("surface.create", json!({"variant": "opaque.counter"}));
+        let surface = &created["surface_id"];
+        let increment = |client: &mut Client| {
+            client.call(
+                "surface.call",
+                json!({
+                    "surface_id": surface, "method": "increment",
+                }),
+            )
+        };
+        assert_eq!(increment(&mut client), 1);
+        file.set_modified(reference - Duration::from_secs(60))
+            .unwrap();
+        if !auto_update {
+            let pending = wait_for("the update to wait for the block", || {
+                plugin_status(&mut client).filter(|status| status.update_pending)
+            });
+            assert_eq!(pending.pid, before.pid);
+            assert_eq!(pending.restarts, 0);
+            assert_eq!(increment(&mut client), 2);
+            client.call("surface.close", json!({"surface_id": surface}));
+        }
+        let after = wait_for("the local plugin replacement", || {
+            plugin_status(&mut client).filter(|status| status.restarts == 1)
+        });
+        assert!(after.pid.is_some());
+        assert_ne!(after.pid, before.pid);
+        assert!(!after.update_pending);
+        if auto_update {
+            assert_eq!(increment(&mut client), 2);
+        }
+    }
 }
 
 #[test]

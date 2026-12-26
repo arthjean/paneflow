@@ -12,8 +12,8 @@ use paneflow_api::methods::clients::{ClientScriptSource, ScriptSet};
 use paneflow_api::methods::config::KeyBindingRow;
 use paneflow_api::methods::host::{ClientActionParams, LayoutLimits, PerformOrigin};
 use paneflow_host::worker_lane::{
-    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, ScriptStopped, TeamSplit,
-    Voice, WorkerLane,
+    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, ScriptStopped,
+    SurfaceTicketIssuer, TeamSplit, Voice, WorkerLane,
 };
 use paneflow_wire::OrderHold;
 use serde_json::Value;
@@ -93,6 +93,25 @@ impl ControlLane {
             .connections
             .insert(caller.client_id.to_string(), connection);
         connection
+    }
+
+    fn dispatch(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        ticket_issuer: Option<SurfaceTicketIssuer>,
+    ) -> Result<Value, LaneError> {
+        let worker = self.worker()?;
+        if WORKSPACE_READS.contains(&method) {
+            return read_workspaces(&worker, caller.principal, method);
+        }
+        let connection = self.connection_of(&worker, caller);
+        crate::registry::registry()
+            .and_then(|registry| {
+                registry.reply(&worker, method, &params, connection, ticket_issuer)
+            })
+            .map_err(lane_error)
     }
 }
 
@@ -841,14 +860,17 @@ impl WorkerLane for ControlLane {
         method: &str,
         params: Value,
     ) -> Result<Value, LaneError> {
-        let worker = self.worker()?;
-        if WORKSPACE_READS.contains(&method) {
-            return read_workspaces(&worker, caller.principal, method);
-        }
-        let connection = self.connection_of(&worker, caller);
-        crate::registry::registry()
-            .and_then(|registry| registry.reply(&worker, method, &params, connection))
-            .map_err(lane_error)
+        self.dispatch(caller, method, params, None)
+    }
+
+    fn call_with_tickets(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        issuer: SurfaceTicketIssuer,
+    ) -> Result<Value, LaneError> {
+        self.dispatch(caller, method, params, Some(issuer))
     }
 
     fn set_script(

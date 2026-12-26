@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub(super) fn run() -> Result<(), u8> {
     let mut blocks = BTreeMap::<String, u64>::new();
     let mut owners = BTreeMap::<String, String>::new();
+    let mut delegated = BTreeMap::<String, DelegatedCall>::new();
     let mut endpoint = String::new();
     let mut output = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
@@ -27,20 +28,75 @@ pub(super) fn run() -> Result<(), u8> {
                             }, "reserve_bytes": {
                                 "description": "Reserve the counter data reference", "input_schema": {"type": "object"},
                                 "output_schema": {"type": "string"}, "actions": []
+                            }, "delegate": {
+                                "description": "Describe the block and open a data channel", "input_schema": {"type": "object"},
+                                "output_schema": {"type": "object"}, "actions": []
                             }}}
                         }]
                     }),
                 )?;
                 continue;
             }
-            Some("block.create" | "block.restore") => {
+            Some("block.create") => {
                 blocks.insert(block_id(&frame)?.to_owned(), 0);
+                Value::Null
+            }
+            Some("block.restore") => {
+                let path = std::path::Path::new(frame["dir"].as_str().ok_or(3_u8)?).join("count");
+                let count = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|saved| saved.parse().ok())
+                    .unwrap_or_default();
+                blocks.insert(block_id(&frame)?.to_owned(), count);
+                Value::Null
+            }
+            Some("block.snapshot") => {
+                let path = std::path::Path::new(frame["dir"].as_str().ok_or(3_u8)?).join("count");
+                let count = blocks.get(block_id(&frame)?).ok_or(3_u8)?;
+                std::fs::write(path, count.to_string()).map_err(|_| 3_u8)?;
                 Value::Null
             }
             Some("block.call") if frame["method"] == "reserve_bytes" => {
                 let owner = frame["caller"]["client_id"].as_str().ok_or(3_u8)?;
                 owners.insert(block_id(&frame)?.to_string(), owner.to_string());
                 json!("counter-bytes")
+            }
+            Some("block.call") if frame["method"] == "delegate" => {
+                let block = block_id(&frame)?;
+                let caller = &frame["caller"];
+                let owner = caller["client_id"].as_str().ok_or(3_u8)?;
+                owners.insert(block.to_owned(), owner.to_owned());
+                let id = frame["id"].as_u64().ok_or(3_u8)?;
+                let ticket_id = id + 1_000;
+                delegated.insert(
+                    block.to_owned(),
+                    DelegatedCall {
+                        id,
+                        ticket_id,
+                        caller: caller.clone(),
+                        described: Value::Null,
+                        denied: Value::Null,
+                    },
+                );
+                for (id, method) in [(1, "surface.describe"), (2, "server.status")] {
+                    send(
+                        &mut output,
+                        json!({
+                            "type": "block.action", "block_id": block, "seq": id,
+                            "action": {"type": "api", "payload": {
+                                "id": id, "call_id": frame["id"], "target": block, "method": method, "args": {},
+                            }}
+                        }),
+                    )?;
+                }
+                send(
+                    &mut output,
+                    json!({
+                    "type": "host.issue_ticket", "id": ticket_id, "call_id": id,
+                        "block_id": block, "ref": "counter-bytes", "subprotocol": frame["args"]["subprotocol"],
+                    }),
+                )?;
+                continue;
             }
             Some("block.call") => {
                 let count = blocks.get_mut(block_id(&frame)?).ok_or(3_u8)?;
@@ -55,7 +111,8 @@ pub(super) fn run() -> Result<(), u8> {
             Some("data.open") => {
                 let belongs = owners
                     .get(block_id(&frame)?)
-                    .is_some_and(|owner| frame["client_id"] == *owner);
+                    .is_some_and(|owner| frame["client_id"] == *owner)
+                    && frame["ref"] == "counter-bytes";
                 let mut socket = TcpStream::connect(&endpoint).map_err(|_| 3_u8)?;
                 writeln!(socket, "{}", json!({
                     "block_id": frame["block_id"], "stream_id": frame["stream_id"], "token": frame["token"]
@@ -67,9 +124,36 @@ pub(super) fn run() -> Result<(), u8> {
                 Value::Null
             }
             Some("block.event") => {
+                let event = &frame["event"];
+                if event["type"] == "api_response"
+                    && let Some(call) = delegated.get_mut(block_id(&frame)?)
+                {
+                    match event["payload"]["id"].as_u64() {
+                        Some(1) => call.described = event["payload"]["result"].clone(),
+                        Some(2) => call.denied = event["payload"]["error"].clone(),
+                        _ => {}
+                    }
+                }
                 send(
                     &mut output,
                     json!({"type": "ack", "block_id": frame["block_id"], "seq": frame["seq"]}),
+                )?;
+                continue;
+            }
+            Some("reply") => {
+                let id = frame["id"].as_u64().ok_or(3_u8)?;
+                let block = delegated
+                    .iter()
+                    .find(|(_, call)| call.ticket_id == id)
+                    .map(|(block, _)| block.clone())
+                    .ok_or(3_u8)?;
+                let call = delegated.remove(&block).ok_or(3_u8)?;
+                send(
+                    &mut output,
+                    json!({"type": "reply", "id": call.id, "result": {
+                        "caller": call.caller, "description": call.described, "denied": call.denied,
+                        "data": frame["result"], "data_error": frame["error"],
+                    }}),
                 )?;
                 continue;
             }
@@ -83,6 +167,14 @@ pub(super) fn run() -> Result<(), u8> {
         )?;
     }
     Ok(())
+}
+
+struct DelegatedCall {
+    id: u64,
+    ticket_id: u64,
+    caller: Value,
+    described: Value,
+    denied: Value,
 }
 
 fn block_id(frame: &Value) -> Result<&str, u8> {

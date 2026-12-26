@@ -628,6 +628,7 @@ pub(crate) fn team_split(
         principal: leader.clone(),
         sandbox: leader_sandbox,
         client: None,
+        ticket_issuer: None,
     };
     let raw = Value::Null;
     surface_split(

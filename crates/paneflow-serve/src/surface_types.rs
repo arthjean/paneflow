@@ -56,6 +56,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 pub struct SurfaceCaller {
     pub client_id: Option<String>,
     pub principal: paneflow_api::Principal,
+    pub(crate) connection: crate::layout_authority::ConnectionId,
+    pub(crate) ticket_issuer: Option<paneflow_host::worker_lane::SurfaceTicketIssuer>,
 }
 
 pub(crate) struct SurfaceOrigin {

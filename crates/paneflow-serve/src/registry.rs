@@ -294,6 +294,7 @@ impl Registry {
         method: &str,
         params: &Value,
         connection: ConnectionId,
+        ticket_issuer: Option<paneflow_host::worker_lane::SurfaceTicketIssuer>,
     ) -> Result<Value, ServeError> {
         let entry = self
             .get(method)
@@ -301,6 +302,7 @@ impl Registry {
         let principal = worker.principal_of(connection);
         let (params, mut authority) = entry.admit(worker, params, &principal)?;
         authority.client = Some(connection);
+        authority.ticket_issuer = ticket_issuer;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => worker.noting_visits(Some(connection), || {

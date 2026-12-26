@@ -648,7 +648,7 @@ function paneflow.host(host) end
 ---@field env? table<string, string>
 ---@field settings? table
 ---@field enabled? boolean
----@field auto_update? boolean
+---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 
 ---Declare a program or Lua module while init.lua loads. An invalid entry is left out and reported with its line.
 ---@overload fun(plugin: paneflow.plugin.options): true?

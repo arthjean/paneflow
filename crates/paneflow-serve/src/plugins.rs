@@ -253,7 +253,10 @@ impl SurfaceDriver for Driver {
         if starting.saved.is_none()
             && let Some(caller) = starting.caller
         {
-            frame.insert("caller".into(), protocol_caller(&caller));
+            frame.insert(
+                "caller".into(),
+                protocol_caller(&caller, self.connection.supports_delegation()),
+            );
         }
         let block = Arc::new(Block {
             connection: Arc::clone(&self.connection),
@@ -291,11 +294,18 @@ struct Block {
     serves_data: bool,
 }
 
-fn protocol_caller(caller: &SurfaceCaller) -> Value {
-    json!({
+fn protocol_caller(caller: &SurfaceCaller, delegation: bool) -> Value {
+    let mut supplied = json!({
         "client_id": caller.client_id.as_deref().unwrap_or_default(),
         "principal": {"kind": caller.principal.kind()},
-    })
+    });
+    if delegation && let paneflow_api::Principal::Pane { session, workspace } = &caller.principal {
+        supplied["principal"]["session"] = json!(session);
+        if let Some(workspace) = workspace {
+            supplied["principal"]["workspace"] = json!(workspace);
+        }
+    }
+    supplied
 }
 
 impl RunningSurface for Block {
@@ -312,9 +322,10 @@ impl RunningSurface for Block {
             "args": args,
         });
         if let Some(caller) = &caller {
-            frame["caller"] = protocol_caller(caller);
+            frame["caller"] = protocol_caller(caller, self.connection.supports_delegation());
         }
-        self.connection.request(frame, CALL_TIMEOUT)
+        self.connection
+            .request_with_caller(frame, CALL_TIMEOUT, caller)
     }
 
     fn event(&self, event: &SurfaceEvent) -> Result<bool, ServeError> {

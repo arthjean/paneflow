@@ -383,13 +383,34 @@ pub struct SurfaceHandle {
 }
 
 impl SurfaceHandle {
-    pub(crate) fn client_is_connected(&self, client: &str) -> bool {
-        self.worker
-            .upgrade()
-            .is_some_and(|worker| worker.connection_of_client(client).is_some())
+    pub(crate) fn describe_for(&self, caller: &SurfaceCaller) -> Result<Value, ServeError> {
+        let worker = self.worker_for(caller)?;
+        crate::registry::registry()?.reply(
+            &worker,
+            "surface.describe",
+            &serde_json::json!({"surface_id": self.surface}),
+            caller.connection,
+            None,
+        )
     }
 
-    pub(crate) fn close(&self) -> Result<Value, ServeError> {
+    pub(crate) fn worker_for(&self, caller: &SurfaceCaller) -> Result<Arc<Worker>, ServeError> {
+        let worker = self.current_worker()?;
+        let connection = caller
+            .client_id
+            .as_deref()
+            .and_then(|client| worker.connection_of_client(client));
+        if connection != Some(caller.connection)
+            || worker.principal_of(caller.connection) != caller.principal
+        {
+            return Err(ServeError::invalid_params(
+                "the plugin caller is no longer connected",
+            ));
+        }
+        Ok(worker)
+    }
+
+    fn current_worker(&self) -> Result<Arc<Worker>, ServeError> {
         let worker = self
             .worker
             .upgrade()
@@ -402,6 +423,17 @@ impl SurfaceHandle {
         {
             return Err(not_running(self.surface));
         }
+        Ok(worker)
+    }
+
+    pub(crate) fn client_is_connected(&self, client: &str) -> bool {
+        self.worker
+            .upgrade()
+            .is_some_and(|worker| worker.connection_of_client(client).is_some())
+    }
+
+    pub(crate) fn close(&self) -> Result<Value, ServeError> {
+        let worker = self.current_worker()?;
         worker.apply_layout_op(
             ConnectionId::INTERNAL,
             serde_json::json!(Op::CloseSurface {
@@ -430,18 +462,7 @@ impl SurfaceHandle {
     }
 
     pub(crate) fn open_file(&self, path: &std::path::Path) -> Result<Value, ServeError> {
-        let worker = self
-            .worker
-            .upgrade()
-            .ok_or_else(|| not_running(self.surface))?;
-        if !worker
-            .surfaces
-            .live()
-            .get(&self.surface)
-            .is_some_and(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))
-        {
-            return Err(not_running(self.surface));
-        }
+        let worker = self.current_worker()?;
         super::file_open::from_surface(&worker, self.surface, path)
     }
 
