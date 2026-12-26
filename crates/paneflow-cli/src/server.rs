@@ -513,8 +513,12 @@ fn local(start: bool) -> Result<Server, CliError> {
 }
 
 pub(super) fn find_host(list: HostList, label: &str) -> Result<Host, CliError> {
+    named_host(&list, label).cloned()
+}
+
+pub(super) fn named_host<'a>(list: &'a HostList, label: &str) -> Result<&'a Host, CliError> {
     list.hosts
-        .into_iter()
+        .iter()
         .find(|host| labels_match(&host.label, label))
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
@@ -549,18 +553,31 @@ fn saved_using(
     host: &Host,
     questions: &Questions,
 ) -> Result<(Server, String, Vec<String>), CliError> {
+    saved_observing(host, questions, |_, _| {})
+}
+
+fn saved_observing(
+    host: &Host,
+    questions: &Questions,
+    observe: impl FnMut(&str, Option<&str>),
+) -> Result<(Server, String, Vec<String>), CliError> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
-    paneflow_host::remote::connect(host, &home, questions, |endpoint| {
-        if endpoint
-            .destination()
-            .is_some_and(|address| paneflow_api::methods::hosts::network_plugin(address).is_some())
-            && autostarts()
-        {
-            local(true).map_err(|error| error.message)?;
-        }
-        open(endpoint).map_err(|error| error_text(&error))
-    })
+    paneflow_host::remote::connect_observing(
+        host,
+        &home,
+        questions,
+        |endpoint| {
+            if endpoint.destination().is_some_and(|address| {
+                paneflow_api::methods::hosts::network_plugin(address).is_some()
+            }) && autostarts()
+            {
+                local(true).map_err(|error| error.message)?;
+            }
+            open(endpoint).map_err(|error| error_text(&error))
+        },
+        observe,
+    )
     .map_err(CliError::target)
 }
 
@@ -568,22 +585,69 @@ pub(super) fn is_local(server: &Server) -> bool {
     matches!((server.endpoint().local_path(), local_endpoint()), (Some(path), Ok(local)) if paneflow_home::same_endpoint(path, &local))
 }
 
-pub(super) fn check(client: &Server, host: &Host) -> String {
-    if host.id.starts_with(PAIRED_PREFIX) && !is_local(client) {
-        return format!(
+#[derive(serde::Serialize)]
+pub(super) struct HostCheck<'a> {
+    label: &'a str,
+    id: &'a str,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    attempts: Vec<HostAttempt>,
+}
+
+#[derive(serde::Serialize)]
+struct HostAttempt {
+    endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl std::fmt::Display for HostCheck<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(endpoint) = &self.endpoint {
+            write!(out, "{} up: {endpoint}", self.label)?;
+            for attempt in &self.attempts {
+                if let Some(error) = &attempt.error {
+                    write!(out, "; {}: {error}", attempt.endpoint)?;
+                }
+            }
+            Ok(())
+        } else {
+            out.write_str(self.detail.as_deref().unwrap_or_default())
+        }
+    }
+}
+
+pub(super) fn check<'a>(client: &Server, host: &'a Host) -> HostCheck<'a> {
+    let mut attempts = Vec::new();
+    let result = if host.id.starts_with(PAIRED_PREFIX) && !is_local(client) {
+        Err(format!(
             "{} down: pairing credentials belong to another home",
             host.label
-        );
-    }
-    match saved(host) {
-        Ok((_, address, failures)) => {
-            let mut report = format!("{} up: {address}", host.label);
-            for failure in failures {
-                report.push_str(&format!("; {failure}"));
-            }
-            report
-        }
-        Err(error) => error.message,
+        ))
+    } else {
+        saved_observing(host, &asking_here(), |endpoint, error| {
+            attempts.push(HostAttempt {
+                endpoint: endpoint.to_owned(),
+                error: error.map(str::to_owned),
+            });
+        })
+        .map(|(_, address, _)| address)
+        .map_err(|error| error.message)
+    };
+    let (status, endpoint, detail) = match result {
+        Ok(endpoint) => ("reachable", Some(endpoint), None),
+        Err(detail) => ("unreachable_from_here", None, Some(detail)),
+    };
+    HostCheck {
+        label: &host.label,
+        id: &host.id,
+        status,
+        endpoint,
+        detail,
+        attempts,
     }
 }
 

@@ -113,6 +113,109 @@ fn shell_args(script: &str) -> [&str; 3] {
 }
 
 #[test]
+fn hosts_edit_retains_identity_and_check_reports_the_endpoints_it_tried() {
+    let local = configured_home(json!({}));
+    let local_server = start_remote_server(local.path());
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let remote = configured_home(
+        json!({"server": {"allow_anonymous": true, "listen": [format!("tcp://{address}")]}}),
+    );
+    let remote_server = start_remote_server(remote.path());
+    let here = local.path();
+    let reachable = format!("ws://{address}");
+    let unavailable = "wss://unavailable";
+    let added = ok(here, &["hosts", "add", "Studio", &reachable]);
+    let original = &added["host"];
+    assert_eq!(paneflow(here, &["hosts", "edit", "studio"]).0, 2);
+
+    let edited = ok(
+        here,
+        &[
+            "hosts",
+            "edit",
+            "STUDIO",
+            "--label",
+            "Desk",
+            "--endpoint",
+            unavailable,
+            "--endpoint",
+            &reachable,
+            "--icon",
+            "terminal",
+        ],
+    );
+    assert_eq!(edited["host"]["id"], original["id"]);
+    assert_eq!(edited["host"]["label"], "Desk");
+    assert_eq!(edited["host"]["endpoints"], json!([unavailable, reachable]));
+    assert_eq!(edited["host"]["icon"], "terminal");
+    assert_eq!(edited["host"]["added_from"], original["added_from"]);
+    let cleared = ok(here, &["hosts", "edit", "desk", "--icon", ""]);
+    assert!(cleared["host"].get("icon").is_none(), "{cleared}");
+    assert_eq!(cleared["host"]["endpoints"], edited["host"]["endpoints"]);
+    ok(here, &["hosts", "add", "Offline", unavailable]);
+    let before_collision = ok(here, &["hosts", "ls"]);
+    assert_ne!(
+        paneflow(here, &["hosts", "edit", "desk", "--label", "OFFLINE"]).0,
+        0
+    );
+    assert_eq!(ok(here, &["hosts", "ls"]), before_collision);
+
+    let report = ok(here, &["hosts", "check", "--json"]);
+    let first = &report["hosts"][0];
+    assert_eq!(first["label"], "Desk");
+    assert_eq!(first["id"], original["id"]);
+    assert_eq!(first["status"], "reachable");
+    assert_eq!(first["endpoint"], reachable);
+    assert_eq!(first["attempts"][0]["endpoint"], unavailable);
+    assert!(first["attempts"][0]["error"].is_string(), "{first}");
+    assert_eq!(first["attempts"][1], json!({"endpoint": reachable}));
+    let second = &report["hosts"][1];
+    assert_eq!(second["label"], "Offline");
+    assert_eq!(second["status"], "unreachable_from_here");
+    assert!(second["detail"].is_string(), "{second}");
+    assert_eq!(second["attempts"][0]["endpoint"], unavailable);
+    assert!(second["attempts"][0]["error"].is_string(), "{second}");
+    let selected = ok(here, &["hosts", "check", "OFFLINE", "--json"]);
+    assert_eq!(selected["hosts"], json!([second]));
+    assert_eq!(ok(here, &["hosts", "remove", "DESK"])["removed"], true);
+    assert_eq!(ok(here, &["hosts", "rm", "offline"])["removed"], true);
+    assert_eq!(ok(here, &["hosts", "ls"])["hosts"], json!([]));
+    local_server.stop();
+    remote_server.stop();
+}
+
+#[test]
+fn config_reload_reports_json_and_keeps_actions_after_a_failed_load() {
+    let home = configured_home(json!({}));
+    let server = start_remote_server(home.path());
+    let here = home.path();
+    let init = here.join("init.lua");
+    std::fs::write(
+        &init,
+        "paneflow.action{ name = 'stays', title = 'Stays', run = function() return 'loaded' end }",
+    )
+    .unwrap();
+    let loaded = ok(here, &["config", "reload", "--json"]);
+    assert_eq!(loaded["ok"], true);
+    assert_eq!(loaded["actions"], 1);
+    let actions = ok(here, &["actions", "--json"]);
+    assert_eq!(actions["actions"][0]["name"], "stays");
+
+    std::fs::write(&init, "this is not valid Lua").unwrap();
+    let (status, stdout, stderr) = paneflow(here, &["config", "reload", "--json"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let failed: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(failed["ok"], false);
+    assert_eq!(failed["problems"][0]["severity"], "error");
+    assert_eq!(failed["problems"][0]["line"], 1);
+    assert_eq!(ok(here, &["actions", "--json"]), actions);
+    server.stop();
+}
+
+#[test]
 fn run_wait_returns_the_program_status_and_capture_reads_its_output() {
     let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());

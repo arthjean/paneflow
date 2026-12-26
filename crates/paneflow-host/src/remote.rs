@@ -8,7 +8,17 @@ pub fn connect<T>(
     host: &Host,
     home: &Path,
     questions: &Questions,
+    open: impl FnMut(Endpoint) -> Result<T, String>,
+) -> Result<(T, String, Vec<String>), String> {
+    connect_observing(host, home, questions, open, |_, _| {})
+}
+
+pub fn connect_observing<T>(
+    host: &Host,
+    home: &Path,
+    questions: &Questions,
     mut open: impl FnMut(Endpoint) -> Result<T, String>,
+    observe: impl FnMut(&str, Option<&str>),
 ) -> Result<(T, String, Vec<String>), String> {
     let entry = host
         .id
@@ -29,13 +39,19 @@ pub fn connect<T>(
     let relay = entry.as_ref().and_then(Entry::relay_address);
     let mut addresses = host.endpoints.clone();
     addresses.extend(relay.filter(|relay| !host.endpoints.contains(relay)));
-    let connected = first_available(&host.label, &addresses, questions, |address| {
-        let endpoint = match &entry {
-            Some(entry) => entry.endpoint_for(address).map_err(|e| e.to_string())?,
-            None => endpoint_in(home, address, questions)?,
-        };
-        open(endpoint)
-    });
+    let connected = first_available(
+        &host.label,
+        &addresses,
+        questions,
+        |address| {
+            let endpoint = match &entry {
+                Some(entry) => entry.endpoint_for(address).map_err(|e| e.to_string())?,
+                None => endpoint_in(home, address, questions)?,
+            };
+            open(endpoint)
+        },
+        observe,
+    );
     questions.settle();
     connected
 }
@@ -98,6 +114,7 @@ fn first_available<T>(
     addresses: &[String],
     questions: &Questions,
     mut try_address: impl FnMut(&str) -> Result<T, String>,
+    mut observe: impl FnMut(&str, Option<&str>),
 ) -> Result<(T, String, Vec<String>), String> {
     let mut failures = Vec::new();
     for address in addresses {
@@ -105,8 +122,14 @@ fn first_available<T>(
             break;
         }
         match try_address(address) {
-            Ok(value) => return Ok((value, address.clone(), failures)),
-            Err(error) => failures.push(format!("{address}: {error}")),
+            Ok(value) => {
+                observe(address, None);
+                return Ok((value, address.clone(), failures));
+            }
+            Err(error) => {
+                observe(address, Some(&error));
+                failures.push(format!("{address}: {error}"));
+            }
         }
     }
     Err(format!("{label} down: {}", failures.join("; ")))
@@ -223,6 +246,7 @@ mod tests {
                     _ => Ok(42),
                 }
             },
+            |_, _| {},
         );
         let (connection, address, failures) = result.expect("second endpoint connects");
         assert_eq!(connection, 42);
