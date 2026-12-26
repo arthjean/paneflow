@@ -88,6 +88,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 install -m 0755 "$BIN" "$MACOS_DIR/paneflow"
 install -m 0755 "$HOST_BIN" "$MACOS_DIR/paneflow-server"
+install -m 0755 "$TARGET_DIR/paneflow-net-tailscale" "$MACOS_DIR/paneflow-net-tailscale"
+install -m 0644 "$TARGET_DIR/NET_TAILSCALE_LICENSES.txt" "$RESOURCES_DIR/NET_TAILSCALE_LICENSES.txt"
 install -m 0644 "$ICNS_SRC" "$RESOURCES_DIR/PaneFlow.icns"
 install -m 0644 "$REPO_ROOT/LICENSE" "$RESOURCES_DIR/LICENSE"
 install -m 0644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/APP_THIRD_PARTY_NOTICES.md"

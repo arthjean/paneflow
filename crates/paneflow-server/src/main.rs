@@ -46,7 +46,7 @@ enum Command {
     #[command(
         about = "Serve the host and worker endpoints in the foreground until `paneflow server stop`"
     )]
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     #[command(about = "Print the protocol and terminal engine identity this executable offers")]
     Identity,
     #[command(
@@ -138,6 +138,57 @@ struct ServeArgs {
         help = "Also listen on a loopback TCP address (needs --allow-anonymous) or a configured network such as lab://studio (needs paneflow-net-lab in the state home's network-plugins folder). Repeatable."
     )]
     extra_listen: Vec<String>,
+    #[arg(long, help = "Start the built-in Tailscale node for this server")]
+    tailscale: bool,
+
+    #[arg(
+        long,
+        help = "Allow any caller identified by the system Tailscale service on server.tailnet"
+    )]
+    tailnet_allow_identified: bool,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Use this local socket for the system Tailscale service"
+    )]
+    tailscaled_socket: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "tailscale",
+        help = "Set the built-in Tailscale device name"
+    )]
+    tailscale_hostname: Option<String>,
+    #[arg(
+        long,
+        requires = "tailscale",
+        help = "Use this Tailscale control server"
+    )]
+    tailscale_control_url: Option<String>,
+    #[arg(
+        long,
+        requires = "tailscale",
+        help = "Allow other devices admitted by your tailnet policy"
+    )]
+    tailscale_allow_tailnet_members: bool,
+    #[arg(
+        long,
+        requires = "tailscale",
+        help = "Allow local clients to open saved Tailscale hosts"
+    )]
+    tailscale_outbound: bool,
+    #[arg(
+        long,
+        requires = "tailscale_allow_tailnet_members",
+        help = "Advertise a Tailscale ACL tag"
+    )]
+    tailscale_advertise_tag: Vec<String>,
+    #[arg(
+        long,
+        requires = "tailscale",
+        help = "Read the enrollment key from a file, or from '-' for standard input"
+    )]
+    tailscale_auth_key_file: Option<PathBuf>,
     #[arg(
         long,
         help = "Let any program of this computer use the loopback addresses, as server.allow_anonymous does"
@@ -368,7 +419,7 @@ fn main() {
     paneflow_home::serve_from(&home);
     let code = match cli.command {
         Command::Identity => identity(&home),
-        Command::Serve(asked) => serve(&home, asked),
+        Command::Serve(asked) => serve(&home, *asked),
         Command::Session(command) => session(&home, command),
     };
     std::process::exit(code);
@@ -504,6 +555,18 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             "paneflow-server: this server and its programs have administrator rights because it was run directly from an administrator terminal; `paneflow host start` starts one without them"
         );
     }
+    let auth_key = match asked
+        .tailscale_auth_key_file
+        .as_deref()
+        .map(paneflow_host::server::read_tailscale_key)
+        .transpose()
+    {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("paneflow-server: cannot read the Tailscale key: {error}");
+            return EXIT_USAGE;
+        }
+    };
     let options = ServeOptions {
         listen: asked.extra_listen,
         allow_anonymous: asked.allow_anonymous,
@@ -511,6 +574,18 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         exit_when_empty_for: asked.exit_empty.then_some(EMPTY_GRACE),
         socket_mode: asked.socket_mode,
         elevated: asked.elevated,
+        tailnet_allow_identified: asked.tailnet_allow_identified,
+        tailscaled_socket: asked.tailscaled_socket,
+        tailscale: asked
+            .tailscale
+            .then_some(paneflow_api::methods::tailscale::EnableParams {
+                hostname: asked.tailscale_hostname,
+                control_url: asked.tailscale_control_url,
+                allow_tailnet_members: asked.tailscale_allow_tailnet_members,
+                outbound: asked.tailscale_outbound,
+                advertise_tags: asked.tailscale_advertise_tag,
+                auth_key,
+            }),
         build: build_info(),
     };
     let ServeArgs {

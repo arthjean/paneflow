@@ -430,7 +430,7 @@ fn endpoints_of(
         .ok_or_else(|| {
             invalid(
                 "host.endpoints",
-                "expected one or more ssh://, ws:// or wss:// remote addresses, or a name with an optional port",
+                "expected a remote server address or a name with an optional port",
             )
         })
 }
@@ -460,6 +460,21 @@ fn dated(mut declared: DeclaredHosts, held: &DeclaredHosts) -> DeclaredHosts {
 const RECORD_ID_MAX_BYTES: usize = 256;
 
 impl ControlShared {
+    pub(super) fn allows_tailnet_address(
+        &self,
+        home: &Path,
+        name: &str,
+        port: u16,
+    ) -> Result<bool, ApiError> {
+        let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Book::open(home)?.shown().0.into_iter().any(|entry| {
+            entry.endpoints.iter().any(|address| {
+                super::super::network_plugins::embedded::tailnet_address(address)
+                    .is_some_and(|(known, saved_port, _)| known == name && saved_port == port)
+            })
+        }))
+    }
+
     pub(crate) fn known_host(&self, home: &Path, id: &str) -> Result<Host, ApiError> {
         if id.trim().is_empty()
             || id.len() > RECORD_ID_MAX_BYTES

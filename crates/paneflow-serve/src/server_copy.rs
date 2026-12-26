@@ -89,7 +89,7 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
             .ok_or("missing launch shim in the runtime catalog")?,
     );
     let bin = Path::new("bin");
-    let sources = [
+    let mut sources = vec![
         (
             executable.to_path_buf(),
             PathBuf::from(SERVER_EXECUTABLE_FILE_NAME),
@@ -104,6 +104,11 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
         ),
         (shim, bin.join(file_name(SHIM))),
     ];
+    let provider = file_name("paneflow-net-tailscale");
+    let source = executable.with_file_name(&provider);
+    if source.try_exists().map_err(at(&source))? {
+        sources.push((source, bin.join(provider)));
+    }
     let mut files = Vec::new();
     let mut digest = Sha256::new();
     for (source, relative) in sources {
@@ -226,7 +231,8 @@ fn fill_or_check(
             ));
         }
     }
-    if fs::read_dir(&helpers).map_err(at(&helpers))?.count() != aliases.len() + 3 {
+    let packaged = files.iter().filter(|(_, file, _)| file.starts_with("bin"));
+    if fs::read_dir(&helpers).map_err(at(&helpers))?.count() != aliases.len() + packaged.count() {
         return Err(format!("unexpected files in {}", helpers.display()));
     }
     if is_new {

@@ -319,6 +319,9 @@ logged_events! {
     NetworkPluginsChanged(NetworkPluginsChanged) = "network_plugins_changed", Config, Nothing,
         "Network plugin states changed. Read server.status on the local socket for a sign-in link.",
         NetworkPluginsChanged { network_plugins: Vec::new() };
+    TailscaleStatusChanged(TailscaleStatusChanged) = "tailscale_status_changed", Config, Nothing,
+        "The built-in Tailscale status changed. Read server.status on the local socket for a sign-in link.",
+        super::tailscale::Status::disabled(None);
     SurfaceTypesChanged(ChangedTypes) = "surface_types_changed", Config, Nothing,
         "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event.",
         ChangedTypes { generation: 3, types: vec!["meter".into()] };
@@ -527,6 +530,8 @@ pub struct PluginsChanged {
 pub struct NetworkPluginsChanged {
     pub network_plugins: Vec<super::host::NetworkPluginStatus>,
 }
+
+pub type TailscaleStatusChanged = super::tailscale::Status;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChangedTypes {

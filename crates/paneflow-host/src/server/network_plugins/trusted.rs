@@ -41,6 +41,36 @@ enum Kind {
     Ancestor,
     Folder,
     Program,
+    Bundled,
+}
+
+pub(super) fn bundled() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(unix)]
+    let exe = exe.canonicalize()?;
+    let folder = exe.parent().ok_or_else(refused)?;
+    let name = format!("paneflow-net-tailscale{}", std::env::consts::EXE_SUFFIX);
+    for location in [folder.join(&name), folder.join("bin").join(&name)] {
+        if location
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        for parent in location
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            trusted(parent, Kind::Ancestor)?;
+        }
+        trusted(&location, Kind::Bundled)?;
+        return Ok(location);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("The packaged {name} executable is missing."),
+    ))
 }
 
 fn refused() -> io::Error {
@@ -63,6 +93,11 @@ fn trusted(path: &Path, kind: Kind) -> io::Result<()> {
         }
         Kind::Folder => stat.is_dir() && stat.uid() == user && stat.mode() & 0o022 == 0,
         Kind::Program => stat.is_file() && stat.uid() == user && stat.mode() & 0o122 == 0o100,
+        Kind::Bundled => {
+            stat.is_file()
+                && (stat.uid() == user || stat.uid() == 0)
+                && stat.mode() & 0o122 == 0o100
+        }
     };
     if !safe {
         return Err(refused());
@@ -102,7 +137,7 @@ fn trusted(path: &Path, kind: Kind) -> io::Result<()> {
     }
 
     let metadata = path.symlink_metadata()?;
-    if (if kind != Kind::Program {
+    if (if !matches!(kind, Kind::Program | Kind::Bundled) {
         !metadata.is_dir()
     } else {
         !metadata.is_file()

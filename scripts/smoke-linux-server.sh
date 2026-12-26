@@ -81,7 +81,7 @@ remove_package() {
 
 no_server_yet() {
   local path
-  for path in /usr/bin/paneflow /usr/bin/paneflow-server /etc/apt/sources.list.d/paneflow.list /etc/yum.repos.d/paneflow.repo; do
+  for path in /usr/bin/paneflow /usr/bin/paneflow-server /usr/bin/paneflow-net-tailscale /etc/apt/sources.list.d/paneflow.list /etc/yum.repos.d/paneflow.repo; do
     [ ! -e "$path" ] || die "$path exists, and nothing should be installed"
   done
 }
@@ -160,9 +160,13 @@ server_answers "$HOME"
 if [ "$FORMAT" = deb ]; then
   test -s /usr/share/doc/paneflow-server/copyright || grep -q '/usr/share/doc' -r /etc/dpkg/dpkg.cfg.d
   dpkg-deb -c "$SITE/download/v$VERSION/$SERVER.deb" | grep '/usr/share/doc/paneflow-server/CRATE_LICENSES.md'
+  dpkg-deb -c "$SITE/download/v$VERSION/$SERVER.deb" | grep '/usr/bin/paneflow-net-tailscale$'
+  dpkg-deb -c "$SITE/download/v$VERSION/$SERVER.deb" | grep '/usr/share/doc/paneflow-server/NET_TAILSCALE_LICENSES.txt$'
   grep -q 'pkg.paneflow.dev/apt stable main' /etc/apt/sources.list.d/paneflow.list
 else
   rpm -qlp "$SITE/download/v$VERSION/$SERVER.rpm" | grep -Fx /usr/share/doc/paneflow-server/CRATE_LICENSES.md
+  rpm -qlp "$SITE/download/v$VERSION/$SERVER.rpm" | grep -Fx /usr/bin/paneflow-net-tailscale
+  rpm -qlp "$SITE/download/v$VERSION/$SERVER.rpm" | grep -Fx /usr/share/doc/paneflow-server/NET_TAILSCALE_LICENSES.txt
   grep -Fq 'baseurl=https://pkg.paneflow.dev/rpm' /etc/yum.repos.d/paneflow.repo
 fi
 tests="$(find / -xdev -path /proc -prune -o -path '*paneflow*' -name '*fixture*' -print)"

@@ -44,6 +44,8 @@ mkdir -p "$APP/bin" \
 
 install -m 755 "$BIN" "$APP/bin/paneflow"
 install -m 755 "$HOST_BIN" "$APP/bin/paneflow-server"
+install -m 755 "$(dirname "$HOST_BIN")/paneflow-net-tailscale" "$APP/bin/paneflow-net-tailscale"
+install -m 644 "$(dirname "$HOST_BIN")/NET_TAILSCALE_LICENSES.txt" "$APP/NET_TAILSCALE_LICENSES.txt"
 install -m 644 "$REPO_ROOT/assets/paneflow.desktop" "$APP/share/applications/paneflow.desktop"
 install -m 644 "$REPO_ROOT/assets/io.github.arthurdev44.paneflow.metainfo.xml" \
                "$APP/share/metainfo/io.github.arthurdev44.paneflow.metainfo.xml"

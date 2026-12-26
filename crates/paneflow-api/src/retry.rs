@@ -107,6 +107,7 @@ pub fn failed_after_creating(error_data: Option<&Value>) -> bool {
 pub fn carries_a_secret(method: &str) -> bool {
     method.starts_with("prompt.")
         || method.starts_with("server.pairing.")
+        || method.starts_with("server.tailscale.")
         || matches!(method, "client.bootstrap" | "data.connect")
 }
 

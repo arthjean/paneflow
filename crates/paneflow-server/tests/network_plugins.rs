@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use paneflow_api::methods::hosts::Host;
 use paneflow_host::ssh::Questions;
 use paneflow_wire::client::{Tunnelled, tunnel};
-use paneflow_wire::link::{Link, LinkHello};
+use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use serde_json::{Value, json};
 
 use crate::one_server::{PATIENCE, Server, control, serve, server_executable};
@@ -238,6 +238,135 @@ fn sign_in_links_are_visible_on_the_local_socket_but_not_to_a_network_caller() {
     assert!(
         app.open("fixture-login://shop").is_err(),
         "a pending sign-in must prevent dialing"
+    );
+}
+
+#[test]
+fn the_bundled_node_is_off_until_enabled_and_its_login_is_local() {
+    let package = tempfile::tempdir().unwrap();
+    let executable = package
+        .path()
+        .join(server_executable().file_name().unwrap());
+    fs::copy(server_executable(), &executable).unwrap();
+    let name = format!("paneflow-net-tailscale{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(
+        env!("CARGO_BIN_EXE_paneflow-session-fixture"),
+        package.path().join(name),
+    )
+    .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path());
+    let server = serve(
+        home.path(),
+        &executable,
+        &["--extra-listen", "fixture://127.0.0.1:0"],
+    );
+    let app = App {
+        _server: server,
+        home,
+    };
+    let status = || app.call("server.status", json!({}))["tailscale"].clone();
+    assert_eq!(status()["state"], "disabled");
+    let local_address = paneflow_home::host_endpoint_path(app.home.path());
+    let (near, local_events) = Link::open_with_channel(
+        &local_address,
+        LinkHello::new("cli", "tailnet-local-proof", "0"),
+    )
+    .unwrap();
+    let dialer = App::spawn(
+        |home| {
+            fixture(home);
+        },
+        &[],
+    );
+    let remote = dialer.open(&app.address()).unwrap();
+    let (afar, remote_events) = Link::open_with_channel(
+        remote.endpoint().clone(),
+        LinkHello::new("cli", "tailnet-remote-proof", "0"),
+    )
+    .unwrap();
+    for follower in [&near, &afar] {
+        follower
+            .follow(
+                "events.follow",
+                json!({"types":["tailscale_status_changed"]}),
+            )
+            .unwrap();
+    }
+    let next_status = |events: &std::sync::mpsc::Receiver<LinkEvent>| {
+        let expires = Instant::now() + PATIENCE;
+        loop {
+            if let LinkEvent::Event { payload, .. } = events
+                .recv_timeout(expires.saturating_duration_since(Instant::now()))
+                .unwrap()
+                && payload["type"] == "tailscale_status_changed"
+            {
+                return payload["data"].clone();
+            }
+        }
+    };
+    app.call("server.tailscale.enable", json!({}));
+    wait_for(|| {
+        let current = status();
+        (current["state"] == "needs_login").then_some(current)
+    });
+    for events in [&local_events, &remote_events] {
+        while next_status(events)["state"] != "needs_login" {}
+    }
+    assert_eq!(
+        app.call("server.tailscale.login", json!({}))["tailscale"]["auth_url"],
+        "https://login.example.test/paneflow"
+    );
+    assert_eq!(status()["auth_url"], "https://login.example.test/paneflow");
+    assert_eq!(
+        next_status(&local_events)["auth_url"],
+        "https://login.example.test/paneflow"
+    );
+    assert!(next_status(&remote_events).get("auth_url").is_none());
+    let remote_status = remote.call("server.status", json!({}), PATIENCE).unwrap();
+    assert_eq!(remote_status["tailscale"]["state"], "needs_login");
+    assert!(remote_status["tailscale"].get("auth_url").is_none());
+    assert!(
+        remote
+            .call("server.tailscale.disable", json!({}), PATIENCE)
+            .is_err()
+    );
+    near.close();
+    afar.close();
+    remote.close();
+
+    let dial = |port| {
+        let path = format!("/api/tailnet/dial?host=lab.trial.ts.net&port={port}&tls=1");
+        match tunnel(&local_address, &path, PATIENCE).unwrap() {
+            Tunnelled::Refused(reply) => reply.status,
+            Tunnelled::Open(_) => panic!("the route should refuse before taking a provider stream"),
+        }
+    };
+    assert_eq!(dial(0), 400);
+    assert_eq!(dial(443), 403);
+    app.call(
+        "hosts.put",
+        json!({"host":{"label":"lab","endpoints":["https://lab.trial.ts.net"]}}),
+    );
+    assert_eq!(dial(443), 409);
+    assert_eq!(dial(444), 403);
+
+    assert_eq!(
+        app.call("server.tailscale.rename", json!({"hostname":"studio"}))["tailscale"]["dns_name"],
+        "studio.trial.ts.net"
+    );
+    assert_eq!(
+        app.call("server.tailscale.enable", json!({"outbound":true}))["tailscale"]["outbound"],
+        true
+    );
+    assert_eq!(
+        app.call("server.tailscale.logout", json!({}))["tailscale"]["state"],
+        "disabled"
+    );
+    assert_eq!(status()["state"], "disabled");
+    assert_eq!(
+        app.call("server.tailscale.disable", json!({}))["tailscale"]["state"],
+        "disabled"
     );
 }
 

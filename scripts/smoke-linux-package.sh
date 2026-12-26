@@ -61,19 +61,21 @@ assert_payload() {
 assert_deb_payload() {
   local deb="$1"
   assert_payload "$(basename "$deb")" "$(dpkg-deb -c "$deb" | sed -E 's#^.* \./#/#')" \
-    /usr/bin/paneflow /usr/bin/paneflow-server \
+    /usr/bin/paneflow /usr/bin/paneflow-server /usr/bin/paneflow-net-tailscale \
     /usr/share/doc/paneflow/copyright \
     /usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md \
-    /usr/share/doc/paneflow/CRATE_LICENSES.md
+    /usr/share/doc/paneflow/CRATE_LICENSES.md \
+    /usr/share/doc/paneflow/NET_TAILSCALE_LICENSES.txt
 }
 
 assert_rpm_payload() {
   local rpm="$1"
   assert_payload "$(basename "$rpm")" "$(rpm -qlp "$rpm")" \
-    /usr/bin/paneflow /usr/bin/paneflow-server \
+    /usr/bin/paneflow /usr/bin/paneflow-server /usr/bin/paneflow-net-tailscale \
     /usr/share/doc/paneflow/LICENSE \
     /usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md \
-    /usr/share/doc/paneflow/CRATE_LICENSES.md
+    /usr/share/doc/paneflow/CRATE_LICENSES.md \
+    /usr/share/doc/paneflow/NET_TAILSCALE_LICENSES.txt
 }
 
 assert_server_installed() {
@@ -86,7 +88,7 @@ assert_server_installed() {
 
 assert_removed() {
   local path
-  for path in /usr/bin/paneflow /usr/bin/paneflow-server "$@"; do
+  for path in /usr/bin/paneflow /usr/bin/paneflow-server /usr/bin/paneflow-net-tailscale "$@"; do
     if [ -e "$path" ]; then
       echo "::error::removing the package left $path behind"
       exit 1
@@ -279,6 +281,8 @@ smoke_arch() {
     exit 1
   fi
   assert_version "$host_bin" paneflow-server
+  test -x "$(dirname "$host_bin")/paneflow-net-tailscale"
+  test -s "$(dirname "$host_bin")/../NET_TAILSCALE_LICENSES.txt"
 }
 
 case "$DISTRO" in

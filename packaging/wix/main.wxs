@@ -122,6 +122,11 @@
                         </Component>
                     </Directory>
 
+                    <Component Id='TailscaleProvider' Guid='*'>
+                        <File Id='TailscaleProviderExe' Name='paneflow-net-tailscale.exe' DiskId='1' Source='$(var.CargoTargetBinDir)\paneflow-net-tailscale.exe' KeyPath='yes'/>
+                        <File Id='TailscaleProviderLicenses' Name='NET_TAILSCALE_LICENSES.txt' DiskId='1' Source='$(var.CargoTargetBinDir)\NET_TAILSCALE_LICENSES.txt'/>
+                    </Component>
+
                     <Component Id='Path' Guid='49700ADE-7E1B-466E-A25E-A138A2FC96F3' KeyPath='yes'>
                         <Environment
                             Id='PATH'
@@ -176,6 +181,7 @@
             <ComponentRef Id='GhosttyCompliance'/>
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='binary1'/>
+            <ComponentRef Id='TailscaleProvider'/>
             <ComponentRef Id='HelperBinaries'/>
             <ComponentRef Id='ApplicationShortcut'/>
 
@@ -195,7 +201,7 @@
 
         <Property
             Id='PackageImages'
-            Value='paneflow.exe;paneflow-server.exe;paneflow-host.exe;bin\claude.exe;bin\codex.exe;bin\opencode.exe;bin\pi.exe;bin\hermes.exe;bin\grok.exe;bin\amp.exe;bin\vibe.exe;bin\agy.exe;bin\gemini.exe;bin\copilot.exe;bin\droid.exe;bin\openclaw.exe;bin\muse.exe;bin\paneflow-resume.exe;bin\paneflow-ai-hook.exe'/>
+            Value='paneflow.exe;paneflow-server.exe;paneflow-net-tailscale.exe;paneflow-host.exe;bin\claude.exe;bin\codex.exe;bin\opencode.exe;bin\pi.exe;bin\hermes.exe;bin\grok.exe;bin\amp.exe;bin\vibe.exe;bin\agy.exe;bin\gemini.exe;bin\copilot.exe;bin\droid.exe;bin\openclaw.exe;bin\muse.exe;bin\paneflow-resume.exe;bin\paneflow-ai-hook.exe'/>
 
         <Property
             Id='InUseFilesScript'

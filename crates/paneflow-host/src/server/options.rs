@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -16,6 +17,9 @@ pub struct ServeOptions {
     pub exit_when_empty_for: Option<Duration>,
     pub socket_mode: Option<u32>,
     pub elevated: bool,
+    pub tailnet_allow_identified: bool,
+    pub tailscaled_socket: Option<PathBuf>,
+    pub tailscale: Option<paneflow_api::methods::tailscale::EnableParams>,
     pub build: BuildInfo,
 }
 

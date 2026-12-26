@@ -66,7 +66,11 @@ struct Tailnet {
 }
 
 impl Tailnet {
-    fn listener(&self, network: &Network, socket: PathBuf) -> io::Result<Option<(u16, Admission)>> {
+    fn listener(
+        &self,
+        network: &Network,
+        options: &ServeOptions,
+    ) -> io::Result<Option<(u16, Admission)>> {
         if !self.enabled {
             return Ok(None);
         }
@@ -75,8 +79,29 @@ impl Tailnet {
             .port
             .filter(|p| *p != 0)
             .ok_or_else(|| io::Error::other("server.tailnet.port must be set to a nonzero port"))?;
-        let node = tailnet::Node::local(&socket)?;
-        Ok(Some((port, Admission::Tailnet { node, socket })))
+        let access = if options.tailnet_allow_identified {
+            tailnet::Access::Identified
+        } else {
+            tailnet::Access::Owner
+        };
+        let socket = options
+            .tailscaled_socket
+            .clone()
+            .unwrap_or_else(|| tailnet::SOCKET.into());
+        if !tailnet::local_api_path(&socket) {
+            return Err(io::Error::other(
+                "--tailscaled-socket must name a local socket",
+            ));
+        }
+        let node = tailnet::Node::local(&socket, access)?;
+        Ok(Some((
+            port,
+            Admission::Tailnet {
+                node,
+                socket,
+                access,
+            },
+        )))
     }
 }
 
@@ -85,6 +110,7 @@ enum Admission {
     Tailnet {
         node: tailnet::Node,
         socket: PathBuf,
+        access: tailnet::Access,
     },
 }
 
@@ -282,7 +308,11 @@ impl Listener {
         };
         let device = match &self.admission {
             Admission::Loopback => peer.ip().is_loopback().then_some(tailnet::Caller::ThisNode),
-            Admission::Tailnet { node, socket } => node.caller(socket, peer),
+            Admission::Tailnet {
+                node,
+                socket,
+                access,
+            } => node.caller(socket, peer, *access),
         };
         let mut undecided = false;
         let (grant, access, identity) = match device {
@@ -435,6 +465,8 @@ pub(super) fn refuse_a_network(home: &Path, options: &ServeOptions) -> io::Resul
         "server.listen in paneflow.json"
     } else if server.tailnet.enabled {
         "server.tailnet in paneflow.json"
+    } else if options.tailscale.is_some() {
+        "--tailscale"
     } else if !server.pairing.listen.is_empty() {
         "server.pairing.listen in paneflow.json"
     } else if server
@@ -551,14 +583,11 @@ pub(super) fn start(
             Err(error) => log::warn!("server.listen failed for {url}: {error}"),
         }
     }
-    match server
-        .tailnet
-        .listener(&shared.network, tailnet::SOCKET.into())
-    {
+    match server.tailnet.listener(&shared.network, options) {
         Ok(Some((port, admission))) => {
             let policy = make_listener(admission);
             let mut addresses = Vec::new();
-            if let Admission::Tailnet { node, .. } = &policy.admission {
+            if let Admission::Tailnet { node, access, .. } = &policy.admission {
                 for ip in node.addresses() {
                     let addr = SocketAddr::new(ip, port);
                     match shared
@@ -573,15 +602,18 @@ pub(super) fn start(
                         Err(error) => log::warn!("server.tailnet failed for {addr}: {error}"),
                     }
                 }
-            }
-            if !addresses.is_empty() {
-                shared.listens(ListenerStatus {
-                    endpoint: format!("tailnet:{port}"),
-                    addresses,
-                    transport: Transport::Tailnet,
-                    admission: server::Admission::TailnetOwner,
-                    primary: false,
-                });
+                if !addresses.is_empty() {
+                    shared.listens(ListenerStatus {
+                        endpoint: format!("tailnet:{port}"),
+                        addresses,
+                        transport: Transport::Tailnet,
+                        admission: match access {
+                            tailnet::Access::Owner => server::Admission::TailnetOwner,
+                            tailnet::Access::Identified => server::Admission::TailnetIdentified,
+                        },
+                        primary: false,
+                    });
+                }
             }
         }
         Ok(None) => {}
@@ -590,8 +622,12 @@ pub(super) fn start(
     handles
 }
 
-pub(super) fn plugin_refusal(head: &Head) -> Option<ApiError> {
-    (!admits(head, "network.invalid", &[])).then(refused_by_listener)
+pub(super) fn plugin_refusal(head: &Head, authority: Option<&str>) -> Option<ApiError> {
+    let allowed = admits(head, "network.invalid", &[])
+        || authority.is_some_and(|host| {
+            admits(head, host, &[]) || admits(head, &format!("{host}:443"), &[])
+        });
+    (!allowed).then(refused_by_listener)
 }
 
 fn listen(
@@ -813,7 +849,9 @@ mod tests {
         };
         for refused in [
             network.listen("127.0.0.1:0").map(drop),
-            tailnet.listener(&network, PathBuf::new()).map(drop),
+            tailnet
+                .listener(&network, &ServeOptions::default())
+                .map(drop),
         ] {
             let said = refused.unwrap_err().to_string();
             assert!(said.contains("--elevated"), "{said}");
@@ -824,7 +862,7 @@ mod tests {
     fn tailnet_requires_opt_in_and_port_before_contacting_the_service() {
         assert!(
             Tailnet::default()
-                .listener(&Network::default(), PathBuf::new())
+                .listener(&Network::default(), &ServeOptions::default())
                 .unwrap()
                 .is_none()
         );
@@ -835,13 +873,126 @@ mod tests {
             };
             assert!(
                 config
-                    .listener(&Network::default(), PathBuf::new())
+                    .listener(&Network::default(), &ServeOptions::default())
                     .err()
                     .unwrap()
                     .to_string()
                     .contains("server.tailnet.port")
             );
         }
+    }
+
+    #[test]
+    fn a_custom_tailnet_socket_can_identify_other_users_and_tagged_devices() {
+        use interprocess::local_socket::traits::Listener as _;
+        use paneflow_wire::http::{self, HeadRead};
+
+        let home = tempfile::tempdir().unwrap();
+        let daemon = tempfile::tempdir().unwrap();
+        let socket = test_endpoint(daemon.path());
+        let local = crate::server::bind_owner_only(&socket, "paneflow-host").unwrap();
+        let status = json!({"BackendState":"Running","Self":{
+            "ID":"server","UserID":42,"DNSName":"desk.lab.ts.net.",
+            "TailscaleIPs":["100.70.1.1"]
+        }});
+        let other = json!({"UserProfile":{"ID":17,"LoginName":"visitor@example.com"},"Node":{
+            "StableID":"phone","Name":"phone.lab.ts.net.","User":17,"Addresses":["100.70.1.2/32"]
+        }});
+        let tagged = json!({"Node":{
+            "StableID":"builder","Name":"builder.lab.ts.net.","User":93,
+            "Tags":["tag:builder"],"Addresses":["100.70.1.2/32"]
+        }});
+        let mut expired = other.clone();
+        expired["Node"]["Expired"] = json!(true);
+        let responses = [
+            status.clone(),
+            status.clone(),
+            other,
+            status.clone(),
+            tagged,
+            status,
+            expired,
+        ];
+        let service = thread::spawn(move || {
+            for response in responses {
+                let mut pipe = Duplex::accepted(local.accept().unwrap(), Vec::new()).unwrap();
+                let HeadRead::Head(head) =
+                    http::read_head(pipe.recv_half(), 4096, Instant::now() + WAIT).unwrap()
+                else {
+                    panic!("expected a request to the configured LocalAPI socket")
+                };
+                assert_eq!(head.header("host"), Some("local-tailscaled.sock"));
+                http::write_json(pipe.send_half(), 200, &response, WAIT).unwrap();
+            }
+        });
+        let tailnet = Tailnet {
+            enabled: true,
+            port: Some(8080),
+        };
+        let (_, admission) = tailnet
+            .listener(
+                &Network::default(),
+                &ServeOptions {
+                    tailscaled_socket: Some(socket),
+                    tailnet_allow_identified: true,
+                    ..ServeOptions::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let policy = Arc::new(Listener {
+            host: SessionHost::open(
+                home.path(),
+                &test_endpoint(home.path()),
+                crate::HostTimings::default(),
+            )
+            .unwrap(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            allowed: Vec::new(),
+            admission,
+            grants: Mutex::default(),
+            warnings: Warnings::default(),
+        });
+        let connect = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let policy = Arc::clone(&policy);
+            thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                policy.serve(
+                    "100.70.1.1:8080".parse().unwrap(),
+                    "100.70.1.2:5179".parse().unwrap(),
+                    stream,
+                );
+            });
+            Endpoint::websocket("desk:8080", addr).unwrap()
+        };
+        for (device, user, tags) in [
+            ("phone", json!("17"), serde_json::Value::Null),
+            ("builder", serde_json::Value::Null, json!(["tag:builder"])),
+        ] {
+            let request = hello(paneflow_api::history::API_REVISION, 1, None);
+            let Opened::Welcome(mut client) = Control::open(connect(), &request, WAIT).unwrap()
+            else {
+                panic!("expected an identified tailnet caller")
+            };
+            let who = client.call(METHOD_WHOAMI, json!({})).unwrap()["payload"]["identity"].clone();
+            assert_eq!(who["device_id"], device);
+            assert_eq!(who["user_id"], user);
+            assert_eq!(who["tags"], tags);
+        }
+        let request = format!(
+            "GET {CONTROL_PATH} HTTP/1.1\r\nHost: desk:8080\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+        );
+        assert_eq!(
+            paneflow_wire::client::exchange(connect(), request.as_bytes(), WAIT)
+                .unwrap()
+                .unwrap()
+                .status,
+            403
+        );
+        service.join().unwrap();
+        policy.revoke();
     }
 
     #[test]
@@ -909,7 +1060,13 @@ mod tests {
         let (port, admission) = config
             .server
             .tailnet
-            .listener(&Network::default(), socket)
+            .listener(
+                &Network::default(),
+                &ServeOptions {
+                    tailscaled_socket: Some(socket),
+                    ..ServeOptions::default()
+                },
+            )
             .unwrap()
             .unwrap();
         let Admission::Tailnet { node, .. } = &admission else {
@@ -1072,7 +1229,13 @@ mod tests {
                 port: Some(8080),
             };
             let (port, tailnet) = config
-                .listener(&Network::default(), socket)
+                .listener(
+                    &Network::default(),
+                    &ServeOptions {
+                        tailscaled_socket: Some(socket),
+                        ..ServeOptions::default()
+                    },
+                )
                 .unwrap()
                 .unwrap();
             let admission = match via {

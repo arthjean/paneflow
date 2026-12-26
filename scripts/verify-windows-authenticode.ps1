@@ -11,6 +11,7 @@ $helperDir = Join-Path $releaseDir 'paneflow-helpers'
 $files = [System.Collections.Generic.List[string]]::new()
 $files.Add((Join-Path $releaseDir 'paneflow.exe'))
 $files.Add((Join-Path $releaseDir 'paneflow-server.exe'))
+$files.Add((Join-Path $releaseDir 'paneflow-net-tailscale.exe'))
 foreach ($name in @('paneflow-shim.exe', 'paneflow-ai-hook.exe', 'paneflow-resume.exe')) {
     $files.Add((Join-Path $embedDir $name))
 }

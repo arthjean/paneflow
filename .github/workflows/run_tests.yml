@@ -64,6 +64,7 @@ jobs:
               - 'clippy.toml'
               - '.config/nextest.toml'
               - 'assets/PaneFlow.ico'
+              - 'packaging/server/install.sh'
               - 'packaging/wix/main.wxs'
               - 'scripts/generate-file-icons.ts'
             ci:
@@ -86,6 +87,7 @@ jobs:
               - '.github/workflows/repo_publish.yml'
               - '.github/workflows/update_cask.yml'
               - 'packaging/**'
+              - 'native/paneflow-net-tailscale/**'
               - 'assets/**'
               - 'scripts/**'
             rendering:

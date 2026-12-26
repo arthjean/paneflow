@@ -63,6 +63,8 @@ pub struct ServerStatusResult {
     pub plugins_generation: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network_plugins: Vec<NetworkPluginStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<super::tailscale::Status>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

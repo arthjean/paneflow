@@ -108,6 +108,7 @@ pub mod session;
 pub mod surface;
 pub mod surface_type;
 pub mod system;
+pub mod tailscale;
 pub mod target;
 pub mod terminal;
 pub mod terminal_files;
@@ -341,6 +342,11 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PairingOpen>(),
         Descriptor::of::<host::ServerStatus>(),
         Descriptor::of::<host::ServerPluginRestart>(),
+        Descriptor::of::<tailscale::Enable>(),
+        Descriptor::of::<tailscale::Disable>(),
+        Descriptor::of::<tailscale::Login>(),
+        Descriptor::of::<tailscale::Logout>(),
+        Descriptor::of::<tailscale::Rename>(),
         Descriptor::of::<server::ServerStop>(),
         Descriptor::of::<server::ServerVersion>(),
     ]

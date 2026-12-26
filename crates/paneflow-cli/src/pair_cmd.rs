@@ -379,7 +379,7 @@ fn invite(name: Option<&str>, no_wait: bool, json: bool, client: &Server) -> Res
     answer(&pairing, client)
 }
 
-fn qr(link: &str) -> Option<String> {
+pub(super) fn qr(link: &str) -> Option<String> {
     use qrcode::render::unicode::Dense1x2;
     let code = qrcode::QrCode::with_error_correction_level(link, qrcode::EcLevel::L).ok()?;
     let drawn = code

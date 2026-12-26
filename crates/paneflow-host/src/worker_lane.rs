@@ -225,6 +225,8 @@ pub trait WorkerLane: Send + Sync {
     ) {
     }
 
+    fn tailscale_status_changed(&self, _status: paneflow_api::methods::tailscale::Status) {}
+
     fn restart_plugin(&self, _name: &str) -> Result<(), paneflow_wire::ApiError> {
         Err(paneflow_wire::ApiError::new(
             paneflow_wire::ErrorCode::NotFound,

@@ -17,3 +17,4 @@ protocol/paneflow.d.lua text eol=lf
 runtimes/** text eol=lf
 protocol/** text eol=lf
 crates/paneflow-api/tests/decision_table.txt text eol=lf
+native/paneflow-net-tailscale/** text eol=lf

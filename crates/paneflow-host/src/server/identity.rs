@@ -108,7 +108,7 @@ pub(super) fn of_tailnet_device(device: Device, address: SocketAddr) -> CallerId
     CallerIdentity {
         display: Some(display),
         remote_addr: Some(address.to_string()),
-        user_id: Some(device.user_id),
+        user_id: Some(device.user_id).filter(|user| !user.is_empty()),
         login_name: device.login_name,
         node: device.name,
         tags: device.tags,

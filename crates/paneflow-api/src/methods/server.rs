@@ -125,6 +125,8 @@ pub enum Admission {
     Anonymous,
     #[schemars(description = "The Tailscale devices of the server's owner")]
     TailnetOwner,
+    #[schemars(description = "Devices identified by the system Tailscale service")]
+    TailnetIdentified,
     #[schemars(description = "Devices paired with this server")]
     PairedDevice,
 }

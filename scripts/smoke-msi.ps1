@@ -182,6 +182,12 @@ function Assert-InstalledServer {
     if (-not (Test-Path -LiteralPath $server -PathType Leaf)) {
         throw "$Label did not install $server"
     }
+    foreach ($name in 'paneflow-net-tailscale.exe', 'NET_TAILSCALE_LICENSES.txt') {
+        $providerFile = Join-Path $installDir $name
+        if (-not (Test-Path -LiteralPath $providerFile -PathType Leaf)) {
+            throw "$Label did not install $providerFile"
+        }
+    }
     $reported = (& $server --version).Trim()
     if ($LASTEXITCODE -ne 0 -or $reported -ne "paneflow-server $version") {
         throw "$Label paneflow-server.exe returned '$reported', expected 'paneflow-server $version'"

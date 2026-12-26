@@ -262,6 +262,8 @@ Wayland and X11."""
 assets = [
     ["target/release/paneflow", "usr/bin/", "755"],
     ["target/release/paneflow-server", "usr/bin/", "755"],
+    ["target/release/paneflow-net-tailscale", "usr/bin/", "755"],
+    ["target/release/NET_TAILSCALE_LICENSES.txt", "usr/share/doc/paneflow/NET_TAILSCALE_LICENSES.txt", "644"],
     ["../native/libghostty/THIRD_PARTY_NOTICES.md", "usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md", "644"],
     ["../THIRD_PARTY_NOTICES.md", "usr/share/doc/paneflow/APP_THIRD_PARTY_NOTICES.md", "644"],
     ["../target/licenses/CRATE_LICENSES.md", "usr/share/doc/paneflow/CRATE_LICENSES.md", "644"],
@@ -287,6 +289,8 @@ post_trans_script = "packaging/rpm/postinst.sh"
 assets = [
     { source = "target/release/paneflow",                                       dest = "/usr/bin/paneflow",                                                         mode = "755" },
     { source = "target/release/paneflow-server",                                dest = "/usr/bin/paneflow-server",                                                  mode = "755" },
+    { source = "target/release/paneflow-net-tailscale", dest = "/usr/bin/paneflow-net-tailscale", mode = "755" },
+    { source = "target/release/NET_TAILSCALE_LICENSES.txt", dest = "/usr/share/doc/paneflow/NET_TAILSCALE_LICENSES.txt", mode = "644" },
     { source = "native/libghostty/THIRD_PARTY_NOTICES.md",                      dest = "/usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md",                              mode = "644" },
     { source = "THIRD_PARTY_NOTICES.md",                                        dest = "/usr/share/doc/paneflow/APP_THIRD_PARTY_NOTICES.md",                          mode = "644" },
     { source = "target/licenses/CRATE_LICENSES.md",                             dest = "/usr/share/doc/paneflow/CRATE_LICENSES.md",                                   mode = "644" },

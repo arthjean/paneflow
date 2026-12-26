@@ -19,7 +19,12 @@ fn main() -> ExitCode {
         path.file_stem()
             .and_then(|stem| stem.to_str())
             .is_some_and(|stem| {
-                matches!(stem, "paneflow-net-fixture" | "paneflow-net-fixture-login")
+                matches!(
+                    stem,
+                    "paneflow-net-fixture"
+                        | "paneflow-net-fixture-login"
+                        | "paneflow-net-tailscale"
+                )
             })
     }) {
         return match network_plugin::run() {

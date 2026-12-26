@@ -13,7 +13,7 @@ APP=
 APP_OLD=
 MARKER=.paneflow-server-install
 MARKER_TITLE='folder made by paneflow-server-install.sh'
-WRITTEN='bin/paneflow bin/paneflow-server launch LICENSE THIRD_PARTY_NOTICES.md APP_THIRD_PARTY_NOTICES.md CRATE_LICENSES.md'
+WRITTEN='bin/paneflow bin/paneflow-server bin/paneflow-net-tailscale launch LICENSE THIRD_PARTY_NOTICES.md APP_THIRD_PARTY_NOTICES.md CRATE_LICENSES.md NET_TAILSCALE_LICENSES.txt'
 
 usage() {
     cat <<'USAGE'

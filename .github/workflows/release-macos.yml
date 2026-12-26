@@ -82,6 +82,16 @@ jobs:
           TARGET: aarch64-apple-darwin
         run: cargo build --release -p paneflow-app -p paneflow-server --locked --target "$TARGET"
 
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+        with:
+          go-version-file: native/paneflow-net-tailscale/go.mod
+          cache: false
+
+      - name: Build the built-in Tailscale provider
+        env:
+          TARGET: aarch64-apple-darwin
+        run: bash scripts/build-net-tailscale.sh "$TARGET" "target/$TARGET/release"
+
       - name: Verify packaged libghostty identity and static linkage (macOS)
         env:
           TARGET: aarch64-apple-darwin

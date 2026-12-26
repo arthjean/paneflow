@@ -735,6 +735,16 @@ impl WorkerLane for ControlLane {
         }
     }
 
+    fn tailscale_status_changed(&self, status: paneflow_api::methods::tailscale::Status) {
+        use paneflow_api::methods::events::{EventData, EventIds};
+        if let Some(worker) = self.worker.upgrade() {
+            worker.events.append(
+                EventIds::default(),
+                &EventData::TailscaleStatusChanged(status),
+            );
+        }
+    }
+
     fn restart_plugin(&self, name: &str) -> Result<(), paneflow_wire::ApiError> {
         let worker = self.worker.upgrade().ok_or_else(|| {
             paneflow_wire::ApiError::new(

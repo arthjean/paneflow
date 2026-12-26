@@ -73,6 +73,26 @@ pub fn remote_endpoint(address: &str) -> bool {
     valid_endpoint(address, false)
 }
 
+pub fn tailnet_dns(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.len() <= 253
+        && host.rsplit_once('.').is_some_and(|(prefix, suffix)| {
+            suffix.eq_ignore_ascii_case("net")
+                && prefix
+                    .rsplit_once('.')
+                    .is_some_and(|(_, label)| label.eq_ignore_ascii_case("ts"))
+        })
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
 pub fn paired_endpoint(address: &str) -> bool {
     valid_endpoint(address, true)
 }
@@ -140,6 +160,12 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
     if scheme == "ssh" && !paired {
         return ssh_address(address).is_some();
     }
+    if scheme == "tailscale" && !paired {
+        return host_port(authority).is_some()
+            && authority
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte));
+    }
     if !paired && network_plugin(address).is_some() {
         return true;
     }
@@ -156,6 +182,9 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
             "relay" => host_port(authority).is_some(),
             _ => false,
         };
+    }
+    if scheme == "https" {
+        return host_port(authority).is_some_and(|(host, _)| tailnet_dns(host));
     }
     matches!(
         (scheme, host_port(authority)),
@@ -185,6 +214,7 @@ pub fn network_plugin(address: &str) -> Option<&str> {
                 | "relay"
                 | "tailnet"
                 | "tailnet-serve"
+                | "tailscale"
                 | "login-server"
         )
         && !address.is_empty()
@@ -377,6 +407,18 @@ mod tests {
             ("[::1]:9000", Some("ws://[::1]:9000")),
             ("ssh://dev@lab:22", Some("ssh://dev@lab:22")),
             ("wss://lab", Some("wss://lab")),
+            (
+                "https://studio.lab.ts.net",
+                Some("https://studio.lab.ts.net"),
+            ),
+            (
+                "https://Studio.Lab.TS.NET:443",
+                Some("https://Studio.Lab.TS.NET:443"),
+            ),
+            ("https://not-a-tailnet.example.com", None),
+            ("https://-studio.lab.ts.net", None),
+            ("https://studio.lab.ts.net/connect", None),
+            ("https://alice@studio.lab.ts.net", None),
             ("", None),
             ("-oProxyCommand", None),
             ("studio:0", None),

@@ -65,6 +65,14 @@ jobs:
       - name: Build the candidate release binaries
         run: cargo build --release --locked --target "$TARGET" -p paneflow-app -p paneflow-server
 
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+        with:
+          go-version-file: native/paneflow-net-tailscale/go.mod
+          cache: false
+
+      - name: Build the built-in Tailscale provider
+        run: bash scripts/build-net-tailscale.sh "$TARGET" "target/$TARGET/release"
+
       - name: Bundle the candidate app and freeze its manifest
         env:
           PACKAGE: ${{ steps.ids.outputs.package }}
@@ -73,7 +81,7 @@ jobs:
           scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
           bash scripts/bundle-macos.sh --version "$VERSION" --arch aarch64
           release="target/$TARGET/release"
-          for binary in paneflow paneflow-server; do
+          for binary in paneflow paneflow-server paneflow-net-tailscale; do
             cmp "$release/$binary" "dist/PaneFlow.app/Contents/MacOS/$binary"
           done
           mkdir -p "$PACKAGE/candidate/bin"

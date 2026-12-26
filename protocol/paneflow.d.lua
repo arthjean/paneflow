@@ -1151,6 +1151,22 @@ function buffer.unpack(b, offset, format) end
 ---@class paneflow.event.tab.selected: paneflow.event
 ---@field type "tab.selected"
 
+---The built-in Tailscale status changed. Read server.status on the local socket for a sign-in link.
+---Example: `{ allow_tailnet_members = false, payload = { allow_tailnet_members = false, state = "disabled" }, seq = 42, source = "server", state = "disabled", type = "tailscale_status_changed" }`
+---@class paneflow.event.tailscale_status_changed: paneflow.event
+---@field account? table
+---@field allow_tailnet_members boolean
+---@field auth_url? string
+---@field control_url? string
+---@field dns_name? string
+---@field error? string
+---@field https? table
+---@field outbound? boolean
+---@field state string
+---@field tags? string[]
+---@field tailnet_name? string
+---@field type "tailscale_status_changed"
+
 ---The program in a terminal rang the bell.
 ---Example: `{ bell_at_ms = 1763600000000, payload = { bell_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.bell", workspace_id = 1 }`
 ---@class paneflow.event.terminal.bell: paneflow.event
@@ -1354,6 +1370,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "tab.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.created)): boolean
 ---@overload fun(event: "tab.renamed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.renamed)): boolean
 ---@overload fun(event: "tab.selected", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tab.selected)): boolean
+---@overload fun(event: "tailscale_status_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.tailscale_status_changed)): boolean
 ---@overload fun(event: "terminal.bell", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.bell)): boolean
 ---@overload fun(event: "terminal.clipboard_written", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.clipboard_written)): boolean
 ---@overload fun(event: "terminal.cwd_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.cwd_changed)): boolean
@@ -1593,6 +1610,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
 ---Example: `{ data = { generation = 3 }, seq = 42, ts = 1763600000000, type = "plugins_changed" }`
 ---Example: `{ data = { network_plugins = {  } }, seq = 42, ts = 1763600000000, type = "network_plugins_changed" }`
+---Example: `{ data = { allow_tailnet_members = false, state = "disabled" }, seq = 42, ts = 1763600000000, type = "tailscale_status_changed" }`
 ---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
 ---Example: `{ data = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
@@ -1608,7 +1626,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"plugins_changed"|"network_plugins_changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"plugins_changed"|"network_plugins_changed"|"tailscale_status_changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1875,6 +1893,14 @@ function paneflow.on(event, fn) end
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "tab.selected"
 ---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. The built-in Tailscale status changed. Read server.status on the local socket for a sign-in link. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ data = { allow_tailnet_members = false, state = "disabled" }, seq = 42, ts = 1763600000000, type = "tailscale_status_changed" }`
+---@class paneflow.sent.tailscale_status_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "tailscale_status_changed"
 
 ---The payload a connected client receives; a script does not hear it. The plan limits or the activity ledger changed. Sent to the clients attached with workspace.attach_all and event_scope all.
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
@@ -2935,6 +2961,7 @@ paneflow.server.plugin_restart = function(params) end
 ---@field session_count integer
 ---@field sleep_after_ms integer
 ---@field started_at string
+---@field tailscale? table
 ---@field uptime_ms integer
 ---@field version string
 
@@ -2956,6 +2983,76 @@ paneflow.server.status = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.server.stop = function(params) end
+
+---@class paneflow.server.tailscale
+paneflow.server.tailscale = {}
+
+---@class paneflow.server.tailscale.disable.params
+
+---@class paneflow.server.tailscale.disable.result
+---@field tailscale table
+
+---Stop the built-in Tailscale node and keep its sign-in. Local control only.
+---@param params paneflow.server.tailscale.disable.params?
+---@return paneflow.server.tailscale.disable.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.tailscale.disable = function(params) end
+
+---@class paneflow.server.tailscale.enable.params
+---@field advertise_tags? string[]
+---@field allow_tailnet_members? boolean
+---@field auth_key? string
+---@field control_url? string
+---@field hostname? string
+---@field outbound? boolean
+
+---@class paneflow.server.tailscale.enable.result
+---@field tailscale table
+
+---Start the built-in Tailscale node or update its connection policy. Local control only.
+---@param params paneflow.server.tailscale.enable.params?
+---@return paneflow.server.tailscale.enable.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.tailscale.enable = function(params) end
+
+---@class paneflow.server.tailscale.login.params
+
+---@class paneflow.server.tailscale.login.result
+---@field tailscale table
+
+---Request a fresh sign-in link for the built-in Tailscale node. Local control only.
+---@param params paneflow.server.tailscale.login.params?
+---@return paneflow.server.tailscale.login.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.tailscale.login = function(params) end
+
+---@class paneflow.server.tailscale.logout.params
+
+---@class paneflow.server.tailscale.logout.result
+---@field tailscale table
+
+---Sign the built-in Tailscale node out and stop it. Local control only.
+---@param params paneflow.server.tailscale.logout.params?
+---@return paneflow.server.tailscale.logout.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.tailscale.logout = function(params) end
+
+---@class paneflow.server.tailscale.rename.params
+---@field hostname string
+
+---@class paneflow.server.tailscale.rename.result
+---@field tailscale table
+
+---Rename the built-in Tailscale device. Local control only.
+---@param params paneflow.server.tailscale.rename.params
+---@return paneflow.server.tailscale.rename.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.tailscale.rename = function(params) end
 
 ---@class paneflow.server.version.params
 

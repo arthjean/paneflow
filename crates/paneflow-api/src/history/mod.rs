@@ -6,6 +6,7 @@ mod client_scripts;
 mod client_server_names;
 mod data_streams;
 mod detached_surfaces;
+mod embedded_tailscale;
 mod event_schemas;
 mod file_browser;
 mod file_open;
@@ -47,7 +48,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = file_open::REVISION;
+pub const API_REVISION: u32 = embedded_tailscale::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -283,6 +284,7 @@ impl History {
                 remote_terminal_retry::revision(),
                 network_plugins::revision(),
                 file_open::revision(),
+                embedded_tailscale::revision(),
             ],
         }
     }

@@ -101,6 +101,10 @@ APPDIR="$OUT_DIR/PaneFlow.AppDir"
 rm -rf "$APPDIR" "$OUT_DIR"/*.AppImage "$OUT_DIR"/*.AppImage.zsync
 mkdir -p "$APPDIR/usr/share/metainfo"
 mkdir -p "$APPDIR/usr/share/doc/paneflow"
+mkdir -p "$APPDIR/usr/bin"
+
+install -m 755 "$(dirname "$HOST_BIN")/paneflow-net-tailscale" "$APPDIR/usr/bin/paneflow-net-tailscale"
+install -m 644 "$(dirname "$HOST_BIN")/NET_TAILSCALE_LICENSES.txt" "$APPDIR/usr/share/doc/paneflow/NET_TAILSCALE_LICENSES.txt"
 
 install -m 644 "$REPO_ROOT/assets/io.github.arthurdev44.paneflow.metainfo.xml" \
                "$APPDIR/usr/share/metainfo/io.github.arthurdev44.paneflow.metainfo.xml"

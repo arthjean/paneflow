@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::methods::host::NetworkPluginStatus;
 use paneflow_api::methods::hosts::network_plugin;
+use paneflow_api::methods::server::CallerIdentity;
+use paneflow_api::methods::tailscale;
 use paneflow_wire::client::{Tunnel, Tunnelled, tunnel};
 use paneflow_wire::data::Ticket;
 use paneflow_wire::transport::{Duplex, RemoteStream, TcpLink};
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::{RemoteAccess, SessionHost, remote_front_door};
 
+pub(crate) mod embedded;
 mod trusted;
 
 pub(crate) const DIAL_PATH: &str = "/api/net/dial";
@@ -63,6 +66,7 @@ pub(crate) fn endpoint(home: &Path, address: &str) -> io::Result<Endpoint> {
 #[derive(Default)]
 pub(super) struct Networks {
     plugins: Mutex<Vec<Arc<Plugin>>>,
+    pub(super) tailscale: embedded::Embedded,
     stopping: AtomicBool,
 }
 
@@ -96,23 +100,7 @@ impl Networks {
         if plugins.len() >= MAX_NETWORKS {
             return Err(unavailable("Too many network plugins are registered."));
         }
-        let plugin = Arc::new(Plugin {
-            host: Arc::downgrade(host),
-            home: host.home().to_owned(),
-            network: network.to_owned(),
-            addresses: Mutex::new(listen.into_iter().map(str::to_owned).collect()),
-            status: Mutex::new(Report::starting()),
-            active: Mutex::new(None),
-            stopped: AtomicBool::new(false),
-            supervisor: Mutex::default(),
-            next: AtomicU64::default(),
-        });
-        let runner = Arc::clone(&plugin);
-        let supervisor = std::thread::Builder::new()
-            .name(format!("paneflow-network-{network}"))
-            .spawn(move || runner.run())
-            .map_err(|error| unavailable(error.to_string()))?;
-        *lock(&plugin.supervisor) = Some(supervisor);
+        let plugin = Plugin::start(host, network, listen, None)?;
         plugins.push(Arc::clone(&plugin));
         Ok(plugin)
     }
@@ -139,18 +127,13 @@ impl Networks {
 
     pub(super) fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.tailscale.stop();
         let plugins = std::mem::take(&mut *lock(&self.plugins));
         for plugin in &plugins {
-            plugin.stopped.store(true, Ordering::Release);
-            if let Some(session) = lock(&plugin.active).as_ref() {
-                session.stop();
-            }
+            plugin.signal_stop();
         }
         for plugin in plugins {
-            if let Some(supervisor) = lock(&plugin.supervisor).take() {
-                supervisor.thread().unpark();
-                let _ = supervisor.join();
-            }
+            plugin.join();
         }
     }
 }
@@ -165,6 +148,7 @@ struct Plugin {
     stopped: AtomicBool,
     supervisor: Mutex<Option<std::thread::JoinHandle<()>>>,
     next: AtomicU64,
+    tailscale: Option<Mutex<tailscale::EnableParams>>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -173,6 +157,7 @@ struct Report {
     address: Option<String>,
     auth_url: Option<String>,
     error: Option<String>,
+    tailscale: Option<tailscale::Status>,
 }
 
 impl Report {
@@ -182,6 +167,7 @@ impl Report {
             address: None,
             auth_url: None,
             error: None,
+            tailscale: None,
         }
     }
 
@@ -195,6 +181,47 @@ impl Report {
 }
 
 impl Plugin {
+    fn start(
+        host: &Arc<SessionHost>,
+        network: &str,
+        listen: Option<&str>,
+        tailscale: Option<tailscale::EnableParams>,
+    ) -> Result<Arc<Self>, ApiError> {
+        let plugin = Arc::new(Self {
+            host: Arc::downgrade(host),
+            home: host.home().to_owned(),
+            network: network.to_owned(),
+            addresses: Mutex::new(listen.into_iter().map(str::to_owned).collect()),
+            status: Mutex::new(Report::starting()),
+            active: Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            supervisor: Mutex::default(),
+            next: AtomicU64::default(),
+            tailscale: tailscale.map(Mutex::new),
+        });
+        let runner = Arc::clone(&plugin);
+        let supervisor = std::thread::Builder::new()
+            .name(format!("paneflow-network-{network}"))
+            .spawn(move || runner.run())
+            .map_err(|error| unavailable(error.to_string()))?;
+        *lock(&plugin.supervisor) = Some(supervisor);
+        Ok(plugin)
+    }
+
+    fn signal_stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Some(session) = lock(&self.active).as_ref() {
+            session.stop();
+        }
+    }
+
+    fn join(&self) {
+        if let Some(supervisor) = lock(&self.supervisor).take() {
+            supervisor.thread().unpark();
+            let _ = supervisor.join();
+        }
+    }
+
     fn report(&self, report: Report) {
         {
             let mut last = lock(&self.status);
@@ -206,7 +233,11 @@ impl Plugin {
         if let Some(host) = self.host.upgrade()
             && let Some(lane) = host.worker_lane()
         {
-            lane.network_plugins_changed(host.control_shared().network_plugins.status(false));
+            if self.tailscale.is_some() {
+                lane.tailscale_status_changed(self.tailnet_status(false));
+            } else {
+                lane.network_plugins_changed(host.control_shared().network_plugins.status(false));
+            }
         }
     }
 
@@ -296,8 +327,13 @@ impl Plugin {
             if self.stopped.load(Ordering::Acquire) {
                 return;
             }
-            let Ok(program) = trusted::program(&self.home, &self.network)
-                .inspect_err(|error| self.report(Report::failed(error.to_string())))
+            let program = if self.tailscale.is_some() {
+                trusted::bundled()
+            } else {
+                trusted::program(&self.home, &self.network)
+            };
+            let Ok(program) =
+                program.inspect_err(|error| self.report(Report::failed(error.to_string())))
             else {
                 return;
             };
@@ -306,10 +342,13 @@ impl Plugin {
             if self.stopped.load(Ordering::Acquire) {
                 return;
             }
-            self.report(Report::failed(match ended {
-                Ok(()) => "The network plugin stopped.".into(),
-                Err(error) => error.to_string(),
-            }));
+            let failed = lock(&self.status).state == "failed";
+            if !failed || self.tailscale.is_none() {
+                self.report(Report::failed(match ended {
+                    Ok(()) => "The network plugin stopped.".into(),
+                    Err(error) => error.to_string(),
+                }));
+            }
             let retry = Instant::now() + Duration::from_secs(1 << attempt.min(4));
             while Instant::now() < retry && !self.stopped.load(Ordering::Acquire) {
                 std::thread::park_timeout(POLL);
@@ -336,7 +375,9 @@ impl Plugin {
             commands,
             token: Ticket::random().encode(),
             door_stopped: Arc::new(AtomicBool::new(false)),
+            reported: AtomicBool::new(false),
             pending: Mutex::default(),
+            replies: Mutex::default(),
             callers: Mutex::default(),
         });
         let writer = std::thread::Builder::new()
@@ -345,15 +386,30 @@ impl Plugin {
         let result = writer.and_then(|_| {
             let mut active = lock(&self.active);
             let addresses = lock(&self.addresses).clone();
-            session.send(json!({
+            let mut start = json!({
                 "type": "start", "protocol": PROTOCOL, "address": address.to_string(),
                 "token": session.token, "listen": addresses,
-            }))?;
+            });
+            if let Some(settings) = &self.tailscale {
+                let mut options = lock(settings);
+                start["options"] = json!(*options);
+                options.auth_key = None;
+            }
+            session.send(start)?;
             *active = Some(Arc::clone(&session));
             drop(active);
             self.pump(&listener, &mut child, &session)
         });
         session.stop();
+        if self.tailscale.is_some()
+            && self.stopped.load(Ordering::Acquire)
+            && session.send(json!({"type":"shutdown"})).is_ok()
+        {
+            let deadline = Instant::now() + ACCEPT;
+            while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(POLL);
+            }
+        }
         let _ = child.kill();
         let _ = child.wait();
         *lock(&self.active) = None;
@@ -368,19 +424,25 @@ impl Plugin {
     ) -> io::Result<()> {
         let report_by = Instant::now() + ASK;
         while !self.stopped.load(Ordering::Acquire) {
-            if let Some(exit) = child.try_wait()? {
-                return Err(io::Error::other(format!(
-                    "The network plugin exited with {exit}."
-                )));
-            }
-            if Instant::now() >= report_by && lock(&self.status).state == "starting" {
-                return Err(io::Error::other(
-                    "The network plugin did not report its state.",
-                ));
-            }
             match listener.accept() {
                 Ok((stream, _)) => self.receive(session, stream),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if let Some(exit) = child.try_wait()? {
+                        if let Ok((stream, _)) = listener.accept() {
+                            self.receive(session, stream);
+                            continue;
+                        }
+                        return Err(io::Error::other(format!(
+                            "The network plugin exited with {exit}."
+                        )));
+                    }
+                    if Instant::now() >= report_by && !session.reported.load(Ordering::Acquire) {
+                        return Err(io::Error::other(
+                            "The network plugin did not report its state.",
+                        ));
+                    }
+                    std::thread::sleep(POLL);
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -400,6 +462,7 @@ impl Plugin {
                     report.state.as_str(),
                     "starting" | "needs_login" | "needs_approval" | "running" | "failed"
                 ) {
+                    session.reported.store(true, Ordering::Release);
                     report.auth_url = report.auth_url.filter(|link| {
                         url::Url::parse(link).is_ok_and(|url| {
                             matches!(url.scheme(), "http" | "https")
@@ -408,7 +471,10 @@ impl Plugin {
                                 && url.password().is_none()
                         })
                     });
-                    self.report(report);
+                    if let Some(tailscale) = &mut report.tailscale {
+                        tailscale.auth_url.clone_from(&report.auth_url);
+                    }
+                    self.report(*report);
                 }
             }
             Message::Connected { id, error } => {
@@ -416,10 +482,31 @@ impl Plugin {
                     let _ = reply.send(error.map_or(Ok(stream), Err));
                 }
             }
-            Message::Incoming { caller, listener } => {
+            Message::Reply { id, error } => {
+                if let Some(reply) = lock(&session.replies).remove(&id) {
+                    let _ = reply.send(error.map_or(Ok(()), Err));
+                }
+            }
+            Message::Incoming {
+                caller,
+                listener,
+                device,
+            } => {
                 let is_listening = lock(&self.addresses).contains(&listener);
                 if is_listening && let Some(host) = self.host.upgrade() {
-                    session.serve(host, &self.network, caller, stream);
+                    let (identity, authority) = if self.tailscale.is_some() {
+                        let Some(device) = device else { return };
+                        (
+                            device.identity(caller.clone()),
+                            self.tailnet_status(false).dns_name,
+                        )
+                    } else {
+                        (
+                            super::identity::of_network_plugin(&self.network, caller.clone()),
+                            None,
+                        )
+                    };
+                    session.serve(host, &self.network, caller, identity, authority, stream);
                 }
             }
         }
@@ -433,7 +520,9 @@ struct Session {
     commands: SyncSender<Value>,
     token: String,
     door_stopped: Arc<AtomicBool>,
+    reported: AtomicBool,
     pending: Mutex<HashMap<u64, SyncSender<DialResult>>>,
+    replies: Mutex<HashMap<u64, SyncSender<Result<(), String>>>>,
     callers: Mutex<Callers>,
 }
 
@@ -450,9 +539,18 @@ impl Session {
             access.revoke();
         }
         lock(&self.pending).clear();
+        lock(&self.replies).clear();
     }
 
-    fn serve(&self, host: Arc<SessionHost>, network: &str, caller: String, stream: TcpStream) {
+    fn serve(
+        &self,
+        host: Arc<SessionHost>,
+        network: &str,
+        caller: String,
+        identity: CallerIdentity,
+        authority: Option<String>,
+        stream: TcpStream,
+    ) {
         if caller.is_empty()
             || caller.trim() != caller
             || caller.len() > 256
@@ -481,11 +579,14 @@ impl Session {
         let Ok(stream) = TcpLink::new(stream) else {
             return;
         };
-        let duplex =
-            Duplex::remote_from(stream, super::identity::of_network_plugin(network, caller));
+        let duplex = Duplex::remote_from(stream, identity);
         let _ = std::thread::Builder::new()
             .name("paneflow-network-connection".into())
-            .spawn(move || door.serve_unless(duplex, super::tcp::plugin_refusal));
+            .spawn(move || {
+                door.serve_unless(duplex, |head| {
+                    super::tcp::plugin_refusal(head, authority.as_deref())
+                })
+            });
     }
 }
 
@@ -512,15 +613,20 @@ struct Envelope {
 enum Message {
     Status {
         #[serde(flatten)]
-        report: Report,
+        report: Box<Report>,
     },
     Connected {
+        id: u64,
+        error: Option<String>,
+    },
+    Reply {
         id: u64,
         error: Option<String>,
     },
     Incoming {
         caller: String,
         listener: String,
+        device: Option<Box<embedded::Device>>,
     },
 }
 

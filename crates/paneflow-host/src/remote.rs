@@ -41,7 +41,9 @@ pub fn connect<T>(
 }
 
 pub fn address_endpoint(address: &str, questions: &Questions) -> Result<Endpoint, String> {
-    if paneflow_api::methods::hosts::network_plugin(address).is_some() {
+    if paneflow_api::methods::hosts::network_plugin(address).is_some()
+        || crate::server::network_plugins::embedded::tailnet_address(address).is_some()
+    {
         let home =
             paneflow_home::paneflow_home().ok_or("Cannot resolve the Paneflow state home.")?;
         return endpoint_in(&home, address, questions);
@@ -50,6 +52,14 @@ pub fn address_endpoint(address: &str, questions: &Questions) -> Result<Endpoint
 }
 
 fn endpoint_in(home: &Path, address: &str, questions: &Questions) -> Result<Endpoint, String> {
+    if let Some((host, port, secure)) =
+        crate::server::network_plugins::embedded::tailnet_address(address)
+    {
+        return crate::server::network_plugins::embedded::endpoint(
+            home, address, &host, port, secure,
+        )
+        .map_err(|error| error.to_string());
+    }
     if paneflow_api::methods::hosts::network_plugin(address).is_some() {
         crate::server::network_plugins::endpoint(home, address).map_err(|error| error.to_string())
     } else {

@@ -4624,6 +4624,158 @@
       "stream": false
     },
     {
+      "description": "The built-in Tailscale status changed. Read server.status on the local socket for a sign-in link. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "data": {
+            "allow_tailnet_members": false,
+            "state": "disabled"
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "tailscale_status_changed"
+        }
+      ],
+      "name": "tailscale_status_changed",
+      "payload": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/Status"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "tailscale_status_changed"
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "since_revision": 47,
+      "stream": false
+    },
+    {
       "description": "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.",
       "examples": [
         {
@@ -8051,6 +8203,15 @@
         },
         {
           "data": {
+            "allow_tailnet_members": false,
+            "state": "disabled"
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "tailscale_status_changed"
+        },
+        {
+          "data": {
             "generation": 3,
             "types": [
               "meter"
@@ -8110,6 +8271,17 @@
       "name": "events.follow",
       "payload": {
         "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
           "AgentNotice": {
             "properties": {
               "body": {
@@ -8770,6 +8942,23 @@
             "required": [
               "pid",
               "name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
             ],
             "type": "object"
           },
@@ -9726,6 +9915,81 @@
               "source",
               "key",
               "message"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
             ],
             "type": "object"
           },
@@ -12350,6 +12614,35 @@
               },
               "type": {
                 "const": "network_plugins_changed"
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Status"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "tailscale_status_changed"
               }
             },
             "required": [
@@ -28443,6 +28736,17 @@
       "reply": "ready",
       "result": {
         "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
           "Admission": {
             "oneOf": [
               {
@@ -28458,6 +28762,11 @@
               {
                 "const": "tailnet_owner",
                 "description": "The Tailscale devices of the server's owner",
+                "type": "string"
+              },
+              {
+                "const": "tailnet_identified",
+                "description": "Devices identified by the system Tailscale service",
                 "type": "string"
               },
               {
@@ -28512,6 +28821,23 @@
                 "type": "string"
               }
             ]
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
           },
           "LayoutLimits": {
             "description": "How many of each the server holds before it refuses a new one, as set when it started; 0 means no limit",
@@ -28895,6 +29221,81 @@
             ],
             "type": "object"
           },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          },
           "Transport": {
             "enum": [
               "unix",
@@ -29030,6 +29431,16 @@
             "description": "When the server started, as an RFC 3339 time in UTC",
             "type": "string"
           },
+          "tailscale": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Status"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "uptime_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -29103,6 +29514,790 @@
       "scope_note": null,
       "stream": false,
       "summary": "Restart a plugin declared in the server configuration. Only callers on this machine may restart a plugin."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "hostname": "studio"
+          },
+          "result": {
+            "tailscale": {
+              "allow_tailnet_members": false,
+              "state": "starting"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.tailscale.enable",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "advertise_tags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allow_tailnet_members": {
+            "default": false,
+            "type": "boolean"
+          },
+          "auth_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "control_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outbound": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "title": "EnableParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tailscale": {
+            "$ref": "#/$defs/Status"
+          }
+        },
+        "required": [
+          "tailscale"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Start the built-in Tailscale node or update its connection policy. Local control only."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "tailscale": {
+              "allow_tailnet_members": false,
+              "state": "disabled"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.tailscale.disable",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tailscale": {
+            "$ref": "#/$defs/Status"
+          }
+        },
+        "required": [
+          "tailscale"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Stop the built-in Tailscale node and keep its sign-in. Local control only."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "tailscale": {
+              "allow_tailnet_members": false,
+              "state": "needs_login"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.tailscale.login",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tailscale": {
+            "$ref": "#/$defs/Status"
+          }
+        },
+        "required": [
+          "tailscale"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Request a fresh sign-in link for the built-in Tailscale node. Local control only."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "tailscale": {
+              "allow_tailnet_members": false,
+              "state": "disabled"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.tailscale.logout",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tailscale": {
+            "$ref": "#/$defs/Status"
+          }
+        },
+        "required": [
+          "tailscale"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Sign the built-in Tailscale node out and stop it. Local control only."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "hostname": "studio"
+          },
+          "result": {
+            "tailscale": {
+              "allow_tailnet_members": false,
+              "state": "running"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.tailscale.rename",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "hostname": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname"
+        ],
+        "title": "RenameParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "Account": {
+            "properties": {
+              "login_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login_name"
+            ],
+            "type": "object"
+          },
+          "Https": {
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Account"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allow_tailnet_members": {
+                "default": false,
+                "type": "boolean"
+              },
+              "auth_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "control_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dns_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Https"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outbound": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tailnet_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "allow_tailnet_members"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tailscale": {
+            "$ref": "#/$defs/Status"
+          }
+        },
+        "required": [
+          "tailscale"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Rename the built-in Tailscale device. Local control only."
     },
     {
       "audience": "anyone",

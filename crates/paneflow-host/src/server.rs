@@ -339,7 +339,7 @@ pub fn serve_with(
     host: Arc<SessionHost>,
     endpoint: &Path,
     shutdown: Arc<AtomicBool>,
-    options: ServeOptions,
+    mut options: ServeOptions,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let shared = host.control_shared();
@@ -364,6 +364,15 @@ pub fn serve_with(
         log::warn!("Could not start pairing: {}", error.message);
     }
     let tcp = tcp::start(&host, &shutdown, &options, bound);
+    if let Some(tailscale) = options.tailscale.take() {
+        shared.network.allowed()?;
+        if let Err(error) = shared.network_plugins.tailscale.enable(&host, tailscale) {
+            log::warn!(
+                "paneflow-host: built-in Tailscale did not start: {}",
+                error.message
+            );
+        }
+    }
     if let Some(grace) = options.exit_when_empty_for {
         stop_once_empty(Arc::clone(&host), Arc::clone(&shutdown), grace)?;
     }
@@ -386,6 +395,26 @@ pub fn serve_with(
         let _ = handle.join();
     }
     result
+}
+
+pub fn read_tailscale_key(path: &Path) -> io::Result<String> {
+    use std::io::Read as _;
+    let mut value = String::new();
+    if path == Path::new("-") {
+        io::stdin().lock().take(4097).read_to_string(&mut value)?;
+    } else {
+        std::fs::File::open(path)?
+            .take(4097)
+            .read_to_string(&mut value)?;
+    }
+    let key = value.trim();
+    if key.is_empty() || value.len() > 4096 || key.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one Tailscale authentication key",
+        ));
+    }
+    Ok(key.into())
 }
 
 #[cfg(windows)]

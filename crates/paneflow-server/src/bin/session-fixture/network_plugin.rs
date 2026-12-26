@@ -115,6 +115,9 @@ pub(super) fn run() -> io::Result<()> {
         return Err(io::Error::other("The fixture was asked to stop."));
     }
     let exe = std::env::current_exe()?;
+    if exe.file_stem().and_then(|stem| stem.to_str()) == Some("paneflow-net-tailscale") {
+        return tailscale(parent, &start["options"], commands);
+    }
     if exe.file_stem().and_then(|stem| stem.to_str()) == Some("paneflow-net-fixture-login") {
         parent.report(json!({
             "type": "status", "state": "needs_login", "auth_url": "https://login.example.test/paneflow"
@@ -138,6 +141,47 @@ pub(super) fn run() -> io::Result<()> {
             "dial" => parent.dial(&command)?,
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn tailscale(
+    parent: Parent,
+    options: &Value,
+    commands: impl Iterator<Item = io::Result<String>>,
+) -> io::Result<()> {
+    let mut status = json!({
+        "state": "needs_login",
+        "allow_tailnet_members": options["allow_tailnet_members"],
+        "outbound": options["outbound"],
+        "control_url": options["control_url"],
+        "https": {"state": "pending"},
+    });
+    let send = |status: &Value| {
+        parent.report(json!({
+            "type": "status", "state": status["state"], "auth_url": status["auth_url"],
+            "tailscale": status,
+        }))
+    };
+    send(&status)?;
+    for command in commands {
+        let command: Value = serde_json::from_str(&command?)?;
+        match text(&command, "type")? {
+            "shutdown" => return Ok(()),
+            "login" => status["auth_url"] = json!("https://login.example.test/paneflow"),
+            "rename" => {
+                status["dns_name"] = json!(format!("{}.trial.ts.net", text(&command, "hostname")?))
+            }
+            "policy" => {
+                status["allow_tailnet_members"] =
+                    command["options"]["allow_tailnet_members"].clone();
+                status["outbound"] = command["options"]["outbound"].clone();
+            }
+            "logout" => status["auth_url"] = Value::Null,
+            _ => continue,
+        }
+        send(&status)?;
+        parent.report(json!({"type":"reply", "id":command["id"]}))?;
     }
     Ok(())
 }

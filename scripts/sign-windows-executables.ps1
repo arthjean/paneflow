@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $executables = @(
     'target\x86_64-pc-windows-msvc\release\paneflow.exe',
     'target\x86_64-pc-windows-msvc\release\paneflow-server.exe'
+    'target\x86_64-pc-windows-msvc\release\paneflow-net-tailscale.exe'
 )
 foreach ($exe in $executables) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {

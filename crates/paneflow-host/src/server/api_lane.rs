@@ -448,6 +448,7 @@ impl ControlShared {
         client_id: &str,
         attachment: Arc<Mutex<attach::Attachment>>,
         lane: std::sync::Weak<dyn crate::worker_lane::WorkerLane>,
+        local_owner: bool,
     ) -> crate::worker_lane::FrameSink {
         let alive = Arc::new(AtomicBool::new(true));
         if let Some(earlier) = self.follows().insert(
@@ -460,7 +461,7 @@ impl ControlShared {
         let client = client_id.to_string();
         Box::new(move |frame| {
             let crate::worker_lane::Frame {
-                value: frame,
+                value: mut frame,
                 layouts,
             } = frame;
             if !alive.load(Ordering::Acquire) {
@@ -486,6 +487,7 @@ impl ControlShared {
                 missed = lane
                     .upgrade()
                     .and_then(|lane| lane.script_event(&client, &frame));
+                shared.tailnet_login_link(&mut frame, local_owner);
                 let (kind, payload) = attach::delivered(frame);
                 shared.hub.publish_at(&client, &kind, payload, layouts);
             }
@@ -508,7 +510,12 @@ impl ControlShared {
         self.follows.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start_follow(&self, client_id: &str, method: &str) -> crate::worker_lane::FrameSink {
+    fn start_follow(
+        self: &Arc<Self>,
+        client_id: &str,
+        method: &str,
+        local_owner: bool,
+    ) -> crate::worker_lane::FrameSink {
         let alive = Arc::new(AtomicBool::new(true));
         if let Some(earlier) = self.follows().insert(
             (client_id.to_string(), method.to_string()),
@@ -517,11 +524,12 @@ impl ControlShared {
             earlier.store(false, Ordering::Release);
         }
         let hub = Arc::clone(&self.hub);
+        let shared = Arc::downgrade(self);
         let client = client_id.to_string();
         let event = method.to_string();
         Box::new(move |frame| {
             let crate::worker_lane::Frame {
-                value: frame,
+                value: mut frame,
                 layouts,
             } = frame;
             if !alive.load(Ordering::Acquire) {
@@ -530,9 +538,22 @@ impl ControlShared {
             if frame.get("type").and_then(Value::as_str) == Some("keepalive") {
                 return true;
             }
+            if let Some(shared) = shared.upgrade() {
+                shared.tailnet_login_link(&mut frame, local_owner);
+            }
             hub.publish_at(&client, &event, frame, layouts);
             alive.load(Ordering::Acquire)
         })
+    }
+
+    fn tailnet_login_link(&self, frame: &mut Value, local_owner: bool) {
+        if local_owner
+            && frame["type"] == "tailscale_status_changed"
+            && frame["data"]["state"] == "needs_login"
+            && let Some(auth_url) = self.network_plugins.tailscale.state(true).auth_url
+        {
+            frame["data"]["auth_url"] = Value::String(auth_url);
+        }
     }
 
     fn stop_follow(&self, client_id: &str, method: &str) -> bool {
@@ -960,6 +981,7 @@ fn door(api: HostApi) -> FrontDoor {
     let service = Arc::new(api);
     let dialer = Arc::clone(&service);
     let network = Arc::clone(&service);
+    let tailnet = Arc::clone(&service);
     let _ = service.me.set(Arc::downgrade(&service));
     Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
@@ -983,6 +1005,10 @@ fn door(api: HostApi) -> FrontDoor {
             super::network_plugins::DIAL_PATH,
             Arc::new(move |head, peer| network.dial_network(head, peer)),
         )
+        .tunnel(
+            super::network_plugins::embedded::PATH,
+            Arc::new(move |head, peer| tailnet.dial_tailnet(head, peer)),
+        )
         .websocket_any_subprotocol(
             paneflow_wire::data::DATA_PATH,
             Arc::new(move |upgrade| {
@@ -992,6 +1018,53 @@ fn door(api: HostApi) -> FrontDoor {
 }
 
 impl HostApi {
+    fn dial_tailnet(
+        &self,
+        head: &paneflow_wire::http::Head,
+        peer: &Peer,
+    ) -> Result<Box<dyn paneflow_wire::transport::RemoteStream>, ApiError> {
+        let hello = ClientHello::control(CONTROL_CLAIM);
+        if !matches!(self.origin, Origin::Local)
+            || matches!(
+                classify_read(&self.host, &read_peer(peer), &hello, Instant::now()).principal,
+                Principal::Unverified { .. }
+            )
+        {
+            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+        }
+        let present = self.shared.presence.enter(peer.watch());
+        if present.is_turned_away() || self.shutdown.load(Ordering::Acquire) {
+            return Err(crate::pairing::stopping());
+        }
+        crate::pairing::may_use(&self.shared.network)?;
+        let query: std::collections::BTreeMap<_, _> =
+            url::form_urlencoded::parse(head.query.as_deref().unwrap_or_default().as_bytes())
+                .collect();
+        let host = query
+            .get("host")
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+            .filter(|host| super::network_plugins::embedded::is_host_name(host))
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected a Tailscale host."))?;
+        let port = query
+            .get("port")
+            .and_then(|port| port.parse::<std::num::NonZeroU16>().ok())
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "Expected a TCP port."))?;
+        if !self
+            .shared
+            .allows_tailnet_address(self.host.home(), &host, port.get())?
+        {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "Save this address in hosts.list before dialing it.",
+            ));
+        }
+        let tls = query.get("tls").is_some_and(|value| value == "1");
+        self.shared
+            .network_plugins
+            .tailscale
+            .dial(&host, port.get(), tls)
+    }
+
     fn dial_network(
         &self,
         head: &paneflow_wire::http::Head,
@@ -2307,7 +2380,11 @@ impl HostApi {
             ));
         };
         let caller = call.principal.on_the_lane(call.client_id);
-        let sink = self.shared.start_follow(call.client_id, method);
+        let local_owner = matches!(self.origin, Origin::Local)
+            && call.principal.principal.is_outside_every_pane();
+        let sink = self
+            .shared
+            .start_follow(call.client_id, method, local_owner);
         lane.follow(&caller, method, stream_params, sink)
             .inspect_err(|_| {
                 self.shared.stop_follow(call.client_id, method);
@@ -2437,6 +2514,8 @@ impl HostApi {
                 call.client_id,
                 Arc::clone(&attachment),
                 Arc::downgrade(lane),
+                matches!(self.origin, Origin::Local)
+                    && call.principal.principal.is_outside_every_pane(),
             );
             if let Err(error) =
                 lane.follow(&caller, attach::ATTACH_SOURCE, serde_json::json!({}), sink)
@@ -3178,6 +3257,49 @@ impl HostApi {
             return self.stop(call.principal, params);
         }
         let local_owner = self.origin.is_local() && principal.is_outside_every_pane();
+        if method.starts_with("server.tailscale.") {
+            if !matches!(self.origin, Origin::Local) || !principal.is_outside_every_pane() {
+                return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+            }
+            crate::pairing::may_use(&self.shared.network)?;
+            let embedded = &self.shared.network_plugins.tailscale;
+            let status = match method {
+                "server.tailscale.enable" => {
+                    let wanted = serde_json::from_value(params).map_err(|_| {
+                        ApiError::new(ErrorCode::BadRequest, "Invalid Tailscale settings.")
+                    })?;
+                    embedded.enable(&self.host, wanted)?
+                }
+                "server.tailscale.disable" | "server.tailscale.logout" => {
+                    let status = embedded.disable(method == "server.tailscale.logout")?;
+                    if let Some(lane) = self.host.worker_lane() {
+                        lane.tailscale_status_changed(status.clone());
+                    }
+                    status
+                }
+                "server.tailscale.login" => {
+                    embedded.control(serde_json::json!({"type":"login"}))?
+                }
+                "server.tailscale.rename" => {
+                    let wanted: paneflow_api::methods::tailscale::RenameParams =
+                        serde_json::from_value(params).map_err(|_| {
+                            ApiError::new(
+                                ErrorCode::BadRequest,
+                                "Expected a Tailscale device name.",
+                            )
+                        })?;
+                    embedded
+                        .control(serde_json::json!({"type":"rename","hostname":wanted.hostname}))?
+                }
+                _ => {
+                    return Err(ApiError::new(
+                        ErrorCode::MethodNotFound,
+                        "Unknown Tailscale action.",
+                    ));
+                }
+            };
+            return Ok(serde_json::json!({"tailscale":status}));
+        }
         if method.starts_with("server.pairing.") {
             if !local_owner {
                 return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
@@ -3278,6 +3400,12 @@ impl HostApi {
                     plugins_generation,
                     plugins,
                     network_plugins: self.shared.network_plugins.status(local_owner),
+                    tailscale: Some(
+                        self.shared
+                            .network_plugins
+                            .tailscale
+                            .state(matches!(self.origin, Origin::Local) && local_owner)
+                    ),
                     counters,
                     pid: identity.pid,
                     version: identity.version.clone(),

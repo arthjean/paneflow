@@ -271,6 +271,13 @@ enum ServerCommand {
     Stop(StopArgs),
     #[command(about = "Print the log of the server started in the background")]
     Logs(server_logs::LogsArgs),
+    #[command(about = "Manage the server's built-in Tailscale node")]
+    Tailscale {
+        #[command(subcommand)]
+        action: TailscaleCommand,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     #[command(about = "Restart the local server and resume programs that report Program Resume")]
     Restart(Confirmation),
     #[command(
@@ -291,6 +298,32 @@ enum ServerCommand {
         one: std::path::PathBuf,
         other: std::path::PathBuf,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum TailscaleCommand {
+    On {
+        #[arg(long)]
+        hostname: Option<String>,
+        #[arg(long)]
+        control_url: Option<String>,
+        #[arg(long)]
+        allow_tailnet_members: bool,
+        #[arg(long)]
+        outbound: bool,
+        #[arg(long)]
+        advertise_tag: Vec<String>,
+        #[arg(long)]
+        auth_key_file: Option<std::path::PathBuf>,
+    },
+    Off,
+    Login,
+    Logout,
+    Rename {
+        hostname: String,
+    },
+    Status,
+    Pair,
 }
 
 #[derive(clap::Args, Debug)]

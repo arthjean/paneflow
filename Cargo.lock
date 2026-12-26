@@ -5950,6 +5950,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "url",
  "win32job",
  "windows-sys 0.59.0",
  "zeroize",

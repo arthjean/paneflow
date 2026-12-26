@@ -127,6 +127,22 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo build --release -p paneflow-app -p paneflow-server -p paneflow-cli --locked --target "$TARGET"
 
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+        with:
+          go-version-file: native/paneflow-net-tailscale/go.mod
+          cache: false
+
+      - name: Build the built-in Tailscale provider
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/build-net-tailscale.sh "$TARGET" "target/$TARGET/release"
+          headers="$(readelf --program-headers "target/$TARGET/release/paneflow-net-tailscale")"
+          if grep -q '^[[:space:]]*INTERP[[:space:]]' <<< "$headers"; then
+            echo '::error::the built-in Tailscale provider must be statically linked'
+            exit 1
+          fi
+
       - name: Build the relay on its own
         env:
           TARGET: ${{ matrix.target }}

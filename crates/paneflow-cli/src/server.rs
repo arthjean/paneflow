@@ -241,6 +241,7 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
         }
         ServerCommand::Stop(asked) => stop(asked),
         ServerCommand::Logs(asked) => server_logs::run(asked),
+        ServerCommand::Tailscale { action, json } => tailscale(action, json),
         ServerCommand::Install(asked) => service_cmd::install(asked),
         ServerCommand::Uninstall(asked) => service_cmd::uninstall(asked),
         ServerCommand::Run(asked) => service_cmd::run_server(asked),
@@ -263,6 +264,105 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
             Ok(EXIT_OK)
         }
     }
+}
+
+fn tailscale(action: super::TailscaleCommand, json: bool) -> Result<i32, CliError> {
+    use super::TailscaleCommand;
+    let (_, endpoint) = only_the_local_server()?;
+    let client = open(endpoint.as_path()).map_err(|error| cli_error(&error))?;
+    let pairing = matches!(action, TailscaleCommand::Pair);
+    let (method, params) = match action {
+        TailscaleCommand::On {
+            hostname,
+            control_url,
+            allow_tailnet_members,
+            outbound,
+            advertise_tag,
+            auth_key_file,
+        } => {
+            let auth_key = if let Some(path) = auth_key_file
+                && client.call("server.status", json!({}))?["tailscale"]["state"] == "disabled"
+            {
+                Some(read_tailnet_key(&path)?)
+            } else {
+                None
+            };
+            (
+                "server.tailscale.enable",
+                json!({ "hostname": hostname, "control_url": control_url, "allow_tailnet_members": allow_tailnet_members,
+                        "outbound": outbound, "advertise_tags": advertise_tag, "auth_key": auth_key }),
+            )
+        }
+        TailscaleCommand::Off => ("server.tailscale.disable", json!({})),
+        TailscaleCommand::Login => ("server.tailscale.login", json!({})),
+        TailscaleCommand::Logout => ("server.tailscale.logout", json!({})),
+        TailscaleCommand::Rename { hostname } => {
+            ("server.tailscale.rename", json!({ "hostname": hostname }))
+        }
+        TailscaleCommand::Status | TailscaleCommand::Pair => ("server.status", json!({})),
+    };
+    let result = client.call(method, params)?;
+    let status: paneflow_api::methods::tailscale::Status =
+        serde_json::from_value(result["tailscale"].clone()).map_err(|_| {
+            CliError::runtime("This server did not report built-in Tailscale status.")
+        })?;
+    if pairing {
+        let address = tailnet_pair_address(&status)?;
+        if json {
+            super::print_json(&json!({"url": address}))?;
+        } else {
+            if io::stdout().is_terminal()
+                && let Some(qr) = super::pair_cmd::qr(&address)
+            {
+                println!("{qr}");
+            }
+            println!("{address}");
+        }
+    } else if json {
+        super::print_json(&result["tailscale"])?;
+    } else {
+        println!("Tailscale: {}", status.state);
+        if let Some(message) = status.error {
+            println!("{message}");
+        }
+        if let Some(url) = status
+            .auth_url
+            .or_else(|| status.https.and_then(|https| https.url))
+        {
+            println!("{url}");
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn tailnet_pair_address(
+    status: &paneflow_api::methods::tailscale::Status,
+) -> Result<String, CliError> {
+    if status.state == "running"
+        && let Some(https) = &status.https
+        && https.state == "available"
+        && let Some(url) = https
+            .url
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+        && url.scheme() == "https"
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+    {
+        return Ok(url.into());
+    }
+    Err(CliError::runtime(match status.state.as_str() {
+        "disabled" => "Turn on Tailscale with `paneflow server tailscale on` first.",
+        "needs_login" => "Sign in with `paneflow server tailscale login` first.",
+        "needs_machine_approval" => "Approve this device in your Tailscale admin console first.",
+        _ => "Tailscale HTTPS is not ready yet.",
+    }))
+}
+
+fn read_tailnet_key(path: &Path) -> Result<String, CliError> {
+    paneflow_host::server::read_tailscale_key(path)
+        .map_err(|error| CliError::runtime(format!("Cannot read the Tailscale key: {error}")))
 }
 
 const QUIET_WAIT: Duration = Duration::from_secs(1);

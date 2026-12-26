@@ -16,6 +16,18 @@ pub const SOCKET: &str = "/var/run/tailscaled.socket";
 #[cfg(all(unix, not(target_os = "macos")))]
 pub const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
 
+pub fn local_api_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    return path.is_absolute();
+    #[cfg(windows)]
+    return path.to_str().is_some_and(|text| {
+        text.split_at_checked(r"\\.\pipe\".len())
+            .is_some_and(|(prefix, name)| {
+                prefix.eq_ignore_ascii_case(r"\\.\pipe\") && !name.is_empty() && !name.contains('/')
+            })
+    });
+}
+
 fn get<T: DeserializeOwned>(socket: &Path, route: &str, timeout: Duration) -> io::Result<T> {
     let request = format!(
         "GET /localapi/v0/{route} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
@@ -65,6 +77,13 @@ pub enum Caller {
     Device(Device),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Access {
+    #[default]
+    Owner,
+    Identified,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
@@ -80,7 +99,15 @@ impl Node {
     }
 
     fn valid(&self) -> bool {
-        !self.id.is_empty() && !self.expired && self.tags.as_ref().is_none_or(Vec::is_empty)
+        self.active() && !self.tagged()
+    }
+
+    fn active(&self) -> bool {
+        !self.id.is_empty() && !self.expired
+    }
+
+    fn tagged(&self) -> bool {
+        self.tags.as_ref().is_some_and(|tags| !tags.is_empty())
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -90,21 +117,23 @@ impl Node {
             .filter(|name| !name.is_empty())
     }
 
-    pub fn local(socket: &Path) -> io::Result<Self> {
+    pub fn local(socket: &Path, access: Access) -> io::Result<Self> {
         let status: Status = get(socket, "status?peers=false", Duration::from_secs(2))?;
         if status.state != "Running"
-            || !status.local.valid()
+            || !status.local.active()
+            || (access == Access::Owner && status.local.tagged())
             || status.local.addresses().next().is_none()
         {
-            return Err(io::Error::other(
-                "tailscaled needs an active, untagged node",
-            ));
+            return Err(io::Error::other(match access {
+                Access::Owner => "tailscaled needs an active, untagged node",
+                Access::Identified => "tailscaled needs an active node",
+            }));
         }
         Ok(status.local)
     }
 
-    pub fn caller(&self, socket: &Path, peer: SocketAddr) -> Option<Caller> {
-        if !tailnet_ip(&peer.ip()) || Self::local(socket).ok()? != *self {
+    pub fn caller(&self, socket: &Path, peer: SocketAddr, access: Access) -> Option<Caller> {
+        if !tailnet_ip(&peer.ip()) || Self::local(socket, access).ok()? != *self {
             return None;
         }
         if self.addresses.contains(&peer.ip()) {
@@ -113,10 +142,18 @@ impl Node {
         let route = format!("whois?proto=tcp&addr={peer}");
         let who: WhoIs = get(socket, &route, Duration::from_secs(2)).ok()?;
         let address = format!("{}/{}", peer.ip(), if peer.is_ipv4() { 32 } else { 128 });
-        (who.profile.id == self.owner
-            && who.node.user == self.owner
+        let tagged = !who.node.tags.is_empty();
+        let individual = who
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.id == who.node.user);
+        let allowed = match access {
+            Access::Owner => individual && !tagged && who.node.user == self.owner,
+            Access::Identified => tagged || individual,
+        };
+        (allowed
             && !who.node.id.is_empty()
-            && who.node.tags.is_empty()
+            && !who.node.expired
             && who.node.addresses.contains(&address))
         .then(|| {
             if who.node.id == self.id {
@@ -133,17 +170,21 @@ struct WhoIs {
     #[serde(rename = "Node")]
     node: CallingNode,
     #[serde(rename = "UserProfile")]
-    profile: Profile,
+    profile: Option<Profile>,
 }
 
 impl WhoIs {
     fn device(self) -> Device {
         let named = |name: String| Some(name).filter(|name| !name.is_empty());
+        let profile = self.profile.filter(|_| self.node.tags.is_empty());
         Device {
             id: self.node.id,
             name: named(self.node.name.trim_end_matches('.').to_string()),
-            user_id: self.profile.id.to_string(),
-            login_name: named(self.profile.login),
+            user_id: profile
+                .as_ref()
+                .map(|account| account.id.to_string())
+                .unwrap_or_default(),
+            login_name: profile.and_then(|account| named(account.login)),
             tags: self.node.tags,
         }
     }
@@ -161,6 +202,8 @@ struct CallingNode {
     tags: Vec<String>,
     #[serde(rename = "Addresses")]
     addresses: Vec<String>,
+    #[serde(rename = "Expired", default)]
+    expired: bool,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +243,13 @@ impl Status {
 }
 
 pub fn endpoint(authority: &str) -> io::Result<Endpoint> {
+    let (name, port) = parse_authority(authority)?;
+    Endpoint::remote(&format!("{name}:{port}"), move |timeout| {
+        dial(&name, port, timeout)
+    })
+}
+
+fn parse_authority(authority: &str) -> io::Result<(String, NonZeroU16)> {
     let (name, port) = authority
         .rsplit_once(':')
         .and_then(|(name, port)| {
@@ -208,13 +258,20 @@ pub fn endpoint(authority: &str) -> io::Result<Endpoint> {
                 .map(|port| (name.trim_end_matches('.').to_ascii_lowercase(), port))
         })
         .ok_or_else(|| io::Error::other("expected a MagicDNS name and port"))?;
-    Endpoint::remote(&format!("{name}:{port}"), move |timeout| {
-        let status: Status = get(Path::new(SOCKET), "status", timeout)?;
-        let ip = status.resolve(&name)?;
-        let stream = TcpStream::connect_timeout(&SocketAddr::new(ip, port.get()), timeout)?;
-        stream.set_nodelay(true)?;
-        TcpLink::new(stream)
-    })
+    Ok((name, port))
+}
+
+pub fn connect(authority: &str, timeout: std::time::Duration) -> io::Result<TcpLink> {
+    let (name, port) = parse_authority(authority)?;
+    dial(&name, port, timeout)
+}
+
+fn dial(name: &str, port: NonZeroU16, timeout: std::time::Duration) -> io::Result<TcpLink> {
+    let status: Status = get(Path::new(SOCKET), "status", timeout)?;
+    let ip = status.resolve(name)?;
+    let stream = TcpStream::connect_timeout(&SocketAddr::new(ip, port.get()), timeout)?;
+    stream.set_nodelay(true)?;
+    TcpLink::new(stream)
 }
 
 #[cfg(test)]

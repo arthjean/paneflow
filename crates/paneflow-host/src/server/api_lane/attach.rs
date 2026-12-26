@@ -94,6 +94,7 @@ impl Attachment {
                 | SURFACE_TYPES_CHANGED
                 | paneflow_api::methods::config::KEYMAP_CHANGED
                 | paneflow_api::methods::config::CONFIG_ERROR
+                | "tailscale_status_changed"
         ) {
             return true;
         }
