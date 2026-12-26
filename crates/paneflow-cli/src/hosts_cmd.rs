@@ -1,5 +1,5 @@
 use clap::{Args, Subcommand};
-use paneflow_api::methods::hosts::{HostInput, PutParams};
+use paneflow_api::methods::hosts::{HostInput, PatchParams, PutParams};
 use serde_json::json;
 
 use super::{CliError, EXIT_OK, print_json, server};
@@ -87,20 +87,13 @@ pub(super) fn run(args: HostsArgs, client: &server::Server) -> Result<i32, CliEr
         }
         HostsCommand::Edit { label, changes } => {
             let host = server::find_host(client.hosts()?, &label)?;
-            let params = PutParams {
-                host: HostInput {
-                    id: Some(host.id),
-                    label: changes.new_label.unwrap_or(host.label),
-                    endpoints: if changes.addresses.is_empty() {
-                        host.endpoints
-                    } else {
-                        changes.addresses
-                    },
-                    icon: changes.icon,
-                    added_from: None,
-                },
+            let params = PatchParams {
+                id: host.id,
+                label: changes.new_label,
+                endpoints: (!changes.addresses.is_empty()).then_some(changes.addresses),
+                icon: changes.icon,
             };
-            print_json(&client.call("hosts.put", json!(params))?)?;
+            print_json(&client.call("hosts.patch", json!(params))?)?;
         }
         HostsCommand::Remove { label } => {
             let host = server::find_host(client.hosts()?, &label)?;

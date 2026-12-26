@@ -322,6 +322,23 @@ pub struct Stored {
     pub hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchParams {
+    #[schemars(description = "ID of an existing server returned by hosts.list")]
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Replacement addresses in connection order; omit to keep them")]
+    pub endpoints: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Replacement icon; omit to keep it or send an empty string to remove it"
+    )]
+    pub icon: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RemoveParams {
     pub id: String,
@@ -370,6 +387,25 @@ method! {
         params: PutParams,
         result: Stored,
         examples: [({"host":{"id":"host:1","label":"studio","endpoints":["ssh://studio"],"icon":"server","added_from":"laptop"}} => {"host":{"id":"host:1","label":"studio","endpoints":["ssh://studio"],"icon":"server","added_from":"laptop","updated_at":"2026-12-24T09:30:00Z"},"hash":"v1"})],
+    }
+}
+
+method! {
+    HostsPatch {
+        name: "hosts.patch",
+        summary: "Edit selected fields of an existing server by ID without replacing fields another caller changed.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        audience: Audience::NotPane,
+        reply: Reply::Inline,
+        ordered: true,
+        notes: &[
+            "The ID must still exist. Omitted fields retain their current values and a removed server cannot be recreated with this method.",
+            "Editing uses the same validation, paired-server permissions, and provenance as hosts.put. The config file for a declared server is not changed.",
+        ],
+        params: PatchParams,
+        result: Stored,
+        examples: [({"id":"host:1","icon":"flask"} => {"host":{"id":"host:1","label":"studio","endpoints":["ssh://studio"],"icon":"flask","added_from":"laptop","updated_at":"2026-12-24T09:30:00Z"},"hash":"v2"})],
     }
 }
 

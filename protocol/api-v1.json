@@ -24556,6 +24556,157 @@
       "examples": [
         {
           "params": {
+            "icon": "flask",
+            "id": "host:1"
+          },
+          "result": {
+            "hash": "v2",
+            "host": {
+              "added_from": "laptop",
+              "endpoints": [
+                "ssh://studio"
+              ],
+              "icon": "flask",
+              "id": "host:1",
+              "label": "studio",
+              "updated_at": "2026-12-24T09:30:00Z"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "hosts.patch",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "endpoints": {
+            "description": "Replacement addresses in connection order; omit to keep them",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "icon": {
+            "description": "Replacement icon; omit to keep it or send an empty string to remove it",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "ID of an existing server returned by hosts.list",
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "PatchParams",
+        "type": "object"
+      },
+      "reply": "inline",
+      "result": {
+        "$defs": {
+          "Host": {
+            "properties": {
+              "added_from": {
+                "description": "The device or client that added the server. For display only: the client chooses it. Omitted for a server init.lua declares, which has a source instead",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "endpoints": {
+                "description": "The addresses of the server, in the order to try them",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "host_id": {
+                "description": "The host_id the server gave when this server last connected to it. Compare it with the host_id of a server to tell whether this record is that server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "icon": {
+                "description": "The name of an icon clients can show next to the label. The server does not interpret it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "A stable ID the server chooses when hosts.put or init.lua gives none",
+                "type": "string"
+              },
+              "label": {
+                "description": "The name shown for the server, unique ignoring case",
+                "type": "string"
+              },
+              "source": {
+                "description": "Where the configuration declares the server, such as init.lua:12. Omitted for a server hosts.put saved",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "When the server saved this entry or last saw its declaration change, as an RFC 3339 date in UTC. Omitted for an entry last saved before this field existed",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "endpoints"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "host": {
+            "$ref": "#/$defs/Host"
+          }
+        },
+        "required": [
+          "host",
+          "hash"
+        ],
+        "title": "Stored",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Edit selected fields of an existing server by ID without replacing fields another caller changed."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
             "id": "host:1"
           },
           "result": {

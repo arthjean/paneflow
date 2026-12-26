@@ -2593,6 +2593,23 @@ paneflow.hosts = {}
 ---@return integer? code
 paneflow.hosts.list = function(params) end
 
+---@class paneflow.hosts.patch.params
+---@field endpoints? string[] Replacement addresses in connection order; omit to keep them
+---@field icon? string Replacement icon; omit to keep it or send an empty string to remove it
+---@field id string ID of an existing server returned by hosts.list
+---@field label? string
+
+---@class paneflow.hosts.patch.result
+---@field hash string
+---@field host table
+
+---Edit selected fields of an existing server by ID without replacing fields another caller changed.
+---@param params paneflow.hosts.patch.params
+---@return paneflow.hosts.patch.result? result
+---@return string? message
+---@return integer? code
+paneflow.hosts.patch = function(params) end
+
 ---@class paneflow.hosts.put.params
 ---@field host table
 

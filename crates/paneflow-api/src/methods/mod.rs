@@ -311,6 +311,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::ClientUnfollow>(),
         Descriptor::of::<hosts::HostsList>(),
         Descriptor::of::<hosts::HostsPut>(),
+        Descriptor::of::<hosts::HostsPatch>(),
         Descriptor::of::<hosts::HostsRemove>(),
         Descriptor::of::<host::DataConnect>(),
         Descriptor::of::<surface::Event>(),

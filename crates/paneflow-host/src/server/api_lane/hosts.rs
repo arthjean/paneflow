@@ -6,9 +6,9 @@ use paneflow_api::history::MACHINES_REVISION;
 use paneflow_api::methods::config::{ConfigProblem, Severity};
 use paneflow_api::methods::events::{HOSTS_CHANGED, HostsChanged};
 use paneflow_api::methods::hosts::{
-    ADDED_FROM_MAX_CHARS, Host, HostInput, HostList, ICON_MAX_CHARS, PAIRED_PREFIX, PutParams,
-    RemoveParams, display_text_fault, folded_label, label_fault, labels_match, paired_endpoint,
-    remote_address, without_controls,
+    ADDED_FROM_MAX_CHARS, Host, HostInput, HostList, ICON_MAX_CHARS, PAIRED_PREFIX, PatchParams,
+    PutParams, RemoveParams, display_text_fault, folded_label, label_fault, labels_match,
+    paired_endpoint, remote_address, without_controls,
 };
 use paneflow_wire::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -373,6 +373,48 @@ impl Book {
         Ok((host, true))
     }
 
+    fn patch(
+        &mut self,
+        asked: PatchParams,
+        home: &Path,
+        asker: &Asker<'_>,
+    ) -> Result<(Host, bool), ApiError> {
+        if asked.id.trim().is_empty() {
+            return Err(invalid(
+                "id",
+                "expected the id of a server hosts.list gives",
+            ));
+        }
+        if asked.id.starts_with(PAIRED_PREFIX) && !asker.local_owner {
+            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+        }
+        let current = self
+            .shown()
+            .0
+            .into_iter()
+            .find(|host| host.id == asked.id)
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no server is saved as {}: read hosts.list",
+                        without_controls(&asked.id)
+                    ),
+                )
+            })?;
+        self.put(
+            HostInput {
+                id: Some(current.id),
+                label: asked.label.unwrap_or(current.label),
+                endpoints: asked.endpoints.unwrap_or(current.endpoints),
+                icon: asked.icon,
+                added_from: None,
+            },
+            home,
+            asker,
+        )
+    }
+
     fn remove(&mut self, id: &str) -> Result<bool, ApiError> {
         let shown = self.shown().0.iter().any(|host| host.id == id);
         self.saved.hosts.retain(|host| host.id != id);
@@ -521,6 +563,11 @@ impl ControlShared {
                 let PutParams { host } =
                     serde_json::from_value(params).map_err(|e| invalid("host", e))?;
                 let (host, changed) = book.put(host, home, asker)?;
+                (json!({"host":host}), changed)
+            }
+            "hosts.patch" => {
+                let asked = serde_json::from_value(params).map_err(|e| invalid("host", e))?;
+                let (host, changed) = book.patch(asked, home, asker)?;
                 (json!({"host":host}), changed)
             }
             "hosts.remove" => {

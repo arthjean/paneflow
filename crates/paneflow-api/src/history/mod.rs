@@ -15,6 +15,7 @@ mod file_viewer;
 mod files;
 mod grouped_input;
 mod groups;
+mod host_edits;
 mod key_actions;
 mod key_modes;
 mod layout_guards;
@@ -56,7 +57,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = key_actions::REVISION;
+pub const API_REVISION: u32 = host_edits::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -303,6 +304,7 @@ impl History {
                 prompt_responder::revision(),
                 layout_guards::revision(),
                 key_actions::revision(),
+                host_edits::revision(),
             ],
         }
     }

@@ -3586,7 +3586,10 @@ impl HostApi {
                 api_min_revision: history.min(),
             }));
         }
-        if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
+        if matches!(
+            method,
+            "hosts.list" | "hosts.put" | "hosts.patch" | "hosts.remove"
+        ) {
             let asker = hosts::Asker {
                 client: &call.principal.client,
                 local_owner,
