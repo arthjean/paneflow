@@ -7,7 +7,7 @@ use paneflow_host::departure::Departure;
 use paneflow_plugin::protocol::{ApiAction, SURFACE_CALLBACK_WAIT};
 use paneflow_script::action_lifetime::ActionLifetime;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::authority::SurfaceGrant;
 use crate::server::Worker;
@@ -35,25 +35,8 @@ impl Invocation {
         caller: &SurfaceCaller,
         departure: Option<Arc<Departure>>,
     ) -> Result<(Arc<Worker>, InvokeParams, SurfaceAction), String> {
-        if caller.principal != Principal::Window {
-            return Err("only a window can authorize this configured surface action".into());
-        }
-        let worker = handle
-            .event_worker_for(caller)
-            .map_err(|error| error.message)?;
-        let client = caller
-            .client_id
-            .as_ref()
-            .filter(|client| worker.core.host().client_connected(client))
-            .ok_or("the action's window is no longer connected")?;
-        crate::authority::refuse_in_sandbox(&worker, &caller.principal, "a configured action")
-            .map_err(|error| error.message)?;
-        let wait = Duration::from_millis(self.wait_ms);
-        if wait.is_zero() || wait > SURFACE_CALLBACK_WAIT {
-            return Err("the action must fit within the Lua callback deadline".into());
-        }
-        let lifetime = Arc::new(ActionLifetime::new(wait));
-        let watch = worker.events.watch_surface_action(handle.id(), &lifetime);
+        let (worker, client) = action_caller(handle, caller)?;
+        let mut operation = SurfaceAction::watch(&worker, handle.id(), self.wait_ms)?;
         let surface = paneflow_layout::SurfaceId(handle.id());
         let mut context = InvokeContext {
             origin: Some("script".into()),
@@ -67,23 +50,17 @@ impl Invocation {
             client_id: caller.client_id.clone(),
             ..InvokeContext::default()
         };
-        let grant = worker.acting.start_with_surface_grant(
+        operation.grant = Some(worker.acting.start_with_surface_grant(
             caller.principal.clone(),
             Some(caller.connection),
             &mut context,
             Some(SurfaceGrant {
-                lifetime: Arc::clone(&lifetime),
+                lifetime: Arc::clone(&operation.lifetime),
                 departure,
                 host: Arc::downgrade(worker.core.host()),
-                client: client.clone(),
+                client: client.to_owned(),
             }),
-        );
-        let operation = SurfaceAction {
-            worker: Arc::downgrade(&worker),
-            lifetime,
-            grant,
-            watch,
-        };
+        ));
         handle
             .event_worker_for(caller)
             .map_err(|error| error.message)?;
@@ -98,20 +75,96 @@ impl Invocation {
             operation,
         ))
     }
+
+    pub(super) fn resolve_creator(
+        self,
+        handle: &SurfaceHandle,
+        caller: &SurfaceCaller,
+    ) -> Result<(Value, SurfaceAction), String> {
+        let (worker, _) = action_caller(handle, caller)?;
+        let operation = SurfaceAction::watch(&worker, handle.id(), self.wait_ms)?;
+        let described = handle.surface_type();
+        let (creator, name) = self.name.split_once('.').ok_or("expected creator.action")?;
+        if creator != described.name {
+            return Err("a creator action must belong to this block's creator".into());
+        }
+        let mut matches = described.api.methods.iter().flat_map(|(method, info)| {
+            info.actions
+                .iter()
+                .filter(move |action| action.name == name)
+                .map(move |action| (method, info, action))
+        });
+        let (method, info, action) = matches
+            .next()
+            .ok_or("unknown action for this block's creator")?;
+        if matches.next().is_some() {
+            return Err("the creator action name matches more than one declaration".into());
+        }
+        if !self.args.is_empty() {
+            return Err("this creator action takes only its fixed arguments".into());
+        }
+        let params = Value::Object(action.args.clone().unwrap_or_default());
+        paneflow_api::schema::validate(&info.input_schema, &params)
+            .map_err(|error| format!("{method}: {error}"))?;
+        action_caller(handle, caller)?;
+        Ok((
+            json!({"creator_action":{"method":method,"args":params}}),
+            operation,
+        ))
+    }
+}
+
+fn action_caller<'a>(
+    handle: &SurfaceHandle,
+    caller: &'a SurfaceCaller,
+) -> Result<(Arc<Worker>, &'a str), String> {
+    if caller.principal != Principal::Window {
+        return Err("only a window can authorize this surface action".into());
+    }
+    let worker = handle
+        .event_worker_for(caller)
+        .map_err(|error| error.message)?;
+    let client = caller
+        .client_id
+        .as_deref()
+        .filter(|client| worker.core.host().client_connected(client))
+        .ok_or("the action's window is no longer connected")?;
+    crate::authority::refuse_in_sandbox(&worker, &caller.principal, "a surface action")
+        .map_err(|error| error.message)?;
+    Ok((worker, client))
 }
 
 pub(super) struct SurfaceAction {
     worker: Weak<Worker>,
     pub(super) lifetime: Arc<ActionLifetime>,
-    grant: String,
+    grant: Option<String>,
     watch: u64,
+}
+
+impl SurfaceAction {
+    fn watch(worker: &Arc<Worker>, surface: u64, wait_ms: u64) -> Result<Self, String> {
+        let wait = Duration::from_millis(wait_ms);
+        if wait.is_zero() || wait > SURFACE_CALLBACK_WAIT {
+            return Err("the action must fit within the Lua callback deadline".into());
+        }
+        let lifetime = Arc::new(ActionLifetime::new(wait));
+        let watch = worker.events.watch_surface_action(surface, &lifetime);
+        Ok(Self {
+            worker: Arc::downgrade(worker),
+            lifetime,
+            grant: None,
+            watch,
+        })
+    }
 }
 
 impl Drop for SurfaceAction {
     fn drop(&mut self) {
         self.lifetime.cancel();
         if let Some(worker) = self.worker.upgrade() {
-            worker.acting.end(&self.grant);
+            if let Some(grant) = &self.grant {
+                worker.acting.end(grant);
+            }
             worker.events.unwatch_surface_action(self.watch);
         }
     }

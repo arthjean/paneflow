@@ -275,6 +275,7 @@ function paneflow.host(host) end
 ---@field env? table<string, string>
 ---@field settings? table
 ---@field invoke_actions? string[] Configuration actions this Lua module may invoke during an authenticated window's surface method.
+---@field invoke_creator_actions? string[] Qualified actions of its own creator this module may invoke during an authenticated window's surface method.
 ---@field enabled? boolean
 ---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 

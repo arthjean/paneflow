@@ -932,6 +932,149 @@ fn a_lua_surface_invokes_only_configured_actions_until_its_caller_or_view_closes
 }
 
 #[test]
+fn a_lua_surface_invokes_only_named_actions_of_its_own_creator() {
+    let (home, _) = setup(
+        r#"
+        local function probe(self, args, caller)
+            self.cache.hits = (self.cache.hits or 0) + 1
+            local _, nested = paneflow.call('surface.describe')
+            return { block = self.id, client = caller.client_id, message = args.message, nested = nested }
+        end
+        paneflow.surface_type {
+            name = 'list',
+            create = function(self)
+                local _, reason = paneflow.invoke('list.inspect')
+                self.cache.creation = reason
+            end,
+            draw = function() end,
+            methods = {
+                read = {
+                    args = { message = 'string' },
+                    actions = {
+                        { name = 'inspect', title = 'Inspect', args = { message = 'fixed' } },
+                        { name = 'invalid', title = 'Invalid', args = { message = 3 } },
+                        { name = 'denied', title = 'Denied' },
+                    },
+                    run = probe,
+                },
+                count = {
+                    actions = { { name = 'count', title = 'Count' } },
+                    run = function(self) return { count = self.cache.hits or 0 } end,
+                },
+                invoke = function(self, args)
+                    local action, reason = paneflow.invoke(args.name, args.values)
+                    local described = paneflow.call('surface.describe')
+                    return { action = action, reason = reason, hits = self.cache.hits or 0,
+                             creation = self.cache.creation,
+                             described = described and described.surface.surface_id }
+                end,
+            },
+        }
+        paneflow.surface_type {
+            name = 'other',
+            draw = function() end,
+            methods = {
+                read = {
+                    args = { message = 'string' },
+                    actions = { { name = 'inspect', title = 'Inspect', args = { message = 'other' } } },
+                    run = probe,
+                },
+                hits = function(self) return { count = self.cache.hits or 0 } end,
+            },
+        }
+    "#,
+    );
+    std::fs::write(
+        home.path().join("init.lua"),
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list',
+            invoke_creator_actions = { 'list.inspect', 'list.count', 'list.invalid', 'list.Inspect',
+                                       'list.read', 'other.inspect' },
+        }
+    "#,
+    )
+    .unwrap();
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let mut requester = connect(home.path());
+    assert_ne!(owner.client_id(), requester.client_id());
+    until("the creator action plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut owner, home.path());
+    let surface = create(&mut owner, terminal, "list.plain");
+    let other = create(&mut owner, terminal, "other.plain");
+    let invoke = |client: &mut Control, name: &str, values: Value| {
+        call(
+            client,
+            "surface.call",
+            json!({"surface_id":surface,"method":"invoke","args":{"name":name,"values":values}}),
+        )
+    };
+    let fixed = invoke(&mut requester, "list.inspect", json!(null));
+    assert_eq!(
+        fixed["action"],
+        json!({"block":surface.to_string(),"client":requester.client_id(),"message":"fixed",
+               "nested":"no authenticated surface call is active"})
+    );
+    assert_eq!(fixed["creation"], "no authenticated surface call is active");
+    assert_eq!(fixed["described"], surface);
+    assert_eq!(fixed["hits"], 1);
+    let counted = invoke(&mut requester, "list.count", json!(null));
+    assert_eq!(counted["action"]["count"], 1);
+    assert_eq!(counted["hits"], 1);
+
+    for (name, args, reason) in [
+        (
+            "list.inspect",
+            json!({"message":"override"}),
+            "fixed arguments",
+        ),
+        ("list.count", json!({"extra":true}), "fixed arguments"),
+        ("list.invalid", json!(null), "message"),
+        ("other.inspect", json!(null), "this block's creator"),
+        ("list.Inspect", json!(null), "unknown action"),
+        ("list.read", json!(null), "unknown action"),
+        ("list.denied", json!(null), "not been granted"),
+    ] {
+        let refused = invoke(&mut requester, name, args);
+        assert!(refused["action"].is_null(), "{refused}");
+        assert!(
+            refused["reason"].as_str().unwrap().contains(reason),
+            "{refused}"
+        );
+        assert_eq!(refused["hits"], 1);
+    }
+    assert_eq!(
+        call(
+            &mut owner,
+            "surface.call",
+            json!({"surface_id":other,"method":"hits"})
+        )["count"],
+        0
+    );
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":surface,"undoable_for_secs":60}),
+    );
+    let closed = requester
+        .call(
+            "surface.call",
+            json!({"surface_id":surface,"method":"invoke","args":{"name":"list.inspect"}}),
+        )
+        .unwrap();
+    assert!(closed["error"].is_object(), "{closed}");
+    assert_eq!(
+        call(&mut owner, "client.undo_close", json!({}))["surface_id"],
+        surface
+    );
+    assert_eq!(invoke(&mut owner, "list.inspect", Value::Null)["hits"], 2);
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_event_wait_observes_only_its_live_surface() {
     let (home, _) = setup(
         r#"

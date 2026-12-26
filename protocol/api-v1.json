@@ -19559,6 +19559,14 @@
       "owner": "window",
       "params": {
         "$defs": {
+          "KeyAction": {
+            "enum": [
+              "press",
+              "repeat",
+              "release"
+            ],
+            "type": "string"
+          },
           "WriteScope": {
             "enum": [
               "workspace",
@@ -19569,6 +19577,17 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/KeyAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Key event: press (default), repeat or release"
+          },
           "keystroke": {
             "description": "Dash-separated key such as escape, ctrl-c or alt-f; required, and never one that submits a line",
             "type": [
@@ -19622,7 +19641,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Send a named key such as escape or ctrl-c to a surface."
+      "summary": "Send a press, repeat or release for a named key to a surface. A release may produce no bytes in the current terminal mode."
     },
     {
       "audience": "anyone",
@@ -34156,6 +34175,13 @@
             ],
             "description": "The text of an input, the id or the list of ids of a pick, or {text} for typed text a pick accepted"
           },
+          "answered_by": {
+            "description": "The authenticated window that accepted the reply, disclosed only to the requesting connection",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "detail": {
             "description": "Why the prompt failed, for status failed only",
             "type": [
@@ -34291,6 +34317,13 @@
               }
             ],
             "description": "The text of an input, the id or the list of ids of a pick, or {text} for typed text a pick accepted"
+          },
+          "answered_by": {
+            "description": "The authenticated window that accepted the reply, disclosed only to the requesting connection",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "detail": {
             "description": "Why the prompt failed, for status failed only",
@@ -37718,6 +37751,34 @@
       "owner": "worker",
       "params": {
         "$defs": {
+          "LayoutGuard": {
+            "additionalProperties": false,
+            "properties": {
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tab_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "workspace_id"
+            ],
+            "type": "object"
+          },
           "LayoutOp": {
             "description": "One layout operation, named by its op field: split, close_pane, focus_pane, rename_surface, set_ratios, bind_session and the others of paneflow-layout, with the ids it acts on. A pane field takes a slot id, which names everything at that place, or the id of one pane; the pane a client creates names a new slot, and each surface it lists becomes one pane of it",
             "type": "object"
@@ -37726,6 +37787,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "guards": {
+            "description": "With ops, require surfaces the batch closes or renames to still be in their requested workspaces or tabs",
+            "items": {
+              "$ref": "#/$defs/LayoutGuard"
+            },
+            "type": "array"
+          },
           "idempotency_key": {
             "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
             "type": [

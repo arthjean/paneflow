@@ -201,6 +201,7 @@ pub(super) struct Connection {
     state: Arc<Mutex<State>>,
     scoped: bool,
     invoke_actions: BTreeSet<String>,
+    invoke_creator_actions: BTreeSet<String>,
     session: Mutex<Option<StdioSession>>,
     data: Data,
     _scratch: tempfile::TempDir,
@@ -213,6 +214,7 @@ impl Connection {
         scratch: tempfile::TempDir,
         scoped: bool,
         invoke_actions: BTreeSet<String>,
+        invoke_creator_actions: BTreeSet<String>,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
     ) -> Result<(Arc<Self>, Welcome), String> {
         let data = Data::listen().map_err(|error| error.to_string())?;
@@ -235,6 +237,7 @@ impl Connection {
             })),
             scoped,
             invoke_actions,
+            invoke_creator_actions,
             session: Mutex::new(Some(session)),
             data,
             _scratch: scratch,
@@ -604,6 +607,21 @@ impl Connection {
         let call_id = action.call_id;
         let request = action.id;
         let invocation = Invocation::from_action(action)?;
+        if self.invoke_creator_actions.contains(&invocation.name) {
+            let (dispatch, operation) = invocation.resolve_creator(&handle, &caller)?;
+            self.register_operation(block, call_id, ScopedOperation::Invoke(operation))?;
+            let result = self.finish_operation(
+                call_id,
+                block,
+                request,
+                dispatch,
+                "the surface action ended",
+            );
+            if result.is_err() {
+                self.cancel_operation(call_id);
+            }
+            return result;
+        }
         if !self.invoke_actions.contains(&invocation.name) {
             return Err("this Lua plugin has not been granted that action".into());
         }

@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use mlua::{HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value, VmState};
+use mlua::{Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value, VmState};
 use paneflow_plugin::protocol::{Creator, Flavor};
 use paneflow_plugin::{CallScope, Context};
 
@@ -52,7 +52,13 @@ struct Deadline {
 
 type Scope = Rc<Cell<Option<Deadline>>>;
 
-type ServerCall = (CallScope, Context);
+pub(super) struct ServerCall {
+    pub scope: CallScope,
+    pub context: Context,
+    pub methods: Table,
+    pub this: Table,
+    pub caller: Option<serde_json::Value>,
+}
 
 pub(super) struct Vm {
     pub lua: Lua,
@@ -154,9 +160,9 @@ impl Vm {
         table.set("wait", wait).map_err(display)?;
         let current = Rc::clone(&server_call);
         let deadline = Rc::clone(&soft);
-        let invoke = lua
-            .create_function(move |lua, (name, args): (String, Value)| {
-                match invoke_config_action(lua, &current, &deadline, name, args) {
+        let invoke =
+            lua.create_function(move |lua, (name, args): (String, Value)| {
+                match invoke_surface_action(lua, &current, &deadline, name, args) {
                     Ok(result) => Ok(MultiValue::from_iter([crate::json::to_lua(lua, &result)?])),
                     Err(error) => crate::api::failure(lua, &error),
                 }
@@ -334,12 +340,7 @@ fn describe_surface(
     args: Value,
 ) -> Result<serde_json::Value, CallError> {
     let active = server_call.borrow();
-    let (scope, context) = active.as_ref().ok_or_else(|| {
-        CallError::new(
-            "no authenticated surface call is active",
-            CallError::UNAVAILABLE,
-        )
-    })?;
+    let active = active.as_ref().ok_or_else(no_active_call)?;
     if method != "surface.describe" {
         return Err(CallError::new(
             "only surface.describe of this block is available during the call",
@@ -359,8 +360,9 @@ fn describe_surface(
             CallError::UNAVAILABLE,
         ));
     }
-    scope
-        .describe(context, remaining)
+    active
+        .scope
+        .describe(&active.context, remaining)
         .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
 }
 
@@ -372,12 +374,7 @@ fn wait_for_surface_rename(
     seconds: Option<f64>,
 ) -> Result<Option<serde_json::Value>, CallError> {
     let active = server_call.borrow();
-    let (scope, context) = active.as_ref().ok_or_else(|| {
-        CallError::new(
-            "no authenticated surface call is active",
-            CallError::UNAVAILABLE,
-        )
-    })?;
+    let active = active.as_ref().ok_or_else(no_active_call)?;
     if event != "surface.renamed" {
         return Err(CallError::new(
             "only surface.renamed of this block is available during the call",
@@ -406,8 +403,9 @@ fn wait_for_surface_rename(
     if wait_ms == 0 {
         return Ok(None);
     }
-    scope
-        .wait_for_surface_rename(context, wait_ms, remaining)
+    active
+        .scope
+        .wait_for_surface_rename(&active.context, wait_ms, remaining)
         .map(|mut reply| reply.get_mut("event").map(serde_json::Value::take))
         .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
 }
@@ -421,20 +419,23 @@ fn callback_remaining(deadline: &Scope) -> Duration {
     remaining
 }
 
-fn invoke_config_action(
+fn no_active_call() -> CallError {
+    CallError::new(
+        "no authenticated surface call is active",
+        CallError::UNAVAILABLE,
+    )
+}
+
+fn invoke_surface_action(
     lua: &Lua,
     server_call: &RefCell<Option<ServerCall>>,
     deadline: &Scope,
     name: String,
     args: Value,
 ) -> Result<serde_json::Value, CallError> {
-    let active = server_call.borrow();
-    let (scope, context) = active.as_ref().ok_or_else(|| {
-        CallError::new(
-            "no authenticated surface call is active",
-            CallError::UNAVAILABLE,
-        )
-    })?;
+    if server_call.borrow().is_none() {
+        return Err(no_active_call());
+    }
     let args = match args {
         Value::Nil => serde_json::Map::new(),
         Value::Table(table) if table.is_empty() => serde_json::Map::new(),
@@ -455,10 +456,64 @@ fn invoke_config_action(
             CallError::UNAVAILABLE,
         ));
     }
-    scope
-        .invoke_action(context, name, args, remaining)
-        .map(|mut reply| reply["result"].take())
-        .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
+    let mut reply = {
+        let borrowed = server_call.borrow();
+        let active = borrowed.as_ref().ok_or_else(no_active_call)?;
+        active
+            .scope
+            .invoke_action(&active.context, name, args, remaining)
+            .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))?
+    };
+    match reply.get_mut("creator_action") {
+        Some(dispatch) => run_creator_action(lua, server_call, deadline, dispatch.take()),
+        None => Ok(reply["result"].take()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CreatorDispatch {
+    method: String,
+    args: serde_json::Value,
+}
+
+fn run_creator_action(
+    lua: &Lua,
+    server_call: &RefCell<Option<ServerCall>>,
+    deadline: &Scope,
+    dispatch: serde_json::Value,
+) -> Result<serde_json::Value, CallError> {
+    if callback_remaining(deadline).is_zero() {
+        return Err(CallError::new(
+            "the Lua callback has expired",
+            CallError::UNAVAILABLE,
+        ));
+    }
+    let run = |active: &ServerCall| -> Result<_, String> {
+        let call: CreatorDispatch = serde_json::from_value(dispatch).map_err(|e| e.to_string())?;
+        let method = declared_method(&active.methods, &call.method)?;
+        let args = crate::json::to_lua(lua, &call.args).map_err(display)?;
+        let caller = crate::json::to_lua(
+            lua,
+            active.caller.as_ref().unwrap_or(&serde_json::Value::Null),
+        )
+        .map_err(display)?;
+        let result = method
+            .call((active.this.clone(), args, caller))
+            .map_err(display)?;
+        crate::json::to_json(lua, &result)
+    };
+    let active = server_call.take().ok_or_else(no_active_call)?;
+    let result = run(&active);
+    server_call.replace(Some(active));
+    result.map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
+}
+
+pub(super) fn declared_method(methods: &Table, name: &str) -> Result<Function, String> {
+    match methods.raw_get(name).map_err(display)? {
+        Value::Function(method) => Ok(method),
+        Value::Table(method) => method.raw_get("run").map_err(display),
+        _ => Err(format!("unknown Lua surface method {name}")),
+    }
 }
 
 fn method_schema(

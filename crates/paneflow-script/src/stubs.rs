@@ -510,8 +510,9 @@ function paneflow.log(level, message) end
 paneflow.action = {}
 
 ---Run an action with arguments inside an action or a script; nil and a message when it fails.
----A Lua surface method can only invoke configuration actions explicitly listed in its plugin
----declaration. It acts through the authenticated window, and the wait ends with the callback or surface.
+---A Lua surface method can invoke configuration actions or actions of its own creator explicitly
+---allowed by its plugin declaration. It acts through the authenticated window, within the callback.
+---A creator action uses its qualified creator.action name and keeps any arguments fixed by its declaration.
 ---@param name string
 ---@param args table?
 ---@return any value

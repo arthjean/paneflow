@@ -16,7 +16,7 @@ use paneflow_plugin::{Block, CallScope, Context};
 use serde_json::{Map, Value, json};
 
 use super::frame::{ENTER, Frame, LEAVE};
-use super::vm::{Failure, Source, Vm};
+use super::vm::{Failure, ServerCall, Source, Vm, declared_method};
 use super::widgets::Field;
 
 const DRAW: Duration = Duration::from_millis(250);
@@ -464,21 +464,21 @@ impl Actor {
             .spec
             .raw_get("methods")
             .map_err(|error| error.to_string())?;
-        let function = match methods.raw_get(name).map_err(|error| error.to_string())? {
-            LuaValue::Function(method) => method,
-            LuaValue::Table(method) => method
-                .raw_get::<Function>("run")
-                .map_err(|error| error.to_string())?,
-            _ => return Err(format!("unknown Lua surface method {name}")),
-        };
+        let function = declared_method(&methods, name)?;
         let args = crate::json::to_lua(&self.vm.lua, &Value::Object(args))
             .map_err(|error| error.to_string())?;
-        let caller = crate::json::to_lua(&self.vm.lua, &caller.unwrap_or(Value::Null))
-            .map_err(|error| error.to_string())?;
-        self.vm
-            .set_server_call(scope.map(|scope| (scope, self.context.clone())));
+        let caller_value =
+            crate::json::to_lua(&self.vm.lua, caller.as_ref().unwrap_or(&Value::Null))
+                .map_err(|error| error.to_string())?;
+        self.vm.set_server_call(scope.map(|scope| ServerCall {
+            scope,
+            context: self.context.clone(),
+            methods,
+            this: self.this.clone(),
+            caller,
+        }));
         let result = self.vm.call(name, CALL, || {
-            function.call((self.this.clone(), args, caller))
+            function.call((self.this.clone(), args, caller_value))
         });
         self.vm.set_server_call(None);
         let payload = self.complete(result)?;

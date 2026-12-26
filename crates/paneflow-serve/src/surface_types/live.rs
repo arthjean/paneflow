@@ -387,6 +387,10 @@ impl SurfaceHandle {
         self.surface
     }
 
+    pub(crate) fn surface_type(&self) -> &SurfaceType {
+        &self.described
+    }
+
     pub(crate) fn event_worker_for(
         &self,
         caller: &SurfaceCaller,

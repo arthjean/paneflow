@@ -165,6 +165,7 @@ fn launch(
         scratch,
         declaration.lua_source.is_some(),
         declaration.invoke_actions.clone(),
+        declaration.invoke_creator_actions.clone(),
         starting,
     )?;
     let drivers = welcome
