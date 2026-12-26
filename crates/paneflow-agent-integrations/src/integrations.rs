@@ -2431,19 +2431,12 @@ mod tests {
     }
 
     #[test]
-    fn the_conductor_skill_states_the_cli_surface_and_names_no_fence_and_no_mcp_tool() {
+    fn the_conductor_skill_reads_the_installed_binaries_guide() {
         let skill = CONDUCTOR_SKILL_SOURCE.replace("\r\n", "\n");
-        for verb in [
-            "paneflow send reviewer",
-            "paneflow ask",
-            "paneflow do deploy env=staging --wait 20s",
-            "paneflow do --resume",
-            "paneflow actions",
-            "paneflow api describe",
-        ] {
-            assert!(skill.contains(verb), "missing {verb:?}");
-        }
+        assert!(skill.contains("paneflow api guide"));
         for name in [
+            "paneflow send",
+            "paneflow do",
             "list_panes",
             "read_pane",
             "search_pane",

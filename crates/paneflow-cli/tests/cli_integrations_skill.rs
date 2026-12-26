@@ -49,7 +49,7 @@ fn installing_codex_puts_the_conductor_skill_where_codex_and_gemini_read_skills(
         )),
         "{frontmatter}"
     );
-    assert!(text.contains("paneflow send"), "{text}");
+    assert!(text.contains("paneflow api guide"), "{text}");
 
     std::fs::write(&skill, "my own notes\n").unwrap();
     let refreshed = integrations(home.path(), &["install", "codex"]);

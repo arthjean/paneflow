@@ -976,6 +976,81 @@ fn a_detached_terminal_is_listed_and_closed_from_the_command_line() {
 }
 
 #[test]
+fn the_installed_agent_guide_opens_a_browser_on_the_selected_server() {
+    let local = configured_home(json!({}));
+    let guide = ok_text(local.path(), &["api", "guide"]);
+    assert!(guide.contains(&format!(
+        "API revision {}",
+        paneflow_api::history::API_REVISION
+    )));
+    let endpoint = paneflow_home::host_endpoint_path(local.path());
+    assert!(
+        paneflow_host::HostClient::connect_within(
+            &endpoint,
+            &paneflow_host::protocol::ClientHello::local("agent-guide-check"),
+            Duration::from_secs(2),
+        )
+        .is_err()
+    );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let remote = configured_home(json!({
+        "server":{"allow_anonymous":true,"listen":[format!("tcp://{address}")]}
+    }));
+    let far = start_remote_server(remote.path());
+    let here = ServerProcess::start(local.path());
+    ok(
+        local.path(),
+        &[
+            "new",
+            "--name",
+            "local",
+            "--cwd",
+            local.path().to_str().unwrap(),
+        ],
+    );
+    ok(
+        remote.path(),
+        &[
+            "new",
+            "--name",
+            "remote",
+            "--cwd",
+            remote.path().to_str().unwrap(),
+        ],
+    );
+    let endpoint = format!("ws://{address}");
+    let saved = ok(local.path(), &["hosts", "add", "studio", &endpoint]);
+    let host = saved["host"]["id"].as_str().expect("the saved server ID");
+    let surfaces = ok(local.path(), &["ls"]);
+    let surface = surfaces["surfaces"][0]["surface_id"].as_u64().unwrap();
+    let example = guide
+        .lines()
+        .find(|line| line.starts_with("paneflow api call surface.create "))
+        .expect("the guide's browser command")
+        .replace("HOST_ID", host)
+        .replace("TAB_SURFACE_ID", &surface.to_string());
+    let args: Vec<_> = example.split_whitespace().skip(1).collect();
+    let created = ok(local.path(), &args);
+    let browser = created["surface_id"].as_u64().unwrap();
+    let described = ok(
+        local.path(),
+        &[
+            "api",
+            "call",
+            "surface.describe",
+            &format!("surface_id={browser}"),
+        ],
+    );
+    assert_eq!(described["surface"]["variant"], "files.browser");
+    assert_eq!(described["surface"]["host"], host);
+    here.stop();
+    far.stop();
+}
+
+#[test]
 fn forward_open_keeps_serving_after_the_command_exits_and_closes_by_id() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
