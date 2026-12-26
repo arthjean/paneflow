@@ -6,8 +6,7 @@ use paneflow_api::methods::NoParams;
 use paneflow_api::methods::surface::SplitDirection;
 use paneflow_api::methods::surface_type::{
     AvailableAction, AvailableActions, CallParams, CreateParams, Created, Described, DetachParams,
-    Detached, OpenRank, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList,
-    SurfaceIdParams,
+    Detached, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList, SurfaceIdParams,
 };
 use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
@@ -39,7 +38,11 @@ fn not_found(message: String) -> ServeError {
     }
 }
 
-fn check(schema: Option<&Value>, given: &Map<String, Value>, what: &str) -> Result<(), ServeError> {
+pub(super) fn check(
+    schema: Option<&Value>,
+    given: &Map<String, Value>,
+    what: &str,
+) -> Result<(), ServeError> {
     let Some(schema) = schema else {
         return if given.is_empty() {
             Ok(())
@@ -307,56 +310,6 @@ pub(crate) fn create(
     let caller = caller(worker, &call);
     let (known, definition) = defined(worker, call.params, call.authority)?;
     create_local(worker, &state, destination, &known, definition, caller)
-}
-
-pub(super) fn open_file(
-    worker: &Arc<Worker>,
-    anchor: u64,
-    path: &Path,
-) -> Result<Value, ServeError> {
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    let options: Map<String, Value> =
-        Map::from_iter([("path".into(), Value::String(paneflow_files::shown(path)))]);
-    let catalogue = worker.surfaces.list();
-    for rank in [OpenRank::Default, OpenRank::Fallback] {
-        for kind in &catalogue.types {
-            let Some(known) = worker.surfaces.get(&kind.name) else {
-                continue;
-            };
-            if kind.process || known.check_available().is_err() {
-                continue;
-            }
-            for variant in &kind.variants {
-                let opens_it = variant.open.iter().any(|format| {
-                    format.rank == rank
-                        && format.types.iter().any(|name| {
-                            name.eq_ignore_ascii_case(ext)
-                                || (rank == OpenRank::Fallback
-                                    && matches!(name.as_str(), "*" | "*/*"))
-                        })
-                });
-                if !opens_it || check(variant.options_schema.as_ref(), &options, "options").is_err()
-                {
-                    continue;
-                }
-                let definition = known.driver.define(variant, options.clone())?;
-                return create_local(
-                    worker,
-                    &worker.layout.current_state(),
-                    Destination::Pane(Some(anchor), None),
-                    &known,
-                    definition,
-                    None,
-                );
-            }
-        }
-    }
-    Err(ServeError::invalid_params(
-        "no viewer is registered for this file",
-    ))
 }
 
 fn create_local(
@@ -756,7 +709,7 @@ pub(crate) fn api_call(worker: &Arc<Worker>, params: &Value) -> Option<(&'static
     Some((method, Value::Object(args)))
 }
 
-fn caller<P>(worker: &Worker, call: &Call<'_, P>) -> Option<SurfaceCaller> {
+pub(super) fn caller<P>(worker: &Worker, call: &Call<'_, P>) -> Option<SurfaceCaller> {
     (call.connection != crate::layout_authority::ConnectionId::INTERNAL).then(|| SurfaceCaller {
         client_id: worker.client_of(call.connection),
         principal: call.authority.principal.clone(),

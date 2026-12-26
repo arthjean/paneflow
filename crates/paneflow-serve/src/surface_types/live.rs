@@ -390,7 +390,7 @@ impl SurfaceHandle {
         {
             return Err(not_running(self.surface));
         }
-        super::methods::open_file(&worker, self.surface, path)
+        super::file_open::from_surface(&worker, self.surface, path)
     }
 
     pub fn emit(&self, name: &str, payload: Value) -> Result<(), ServeError> {

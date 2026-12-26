@@ -32579,7 +32579,9 @@
                         "many": false,
                         "rank": "default",
                         "types": [
-                          "md"
+                          "text/markdown",
+                          "md",
+                          "markdown"
                         ]
                       }
                     ],
@@ -32596,7 +32598,8 @@
                     },
                     "title": "Markdown",
                     "ui": [
-                      "document"
+                      "document",
+                      "terminal"
                     ],
                     "variant": "document.markdown"
                   }
@@ -32676,10 +32679,10 @@
               "rank": {
                 "$ref": "#/$defs/OpenRank",
                 "default": "default",
-                "description": "fallback variants open a file only when no default variant claims it"
+                "description": "Default claims come before fallback claims of the same specificity"
               },
               "types": {
-                "description": "File extensions without a dot, such as md",
+                "description": "Media types such as text/csv, image/*, or */*. Existing file extension claims are also accepted.",
                 "items": {
                   "type": "string"
                 },
@@ -32969,6 +32972,198 @@
       "examples": [
         {
           "params": {
+            "items": [
+              {
+                "path": "/home/me/report.csv"
+              }
+            ],
+            "surface_id": 7
+          },
+          "result": {
+            "mime": "text/csv",
+            "revision": 45,
+            "surface_id": 9,
+            "variant": "viewer.file"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "surface.open",
+      "ordered": true,
+      "owner": "worker",
+      "params": {
+        "$defs": {
+          "OpenItem": {
+            "additionalProperties": false,
+            "properties": {
+              "host_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OpenKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "mime": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "size": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "OpenKind": {
+            "enum": [
+              "file",
+              "directory"
+            ],
+            "type": "string"
+          },
+          "SplitDirection": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SplitDirection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "idempotency_key": {
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/OpenItem"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "type": "array"
+          },
+          "surface_id": {
+            "description": "The visible surface to split. Uses the focused pane when absent.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "with": {
+            "description": "Only try this variant, even without a matching type claim.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "description": "The workspace to open in, or the active workspace when absent.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "OpenParams",
+        "type": "object"
+      },
+      "reply": "async",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "mime": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "variant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "surface_id",
+          "variant",
+          "mime",
+          "revision"
+        ],
+        "title": "Opened",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Open files or directories in a surface chosen by media type."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "direction": "vertical",
             "options": {
               "path": "/home/me/project/README.md"
@@ -32979,7 +33174,7 @@
           "result": {
             "pane_id": 10,
             "revision": 43,
-            "session": null,
+            "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
             "surface_id": 9,
             "tab_id": 3,
             "type": "document",

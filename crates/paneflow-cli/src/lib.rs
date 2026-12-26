@@ -73,6 +73,7 @@ const VERBS: &[&str] = &[
     "actions",
     "config",
     "ls",
+    "open",
     "read",
     "search",
     "ps",
@@ -359,6 +360,19 @@ enum Commands {
         about = "Install and check Paneflow's terminal description"
     )]
     Terminfo(terminfo_cmd::TerminfoCommand),
+    #[command(about = "Open files in a new pane using the server's file opener")]
+    Open {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<std::path::PathBuf>,
+        #[arg(long = "from", value_name = "PANE", help = TARGET_HELP)]
+        opener: Option<String>,
+        #[arg(long = "with", value_name = "VARIANT")]
+        variant: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+        #[arg(long, value_parser = ["horizontal", "vertical"])]
+        direction: Option<String>,
+    },
     #[command(alias = "list_panes", about = "List the panes of the active workspace")]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
@@ -993,6 +1007,39 @@ const CLIENT_NAME: &str = "paneflow-cli";
 
 fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
     match command {
+        Commands::Open {
+            paths,
+            opener,
+            variant,
+            index,
+            direction,
+        } => {
+            let surface_id = match opener {
+                Some(opener) => Some(serde_json::json!(selector::resolve_in_layout(
+                    client, &opener
+                )?)),
+                None => std::env::var("PANEFLOW_SURFACE_ID")
+                    .ok()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .map(|id| serde_json::json!(id)),
+            };
+            let items = paths
+                .into_iter()
+                .map(|path| {
+                    let path = std::path::absolute(path)
+                        .map_err(|error| CliError::runtime(error.to_string()))?;
+                    let path = path
+                        .to_str()
+                        .ok_or_else(|| CliError::runtime("the file path is not UTF-8"))?;
+                Ok(serde_json::json!({"path":path, "host_id":paneflow_host::machine::host_id()}))
+                })
+                .collect::<Result<Vec<_>, CliError>>()?;
+            let opened = client.call("surface.open", serde_json::json!({
+                "surface_id":surface_id, "with":variant, "items":items, "index":index, "direction":direction,
+            }))?;
+            print_json(&opened)?;
+            Ok(EXIT_OK)
+        }
         Commands::Ls {
             human,
             json: _,

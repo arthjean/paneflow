@@ -8,6 +8,7 @@ pub(crate) const KEY_DESCRIPTION: &str = "Makes the call safe to send again: a r
 pub const METHODS: &[&str] = &[
     "layout.apply",
     "surface.create",
+    "surface.open",
     "surface.split",
     "workspace.create",
     "workspace.restore_layout",

@@ -917,6 +917,7 @@ fn a_browser_opens_markdown_beside_it_through_the_registered_viewer() {
             .cloned()
     });
     assert_eq!(&opened["tab_id"], tab);
+    assert_ne!(opened["pane_id"], described["surface"]["pane_id"]);
     assert_eq!(opened["ui"][0], "document");
 }
 

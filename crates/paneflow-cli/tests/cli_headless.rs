@@ -109,6 +109,52 @@ fn printed_line(home: &Path, target: &str, wanted: &str) {
 }
 
 #[test]
+fn open_puts_a_relative_markdown_file_beside_the_named_pane() {
+    let home = configured_home(json!({}));
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("notes.md"), "# Opened from the CLI\n").unwrap();
+    let _server = support::InProcessServer::start(home.path());
+    let workspace = ok(home.path(), &["new", "--name", "Open proof"]);
+    let initial = ok(home.path(), &["ls", "--json"]);
+    let anchor = initial["surfaces"][0]["surface_id"].as_u64().unwrap();
+    let target = format!("surface:{anchor}");
+    let launched = command(home.path(), &["open", "notes.md", "--from", &target])
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert!(
+        launched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&launched.stderr)
+    );
+    let opened: Value = serde_json::from_slice(&launched.stdout).unwrap();
+    assert_eq!(opened["variant"], "document.markdown");
+    let listing = ok(home.path(), &["ls", "--json"]);
+    let surface = listing["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["surface_id"] == opened["surface_id"])
+        .unwrap();
+    assert_eq!(surface["workspace_id"], workspace["workspace_id"]);
+    assert_eq!(surface["tab_id"], initial["surfaces"][0]["tab_id"]);
+    assert_eq!(listing["pane_count"], 2);
+    let target = format!("surface:{}", opened["surface_id"]);
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let (_, text, _) = paneflow(home.path(), &["read", &target]);
+        if text.contains("Opened from the CLI") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the opened Markdown never drew: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[test]
 fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
     let home = configured_home(json!({}));
     let work = tempfile::tempdir().unwrap();

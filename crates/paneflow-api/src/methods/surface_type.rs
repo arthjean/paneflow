@@ -20,16 +20,88 @@ pub enum OpenRank {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpenFormat {
-    #[schemars(description = "File extensions without a dot, such as md")]
+    #[schemars(
+        description = "Media types such as text/csv, image/*, or */*. Existing file extension claims are also accepted."
+    )]
     pub types: Vec<String>,
     #[serde(default)]
-    #[schemars(
-        description = "fallback variants open a file only when no default variant claims it"
-    )]
+    #[schemars(description = "Default claims come before fallback claims of the same specificity")]
     pub rank: OpenRank,
     #[serde(default)]
     #[schemars(description = "Whether one surface opens several files at once")]
     pub many: bool,
+}
+
+pub const MAX_OPEN_ITEMS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenKind {
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OpenKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenParams {
+    #[schemars(length(min = 1, max = 4096))]
+    pub items: Vec<OpenItem>,
+    #[serde(default)]
+    pub index: usize,
+    #[schemars(description = "The visible surface to split. Uses the focused pane when absent.")]
+    pub surface_id: Option<u64>,
+    #[schemars(description = "The workspace to open in, or the active workspace when absent.")]
+    pub workspace_id: Option<u64>,
+    #[schemars(description = "Only try this variant, even without a matching type claim.")]
+    pub with: Option<String>,
+    pub direction: Option<SplitDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Opened {
+    pub surface_id: u64,
+    pub variant: String,
+    pub mime: String,
+    pub revision: u64,
+}
+
+method! {
+    OpenItems {
+        name: "surface.open",
+        summary: "Open files or directories in a surface chosen by media type.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Async,
+        ordered: true,
+        notes: &["Only the selected item needs a readable absolute path. The winning surface is placed beside the opener and takes focus."],
+        params: OpenParams,
+        result: Opened,
+        examples: [({"surface_id": 7, "items": [{"path": "/home/me/report.csv"}]} => {
+            "surface_id": 9, "variant": "viewer.file", "mime": "text/csv", "revision": 45
+        })],
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -416,10 +488,10 @@ method! {
                     "title": "Markdown",
                     "description": "Shows a Markdown file and follows its changes.",
                     "options_schema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}},
-                    "ui": ["document"],
+                    "ui": ["document", "terminal"],
                     "drag": [],
                     "drop": [],
-                    "open": [{"types": ["md"], "rank": "default", "many": false}]
+                    "open": [{"types": ["text/markdown", "md", "markdown"], "rank": "default", "many": false}]
                 }],
                 "api": {"methods": {}, "events": {}}
             }]
@@ -451,7 +523,7 @@ method! {
             "revision": 43,
             "type": "document",
             "variant": "document.markdown",
-            "session": null
+            "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"
         })],
     }
 }

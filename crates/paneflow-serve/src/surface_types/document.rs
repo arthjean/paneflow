@@ -39,7 +39,7 @@ impl SurfaceDriver for Document {
                 drag: Vec::new(),
                 drop: Vec::new(),
                 open: vec![OpenFormat {
-                    types: vec!["md".into(), "markdown".into()],
+                    types: vec!["text/markdown".into(), "md".into(), "markdown".into()],
                     rank: OpenRank::Default,
                     many: false,
                 }],

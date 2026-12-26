@@ -2,6 +2,7 @@ pub(crate) mod availability;
 mod bounded;
 pub(crate) mod callers;
 mod document;
+pub(crate) mod file_open;
 pub mod files;
 mod live;
 pub(crate) mod methods;

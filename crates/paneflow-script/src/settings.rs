@@ -10,6 +10,7 @@ use crate::json::to_json;
 use crate::runtime::shared;
 
 pub use paneflow_config::schema::PROGRAM_RESUME_RULES_KEY as RESUME_RULES;
+pub const OPEN_HANDLERS: &str = "open.handlers";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredSetting {
@@ -62,6 +63,24 @@ pub fn resume_rules(declared: &[DeclaredSetting]) -> Option<Value> {
     rules
 }
 
+pub fn open_handlers(declared: &[DeclaredSetting]) -> Map<String, Value> {
+    let mut handlers = Map::new();
+    for setting in declared {
+        if setting.name == OPEN_HANDLERS {
+            if let Some(values) = setting.value.as_object() {
+                handlers.extend(
+                    values
+                        .iter()
+                        .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.clone())),
+                );
+            }
+        } else if let Some(key) = setting.name.strip_prefix("open.handlers.") {
+            handlers.insert(key.trim().to_ascii_lowercase(), setting.value.clone());
+        }
+    }
+    handlers
+}
+
 pub fn declared_at<'a>(declared: &'a [DeclaredSetting], path: &str) -> Option<&'a DeclaredSetting> {
     declared
         .iter()
@@ -92,14 +111,19 @@ fn set(lua: &Lua, (name, value): (LuaValue, LuaValue)) -> mlua::Result<LuaValue>
         );
     };
     let name = name.to_string_lossy();
-    let Some(path) = segments(&name) else {
+    let open = name == OPEN_HANDLERS
+        || name
+            .strip_prefix("open.handlers.")
+            .is_some_and(|key| !key.is_empty());
+    let path = segments(&name);
+    if path.is_none() && !open {
         return refuse(
             Severity::Warning,
             format!(
-                "paneflow.set: '{name}' is not a setting init.lua can change; it can change {RESUME_RULES}"
+                "paneflow.set: '{name}' is not a setting init.lua can change; it can change {RESUME_RULES} or {OPEN_HANDLERS}"
             ),
         );
-    };
+    }
     if value.is_nil() {
         return refuse(
             Severity::Error,
@@ -107,7 +131,15 @@ fn set(lua: &Lua, (name, value): (LuaValue, LuaValue)) -> mlua::Result<LuaValue>
         );
     }
     let value = match to_json(lua, &value) {
-        Ok(value) if path.is_empty() && !value.is_object() => {
+        Ok(value) if name == OPEN_HANDLERS && !value.is_object() => {
+            return refuse(
+                Severity::Error,
+                format!(
+                    "paneflow.set {name}: the value must be a table of media types and surface variants"
+                ),
+            );
+        }
+        Ok(value) if path.as_ref().is_some_and(Vec::is_empty) && !value.is_object() => {
             return refuse(
                 Severity::Error,
                 format!("paneflow.set {name}: the value must be a table of rules by name"),

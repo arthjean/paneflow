@@ -89,7 +89,7 @@ impl SessionHost {
         })
     }
 
-    pub(crate) fn terminal_size(
+    pub fn terminal_size(
         &self,
         session: &SessionId,
         generation: Option<SessionGeneration>,

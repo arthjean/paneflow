@@ -403,6 +403,7 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<prompt::Follow>(),
         Descriptor::of::<prompt::ResolveAgentPrompt>(),
         Descriptor::of::<surface_type::ListTypes>(),
+        Descriptor::of::<surface_type::OpenItems>(),
         Descriptor::of::<surface_type::Create>(),
         Descriptor::of::<surface_type::CallSurface>(),
         Descriptor::of::<surface_type::DescribeSurface>(),

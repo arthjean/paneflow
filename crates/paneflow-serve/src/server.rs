@@ -875,6 +875,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         })
         .ready::<surface_type::ListTypes>(surface_methods::list)
         .asynchronous::<surface_type::Create>(surface_methods::create)
+        .asynchronous::<surface_type::OpenItems>(crate::surface_types::file_open::open)
         .asynchronous::<surface_type::CallSurface>(surface_methods::call)
         .ready::<surface_type::DescribeSurface>(surface_methods::describe)
         .ready::<surface_type::ListSurfaceActions>(surface_methods::actions)

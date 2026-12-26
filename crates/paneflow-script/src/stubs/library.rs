@@ -250,8 +250,8 @@ function paneflow.exec.session(argv, opts) end
 ---@return string? message
 function paneflow.exec.login_path() end
 
----Change a setting while init.lua loads; the same setting in paneflow.json wins. Only terminal.program_resume.rules and the items under it can change. Set an item to false to remove it.
----@param name string A name such as "terminal.program_resume.rules.ssh"
+---Change a setting while init.lua loads. Set terminal.program_resume.rules to define resume rules or open.handlers to map media types to surface variants. Set an item to false to remove it.
+---@param name string A name such as "terminal.program_resume.rules.ssh" or "open.handlers.text/csv"
 ---@param value table|string|number|boolean
 ---@return boolean?
 function paneflow.set(name, value) end

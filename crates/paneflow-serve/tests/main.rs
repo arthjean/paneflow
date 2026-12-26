@@ -14,6 +14,7 @@ mod agent_callers;
 mod config_watch_release;
 mod drawn_surfaces;
 mod events_conformance;
+mod file_open;
 mod layout_authority;
 mod legacy_mcp_upgrade;
 mod pane_authorization;

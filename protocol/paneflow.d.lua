@@ -623,8 +623,8 @@ function paneflow.exec.session(argv, opts) end
 ---@return string? message
 function paneflow.exec.login_path() end
 
----Change a setting while init.lua loads; the same setting in paneflow.json wins. Only terminal.program_resume.rules and the items under it can change. Set an item to false to remove it.
----@param name string A name such as "terminal.program_resume.rules.ssh"
+---Change a setting while init.lua loads. Set terminal.program_resume.rules to define resume rules or open.handlers to map media types to surface variants. Set an item to false to remove it.
+---@param name string A name such as "terminal.program_resume.rules.ssh" or "open.handlers.text/csv"
 ---@param value table|string|number|boolean
 ---@return boolean?
 function paneflow.set(name, value) end
@@ -3118,6 +3118,28 @@ paneflow.surface.focus = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.list = function(params) end
+
+---@class paneflow.surface.open.params
+---@field direction? "horizontal"|"vertical"
+---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused
+---@field index? integer
+---@field items table[]
+---@field surface_id? integer The visible surface to split. Uses the focused pane when absent.
+---@field with? string Only try this variant, even without a matching type claim.
+---@field workspace_id? integer The workspace to open in, or the active workspace when absent.
+
+---@class paneflow.surface.open.result
+---@field mime string
+---@field revision integer
+---@field surface_id integer
+---@field variant string
+
+---Open files or directories in a surface chosen by media type.
+---@param params paneflow.surface.open.params
+---@return paneflow.surface.open.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.open = function(params) end
 
 ---@class paneflow.surface.own.params
 ---@field generation? integer Only with one terminal

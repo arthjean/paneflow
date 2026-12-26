@@ -18,7 +18,7 @@ use paneflow_api::methods::events::{EventData, EventIds, KeymapChange};
 use paneflow_script::config::KeyPress;
 use paneflow_script::config::problem_from_message;
 use paneflow_script::hosts::DeclaredHosts;
-use paneflow_script::settings::{declared_at, resume_rules};
+use paneflow_script::settings::{declared_at, open_handlers, resume_rules};
 use paneflow_script::{
     ActionFailure, Interrupter, Level, LoadReport, Mailbox, Options, Runtime, Sink, Stats,
 };
@@ -69,6 +69,7 @@ struct Active {
     actions: Vec<ActionSummary>,
     keymap: Keymap,
     shortcuts: Shortcuts,
+    open_handlers: serde_json::Map<String, Value>,
     required: Vec<PathBuf>,
     loaded: bool,
     loaded_contents: HashMap<PathBuf, Option<u64>>,
@@ -195,6 +196,10 @@ fn now_ms() -> u64 {
 }
 
 impl ConfigRuntime {
+    pub(crate) fn file_open_handlers(&self) -> serde_json::Map<String, Value> {
+        self.lock().open_handlers.clone()
+    }
+
     pub fn new(home: &Path, reload_settle: Duration, memory_limit: usize) -> Self {
         let path = paneflow_home::init_lua_path_in(home);
         Self {
@@ -656,6 +661,7 @@ impl ConfigRuntime {
                     }
                 }
                 active.actions.clear();
+                active.open_handlers.clear();
                 active.keymap = Keymap::default();
                 active.required.clear();
                 active.loaded = false;
@@ -719,6 +725,7 @@ impl ConfigRuntime {
                         ..ConfigStatus::default()
                     };
                     active.actions = report.actions;
+                    active.open_handlers = open_handlers(&report.settings);
                     active.keymap = report.keymap;
                     active.required = report.required;
                     active.loaded = true;
