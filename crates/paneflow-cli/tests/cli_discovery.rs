@@ -148,3 +148,28 @@ fn saved_host_list_aliases_read_back_the_icon_and_address_order() {
     );
     server.stop();
 }
+
+#[test]
+fn cli_output_options_preserve_json_and_report_connections_separately() {
+    let home = tempfile::tempdir().unwrap();
+    let server = InProcessServer::start(home.path());
+    let first = paneflow(home.path(), &["--color=always", "--verbose", "whoami"]);
+    assert!(stdout(&first).contains("\x1b[36mexternal\x1b[0m"));
+    let first_log = String::from_utf8_lossy(&first.stderr);
+    assert!(first_log.contains("connecting to"));
+    assert!(!first_log.contains("control request"));
+
+    let second = paneflow(
+        home.path(),
+        &["whoami", "--color", "never", "--verbose", "--verbose"],
+    );
+    assert!(stdout(&second).contains("Principal: external"));
+    assert!(!stdout(&second).contains('\x1b'));
+    let second_log = String::from_utf8_lossy(&second.stderr);
+    assert!(second_log.contains("control request system.whoami"));
+    assert!(second_log.contains("control request server.status"));
+
+    let json = reply(home.path(), &["whoami", "--json", "--color", "always"]);
+    assert_eq!(json["principal"], "external");
+    server.stop();
+}

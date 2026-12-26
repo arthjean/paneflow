@@ -45,10 +45,12 @@ pub(super) fn whoami(client: &Server, json_output: bool) -> Result<i32, CliError
         }
         print_json(&identity)?;
     } else {
-        println!(
-            "Principal: {}",
-            without_controls(identity["principal"].as_str().unwrap_or("unknown"))
-        );
+        let principal = without_controls(identity["principal"].as_str().unwrap_or("unknown"));
+        if super::server::color_stdout() {
+            println!("Principal: \x1b[36m{principal}\x1b[0m");
+        } else {
+            println!("Principal: {principal}");
+        }
         for (label, value) in [
             ("Caller", &identity["identity"]["display"]),
             ("Account", &identity["account"]),

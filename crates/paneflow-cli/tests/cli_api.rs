@@ -411,33 +411,73 @@ fn the_client_commands_name_a_client_by_its_label_or_by_the_environment() {
     let inspected = run(&["client", "inspect"], Some("laptop"));
     let inspected: Value = serde_json::from_slice(&inspected.stdout).unwrap();
     assert_eq!(inspected["client"]["client_id"], laptop.client_id());
-    let performed = std::thread::scope(|scope| {
-        let running = scope.spawn(|| {
-            run(
-                &["client", "perform", "counters", "--client", "desk"],
-                Some("laptop"),
+    for args in [
+        &["client", "perform", "counters", "--client", "desk"][..],
+        &["--client", "desk", "client", "perform", "counters"][..],
+    ] {
+        let performed = std::thread::scope(|scope| {
+            let running = scope.spawn(|| run(args, Some("laptop")));
+            let request = loop {
+                let event = desk.event().unwrap();
+                if event["payload"]["type"] == paneflow_api::methods::events::CLIENT_PERFORM {
+                    break event["payload"].clone();
+                }
+            };
+            let request = request.get("payload").unwrap_or(&request);
+            assert_eq!(request["action"], "counters", "{request}");
+            assert_eq!(request["origin"], "cli", "{request}");
+            desk.call(
+                "client.reply",
+                json!({"request_id": request["request_id"], "result": {"zoomed": true}}),
             )
+            .unwrap();
+            running.join().unwrap()
         });
-        let request = loop {
-            let event = desk.event().unwrap();
-            if event["payload"]["type"] == paneflow_api::methods::events::CLIENT_PERFORM {
-                break event["payload"].clone();
-            }
-        };
-        let request = request.get("payload").unwrap_or(&request);
-        assert_eq!(request["action"], "counters", "{request}");
-        assert_eq!(request["origin"], "cli", "{request}");
-        desk.call(
-            "client.reply",
-            json!({"request_id": request["request_id"], "result": {"zoomed": true}}),
-        )
-        .unwrap();
-        running.join().unwrap()
-    });
-    let answer: Value = serde_json::from_slice(&performed.stdout).unwrap();
+        let answer: Value = serde_json::from_slice(&performed.stdout).unwrap();
+        assert_eq!(
+            answer,
+            json!({"result": {"zoomed": true}, "performed_by": desk_id})
+        );
+    }
+    server.stop();
+}
+
+#[test]
+fn api_call_attaches_the_selected_workspace_and_binds_its_parameter() {
+    let home = tempfile::tempdir().unwrap();
+    let server = InProcessServer::start(home.path());
+    let read = |args: &[&str]| {
+        let output = paneflow(home.path(), args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let alpha = read(&["new", "--name", "alpha"]);
+    let beta = read(&["new", "--name", "beta"]);
+    let alpha = &alpha["workspace_id"];
+    let beta = &beta["workspace_id"];
     assert_eq!(
-        answer,
-        json!({"result": {"zoomed": true}, "performed_by": desk_id})
+        read(&["api", "call", "workspace.view", "--session", "alpha"])["workspace_id"],
+        *alpha,
     );
+    let clients = read(&["api", "call", "workspace.list_clients", "--session", "beta"]);
+    assert!(
+        clients["clients"].as_array().unwrap().iter().any(|client| {
+            client["info"]["name"] == "paneflow-cli" && client["connection_state"] == "connected"
+        }),
+        "{clients}"
+    );
+    let conflict = paneflow(
+        home.path(),
+        &[
+            "api",
+            "call",
+            "workspace.view",
+            "--session",
+            "alpha",
+            &format!("workspace_id={beta}"),
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(3), "{}", stderr(&conflict));
+    assert!(stderr(&conflict).contains("workspace_id does not match --session"));
     server.stop();
 }

@@ -417,6 +417,13 @@ fn hello() -> LinkHello {
 }
 
 fn open(endpoint: impl Into<Endpoint>) -> Result<Server, LinkError> {
+    let endpoint = endpoint.into();
+    if verbose(1) {
+        eprintln!(
+            "paneflow: connecting to {}",
+            paneflow_api::methods::hosts::without_controls(&endpoint.to_string())
+        );
+    }
     let (link, events) = match CONTROL_TIMEOUT.get() {
         Some(timeout) => Link::open_with_channel_timeout(endpoint, hello(), *timeout),
         None => Link::open_with_channel(endpoint, hello()),
@@ -445,6 +452,30 @@ pub(super) fn set_connection_options(autostart: Option<bool>, timeout: Option<Du
     if let Some(timeout) = timeout {
         let _ = CONTROL_TIMEOUT.set(timeout);
     }
+}
+
+pub(super) fn control_deadline(default: Duration) -> Duration {
+    CONTROL_TIMEOUT.get().copied().unwrap_or(default)
+}
+
+static COLOR: OnceLock<super::ColorMode> = OnceLock::new();
+static VERBOSE: OnceLock<u8> = OnceLock::new();
+
+pub(super) fn set_output_options(color: super::ColorMode, verbosity: u8) {
+    let _ = COLOR.set(color);
+    let _ = VERBOSE.set(verbosity);
+}
+
+pub(super) fn color_stdout() -> bool {
+    match COLOR.get().copied().unwrap_or_default() {
+        super::ColorMode::Auto => io::stdout().is_terminal(),
+        super::ColorMode::Always => true,
+        super::ColorMode::Never => false,
+    }
+}
+
+fn verbose(level: u8) -> bool {
+    VERBOSE.get().copied().unwrap_or_default() >= level
 }
 
 fn autostarts() -> bool {
@@ -833,6 +864,12 @@ impl Server {
     }
 
     pub(super) fn raw(&self, method: &str, params: Value) -> Result<Value, LinkError> {
+        if verbose(2) {
+            eprintln!(
+                "paneflow: control request {}",
+                paneflow_api::methods::hosts::without_controls(method)
+            );
+        }
         let deadline = deadline_of(method, &params);
         self.link.call(method, params, deadline)
     }

@@ -67,7 +67,7 @@ pub enum ClientCommand {
     },
 }
 
-pub fn run(command: ClientCommand) -> Result<i32, CliError> {
+pub fn run(command: ClientCommand, default_client: Option<String>) -> Result<i32, CliError> {
     match command {
         ClientCommand::List { workspace, json } => list(
             workspace.as_deref(),
@@ -84,7 +84,7 @@ pub fn run(command: ClientCommand) -> Result<i32, CliError> {
             client,
             json: _,
         } => {
-            let client_id = chosen(target.or(client))?;
+            let client_id = chosen(target.or(client).or(default_client))?;
             let inspected = super::server::call("client.inspect", json!({"client_id": client_id}))?;
             super::print_json(&inspected)?;
         }
@@ -96,7 +96,7 @@ pub fn run(command: ClientCommand) -> Result<i32, CliError> {
             let args = args
                 .map(|args| super::api_cmd::read_object(&args, "--args"))
                 .transpose()?;
-            let client_id = chosen(client)?;
+            let client_id = chosen(client.or(default_client))?;
             let performed = super::server::call(
                 "client.perform",
                 json!({
@@ -223,7 +223,7 @@ fn chosen(named: Option<String>) -> Result<String, CliError> {
     find(super::server::server()?, &named)
 }
 
-fn find(server: &impl IpcTransport, named: &str) -> Result<String, CliError> {
+pub(super) fn find(server: &impl IpcTransport, named: &str) -> Result<String, CliError> {
     super::resolve_cmd::one(server, TargetKind::Client, named)
         .map_err(|error| {
             if named.trim().is_empty() {
@@ -279,6 +279,20 @@ mod tests {
         let missed = find(&clients, "old").unwrap_err();
         assert_eq!(missed.code, super::super::EXIT_TARGET);
         assert!(missed.message.contains("no client"), "{}", missed.message);
+    }
+
+    #[test]
+    fn a_client_id_suffix_can_consist_entirely_of_digits() {
+        let id = "client:7d1f1f3e-5b1c-4a53-9a55-09ab81801267";
+        let clients = Clients(vec![client(id, true, "desk")]);
+        assert_eq!(find(&clients, "81801267").unwrap(), id);
+
+        let other = "client:7d1f1f3e-5b1c-4a53-9a55-00000000aa11";
+        let clients = Clients(vec![
+            client(id, true, "desk"),
+            client(other, true, "81801267"),
+        ]);
+        assert_eq!(find(&clients, "81801267").unwrap(), other);
     }
 
     #[test]

@@ -40,9 +40,12 @@ fn verb_after_server_options(args: &[String]) -> Option<&str> {
     let mut args = args.iter().skip(1).map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
-            "--no-prompt" | "--autostart" => {}
-            arg if arg.starts_with("--autostart=") || arg.starts_with("--timeout=") => {}
-            "-S" | "--timeout" => {
+            "--no-prompt" | "--autostart" | "--verbose" => {}
+            arg if arg.starts_with("--autostart=")
+                || arg.starts_with("--timeout=")
+                || arg.starts_with("--color=")
+                || arg.starts_with("--client=") => {}
+            "-S" | "--timeout" | "--color" | "--client" => {
                 args.next()?;
             }
             arg if arg.starts_with("-S") => {}
@@ -361,6 +364,26 @@ mod tests {
             assert!(!headless.contains(window_only), "{headless}");
         }
         assert!(headless.contains("\nVerbs:\n"), "{headless}");
+    }
+
+    #[test]
+    fn root_help_lists_the_global_connection_and_output_options() {
+        let help = crate::global_help("0.0.0", false, Edition::Headless);
+        for option in [
+            "-S <SERVER>",
+            "--no-prompt",
+            "--autostart",
+            "--timeout <DURATION>",
+            "--color",
+            "--verbose",
+            "--client <CLIENT>",
+        ] {
+            assert!(
+                help.lines()
+                    .any(|line| line.trim_start().starts_with(option)),
+                "{help}"
+            );
+        }
     }
 
     #[test]

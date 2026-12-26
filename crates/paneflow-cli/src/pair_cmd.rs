@@ -387,6 +387,9 @@ pub(super) fn qr(link: &str) -> Option<String> {
         .dark_color(Dense1x2::Dark)
         .light_color(Dense1x2::Light)
         .build();
+    if !super::server::color_stdout() {
+        return Some(drawn.trim_end_matches('\n').to_owned());
+    }
     Some(
         drawn
             .lines()

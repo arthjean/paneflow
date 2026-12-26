@@ -452,6 +452,12 @@ fn navigation_client_list_can_filter_apps_scope_to_a_session_and_inspect_positio
         Duration::from_secs(5),
     )
     .unwrap();
+    app.call(
+        "client.set_label",
+        json!({"label":"display-fixture"}),
+        Duration::from_secs(5),
+    )
+    .unwrap();
     let fixture_cli = Link::open(
         server.endpoint().as_path(),
         LinkHello::new("cli", "worker-fixture", "1"),
@@ -495,5 +501,35 @@ fn navigation_client_list_can_filter_apps_scope_to_a_session_and_inspect_positio
     assert_eq!(
         output(home, &["client", "inspect", short.trim(), "--json"]),
         output(home, &["client", "inspect", "--client", &app.client_id()])
+    );
+    let global = output(home, &["--client", "display-fixture", "client", "inspect"]);
+    assert_eq!(global["client"]["client_id"], app.client_id());
+    let api = output(
+        home,
+        &[
+            "--client",
+            "display-fixture",
+            "api",
+            "call",
+            "client.inspect",
+        ],
+    );
+    assert_eq!(api["client"]["client_id"], app.client_id());
+    let conflict = command(
+        home,
+        &[
+            "--client",
+            "display-fixture",
+            "api",
+            "call",
+            "client.inspect",
+            &format!("client_id={}", fixture_cli.client_id()),
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(conflict.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr).contains("client_id does not match --client")
     );
 }

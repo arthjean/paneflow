@@ -1,6 +1,7 @@
 use clap::Subcommand;
 use paneflow_api::Catalog;
-use serde_json::{Map, Value};
+use paneflow_api::methods::target::TargetKind;
+use serde_json::{Map, Value, json};
 
 use super::{CliError, EXIT_OK};
 
@@ -47,6 +48,13 @@ pub(super) enum ApiCommand {
             help = "Raw JSON params object, or @path to read one from a file"
         )]
         args: Option<String>,
+        #[arg(
+            short = 's',
+            long,
+            value_name = "WORKSPACE",
+            help = "Attach to this workspace and supply its ID when the method takes one"
+        )]
+        session: Option<String>,
     },
     #[command(
         about = "Print a Lua language server definition file for paneflow do scripts, from the registry linked into this binary",
@@ -75,15 +83,29 @@ pub(crate) fn help_document() -> Result<Value, CliError> {
 
 fn help_document_of(server: &super::server::Server) -> Result<Value, CliError> {
     let endpoint = server.endpoint();
-    let response =
-        paneflow_wire::client::get(endpoint, paneflow_api::help::HELP_PATH, HELP_DEADLINE)
-            .map_err(|error| {
-                CliError::runtime(format!(
-                    "the Paneflow server on {} did not serve {}: {error}",
-                    endpoint,
-                    paneflow_api::help::HELP_PATH
-                ))
-            })?;
+    let response = paneflow_wire::client::get(
+        endpoint,
+        paneflow_api::help::HELP_PATH,
+        super::server::control_deadline(HELP_DEADLINE),
+    )
+    .map_err(|error| {
+        let code = if matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            super::EXIT_TIMEOUT
+        } else {
+            super::EXIT_RUNTIME
+        };
+        CliError {
+            code,
+            message: format!(
+                "the Paneflow server on {} did not serve {}: {error}",
+                endpoint,
+                paneflow_api::help::HELP_PATH
+            ),
+        }
+    })?;
     if response.status != 200 {
         return Err(CliError::runtime(format!(
             "the Paneflow server answered {} with HTTP {}",
@@ -510,7 +532,10 @@ pub(crate) fn call_value(
     method: &str,
     pairs: &[String],
     args: Option<&str>,
+    workspace: Option<&str>,
+    client: Option<&str>,
 ) -> Result<Value, CliError> {
+    let server = super::server::server()?;
     let entry = list_rows()?.into_iter().find(|row| row["name"] == method);
     if entry.as_ref().is_some_and(|entry| entry["stream"] == true) {
         return Err(CliError::runtime(format!(
@@ -521,17 +546,57 @@ pub(crate) fn call_value(
         || Value::Object(Map::new()),
         |entry| entry["params"].clone(),
     );
-    let params = build_params(&schema, pairs, args)?;
+    let mut params = build_params(&schema, pairs, args)?;
+    if let Some(client) = client {
+        if !matches!(method, "client.inspect" | "client.perform") {
+            return Err(CliError::target(
+                "--client can select a target for client.inspect or client.perform",
+            ));
+        }
+        let client_id = super::client_cmd::find(server, client)?;
+        if let Some(explicit) = params.get("client_id")
+            && explicit.as_str() != Some(&client_id)
+        {
+            return Err(CliError::target("client_id does not match --client"));
+        }
+        params["client_id"] = json!(client_id);
+    }
+    let workspace_id = workspace
+        .map(|workspace| {
+            super::resolve_cmd::one(server, TargetKind::Workspace, workspace)?
+                .workspace_id
+                .ok_or_else(|| CliError::target("the target is not a workspace"))
+        })
+        .transpose()?;
+    if let Some(workspace_id) = workspace_id
+        && property_schema(&schema, "workspace_id").is_some()
+    {
+        if let Some(explicit) = params.get("workspace_id").filter(|value| !value.is_null())
+            && explicit.as_u64() != Some(workspace_id)
+        {
+            return Err(CliError::target("workspace_id does not match --session"));
+        }
+        params["workspace_id"] = json!(workspace_id);
+    }
     if entry.is_some() {
         paneflow_api::schema::validate(&schema, &params).map_err(|violation| {
             CliError::runtime(format!("{} (bad_request)", violation.message))
         })?;
     }
-    super::server::call(method, params)
+    if let Some(workspace_id) = workspace_id {
+        server.call("workspace.attach", json!({"workspace_id":workspace_id}))?;
+    }
+    server.call(method, params)
 }
 
-fn call(method: &str, pairs: &[String], args: Option<&str>) -> Result<i32, CliError> {
-    let result = call_value(method, pairs, args)?;
+fn call(
+    method: &str,
+    pairs: &[String],
+    args: Option<&str>,
+    workspace: Option<&str>,
+    client: Option<&str>,
+) -> Result<i32, CliError> {
+    let result = call_value(method, pairs, args, workspace, client)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).unwrap_or_default()
@@ -543,7 +608,7 @@ fn linked_catalog() -> Result<Catalog, CliError> {
     paneflow_api::catalog().map_err(|error| CliError::runtime(error.to_string()))
 }
 
-pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
+pub(super) fn run(command: ApiCommand, client: Option<&str>) -> Result<i32, CliError> {
     match command {
         ApiCommand::List {
             json,
@@ -555,7 +620,8 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
             method,
             pairs,
             args,
-        } => call(&method, &pairs, args.as_deref()),
+            session,
+        } => call(&method, &pairs, args.as_deref(), session.as_deref(), client),
         ApiCommand::Stubs => {
             let catalog = linked_catalog()?;
             print!(

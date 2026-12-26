@@ -135,9 +135,11 @@ const VERBS: &[&str] = &[
 
 pub fn is_cli_verb(arg: Option<&str>) -> bool {
     matches!(arg, Some(v) if v.starts_with("-S")
-        || matches!(v, "--no-prompt" | "--autostart" | "--timeout" | "__complete")
+        || matches!(v, "--no-prompt" | "--autostart" | "--timeout" | "--color" | "--verbose" | "--client" | "__complete")
         || v.starts_with("--autostart=")
         || v.starts_with("--timeout=")
+        || v.starts_with("--color=")
+        || v.starts_with("--client=")
         || VERBS.contains(&v))
 }
 
@@ -217,6 +219,32 @@ pub fn global_help(version: &str, macos: bool, edition: Edition) -> String {
         ("Ctrl", "Alt")
     };
     let verbs = aligned_rows(&verb_rows());
+    use clap::CommandFactory as _;
+
+    let mut option_rows: Vec<_> = Cli::command()
+        .get_arguments()
+        .filter(|argument| !argument.is_hide_set())
+        .filter_map(|argument| {
+            let about = argument.get_help()?.to_string();
+            let short = argument.get_short().map(|short| format!("-{short}"));
+            let long = argument.get_long().map(|long| format!("--{long}"));
+            let mut label = short.into_iter().chain(long).collect::<Vec<_>>().join(", ");
+            if label.is_empty() {
+                return None;
+            }
+            if let Some(names) = argument.get_value_names() {
+                for name in names {
+                    label.push_str(&format!(" <{name}>"));
+                }
+            }
+            Some((label, about))
+        })
+        .collect();
+    option_rows.extend([
+        ("-h, --help".into(), "Print this help message".into()),
+        ("-v, --version".into(), "Print version".into()),
+    ]);
+    let options = aligned_rows(&option_rows);
     let keybindings = aligned_rows(&[
         (
             format!("{secondary}+Shift+D/E"),
@@ -251,10 +279,7 @@ pub fn global_help(version: &str, macos: bool, edition: Edition) -> String {
          Run `paneflow <VERB> --help` for a verb's options.\n\
          \n\
          Options:\n\
-         \x20 -S <SERVER>       Use a server URL or saved host label instead of PANEFLOW_SERVER\n\
-         \x20 --no-prompt       Fail if an SSH connection needs an answer\n\
-         \x20 -h, --help         Print this help message\n\
-         \x20 -v, --version      Print version\n\
+         {options}\n\
          {update_option}\n\
          Agent workflow:\n\
          \x20 Launch Claude Code, Codex, opencode, Pi, or any CLI agent in panes\n\
@@ -263,6 +288,14 @@ pub fn global_help(version: &str, macos: bool, edition: Edition) -> String {
          {keybindings}Config paths and IPC endpoints are documented in the README.\n\
          https://github.com/arthjean/paneflow"
     )
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default)]
+enum ColorMode {
+    #[default]
+    Auto,
+    Always,
+    Never,
 }
 
 #[derive(Parser, Debug)]
@@ -290,6 +323,22 @@ struct Cli {
     autostart: Option<bool>,
     #[arg(long, value_name = "DURATION", value_parser = control_timeout, help = "Before the command, limit each control connection and non-streaming request")]
     timeout: Option<std::time::Duration>,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "auto",
+        help = "Choose when to color human-readable output"
+    )]
+    color: ColorMode,
+    #[arg(long, global = true, action = clap::ArgAction::Count, help = "Print connection diagnostics, or repeat to include method names")]
+    verbose: u8,
+    #[arg(
+        long,
+        value_name = "CLIENT",
+        help = "Before the command, select the client to inspect or ask to perform an action"
+    )]
+    client: Option<String>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -936,6 +985,18 @@ fn run_edition(edition: Edition) -> i32 {
         }
         _ => {}
     }
+    if cli.client.is_some()
+        && !matches!(
+            &command,
+            Commands::Client(
+                client_cmd::ClientCommand::Inspect { .. }
+                    | client_cmd::ClientCommand::Perform { .. }
+            ) | Commands::Api(api_cmd::ApiCommand::Call { .. })
+        )
+    {
+        eprintln!("paneflow: --client requires client inspect, client perform, or api call");
+        return EXIT_TARGET;
+    }
     if let Commands::App { directory } = command {
         if cli.server.is_some() {
             eprintln!("paneflow: -S cannot target a local-only command");
@@ -951,6 +1012,7 @@ fn run_edition(edition: Edition) -> i32 {
     }
     server::set_no_prompt(cli.no_prompt);
     server::set_connection_options(cli.autostart, cli.timeout);
+    server::set_output_options(cli.color, cli.verbose);
 
     let distinct_connection_error = matches!(
         &command,
@@ -1005,7 +1067,7 @@ fn run_edition(edition: Edition) -> i32 {
     }
 
     if let Commands::Api(command) = command {
-        return match api_cmd::run(command) {
+        return match api_cmd::run(command, cli.client.as_deref()) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -1069,7 +1131,7 @@ fn run_edition(edition: Edition) -> i32 {
     }
 
     if let Commands::Client(command) = command {
-        return match client_cmd::run(command) {
+        return match client_cmd::run(command, cli.client) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -1329,7 +1391,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             events_only,
         } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
         Commands::App { .. } => Err(CliError::runtime("the desktop launcher was not dispatched")),
-        Commands::Api(command) => api_cmd::run(command),
+        Commands::Api(command) => api_cmd::run(command, None),
         Commands::Ask(args) => ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()),
         Commands::Do(args) => Ok(do_cmd::run(args)),
         Commands::Actions { json } => config_cmd::actions(json),
@@ -1340,7 +1402,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Whoami { json } => discovery_cmd::whoami(client, json),
         Commands::Version { json } => discovery_cmd::version(json),
         Commands::Pair(args) => pair_cmd::run(args, client),
-        Commands::Client(command) => client_cmd::run(command),
+        Commands::Client(command) => client_cmd::run(command, None),
         Commands::Session(command) => session_cmd::session(client, command),
         Commands::Window(command) => session_cmd::window(client, command),
         Commands::Resume(command) => resume_cmd::run(command),

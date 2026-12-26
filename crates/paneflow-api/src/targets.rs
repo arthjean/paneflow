@@ -697,6 +697,13 @@ impl Directory {
         self.first_among(pools, &|entry| {
             labels_match(entry.target.label.trim(), digits)
         })
+        .or_else(|| {
+            if kinds == [TargetKind::Client] && is_id_end(digits) {
+                self.first_among(pools, &|entry| entry.id_ends_with(digits))
+            } else {
+                None
+            }
+        })
         .ok_or_else(|| {
             let is_a_place =
                 number.is_some() && !self.pool(kinds, |entry| entry.alias == number).is_empty();
