@@ -54,8 +54,33 @@ pub(super) enum Target {
         session: SessionId,
         generation: SessionGeneration,
         source: Option<(u64, StreamFollower)>,
+        first_attachment: bool,
     },
     Surface(Address),
+}
+
+#[derive(Debug)]
+pub(super) enum IssueError {
+    Quota,
+    LaunchUnavailable,
+}
+
+struct LaunchScreen {
+    origin: Origin,
+    caller: Principal,
+    client: String,
+    issued: Instant,
+    source: (u64, StreamFollower),
+}
+
+impl LaunchScreen {
+    fn belongs_to(&self, origin: &Origin, caller: &Principal, client: &str) -> bool {
+        self.origin.same_grant(origin) && &self.caller == caller && self.client == client
+    }
+
+    fn live(&self, lifetime: Duration) -> bool {
+        self.origin.active() && self.issued.elapsed() <= lifetime
+    }
 }
 
 struct Issued {
@@ -163,6 +188,7 @@ impl StreamRecord {
 #[derive(Default)]
 pub(crate) struct DataBook {
     tickets: Mutex<HashMap<Ticket, Issued>>,
+    launches: Mutex<HashMap<SessionId, LaunchScreen>>,
     streams: Mutex<Vec<Arc<StreamRecord>>>,
     surfaces: SurfaceBook,
     lifetime: Option<Duration>,
@@ -215,13 +241,60 @@ impl DataBook {
         u32::try_from(self.resume_window().as_millis()).unwrap_or(u32::MAX)
     }
 
+    pub(super) fn keep_launch(
+        &self,
+        session: SessionId,
+        source: (u64, StreamFollower),
+        origin: &Origin,
+        (caller, client): (&Principal, &str),
+    ) {
+        let mut launches = lock(&self.launches);
+        launches.retain(|_, launch| launch.live(self.ticket_lifetime()));
+        if !origin.active()
+            || launches.len() >= MAX_TICKETS
+            || launches
+                .values()
+                .filter(|launch| launch.origin.same_quota(origin, &launch.caller, caller))
+                .count()
+                >= TICKETS_PER_CALLER
+        {
+            return;
+        }
+        launches.insert(
+            session,
+            LaunchScreen {
+                origin: origin.clone(),
+                caller: caller.clone(),
+                client: client.to_owned(),
+                issued: Instant::now(),
+                source,
+            },
+        );
+    }
+
+    pub(super) fn has_launch(
+        &self,
+        session: &SessionId,
+        origin: &Origin,
+        caller: &Principal,
+        client: &str,
+    ) -> bool {
+        lock(&self.launches).get(session).is_some_and(|launch| {
+            launch.live(self.ticket_lifetime()) && launch.belongs_to(origin, caller, client)
+        })
+    }
+
+    pub(super) fn forget_launch(&self, session: &SessionId) {
+        lock(&self.launches).remove(session);
+    }
+
     pub(super) fn issue(
         &self,
-        target: Target,
+        mut target: Target,
         (subprotocol, nonce): (Option<String>, u64),
         origin: &Origin,
         (caller, client, process): (&Principal, &str, Option<ProcessKey>),
-    ) -> Option<Ticket> {
+    ) -> Result<Ticket, IssueError> {
         let lifetime = self.ticket_lifetime();
         let mut tickets = lock(&self.tickets);
         let now = Instant::now();
@@ -235,7 +308,31 @@ impl DataBook {
                 .count()
                 >= TICKETS_PER_CALLER
         {
-            return None;
+            return Err(IssueError::Quota);
+        }
+        if let Target::Terminal {
+            session,
+            generation,
+            source,
+            first_attachment,
+        } = &mut target
+        {
+            let mut launches = lock(&self.launches);
+            let held = *generation == SessionGeneration::FIRST
+                && launches.get(session).is_some_and(|launch| {
+                    launch.live(lifetime) && launch.belongs_to(origin, caller, client)
+                });
+            if *first_attachment && !held {
+                return Err(IssueError::LaunchUnavailable);
+            }
+            if held {
+                let launch = launches
+                    .remove(session)
+                    .ok_or(IssueError::LaunchUnavailable)?;
+                if *first_attachment {
+                    *source = Some(launch.source);
+                }
+            }
         }
         let mut ticket = Ticket::random();
         while tickets.contains_key(&ticket) {
@@ -254,7 +351,7 @@ impl DataBook {
                 issued: Instant::now(),
             },
         );
-        Some(ticket)
+        Ok(ticket)
     }
 
     fn redeem(
@@ -348,6 +445,7 @@ impl DataBook {
         let lifetime = self.ticket_lifetime();
         lock(&self.tickets)
             .retain(|_, issued| issued.origin.active() && issued.issued.elapsed() <= lifetime);
+        lock(&self.launches).retain(|_, launch| launch.live(lifetime));
         let window = self.resume_window();
         lock(&self.streams).retain(|record| {
             if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
@@ -444,6 +542,7 @@ impl HostData {
             session,
             generation,
             source,
+            ..
         } = &mut issued.target
         else {
             return Err(Reject::Unknown);
@@ -948,6 +1047,7 @@ mod tests {
             session,
             generation,
             source: None,
+            first_attachment: false,
         }
     }
 
@@ -974,6 +1074,7 @@ mod tests {
             &Origin::Local,
             (caller, "test", None),
         )
+        .ok()
     }
 
     fn fresh(ticket: Ticket) -> Handshake {

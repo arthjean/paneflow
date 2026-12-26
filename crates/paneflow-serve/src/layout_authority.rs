@@ -1582,7 +1582,10 @@ impl LayoutAuthority {
             let unattempted = ahead.unattempted(&launches);
             if !unattempted.is_empty() {
                 drop(store);
-                match self.start_ahead(trial.state(), unattempted, &mut ahead) {
+                let launch_output = requester
+                    .authority
+                    .and_then(|authority| authority.launch_output.as_deref());
+                match self.start_ahead(trial.state(), unattempted, &mut ahead, launch_output) {
                     Ok(()) => continue,
                     Err(error) => break Err(error),
                 }
@@ -1783,6 +1786,7 @@ impl LayoutAuthority {
         state: &paneflow_layout::State,
         launches: Vec<Launch>,
         ahead: &mut LaunchesAhead,
+        launch_output: Option<&paneflow_host::stream::LaunchOutput>,
     ) -> Result<(), ServeError> {
         let link = match &mut ahead.link {
             Some(link) => link,
@@ -1801,7 +1805,14 @@ impl LayoutAuthority {
             let binds = named.is_none();
             let session = named.unwrap_or_default();
             self.lock().unplaced.insert(session.clone());
-            match self.create_session(link.as_mut(), state, surface, session.clone(), inputs) {
+            match self.create_session(
+                link.as_mut(),
+                state,
+                surface,
+                session.clone(),
+                inputs,
+                launch_output,
+            ) {
                 Ok((_, created)) => ahead.started.push(AheadSession {
                     surface,
                     workspace: workspace_of(state, surface),
@@ -2186,6 +2197,7 @@ impl LayoutAuthority {
         surface: SurfaceId,
         session: SessionId,
         mut inputs: LaunchInputs,
+        launch_output: Option<&paneflow_host::stream::LaunchOutput>,
     ) -> Result<(Vec<String>, Option<CreatedSession>), ServeError> {
         let _starting = match self.take_to_start(surface, &session) {
             Ok(starting) => starting,
@@ -2236,7 +2248,7 @@ impl LayoutAuthority {
                         surface.get()
                     )))
                 } else {
-                    link.create(&prepared.request, drawn)
+                    link.create_with_output(&prepared.request, drawn, launch_output)
                 }
             })
             .map_err(|error| launch_refused(&error));
@@ -2308,7 +2320,8 @@ impl LayoutAuthority {
             .starter
             .connect()
             .map_err(|error| launch_refused(&error))?;
-        let (notices, _) = self.create_session(link.as_mut(), &state, surface, session, inputs)?;
+        let (notices, _) =
+            self.create_session(link.as_mut(), &state, surface, session, inputs, None)?;
         Ok(Launched {
             revision: self.revision(),
             events: Vec::new(),
@@ -2845,7 +2858,7 @@ impl LayoutAuthority {
                 break (store, trial, now_ms);
             }
             drop(store);
-            self.start_ahead(trial.model.state(), unattempted, ahead)?;
+            self.start_ahead(trial.model.state(), unattempted, ahead, None)?;
         };
         let mut events = Vec::new();
         let mut work = Vec::new();

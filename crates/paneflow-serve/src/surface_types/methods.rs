@@ -337,7 +337,15 @@ pub(crate) fn create(
     }
     let caller = caller(worker, &call);
     let (known, definition) = defined(worker, call.params, call.authority)?;
-    create_local(worker, &state, destination, &known, definition, caller)
+    create_local(
+        worker,
+        &state,
+        destination,
+        &known,
+        definition,
+        caller,
+        call.authority,
+    )
 }
 
 fn create_local(
@@ -347,6 +355,7 @@ fn create_local(
     known: &Arc<Registered>,
     mut definition: SurfaceDefinition,
     caller: Option<SurfaceCaller>,
+    authority: &crate::authority::Authority,
 ) -> Result<Value, ServeError> {
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = None;
@@ -426,7 +435,9 @@ fn create_local(
         worker.surfaces.forget(surface.get());
         return Err(error);
     }
-    let built = apply(worker, op).inspect_err(|_| worker.surfaces.forget(surface.get()))?;
+    let launch_authority = authority.launch_output.as_ref().map(|_| authority);
+    let built = crate::structural::apply_for_launch(worker, op, launch_authority)
+        .inspect_err(|_| worker.surfaces.forget(surface.get()))?;
     if let (Some(typed), Some(created)) = (typed, built.created.get(&surface)) {
         crate::typing::type_when_settled(worker.core.clone(), created.clone(), typed);
     }

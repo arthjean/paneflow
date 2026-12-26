@@ -616,14 +616,27 @@ impl LaunchHandle {
 }
 
 impl SessionRuntime {
+    #[cfg(test)]
     pub fn launch(
         spec: SpawnSpec,
         generation: SessionGeneration,
         observer: RuntimeObserver,
     ) -> Result<LaunchHandle, SpawnError> {
+        Self::launch_with_output(spec, generation, observer, None)
+    }
+
+    pub(crate) fn launch_with_output(
+        spec: SpawnSpec,
+        generation: SessionGeneration,
+        observer: RuntimeObserver,
+        output: Option<&crate::stream::LaunchOutput>,
+    ) -> Result<LaunchHandle, SpawnError> {
         let (tx, rx) = sync_channel::<Message>(CONTROL_QUEUE_SLOTS);
         let (startup_tx, startup_rx) = sync_channel::<Result<Option<ProcessIdentity>, String>>(1);
         let shared = Shared::new(spec.timings.output_tail_bytes);
+        if let Some(output) = output {
+            output.record(shared.runtime_id, &shared.stream);
+        }
         let thread_shared = Arc::clone(&shared);
         let thread_tx = tx.clone();
         let tx = Arc::new(tx);

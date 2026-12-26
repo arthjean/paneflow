@@ -546,6 +546,108 @@ pub(crate) fn device(server: &support::Server, access: &RemoteAccess) -> Endpoin
     .unwrap()
 }
 
+#[test]
+fn an_authenticated_launch_can_open_its_first_terminal_ticket_after_exit() {
+    use paneflow_api::methods::facts::SessionLifecycle;
+    use paneflow_host::data_stream::{Replica, StreamMessage, read_snapshot};
+
+    let bench = Bench::open();
+    let mut local = bench.client();
+    let workspace = bench.place(&mut local).workspace;
+    let owner = device(
+        &bench.server,
+        &RemoteAccess::authenticated("launch-owner".into()),
+    );
+    let other = device(
+        &bench.server,
+        &RemoteAccess::authenticated("launch-owner".into()),
+    );
+    let hello = paneflow_wire::client::hello(API_REVISION, API_REVISION, None);
+    let Opened::Welcome(mut control) = Control::open(&owner, &hello, WAIT).unwrap() else {
+        panic!("the authenticated control connection was refused");
+    };
+    let command = if cfg!(windows) {
+        json!([
+            "cmd.exe",
+            "/D",
+            "/C",
+            "echo retained-launch-screen & exit /b 17"
+        ])
+    } else {
+        json!(["/bin/sh", "-c", "echo retained-launch-screen; exit 17"])
+    };
+    let created = control
+        .call(
+            "surface.create",
+            json!({"variant": "terminal.shell", "workspace_id": workspace, "detached": true,
+                "options": {"shell": "none", "command": command, "exit": {"on_completion": false}}}),
+        )
+        .unwrap();
+    let session: paneflow_config::schema::SessionId =
+        serde_json::from_value(created["payload"]["session"].clone()).unwrap_or_else(|error| {
+            panic!("the creation did not return a session: {error}: {created}")
+        });
+    let host = bench.server.worker().core.host();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let summary = host.inspect(&session).unwrap();
+        if matches!(
+            summary.manifest.lifecycle,
+            SessionLifecycle::Exited { code: 17, .. }
+        ) && host.data_source(&session, None).is_err()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the terminal did not finish: {summary:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let ask = json!({"api_revision": API_REVISION, "method": "data.connect",
+        "payload": {"session": session, "subprotocol": TERMINAL_SUBPROTOCOL}});
+    let refused = call_once(&other, &ask, WAIT).unwrap().json().unwrap();
+    assert_eq!(refused["error"]["code"], "not_found", "{refused}");
+    let issued = control
+        .call("data.connect", ask["payload"].clone())
+        .unwrap();
+    assert!(issued["payload"]["ticket"].is_string(), "{issued}");
+    let ticket = ticket_of(&issued["payload"]);
+    let mut stream = DataStream::hello(&owner, TERMINAL_SUBPROTOCOL, ticket, WAIT).unwrap();
+    let (snapshot, pending) = read_snapshot(&mut stream, WAIT, &|| false).unwrap();
+    let cell = paneflow_host::CellSize {
+        width: 9,
+        height: 18,
+    };
+    let mut replica = Replica::restore(&snapshot, stream.welcome.nonce, cell, 100).unwrap();
+    replica.feed(&pending).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !replica.messages().iter().any(|message| {
+        matches!(
+            message,
+            StreamMessage::ChildExited {
+                exit_code: Some(17)
+            }
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the terminal did not report exit code 17"
+        );
+        if let StreamRead::Bytes(bytes) = stream.read(Duration::from_millis(100)) {
+            replica.feed(&bytes).unwrap();
+        }
+    }
+    let screen = replica.terminal().snapshot().unwrap();
+    let text: String = screen.cells.iter().map(|cell| cell.character).collect();
+    assert!(text.contains("retained-launch-screen"), "{text}");
+    let spent = control
+        .call("data.connect", ask["payload"].clone())
+        .unwrap();
+    assert_eq!(spent["error"]["code"], "not_found", "{spent}");
+}
+
 fn greeting(at: &Endpoint, handshake: &Handshake) -> (Socket, Vec<u8>) {
     let mut socket =
         DataStream::open_raw(at, BYTES_SUBPROTOCOL, &handshake.encode(), WAIT).unwrap();

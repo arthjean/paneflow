@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::runtime::{Checkpoint, OutputSlice};
@@ -214,6 +214,25 @@ pub struct OutputStream {
     state: Mutex<StreamState>,
     changed: Condvar,
     followers: AtomicUsize,
+}
+
+#[derive(Default)]
+pub struct LaunchOutput(Mutex<Option<(u64, StreamFollower)>>);
+
+impl LaunchOutput {
+    pub(crate) fn record(&self, runtime: u64, stream: &Arc<OutputStream>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((runtime, stream.follow()));
+    }
+
+    pub(crate) fn take(&self) -> Option<(u64, StreamFollower)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl std::fmt::Debug for LaunchOutput {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("LaunchOutput").finish_non_exhaustive()
+    }
 }
 
 pub struct StreamFollower(Arc<OutputStream>);

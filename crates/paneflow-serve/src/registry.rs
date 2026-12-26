@@ -294,7 +294,10 @@ impl Registry {
         method: &str,
         params: &Value,
         connection: ConnectionId,
-        ticket_issuer: Option<paneflow_host::worker_lane::SurfaceTicketIssuer>,
+        (ticket_issuer, launch_output): (
+            Option<paneflow_host::worker_lane::SurfaceTicketIssuer>,
+            Option<Arc<paneflow_host::stream::LaunchOutput>>,
+        ),
     ) -> Result<Value, ServeError> {
         let entry = self
             .get(method)
@@ -303,6 +306,7 @@ impl Registry {
         let (params, mut authority) = entry.admit(worker, params, &principal)?;
         authority.client = Some(connection);
         authority.ticket_issuer = ticket_issuer;
+        authority.launch_output = launch_output;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => worker.noting_visits(Some(connection), || {

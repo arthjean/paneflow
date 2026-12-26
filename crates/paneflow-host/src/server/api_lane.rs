@@ -325,6 +325,10 @@ pub(crate) struct ControlShared {
 }
 
 impl ControlShared {
+    pub(crate) fn forget_launch_screen(&self, session: &SessionId) {
+        self.data.forget_launch(session);
+    }
+
     pub(crate) fn set_plugin_worker(&self, worker: &Arc<dyn crate::worker_lane::WorkerLane>) {
         let _ = self.plugin_worker.set(Arc::downgrade(worker));
     }
@@ -1731,6 +1735,41 @@ impl HostApi {
             ));
         };
         let caller = call.principal.on_the_lane(call.client_id);
+        if method == "surface.create"
+            && call.forwarded.is_none()
+            && self.origin.identified_remote()
+            && call.payload["host"].is_null()
+            && matches!(
+                call.payload["variant"].as_str(),
+                Some("terminal" | "terminal.shell")
+            )
+            && call.payload["detached"] == true
+            && !call.payload["options"]["command"].is_null()
+            && call.payload["options"]["exit"]["on_completion"] == false
+        {
+            let output = Arc::new(crate::stream::LaunchOutput::default());
+            let created = lane
+                .call_with_launch_output(
+                    &caller,
+                    method,
+                    std::mem::take(&mut call.payload),
+                    Arc::clone(&output),
+                )
+                .map_err(worker_error)?;
+            if let Some(session) = created["session"]
+                .as_str()
+                .and_then(|id| SessionId::parse(id).ok())
+                && let Some(source) = output.take()
+            {
+                self.shared.data.keep_launch(
+                    session,
+                    source,
+                    &self.origin,
+                    (&call.principal.principal, call.client_id),
+                );
+            }
+            return Ok(created);
+        }
         if method == "surface.call"
             && call.forwarded.is_none()
             && let Some(surface) = call.payload["surface_id"].as_u64()
@@ -2265,21 +2304,43 @@ impl HostApi {
             };
             ApiError::new(ErrorCode::BadRequest, message)
         })?;
-        let (generation, runtime_id, stream) = self
-            .shared
-            .data
-            .source_for(&self.host, &session, None, &self.origin, principal)
-            .map_err(|error| {
-                ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("surface {session} has no terminal data to offer: {error}"),
-                )
-            })?;
+        let source =
+            self.shared
+                .data
+                .source_for(&self.host, &session, None, &self.origin, principal);
         let address = self
             .host
             .worker_lane()
             .and_then(|lane| lane.terminal_address(session.as_str()));
         let workspace = address.map(|(workspace, _)| workspace);
+        let (generation, source, first_attachment) = match source {
+            Ok((generation, runtime_id, stream)) => {
+                (generation, Some((runtime_id, stream.follow())), false)
+            }
+            Err(_)
+                if address.is_some()
+                    && subprotocol
+                        .as_deref()
+                        .is_none_or(|asked| asked == paneflow_wire::data::TERMINAL_SUBPROTOCOL)
+                    && self.shared.data.has_launch(
+                        &session,
+                        &self.origin,
+                        principal,
+                        client_id,
+                    )
+                    && self.host.ended_data_source(&session).is_some_and(
+                        |(generation, _, _)| generation == SessionGeneration::FIRST,
+                    ) =>
+            {
+                (SessionGeneration::FIRST, None, true)
+            }
+            Err(error) => {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("surface {session} has no terminal data to offer: {error}"),
+                ));
+            }
+        };
         if asked.workspace_id.is_some() && asked.workspace_id != workspace {
             return Err(outside_the_workspace(
                 &format!("surface {session}"),
@@ -2292,10 +2353,15 @@ impl HostApi {
             data::Target::Terminal {
                 session,
                 generation,
-                source: Some((runtime_id, stream.follow())),
+                source,
+                first_attachment,
             },
             Channel {
-                subprotocol,
+                subprotocol: if first_attachment {
+                    Some(paneflow_wire::data::TERMINAL_SUBPROTOCOL.to_string())
+                } else {
+                    subprotocol
+                },
                 nonce,
                 forwarded,
             },
@@ -2389,7 +2455,15 @@ impl HostApi {
                 &self.origin,
                 (&caller.principal, client_id, caller.process()),
             )
-            .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
+            .map_err(|error| match error {
+                data::IssueError::Quota => {
+                    ApiError::new(ErrorCode::Refused, "too many unused data tickets")
+                }
+                data::IssueError::LaunchUnavailable => ApiError::new(
+                    ErrorCode::NotFound,
+                    "the terminal launch no longer has data to attach",
+                ),
+            })?;
         let lifetime = self.shared.data.ticket_lifetime();
         let expires_in_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
         if let Some(forwarded) = channel.forwarded {

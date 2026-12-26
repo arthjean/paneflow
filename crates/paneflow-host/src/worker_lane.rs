@@ -281,6 +281,16 @@ pub trait WorkerLane: Send + Sync {
         params: Value,
     ) -> Result<Value, LaneError>;
 
+    fn call_with_launch_output(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        _output: std::sync::Arc<crate::stream::LaunchOutput>,
+    ) -> Result<Value, LaneError> {
+        self.call(caller, method, params)
+    }
+
     fn call_with_tickets(
         &self,
         caller: &LaneCaller<'_>,

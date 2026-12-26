@@ -64,6 +64,15 @@ pub trait SessionLink {
         request: &CreateSession,
         drawn: Option<DrawnProgram>,
     ) -> Result<Option<CreatedSession>, LaunchError>;
+
+    fn create_with_output(
+        &mut self,
+        request: &CreateSession,
+        drawn: Option<DrawnProgram>,
+        _launch_output: Option<&paneflow_host::stream::LaunchOutput>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
+        self.create(request, drawn)
+    }
 }
 
 pub trait SessionStarter: Send + Sync {
@@ -116,12 +125,22 @@ impl SessionLink for HostLink {
         request: &CreateSession,
         drawn: Option<DrawnProgram>,
     ) -> Result<Option<CreatedSession>, LaunchError> {
+        self.create_with_output(request, drawn, None)
+    }
+
+    fn create_with_output(
+        &mut self,
+        request: &CreateSession,
+        drawn: Option<DrawnProgram>,
+        launch_output: Option<&paneflow_host::stream::LaunchOutput>,
+    ) -> Result<Option<CreatedSession>, LaunchError> {
         let mut created = None;
-        match self
-            .core
-            .host()
-            .create_noting(request.clone(), drawn, &mut created)
-        {
+        match self.core.host().create_noting_output(
+            request.clone(),
+            drawn,
+            &mut created,
+            launch_output,
+        ) {
             Ok(_) | Err(HostError::LaunchPending(_)) => Ok(created),
             Err(error) => Err(LaunchError::Refused(error.to_string())),
         }

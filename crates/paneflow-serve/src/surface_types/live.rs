@@ -411,7 +411,7 @@ impl SurfaceHandle {
             "surface.describe",
             &serde_json::json!({"surface_id": self.surface}),
             caller.connection,
-            None,
+            (None, None),
         )
     }
 

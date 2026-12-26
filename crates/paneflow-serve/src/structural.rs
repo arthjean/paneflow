@@ -10,6 +10,7 @@ use paneflow_layout::{
 };
 use serde_json::{Value, json};
 
+use crate::authority::Authority;
 use crate::closed_worktrees::listed_by_a_workspace;
 use crate::layout_authority::{ConnectionId, Requester};
 use crate::registry::{Call, ServeError};
@@ -304,10 +305,21 @@ fn index_out_of_bounds(index: usize, len: usize) -> ServeError {
 }
 
 pub(crate) fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
+    apply_for_launch(worker, op, None)
+}
+
+pub(crate) fn apply_for_launch(
+    worker: &Arc<Worker>,
+    op: Op,
+    authority: Option<&Authority>,
+) -> Result<Built, ServeError> {
     let value = serde_json::to_value(&op)
         .map_err(|error| ServeError::internal(format!("the op does not encode: {error}")))?;
-    let outcome =
-        worker.apply_layout_op(crate::layout_authority::ConnectionId::INTERNAL, value, None)?;
+    let requester = Requester {
+        authority,
+        ..crate::layout_authority::ConnectionId::INTERNAL.into()
+    };
+    let outcome = worker.apply_layout_op(requester, value, None)?;
     Ok(Built {
         state: worker.layout.current_state(),
         created: outcome.created.into_iter().collect(),
@@ -629,6 +641,7 @@ pub(crate) fn team_split(
         sandbox: leader_sandbox,
         client: None,
         ticket_issuer: None,
+        launch_output: None,
     };
     let raw = Value::Null;
     surface_split(

@@ -21,6 +21,10 @@ impl Origin {
         !matches!(self, Self::Remote(access) if access.0.revoked.load(Ordering::Acquire))
     }
 
+    pub(super) fn identified_remote(&self) -> bool {
+        matches!(self, Self::Remote(access) if access.0.identity.is_some() && self.active())
+    }
+
     pub(super) fn same_grant(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Local, Self::Local) => true,

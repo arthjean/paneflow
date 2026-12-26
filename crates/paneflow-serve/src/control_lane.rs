@@ -100,7 +100,10 @@ impl ControlLane {
         caller: &LaneCaller<'_>,
         method: &str,
         params: Value,
-        ticket_issuer: Option<SurfaceTicketIssuer>,
+        capabilities: (
+            Option<SurfaceTicketIssuer>,
+            Option<Arc<paneflow_host::stream::LaunchOutput>>,
+        ),
     ) -> Result<Value, LaneError> {
         let worker = self.worker()?;
         if WORKSPACE_READS.contains(&method) {
@@ -108,9 +111,7 @@ impl ControlLane {
         }
         let connection = self.connection_of(&worker, caller);
         crate::registry::registry()
-            .and_then(|registry| {
-                registry.reply(&worker, method, &params, connection, ticket_issuer)
-            })
+            .and_then(|registry| registry.reply(&worker, method, &params, connection, capabilities))
             .map_err(lane_error)
     }
 }
@@ -860,7 +861,17 @@ impl WorkerLane for ControlLane {
         method: &str,
         params: Value,
     ) -> Result<Value, LaneError> {
-        self.dispatch(caller, method, params, None)
+        self.dispatch(caller, method, params, (None, None))
+    }
+
+    fn call_with_launch_output(
+        &self,
+        caller: &LaneCaller<'_>,
+        method: &str,
+        params: Value,
+        output: Arc<paneflow_host::stream::LaunchOutput>,
+    ) -> Result<Value, LaneError> {
+        self.dispatch(caller, method, params, (None, Some(output)))
     }
 
     fn call_with_tickets(
@@ -870,7 +881,7 @@ impl WorkerLane for ControlLane {
         params: Value,
         issuer: SurfaceTicketIssuer,
     ) -> Result<Value, LaneError> {
-        self.dispatch(caller, method, params, Some(issuer))
+        self.dispatch(caller, method, params, (Some(issuer), None))
     }
 
     fn set_script(

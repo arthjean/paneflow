@@ -2074,7 +2074,17 @@ impl SessionHost {
         drawn: Option<crate::drawn::DrawnProgram>,
         created_as: &mut Option<CreatedSession>,
     ) -> Result<SessionSummary, HostError> {
-        self.create_with(request, drawn, created_as, None)
+        self.create_noting_output(request, drawn, created_as, None)
+    }
+
+    pub fn create_noting_output(
+        &self,
+        request: CreateSession,
+        drawn: Option<crate::drawn::DrawnProgram>,
+        created_as: &mut Option<CreatedSession>,
+        output: Option<&crate::stream::LaunchOutput>,
+    ) -> Result<SessionSummary, HostError> {
+        self.create_with(request, drawn, created_as, None, output)
     }
 
     pub fn known_server(
@@ -2124,6 +2134,7 @@ impl SessionHost {
             None,
             &mut created,
             Some(Arc::clone(&opened.terminal)),
+            None,
         )
         .inspect_err(|_| opened.terminal.end())?;
         Ok(crate::far::FarSession {
@@ -2179,6 +2190,7 @@ impl SessionHost {
         drawn: Option<crate::drawn::DrawnProgram>,
         created_as: &mut Option<CreatedSession>,
         far: Option<Arc<crate::far::Far>>,
+        output: Option<&crate::stream::LaunchOutput>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
@@ -2463,7 +2475,7 @@ impl SessionHost {
         let created = self.launch(
             session,
             manifest,
-            spec,
+            (spec, output),
             SessionGeneration::FIRST,
             operation,
             respond_by,
@@ -2862,7 +2874,14 @@ impl SessionHost {
         }
         ledger.receipts.clear();
         drop(ledger);
-        self.launch(session.clone(), manifest, spec, next, operation, respond_by)
+        self.launch(
+            session.clone(),
+            manifest,
+            (spec, None),
+            next,
+            operation,
+            respond_by,
+        )
     }
 
     fn refuse_replacement(
@@ -2922,7 +2941,7 @@ impl SessionHost {
         &self,
         session: SessionId,
         manifest: Arc<Mutex<SessionManifest>>,
-        mut spec: SpawnSpec,
+        (mut spec, output): (SpawnSpec, Option<&crate::stream::LaunchOutput>),
         generation: SessionGeneration,
         operation: OperationId,
         respond_by: Instant,
@@ -2966,7 +2985,7 @@ impl SessionHost {
             operation,
             token,
         );
-        let handle = match SessionRuntime::launch(spec, generation, observer) {
+        let handle = match SessionRuntime::launch_with_output(spec, generation, observer, output) {
             Ok(handle) => handle,
             Err(error) => {
                 return Err(self.refuse_launch(&session, operation, error.0, respond_by));
@@ -3582,6 +3601,9 @@ impl SessionHost {
                     requested,
                 });
             }
+            if let Some(control) = self.control_shared.get() {
+                control.forget_launch_screen(session);
+            }
             if let Some(launch) = record.launch.as_mut() {
                 launch.cancelled = Some(match launch.cancelled {
                     Some(SavedPrograms::Discard) => SavedPrograms::Discard,
@@ -3718,6 +3740,9 @@ impl SessionHost {
             let seed = Arc::clone(&record.seed);
             let durability = Arc::clone(&record.durability);
             sessions.remove(session);
+            if let Some(control) = self.control_shared.get() {
+                control.forget_launch_screen(session);
+            }
             self.forget_program_feed(session);
             let endpoint_holder = self.pane_endpoints.holder(session.as_str());
             (manifest, seed, durability, endpoint_holder)

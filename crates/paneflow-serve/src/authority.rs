@@ -24,6 +24,7 @@ pub(crate) struct Authority {
     pub(crate) sandbox: Option<InheritedSandbox>,
     pub(crate) client: Option<ConnectionId>,
     pub(crate) ticket_issuer: Option<SurfaceTicketIssuer>,
+    pub(crate) launch_output: Option<std::sync::Arc<paneflow_host::stream::LaunchOutput>>,
 }
 
 impl Authority {
@@ -160,6 +161,7 @@ pub(crate) fn authorize_call(
                 sandbox,
                 client: None,
                 ticket_issuer: None,
+                launch_output: None,
             })
         }
     }
