@@ -85,6 +85,18 @@ fn status(term: String) -> serde_json::Value {
     use serde_json::json;
 
     let overridden = requested_term().is_some();
+    #[cfg(target_os = "linux")]
+    if !overridden && term == NAME {
+        let system = paneflow_host::terminfo::TerminfoSystem::default();
+        let account_ready = TerminfoHome::from_environment()
+            .is_ok_and(|home| home.entry_present() && home.guard_present());
+        if !account_ready {
+            return json!({
+                "term": term, "reason": "system_ready", "entry": "present", "guard": "active",
+                "searched": [system.entry_dir()], "guard_file": system.guard_file()
+            });
+        }
+    }
     let Ok(home) = TerminfoHome::from_environment() else {
         return json!({"term": term, "reason": if overridden { "override" } else { "account_unavailable" }});
     };
@@ -118,6 +130,24 @@ fn status(term: String) -> serde_json::Value {
 
 #[cfg(unix)]
 fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
+    match &command {
+        TerminfoCommand::Install {
+            system: true,
+            dry_run,
+            json,
+            ..
+        } => {
+            return change_system(true, *dry_run, *json);
+        }
+        TerminfoCommand::Remove {
+            system: true,
+            dry_run,
+            json,
+        } => {
+            return change_system(false, *dry_run, *json);
+        }
+        _ => {}
+    }
     let home = paneflow_host::terminfo::TerminfoHome::from_environment()
         .map_err(|error| CliError::runtime(error.to_string()))?;
     let result = match command {
@@ -135,10 +165,9 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
             destination: None,
             entry_only,
             dry_run,
-            system,
             json,
             ..
-        } => return change_local(&home, true, dry_run, system, json, entry_only),
+        } => return change_local(&home, true, dry_run, json, entry_only),
         TerminfoCommand::Install {
             destination: Some(_),
             entry_only: true,
@@ -148,11 +177,9 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
                 "--entry-only applies only to local installation",
             ));
         }
-        TerminfoCommand::Remove {
-            dry_run,
-            system,
-            json,
-        } => return change_local(&home, false, dry_run, system, json, false),
+        TerminfoCommand::Remove { dry_run, json, .. } => {
+            return change_local(&home, false, dry_run, json, false);
+        }
         TerminfoCommand::Host(HostCommand::Forget { destination }) => home.forget(&destination),
         TerminfoCommand::Host(HostCommand::Ls { json }) => {
             let hosts = home
@@ -172,25 +199,67 @@ fn install_or_manage(command: TerminfoCommand) -> Result<(), CliError> {
     result.map_err(|error| CliError::runtime(error.to_string()))
 }
 
+#[cfg(target_os = "linux")]
+fn change_system(install: bool, dry_run: bool, json: bool) -> Result<(), CliError> {
+    let system = paneflow_host::terminfo::TerminfoSystem::default();
+    if !dry_run {
+        let result = if install {
+            system.install()
+        } else {
+            system.remove()
+        };
+        result.map_err(|error| CliError::runtime(error.to_string()))?;
+    }
+    let verb = if install { "install" } else { "remove" };
+    if json {
+        let state = change_state(install, dry_run);
+        let entry_status = if !install && !dry_run && system.entry_present() {
+            "preserved"
+        } else {
+            state
+        };
+        let guard_path = system.guard_file();
+        let guard_status = if !install && !dry_run && guard_path.exists() {
+            "preserved"
+        } else {
+            state
+        };
+        crate::print_json(&serde_json::json!({
+            "dry_run": dry_run, "scope": "system",
+            "entry": {"directory": system.entry_dir(), "status": entry_status},
+            "system_guard": {"directory": guard_path.parent(), "status": guard_status},
+        }))?;
+    } else if dry_run {
+        println!("Would {verb} the system terminfo entry and SSH guard.");
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn change_system(_: bool, _: bool, _: bool) -> Result<(), CliError> {
+    Err(CliError::runtime(
+        "system terminfo changes are available on Linux",
+    ))
+}
+
+#[cfg(unix)]
+fn change_state(install: bool, dry_run: bool) -> &'static str {
+    match (dry_run, install) {
+        (true, true) => "would_install",
+        (true, false) => "would_remove",
+        (false, true) => "installed",
+        (false, false) => "removed",
+    }
+}
+
 #[cfg(unix)]
 fn change_local(
     home: &paneflow_host::terminfo::TerminfoHome,
     install: bool,
     dry_run: bool,
-    system: bool,
     json: bool,
     entry_only: bool,
 ) -> Result<(), CliError> {
-    if system && !dry_run {
-        return Err(CliError::runtime(
-            "system terminfo changes are unavailable; use --system --dry-run to inspect the scope",
-        ));
-    }
-    if system && !cfg!(target_os = "linux") {
-        return Err(CliError::runtime(
-            "system terminfo plans are available on Linux",
-        ));
-    }
     if !dry_run {
         let result = if install {
             home.install_local(entry_only)
@@ -200,34 +269,19 @@ fn change_local(
         result.map_err(|error| CliError::runtime(error.to_string()))?;
     }
     if json {
-        let state = match (dry_run, install) {
-            (true, true) => "would_install",
-            (true, false) => "would_remove",
-            (false, true) => "installed",
-            (false, false) => "removed",
-        };
-        let directory = if system {
-            std::path::PathBuf::from("/usr/share/terminfo")
-        } else {
-            home.entry_dir()
-        };
+        let state = change_state(install, dry_run);
         let mut report = serde_json::json!({
             "dry_run": dry_run,
-            "scope": if system { "system" } else { "account" },
-            "entry": {"directory": directory, "status": state},
+            "scope": "account",
+            "entry": {"directory": home.entry_dir(), "status": state},
         });
-        if system {
-            report["system_guard"] =
-                serde_json::json!({"directory": "/etc/ssh/ssh_config.d", "status": state});
-        } else if !entry_only {
+        if !entry_only {
             report["guard"] = serde_json::json!({"file": home.guard_file(), "status": if !install && !dry_run { "disabled" } else { state }});
         }
         crate::print_json(&report)?;
     } else if dry_run {
         let verb = if install { "install" } else { "remove" };
-        if system {
-            println!("Would {verb} the system terminfo entry and SSH guard.");
-        } else if entry_only {
+        if entry_only {
             println!(
                 "Would {verb} the entry under {}.",
                 home.entry_dir().display()

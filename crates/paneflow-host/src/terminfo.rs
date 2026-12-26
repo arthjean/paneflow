@@ -10,6 +10,8 @@ pub const SOURCE: &str = concat!(
 
 #[cfg(unix)]
 mod unix;
+#[cfg(target_os = "linux")]
+pub use unix::TerminfoSystem;
 #[cfg(unix)]
 pub use unix::{TerminfoHome, terminal_name};
 

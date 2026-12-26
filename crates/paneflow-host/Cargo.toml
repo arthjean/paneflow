@@ -57,6 +57,9 @@ zeroize = { version = "1", features = ["serde"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 tempfile.workspace = true
 widestring.workspace = true

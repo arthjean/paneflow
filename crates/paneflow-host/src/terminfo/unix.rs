@@ -8,6 +8,11 @@ use std::process::{Command, Stdio};
 
 use super::{FALLBACK, NAME, SOURCE};
 
+#[cfg(target_os = "linux")]
+mod system;
+#[cfg(target_os = "linux")]
+pub use system::TerminfoSystem;
+
 const GUARD: &str = "paneflow-terminfo.conf";
 const HOSTS: &str = "paneflow-terminfo-hosts";
 const LIMIT: u64 = 1024 * 1024;
@@ -469,10 +474,13 @@ pub fn terminal_name() -> String {
     if TerminfoHome::from_environment()
         .is_ok_and(|home| home.entry_present() && home.guard_present())
     {
-        NAME.into()
-    } else {
-        FALLBACK.into()
+        return NAME.into();
     }
+    #[cfg(target_os = "linux")]
+    if TerminfoSystem::default().ready() {
+        return NAME.into();
+    }
+    FALLBACK.into()
 }
 
 #[cfg(test)]
