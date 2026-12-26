@@ -9,8 +9,8 @@ use base64::Engine as _;
 use mlua::prelude::LuaThreadStatus;
 use mlua::{Function, Table, Thread, UserData, UserDataMethods, Value as LuaValue};
 use paneflow_plugin::protocol::{
-    BlockCreate, Channel, Closed, EndCode, Packet, StreamEvent, TerminalEvent, TerminalOpen,
-    TerminalSize,
+    BlockCreate, Channel, Closed, EndCode, Packet, SURFACE_CALLBACK_WAIT as CALL, StreamEvent,
+    TerminalEvent, TerminalOpen, TerminalSize,
 };
 use paneflow_plugin::{Block, CallScope, Context};
 use serde_json::{Map, Value, json};
@@ -19,7 +19,6 @@ use super::frame::{ENTER, Frame, LEAVE};
 use super::vm::{Failure, Source, Vm};
 use super::widgets::Field;
 
-const CALL: Duration = Duration::from_secs(1);
 const DRAW: Duration = Duration::from_millis(250);
 const MAX_TIMEOUTS: u8 = 3;
 const REQUEST_WAIT: Duration = Duration::from_secs(11);

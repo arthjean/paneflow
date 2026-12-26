@@ -383,6 +383,27 @@ pub struct SurfaceHandle {
 }
 
 impl SurfaceHandle {
+    pub(crate) fn id(&self) -> u64 {
+        self.surface
+    }
+
+    pub(crate) fn event_worker_for(
+        &self,
+        caller: &SurfaceCaller,
+    ) -> Result<Arc<Worker>, ServeError> {
+        let worker = self.worker_for(caller)?;
+        if worker
+            .layout
+            .snapshot()
+            .state
+            .surface(SurfaceId(self.surface))
+            .is_none()
+        {
+            return Err(not_running(self.surface));
+        }
+        Ok(worker)
+    }
+
     pub(crate) fn describe_for(&self, caller: &SurfaceCaller) -> Result<Value, ServeError> {
         let worker = self.worker_for(caller)?;
         crate::registry::registry()?.reply(

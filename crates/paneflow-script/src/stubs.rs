@@ -446,6 +446,8 @@ paneflow.ctx = { origin = "cli" }
 function paneflow.call(method, params) end
 
 ---Wait for the next matching event since the script started; nil and "timeout" when seconds pass first.
+---In a Lua surface method invoked by an authenticated client, waits for the next surface.renamed
+---event of the current surface. No replay or filters, and the wait ends with the callback or surface.
 ---@param event string
 ---@param filter table|fun(ev: paneflow.event, ctx: paneflow.ctx): boolean|nil
 ---@param timeout number?

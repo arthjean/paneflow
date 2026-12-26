@@ -17,6 +17,7 @@ pub const DATA_TIMEOUT: Duration = Duration::from_secs(8);
 pub const CONTROL_PENDING_REQUESTS: usize = 32;
 pub const CONTROL_PENDING_EVENTS: usize = 256;
 pub const SCOPED_REPLY_SEQ: u64 = 0;
+pub const SURFACE_CALLBACK_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Hello {

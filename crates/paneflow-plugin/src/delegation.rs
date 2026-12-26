@@ -85,7 +85,7 @@ impl Delegation {
         }
     }
 
-    fn describe(&self, context: &Context, call_id: u64, remaining: Duration) -> Reply {
+    fn request(&self, context: &Context, mut action: ApiAction, remaining: Duration) -> Reply {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, reply) = mpsc::sync_channel(1);
         {
@@ -99,13 +99,7 @@ impl Delegation {
                 sender,
             });
         }
-        let action = ApiAction {
-            id,
-            call_id,
-            target: None,
-            method: "surface.describe".into(),
-            args: Default::default(),
-        };
+        action.id = id;
         let result = context
             .action(json!({"type": "api", "payload": action}))
             .map_err(|error| error.to_string())
@@ -127,9 +121,46 @@ pub struct CallScope {
 
 impl CallScope {
     pub fn describe(&self, context: &Context, remaining: Duration) -> Result<Value, String> {
+        self.request(context, "surface.describe", Default::default(), remaining)
+    }
+
+    pub fn wait_for_surface_rename(
+        &self,
+        context: &Context,
+        wait_ms: u64,
+        remaining: Duration,
+    ) -> Result<Value, String> {
+        self.request(
+            context,
+            "events.follow",
+            serde_json::Map::from_iter([
+                ("type".into(), json!("surface.renamed")),
+                ("wait_ms".into(), json!(wait_ms)),
+            ]),
+            remaining,
+        )
+    }
+
+    fn request(
+        &self,
+        context: &Context,
+        method: &str,
+        args: serde_json::Map<String, Value>,
+        remaining: Duration,
+    ) -> Result<Value, String> {
         if context.block_id() != self.block {
             return Err("the call belongs to a different surface".into());
         }
-        self.delegation.describe(context, self.id, remaining)
+        self.delegation.request(
+            context,
+            ApiAction {
+                id: 0,
+                call_id: self.id,
+                target: None,
+                method: method.into(),
+                args,
+            },
+            remaining,
+        )
     }
 }

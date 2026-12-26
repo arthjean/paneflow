@@ -5,15 +5,19 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use paneflow_host::departure::Departure;
 use paneflow_plugin::protocol::{
     API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, CONTROL_PENDING_EVENTS,
     CONTROL_PENDING_REQUESTS, DATA_REVISION, DELEGATION_REVISION, Hello, HostFrame, MAX_FRAME,
-    PluginFrame, ReplyError, SCOPED_REPLY_SEQ, TicketResult, Welcome, read_control,
+    PluginFrame, ReplyError, SCOPED_REPLY_SEQ, SURFACE_CALLBACK_WAIT, TicketResult, Welcome,
+    read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
 use serde_json::{Map, Value, json};
 
+use crate::event_log::{Delivery, Filter};
 use crate::registry::ServeError;
+use crate::server::Worker;
 use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
 use super::data::Data;
@@ -98,12 +102,27 @@ struct Pending {
     block: Option<String>,
     began: Instant,
     scope: Option<CallScope>,
+    follow: Option<ScopedFollow>,
+}
+
+struct ScopedFollow {
+    worker: Weak<Worker>,
+    id: u64,
+}
+
+impl Drop for ScopedFollow {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.events.unfollow(self.id);
+        }
+    }
 }
 
 struct CallScope {
     caller: SurfaceCaller,
     remaining: u8,
     timeout: Duration,
+    departure: Option<Arc<Departure>>,
 }
 
 #[derive(Clone)]
@@ -173,7 +192,7 @@ pub(super) struct Connection {
     next: AtomicU64,
     revision: AtomicU64,
     out: SyncSender<Vec<u8>>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     scoped: bool,
     session: Mutex<Option<StdioSession>>,
     data: Data,
@@ -201,11 +220,11 @@ impl Connection {
             next: AtomicU64::new(1),
             revision: AtomicU64::new(0),
             out,
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 welcome: Some(first),
                 scoped_window: scoped.then(ScopedWindow::default),
                 ..State::default()
-            }),
+            })),
             scoped,
             session: Mutex::new(Some(session)),
             data,
@@ -250,7 +269,10 @@ impl Connection {
     }
 
     fn send(&self, frame: &Value) -> Result<(), String> {
-        let bytes = encode_frame(frame)?;
+        self.enqueue(encode_frame(frame)?)
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>) -> Result<(), String> {
         self.out.try_send(bytes).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => "the plugin's send queue is full".to_string(),
             mpsc::TrySendError::Disconnected(_) => "the plugin stopped reading".to_string(),
@@ -263,18 +285,8 @@ impl Connection {
         id: u64,
         result: Result<Value, String>,
     ) -> Result<(), String> {
-        let (result, error) = match result {
-            Ok(value) => (Some(value), None),
-            Err(message) => (None, Some(message)),
-        };
-        let frame = json!({
-            "type": "block.event",
-            "block_id": block_id,
-            "seq": SCOPED_REPLY_SEQ,
-            "event": {"type": "api_response", "payload": ApiResponse { id, result, error }},
-        });
         self.out
-            .send(encode_frame(&frame)?)
+            .send(scoped_reply_bytes(block_id, id, result)?)
             .map_err(|error| error.to_string())
     }
 
@@ -302,6 +314,8 @@ impl Connection {
     ) -> Result<Value, ServeError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (ready, reply) = mpsc::sync_channel(1);
+        let watch_departure = self.scoped && caller.is_some();
+        let departure = watch_departure.then(Departure::current).flatten();
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(reason) = &state.closed {
@@ -334,10 +348,29 @@ impl Connection {
                             caller,
                             remaining: MAX_DELEGATED_REQUESTS,
                             timeout,
+                            departure,
                         }),
+                    follow: None,
                 },
             );
         }
+        let _departure = if watch_departure {
+            let state = Arc::downgrade(&self.state);
+            paneflow_host::departure::when_the_caller_leaves(move || {
+                if let Some(state) = state.upgrade()
+                    && let Some(pending) = state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pending
+                        .get_mut(&id)
+                {
+                    pending.scope = None;
+                    pending.follow = None;
+                }
+            })
+        } else {
+            None
+        };
         frame["id"] = json!(id);
         frame["timeout_ms"] = json!(timeout.as_millis());
         let sent = self.send(&frame);
@@ -394,11 +427,15 @@ impl Connection {
     }
 
     pub fn forget(&self, id: &str) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .surfaces
-            .remove(id);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.surfaces.remove(id);
+        for pending in state
+            .pending
+            .values_mut()
+            .filter(|pending| pending.block.as_deref() == Some(id))
+        {
+            pending.follow = None;
+        }
     }
 
     pub fn blocks(&self) -> Vec<String> {
@@ -488,7 +525,7 @@ impl Connection {
         }
     }
 
-    fn action(&self, frame: &Value) -> Result<(), String> {
+    fn action(self: &Arc<Self>, frame: &Value) -> Result<(), String> {
         let id = frame
             .get("block_id")
             .and_then(Value::as_str)
@@ -521,6 +558,12 @@ impl Connection {
                 Some("checkpoint") => handle.changed(),
                 Some("api") => {
                     if let Some(request) = body["id"].as_u64().filter(|id| *id != 0) {
+                        if self.scoped && body["method"] == "events.follow" {
+                            if let Err(error) = self.start_follow(id, body) {
+                                self.scoped_reply(id, request, Err(error))?;
+                            }
+                            return self.send(&json!({"type": "ack", "block_id": id, "seq": seq}));
+                        }
                         let description = self.describe(id, body);
                         if self.scoped {
                             self.scoped_reply(id, request, description)?;
@@ -543,6 +586,136 @@ impl Connection {
             }
         }
         self.send(&json!({"type": "ack", "block_id": id, "seq": seq}))
+    }
+
+    fn start_follow(self: &Arc<Self>, block: &str, body: &Value) -> Result<(), String> {
+        let action: ApiAction = serde_json::from_value(body.clone()).map_err(|_| NO_API_GRANT)?;
+        let (handle, caller) = self.scope(block, action.call_id)?;
+        let wait_ms = action.args.get("wait_ms").and_then(Value::as_u64);
+        let wait = wait_ms
+            .map(Duration::from_millis)
+            .filter(|wait| !wait.is_zero() && *wait <= SURFACE_CALLBACK_WAIT);
+        if action.target.is_some()
+            || action.args.len() != 2
+            || action.args.get("type").and_then(Value::as_str) != Some("surface.renamed")
+        {
+            return Err("only a wait for this block's surface.renamed event is available".into());
+        }
+        let wait = wait.ok_or("the event wait must fit within the Lua callback deadline")?;
+        let worker = handle
+            .event_worker_for(&caller)
+            .map_err(|error| error.message)?;
+        crate::registry::registry()
+            .and_then(|registry| {
+                registry.authorize_stream(
+                    &worker,
+                    "events.follow",
+                    &json!({"types":["surface.renamed"]}),
+                    &caller.principal,
+                )
+            })
+            .map_err(|error| error.message)?;
+        let subscription = worker
+            .events
+            .follow(
+                None,
+                None,
+                Filter::for_surface(&["surface.renamed", "surface.closed"], handle.id()),
+            )
+            .map_err(|_| "the surface subscription could not start")?;
+        let lease = ScopedFollow {
+            worker: Arc::downgrade(&worker),
+            id: subscription.id,
+        };
+        handle
+            .event_worker_for(&caller)
+            .map_err(|error| error.message)?;
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state
+                .surfaces
+                .get(block)
+                .is_some_and(|surface| surface.ready)
+            {
+                return Err(NO_API_GRANT.into());
+            }
+            let pending = state.pending.get_mut(&action.call_id).ok_or(NO_API_GRANT)?;
+            if pending.follow.is_some()
+                || !pending.scope.as_ref().is_some_and(|scope| {
+                    pending.block.as_deref() == Some(block)
+                        && pending.began.elapsed() < scope.timeout
+                })
+            {
+                return Err(NO_API_GRANT.into());
+            }
+            pending.follow = Some(lease);
+        }
+        let link = Arc::clone(self);
+        let block = block.to_string();
+        let call_id = action.call_id;
+        let request = action.id;
+        let spawn = std::thread::Builder::new()
+            .name("paneflow-lua-surface-follow".into())
+            .spawn(move || {
+                let result = match subscription.next(wait) {
+                    Delivery::Event(event) if event.kind == "surface.renamed" => {
+                        serde_json::from_str::<Value>(&event.line)
+                            .map(|event| json!({"event": event}))
+                            .map_err(|error| error.to_string())
+                    }
+                    Delivery::Quiet => Ok(json!({})),
+                    Delivery::Event(_) | Delivery::Closed | Delivery::Overflowed => {
+                        Err("the surface subscription ended".into())
+                    }
+                };
+                let returned = result.and_then(|value| {
+                    handle
+                        .event_worker_for(&caller)
+                        .map_err(|_| "the surface subscription ended".to_string())?;
+                    link.finish_follow(call_id, &block, request, value)
+                });
+                if let Err(error) = returned {
+                    link.cancel_follow(call_id);
+                    let _ = link.scoped_reply(&block, request, Err(error));
+                }
+            });
+        if let Err(error) = spawn {
+            self.cancel_follow(call_id);
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn finish_follow(
+        &self,
+        call_id: u64,
+        block: &str,
+        request: u64,
+        value: Value,
+    ) -> Result<(), String> {
+        let bytes = scoped_reply_bytes(block, request, Ok(value))?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = "the surface subscription ended";
+        let pending = state.pending.get_mut(&call_id).ok_or(ended)?;
+        let scope = pending
+            .scope
+            .as_ref()
+            .filter(|scope| pending.follow.is_some() && pending.began.elapsed() < scope.timeout)
+            .ok_or(ended)?;
+        let enqueue = || self.enqueue(bytes);
+        match scope.departure.as_ref() {
+            Some(departure) => departure.while_present(enqueue).ok_or(ended)?,
+            None => enqueue(),
+        }?;
+        pending.follow = None;
+        Ok(())
+    }
+
+    fn cancel_follow(&self, call_id: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pending) = state.pending.get_mut(&call_id) {
+            pending.follow = None;
+        }
     }
 
     fn scope(
@@ -724,7 +897,7 @@ impl Connection {
         self.fail(message);
     }
 
-    fn receive(&self, frame: Value) -> Result<(), String> {
+    fn receive(self: &Arc<Self>, frame: Value) -> Result<(), String> {
         match frame.get("type").and_then(Value::as_str) {
             Some("reply") => {
                 let id = frame
@@ -909,6 +1082,23 @@ fn encode_frame(frame: &Value) -> Result<Vec<u8>, String> {
         return Err("the plugin message is too large".into());
     }
     Ok(bytes)
+}
+
+fn scoped_reply_bytes(
+    block_id: &str,
+    id: u64,
+    result: Result<Value, String>,
+) -> Result<Vec<u8>, String> {
+    let (result, error) = match result {
+        Ok(value) => (Some(value), None),
+        Err(message) => (None, Some(message)),
+    };
+    encode_frame(&json!({
+        "type": "block.event",
+        "block_id": block_id,
+        "seq": SCOPED_REPLY_SEQ,
+        "event": {"type": "api_response", "payload": ApiResponse { id, result, error }},
+    }))
 }
 
 fn write_frames(mut stdin: impl Write, frames: &Receiver<Vec<u8>>) -> std::io::Result<()> {

@@ -133,6 +133,25 @@ impl Vm {
             })
             .map_err(display)?;
         table.set("call", call).map_err(display)?;
+        let current = Rc::clone(&server_call);
+        let deadline = Rc::clone(&soft);
+        let wait = lua
+            .create_function(
+                move |lua, (event, filter, seconds): (String, Value, Option<f64>)| {
+                    match wait_for_surface_rename(&current, &deadline, &event, filter, seconds) {
+                        Ok(Some(event)) => {
+                            Ok(MultiValue::from_iter([crate::json::to_lua(lua, &event)?]))
+                        }
+                        Ok(None) => Ok(MultiValue::from_iter([
+                            Value::Nil,
+                            Value::String(lua.create_string("timeout")?),
+                        ])),
+                        Err(error) => crate::api::failure(lua, &error),
+                    }
+                },
+            )
+            .map_err(display)?;
+        table.set("wait", wait).map_err(display)?;
         let noop = lua
             .create_function(|_, _: mlua::MultiValue| Ok(()))
             .map_err(display)?;
@@ -322,11 +341,7 @@ fn describe_surface(
             CallError::INVALID_PARAMS,
         ));
     }
-    let active = deadline.take();
-    let remaining = active.as_ref().map_or(Duration::ZERO, |deadline| {
-        deadline.until.saturating_duration_since(Instant::now())
-    });
-    deadline.set(active);
+    let remaining = callback_remaining(deadline);
     if remaining.is_zero() {
         return Err(CallError::new(
             "the Lua callback has expired",
@@ -336,6 +351,63 @@ fn describe_surface(
     scope
         .describe(context, remaining)
         .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
+}
+
+fn wait_for_surface_rename(
+    server_call: &RefCell<Option<ServerCall>>,
+    deadline: &Scope,
+    event: &str,
+    filter: Value,
+    seconds: Option<f64>,
+) -> Result<Option<serde_json::Value>, CallError> {
+    let active = server_call.borrow();
+    let (scope, context) = active.as_ref().ok_or_else(|| {
+        CallError::new(
+            "no authenticated surface call is active",
+            CallError::UNAVAILABLE,
+        )
+    })?;
+    if event != "surface.renamed" {
+        return Err(CallError::new(
+            "only surface.renamed of this block is available during the call",
+            CallError::INVALID_PARAMS,
+        ));
+    }
+    if !matches!(filter, Value::Nil) && !matches!(filter, Value::Table(table) if table.is_empty()) {
+        return Err(CallError::new(
+            "surface.renamed is filtered to the current block",
+            CallError::INVALID_PARAMS,
+        ));
+    }
+    let remaining = callback_remaining(deadline);
+    let wait = seconds
+        .map(Duration::try_from_secs_f64)
+        .transpose()
+        .map_err(|_| {
+            CallError::new(
+                "the wait timeout must be a nonnegative number",
+                CallError::INVALID_PARAMS,
+            )
+        })?
+        .unwrap_or(remaining)
+        .min(remaining);
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or_default();
+    if wait_ms == 0 {
+        return Ok(None);
+    }
+    scope
+        .wait_for_surface_rename(context, wait_ms, remaining)
+        .map(|mut reply| reply.get_mut("event").map(serde_json::Value::take))
+        .map_err(|error| CallError::new(error, CallError::UNAVAILABLE))
+}
+
+fn callback_remaining(deadline: &Scope) -> Duration {
+    let active = deadline.take();
+    let remaining = active.as_ref().map_or(Duration::ZERO, |deadline| {
+        deadline.until.saturating_duration_since(Instant::now())
+    });
+    deadline.set(active);
+    remaining
 }
 
 fn method_schema(

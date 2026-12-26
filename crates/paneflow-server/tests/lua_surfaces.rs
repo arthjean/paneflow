@@ -744,6 +744,145 @@ fn a_lua_module_can_only_describe_its_own_surface_during_a_call() {
 }
 
 #[test]
+fn a_lua_event_wait_observes_only_its_live_surface() {
+    let (home, _) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'watching',
+            create = function(self)
+                local _, reason = paneflow.wait('surface.renamed', nil, 0.1)
+                self.cache.creation = reason
+            end,
+            draw = function() end,
+            events = { waiting = { fields = { purpose = 'string' } } },
+            methods = {
+                watch = function(self, args)
+                    self:emit('waiting', { purpose = args.purpose })
+                    local event, reason = paneflow.wait('surface.renamed', nil, 0.8)
+                    return { event = event, reason = reason }
+                end,
+                refused = function(self, args)
+                    local _, kind = paneflow.wait('workspace.created', nil, 0.1)
+                    local _, target = paneflow.wait('surface.renamed', { surface_id = args.other }, 0.1)
+                    local _, quiet = paneflow.wait('surface.renamed', nil, 0.05)
+                    return { kind = kind, target = target, quiet = quiet, creation = self.cache.creation }
+                end,
+            }
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let (observer, events) = Link::open_with_channel(
+        &paneflow_home::host_endpoint_path(home.path()),
+        LinkHello::new("test", "surface wait events", "1"),
+    )
+    .expect("follow the fixture events");
+    observer.follow("events.follow", json!({})).unwrap();
+    until("the watching plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut owner, home.path());
+    let surface = create(&mut owner, terminal, "watching.plain");
+    let other = create(&mut owner, terminal, "watching.plain");
+    let rename = |client: &mut Control, target, name| {
+        assert_eq!(
+            call(
+                client,
+                "surface.rename",
+                json!({"surface_id":target,"name":name})
+            )["renamed"],
+            true
+        );
+    };
+    let watch = |purpose: &'static str| {
+        let home = home.path().to_path_buf();
+        std::thread::spawn(move || {
+            let mut caller = connect(&home);
+            call(
+                &mut caller,
+                "surface.call",
+                json!({"surface_id":surface,"method":"watch","args":{"purpose":purpose}}),
+            )
+        })
+    };
+    let wait_for_marker = |purpose: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let LinkEvent::Event { payload, .. } = frame
+                && payload["type"] == "surface.emitted"
+                && payload["surface_id"] == surface
+                && payload["data"]["payload"]["purpose"] == purpose
+            {
+                break;
+            }
+        }
+    };
+    let watching = watch("rename");
+    wait_for_marker("rename");
+    let mut index = 0;
+    until("the description of the renamed surface", || {
+        if watching.is_finished() {
+            return Some(());
+        }
+        index += 1;
+        rename(&mut owner, other, format!("neighbor {index}"));
+        rename(&mut owner, surface, format!("local {index}"));
+        None
+    });
+    let observed = watching.join().unwrap();
+    assert_eq!(observed["event"]["type"], "surface.renamed", "{observed}");
+    assert_eq!(observed["event"]["surface_id"], surface);
+    let refusal = call(
+        &mut owner,
+        "surface.call",
+        json!({"surface_id":surface,"method":"refused","args":{"other":other}}),
+    );
+    assert_eq!(
+        refusal,
+        json!({
+            "kind":"only surface.renamed of this block is available during the call",
+            "target":"surface.renamed is filtered to the current block",
+            "quiet":"timeout",
+            "creation":"no authenticated surface call is active"
+        })
+    );
+    let closing = watch("close");
+    wait_for_marker("close");
+    rename(&mut owner, other, String::from("still outside the scope"));
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":surface,"undoable_for_secs":60}),
+    );
+    let closed = closing.join().unwrap();
+    assert!(closed["event"].is_null(), "{closed}");
+    assert_eq!(
+        closed["reason"], "the surface subscription ended",
+        "{closed}"
+    );
+    let later = owner
+        .call(
+            "surface.call",
+            json!({"surface_id":surface,"method":"watch","args":{}}),
+        )
+        .unwrap();
+    assert!(later.get("error").is_some(), "{later}");
+    let restored = call(&mut owner, "client.undo_close", json!({}));
+    assert_eq!(restored["surface_id"], surface);
+    let fresh = call(
+        &mut owner,
+        "surface.call",
+        json!({"surface_id":surface,"method":"refused","args":{"other":other}}),
+    );
+    assert_eq!(fresh["quiet"], "timeout");
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_surface_reports_callbacks_events_styles_and_catalogued_actions() {
     let (home, _) = setup(
         r#"

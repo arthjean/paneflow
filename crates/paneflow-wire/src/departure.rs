@@ -43,6 +43,15 @@ impl Departure {
         self.lock().left
     }
 
+    pub fn current() -> Option<Arc<Self>> {
+        CALLER.with_borrow(Clone::clone)
+    }
+
+    pub fn while_present<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let bells = self.lock();
+        (!bells.left).then(work)
+    }
+
     pub fn leave(&self) {
         let waiting = {
             let mut bells = self.lock();
@@ -67,16 +76,12 @@ impl Drop for Watch {
     }
 }
 
-fn caller() -> Option<Arc<Departure>> {
-    CALLER.with_borrow(Clone::clone)
-}
-
 pub fn caller_left() -> bool {
-    caller().is_some_and(|departure| departure.has_left())
+    Departure::current().is_some_and(|departure| departure.has_left())
 }
 
 pub fn when_the_caller_leaves(ring: impl Fn() + Send + 'static) -> Option<Watch> {
-    let departure = caller()?;
+    let departure = Departure::current()?;
     let mut bells = departure.lock();
     if bells.left {
         drop(bells);
@@ -105,11 +110,13 @@ mod tests {
         };
         assert!(when_the_caller_leaves(bell("nobody")).is_none());
         departure.while_answering(|| {
+            assert_eq!(departure.while_present(|| "arrived"), Some("arrived"));
             let finished = when_the_caller_leaves(bell("finished"));
             drop(finished);
             let _waiting = when_the_caller_leaves(bell("waiting"));
             assert!(!caller_left());
             departure.leave();
+            assert_eq!(departure.while_present(|| "departed"), None);
             assert!(caller_left());
             assert!(when_the_caller_leaves(bell("late")).is_none());
         });

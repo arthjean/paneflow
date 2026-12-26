@@ -19,6 +19,7 @@ pub struct Logged {
     pub seq: u64,
     pub kind: String,
     pub workspace_id: Option<u64>,
+    surface_id: Option<u64>,
     pub line: String,
     pub layouts: Layouts,
     records_of: Option<String>,
@@ -74,6 +75,7 @@ impl TypePattern {
 pub struct Filter {
     types: Vec<TypePattern>,
     workspace_id: Option<u64>,
+    surface_id: Option<u64>,
 }
 
 impl Filter {
@@ -88,11 +90,26 @@ impl Filter {
         Ok(Self {
             types,
             workspace_id,
+            surface_id: None,
         })
+    }
+
+    pub(crate) fn for_surface(kinds: &[&str], surface_id: u64) -> Self {
+        Self {
+            types: kinds
+                .iter()
+                .map(|kind| TypePattern::Exact((*kind).into()))
+                .collect(),
+            surface_id: Some(surface_id),
+            ..Self::default()
+        }
     }
 
     pub fn matches(&self, logged: &Logged) -> bool {
         self.covers(&logged.kind, logged.workspace_id)
+            && self
+                .surface_id
+                .is_none_or(|id| logged.surface_id == Some(id))
     }
 
     fn covers(&self, kind: &str, workspace_id: Option<u64>) -> bool {
@@ -385,6 +402,7 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
         seq,
         kind,
         workspace_id,
+        surface_id: event.ids.surface_id,
         line,
         layouts: inner.layouts.current(),
         records_of,
@@ -670,6 +688,34 @@ mod tests {
         assert_eq!(drain(&in_workspace), vec![2]);
         assert!(Filter::new(Some(&["*".to_string()]), None).is_err());
         assert!(Filter::new(Some(&["terminal.*,pane.closed".to_string()]), None).is_ok());
+    }
+
+    #[test]
+    fn a_surface_follower_filters_at_the_log_and_can_be_closed() {
+        let log = EventLog::new("e", SharedLayouts::default());
+        let own = EventIds {
+            surface_id: Some(4),
+            ..pane(7)
+        };
+        let other = EventIds {
+            surface_id: Some(5),
+            ..own.clone()
+        };
+        let renamed = EventData::SurfaceRenamed(NoData {});
+        log.append(own.clone(), &renamed);
+        let subscription = log
+            .follow(None, None, Filter::for_surface(&["surface.renamed"], 4))
+            .unwrap();
+        assert!(subscription.replay.is_empty());
+        log.append(other, &renamed);
+        let matched = log.append(own.clone(), &renamed);
+        assert_eq!(drain(&subscription), vec![matched]);
+        log.unfollow(subscription.id);
+        log.append(own, &renamed);
+        assert!(matches!(
+            subscription.next(Duration::ZERO),
+            Delivery::Closed
+        ));
     }
 
     #[test]
