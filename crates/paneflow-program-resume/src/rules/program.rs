@@ -61,13 +61,17 @@ pub struct ParentProgram {
     pub executable: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    script_is_first_arg: bool,
 }
 
 impl ParentProgram {
     pub fn from_argv(executable: String, argv: &[String]) -> Self {
+        let script = first_plain_argument(argv).map(str::to_owned);
         Self {
             executable,
-            script: first_plain_argument(argv).map(str::to_owned),
+            script_is_first_arg: script.is_some() && script.as_ref() == argv.get(1),
+            script,
         }
     }
 }
@@ -97,6 +101,9 @@ pub trait FileView {
     fn same_file(&self, left: &str, right: &str) -> bool;
     fn shim_target(&self, path: &str) -> Option<String>;
     fn real_path(&self, path: &str) -> Option<String>;
+    fn managed_node_launcher(&self, _program: &str, _entry: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +291,32 @@ fn parent_interprets(
             .is_some_and(|script| files.same_file(script, target))
 }
 
+fn managed_node_parent(
+    target: &str,
+    facts: &OwnerFacts,
+    style: PathStyle,
+    files: &dyn FileView,
+) -> bool {
+    let (Some(executable), Some(argv), Some(parent)) = (
+        facts.executable.known(),
+        facts.argv.known(),
+        facts.parent_program(0),
+    ) else {
+        return false;
+    };
+    if style != PathStyle::Windows
+        || stem(executable, style) != "node"
+        || !parent.script_is_first_arg
+        || !files.same_file(executable, &parent.executable)
+    {
+        return false;
+    }
+    argv.get(1)
+        .and_then(|entry| files.managed_node_launcher(target, entry))
+        .zip(parent.script.as_deref())
+        .is_some_and(|(launcher, script)| files.same_file(&launcher, script))
+}
+
 fn parent_dir(style: PathStyle, path: &str) -> Option<&str> {
     let name = style.file_name(path);
     if name.is_empty() {
@@ -371,6 +404,7 @@ pub fn check_program(
     let is_program = |candidate: &str| {
         let target = target_of(candidate, files);
         owner_runs(&target, facts, style, files)
+            || managed_node_parent(&target, facts, style, files)
             || facts
                 .parent_program(0)
                 .is_some_and(|parent| parent_interprets(parent, &target, style, files))
@@ -381,8 +415,10 @@ pub fn check_program(
         return Err(UntrustedReason::ProgramDiffers);
     }
     let target = target_of(&program_path, files);
+    let managed_parent = managed_node_parent(&target, facts, style, files);
     let wrapped = parents.iter().enumerate().any(|(index, kind)| {
         *kind == ParentKind::Other
+            && !(index == 0 && managed_parent)
             && !facts
                 .parent_program(index)
                 .is_some_and(|parent| parent_runs(parent, &target, style, files))

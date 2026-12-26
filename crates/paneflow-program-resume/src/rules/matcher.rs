@@ -27,6 +27,11 @@ impl Matcher {
             Self::Name { prefix } => argument.strip_prefix(prefix.as_str()).is_some_and(is_name),
             Self::Any => !argument.is_empty() && !argument.starts_with('-'),
             Self::Under { dir } => under(dir, argument, context),
+            Self::Absolute => {
+                context.style.is_absolute(argument)
+                    && !context.style.has_parent_component(argument)
+                    && (context.style != PathStyle::Unix || context.style.is_inside("/", argument))
+            }
         }
     }
 }

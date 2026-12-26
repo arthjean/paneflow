@@ -364,14 +364,14 @@ fn identify_runtime_in_job(job: &ForegroundJob) -> Option<RuntimeObservation> {
         .processes
         .iter()
         .find(|process| process.pid == job.process_group)
-        && let Some(runtime_match) = match_process(leader)
+        && let Some(runtime_match) = match_process(leader, &job.processes)
     {
         return Some(observation(leader, runtime_match));
     }
 
     let mut best: Option<(MatchStrength, usize, u32, &ForegroundProcess, RuntimeMatch)> = None;
     for process in &job.processes {
-        let Some(runtime_match) = match_process(process) else {
+        let Some(runtime_match) = match_process(process, &job.processes) else {
             continue;
         };
         let depth =
@@ -429,7 +429,10 @@ fn ancestry_depth(pid: u32, ancestor: u32, processes: &[ForegroundProcess]) -> O
     None
 }
 
-fn match_process(process: &ForegroundProcess) -> Option<RuntimeMatch> {
+fn match_process(
+    process: &ForegroundProcess,
+    _processes: &[ForegroundProcess],
+) -> Option<RuntimeMatch> {
     if let Some(runtime_id) = runtime_id_for_executable(&process.name) {
         return Some(RuntimeMatch {
             runtime_id,
@@ -438,6 +441,14 @@ fn match_process(process: &ForegroundProcess) -> Option<RuntimeMatch> {
         });
     }
     let argv = process.argv.as_deref()?;
+    #[cfg(windows)]
+    if managed_pi(process, _processes) {
+        return Some(RuntimeMatch {
+            runtime_id: crate::managed_pi::RUNTIME,
+            evidence_argv_len: 2,
+            strength: MatchStrength::Wrapper,
+        });
+    }
     if let Some(runtime_id) = argv.first().and_then(|arg| runtime_id_for_executable(arg)) {
         return Some(RuntimeMatch {
             runtime_id,
@@ -450,6 +461,40 @@ fn match_process(process: &ForegroundProcess) -> Option<RuntimeMatch> {
         runtime_id,
         evidence_argv_len,
         strength: MatchStrength::Wrapper,
+    })
+}
+
+#[cfg(windows)]
+fn managed_pi(process: &ForegroundProcess, processes: &[ForegroundProcess]) -> bool {
+    use std::path::Path;
+
+    if normalized_executable_name(&process.name) != "node" {
+        return false;
+    }
+    let Some(launcher) = process
+        .argv
+        .as_ref()
+        .and_then(|argv| argv.get(1))
+        .and_then(|entry| crate::managed_pi::launcher_for_entry(Path::new(entry)))
+    else {
+        return false;
+    };
+    let link = ParentLink {
+        pid: process.pid,
+        parent_pid: process.parent_pid,
+        started_at: process.started_at,
+    };
+    processes.iter().any(|parent| {
+        link.is_child_of(Lifetime::running(parent.pid, parent.started_at))
+            && normalized_executable_name(&parent.name) == "node"
+            && parent
+                .argv
+                .as_ref()
+                .and_then(|argv| argv.get(1))
+                .is_some_and(|script| {
+                    paneflow_program_resume::rules::PathStyle::Windows
+                        .same_path(&launcher.to_string_lossy(), script)
+                })
     })
 }
 
@@ -1130,6 +1175,37 @@ mod tests {
     const CLAUDE: &str = "com.anthropic.claude-code";
     const CODEX: &str = "com.openai.codex";
     const FX: &str = "sh.fx.cli";
+
+    #[cfg(windows)]
+    #[test]
+    fn t160_the_managed_pi_child_is_identified_under_each_windows_shell() {
+        const LAUNCHER: &str = r"C:\Users\u\.pi\agent\bin\pi-launcher.js";
+        const PI: &str = r"C:\Users\u\.pi\agent\install\releases\1.11.0\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js";
+        const OTHER: &str =
+            r"C:\Users\u\.pi\agent\install\releases\1.11.0\node_modules\other\dist\bundle\cli.js";
+        for shell in ["pwsh", "cmd", "sh"] {
+            let leader = process(100, 1, shell, &[shell]);
+            let launcher = process(120, 100, "node.exe", &["node", LAUNCHER]);
+            let child = process(140, 120, "node.exe", &["node", PI]);
+            let neighbor = process(
+                130,
+                120,
+                "node.exe",
+                &["node", OTHER, "pi", "--session", "job"],
+            );
+            let positive = job(vec![
+                leader.clone(),
+                launcher.clone(),
+                child,
+                neighbor.clone(),
+            ]);
+            let detected = identify_runtime_in_job(&positive).expect("the managed Pi child");
+            assert_eq!(detected.id, crate::managed_pi::RUNTIME);
+            assert_eq!(detected.pid, 140);
+            let ordinary = job(vec![leader, launcher, neighbor]);
+            assert!(identify_runtime_in_job(&ordinary).is_none());
+        }
+    }
 
     #[test]
     fn the_group_leader_wins_over_a_deeper_direct_match() {

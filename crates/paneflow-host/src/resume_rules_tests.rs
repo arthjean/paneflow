@@ -1404,6 +1404,89 @@ fn evaluate_windows(argv_items: &[&str]) -> Verdict {
     evaluate_reported(&set.rules, &argv(argv_items), &context)
 }
 
+#[test]
+fn t160_pi_session_directories_are_absolute_on_any_windows_drive() {
+    for path in [r"C:\Users\u\sessions", r"D:\Pi sessions\one"] {
+        let command = ["pi", "--session-dir", path, "--session", "job-42"];
+        assert_eq!(
+            evaluate_windows(&command).command(),
+            Some(&argv(&command)[..])
+        );
+    }
+    for path in [
+        r"D:relative",
+        r"\drive-relative",
+        r"D:\up\..\elsewhere",
+        "sessions",
+    ] {
+        let command = ["pi", "--session-dir", path, "--session", "job-42"];
+        assert!(evaluate_windows(&command).command().is_none(), "{path}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn t160_the_pi_report_restarts_its_managed_launcher_only_for_its_node_child() {
+    use paneflow_program_resume::rules::ParentProgram;
+
+    let temp = tempfile::tempdir().expect("an isolated directory");
+    let agent = temp.path().join(r".pi\agent");
+    let bin = agent.join("bin");
+    std::fs::create_dir_all(&bin).expect("the bin directory");
+    let program = bin.join("pi.cmd");
+    let launcher = bin.join("pi-launcher.js");
+    let node = temp.path().join("node.exe");
+    let entry = agent.join(
+        r"install\releases\1.11.0\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js",
+    );
+    let neighbor = entry.with_file_name("other.js");
+    std::fs::create_dir_all(entry.parent().expect("entry directory"))
+        .expect("the release directory");
+    for file in [&program, &launcher, &node, &entry, &neighbor] {
+        std::fs::write(file, b"").expect("a fixture file");
+    }
+    let node = node.to_str().expect("node fixture path");
+    let command = [
+        "pi",
+        "--session-dir",
+        r"D:\Pi sessions",
+        "--session",
+        "job-42",
+    ];
+    for script in [&entry, &neighbor] {
+        let mut facts = claude_facts(node, bin.to_str().expect("bin path"), r"C:\work");
+        facts.argv = Fact::Known(argv(&[node, script.to_str().expect("entry path")]));
+        facts.parents = Fact::Known(vec![ParentKind::Other, ParentKind::Shell]);
+        facts.parent_programs = vec![Fact::Known(ParentProgram::from_argv(
+            node.to_owned(),
+            &argv(&[node, launcher.to_str().expect("launcher path")]),
+        ))];
+        let record = record(&command, r"C:\work", facts);
+        let files = HostFiles::for_record(&record, None);
+        let decision = decide(&ResumeConfig::from_text(None), &record, None, &files);
+        if script == &entry {
+            let Decision::Trusted {
+                command: actual,
+                program_path,
+                ..
+            } = decision
+            else {
+                panic!("the managed Pi chain was refused: {decision:?}");
+            };
+            assert_eq!(actual, argv(&command));
+            assert!(files.same_file(&program_path, program.to_str().expect("program path")));
+        } else {
+            assert!(matches!(
+                decision,
+                Decision::Untrusted {
+                    reason: UntrustedReason::ProgramDiffers,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
 fn assert_vibe_trusted(verdict: &Verdict, command: &[&str]) {
     assert!(
         matches!(verdict, Verdict::Trusted { rule, .. } if rule == "vibe"),

@@ -2,7 +2,7 @@ schema_version = 1
 id = "dev.mariozechner.pi"
 slug = "pi"
 label = "Pi"
-platforms = ["linux", "macos"]
+platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 3
@@ -31,7 +31,7 @@ command = ["pi", "--session", { match = "name" }]
 flags = {}
 
 [[resume.trust]]
-command = ["pi", "--session-dir", { match = "under", dir = "/" }, "--session", { match = "name" }]
+command = ["pi", "--session-dir", { match = "absolute" }, "--session", { match = "name" }]
 flags = {}
 
 [sessions]

@@ -434,6 +434,13 @@ impl FileView for HostFiles<'_> {
         same_path(Path::new(left), Path::new(right))
     }
 
+    #[cfg(windows)]
+    fn managed_node_launcher(&self, program: &str, entry: &str) -> Option<String> {
+        crate::managed_pi::launcher_for_program(Path::new(program), Path::new(entry))?
+            .to_str()
+            .map(str::to_owned)
+    }
+
     fn real_path(&self, path: &str) -> Option<String> {
         let canonical = canonical(Path::new(path))?;
         let text = canonical.to_str()?;

@@ -290,7 +290,7 @@ fn matcher_from_json(
         _ => {
             return Err(error(
                 &member(path, "match"),
-                "match is uuid, id, name, under or any",
+                "match is uuid, id, name, absolute, under or any",
             ));
         }
     };
@@ -313,6 +313,8 @@ fn matcher_from_json(
         "uuid" => Ok(Matcher::Uuid { prefix }),
         "id" => Ok(Matcher::Id { prefix }),
         "name" => Ok(Matcher::Name { prefix }),
+        "absolute" if prefix.is_empty() => Ok(Matcher::Absolute),
+        "absolute" => Err(error(&member(path, "prefix"), "absolute has no prefix")),
         "any" if detect => Ok(Matcher::Any),
         "any" => Err(error(
             &member(path, "match"),
@@ -330,7 +332,7 @@ fn matcher_from_json(
         }
         other => Err(error(
             &member(path, "match"),
-            format!("unknown matcher \"{other}\" (uuid, id, name, under or any)"),
+            format!("unknown matcher \"{other}\" (uuid, id, name, absolute, under or any)"),
         )),
     }
 }
@@ -575,6 +577,7 @@ fn word_to_json(word: &Word) -> Value {
                 Matcher::Id { prefix } => ("id", prefix.as_str()),
                 Matcher::Name { prefix } => ("name", prefix.as_str()),
                 Matcher::Under { dir } => return json!({"match": "under", "dir": dir}),
+                Matcher::Absolute => ("absolute", ""),
                 Matcher::Any => ("any", ""),
             };
             if prefix.is_empty() {

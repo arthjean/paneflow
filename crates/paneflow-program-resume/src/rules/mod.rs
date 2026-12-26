@@ -41,6 +41,7 @@ pub enum Matcher {
     Id { prefix: String },
     Name { prefix: String },
     Under { dir: String },
+    Absolute,
     Any,
 }
 

@@ -35,6 +35,8 @@ mod kept_output;
 pub mod keystroke;
 pub mod machine;
 pub mod maintenance;
+#[cfg(windows)]
+mod managed_pi;
 pub mod manifest;
 pub mod owner_facts;
 pub mod owner_watch;
