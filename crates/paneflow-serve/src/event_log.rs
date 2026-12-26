@@ -8,6 +8,7 @@ use paneflow_api::history::{Layouts, SharedLayouts};
 use paneflow_api::methods::events::{
     EVENTS_FOLLOW, Event, EventData, EventIds, PublishedEvent, check_event,
 };
+use paneflow_plugin::protocol::CONTROL_PENDING_EVENTS;
 use paneflow_script::action_lifetime::ActionLifetime;
 
 pub const RING_CAPACITY: usize = 1024;
@@ -183,6 +184,7 @@ struct Inner {
     record_events: HashMap<String, usize>,
     followers: Vec<Follower>,
     surface_actions: Vec<SurfaceAction>,
+    surface_renames: HashMap<u64, Weak<SurfaceRenames>>,
     next_follower: u64,
     closed: bool,
     layouts: SharedLayouts,
@@ -192,6 +194,35 @@ struct SurfaceAction {
     id: u64,
     surface: u64,
     lifetime: Weak<ActionLifetime>,
+}
+
+pub(crate) struct SurfaceRenames {
+    surface: u64,
+    pending: Mutex<VecDeque<u64>>,
+}
+
+impl SurfaceRenames {
+    fn pending(&self) -> std::sync::MutexGuard<'_, VecDeque<u64>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn publish(&self, seq: u64) {
+        let mut pending = self.pending();
+        if pending.len() == CONTROL_PENDING_EVENTS {
+            pending.pop_back();
+        }
+        pending.push_back(seq);
+    }
+
+    pub(crate) fn deliver(&self, mut send: impl FnMut(u64, u64) -> bool) {
+        let mut pending = self.pending();
+        while let Some(&seq) = pending.front() {
+            if !send(self.surface, seq) {
+                return;
+            }
+            pending.pop_front();
+        }
+    }
 }
 
 pub struct EventLog {
@@ -332,10 +363,35 @@ impl EventLog {
         self.lock().surface_actions.retain(|watch| watch.id != id);
     }
 
+    pub(crate) fn watch_surface_renames(&self, surface: u64) -> Option<Arc<SurfaceRenames>> {
+        let mut inner = self.lock();
+        if inner.closed {
+            return None;
+        }
+        inner
+            .surface_renames
+            .retain(|_, watch| watch.strong_count() > 0);
+        let watch = Arc::new(SurfaceRenames {
+            surface,
+            pending: Mutex::default(),
+        });
+        inner
+            .surface_renames
+            .insert(surface, Arc::downgrade(&watch));
+        Some(watch)
+    }
+
     pub fn close(&self) {
         let mut inner = self.lock();
         inner.closed = true;
         inner.followers.clear();
+        for watch in inner
+            .surface_renames
+            .drain()
+            .filter_map(|(_, watch)| watch.upgrade())
+        {
+            watch.pending().clear();
+        }
         for watch in inner.surface_actions.drain(..) {
             if let Some(lifetime) = watch.lifetime.upgrade() {
                 lifetime.cancel();
@@ -425,6 +481,18 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
     }
     inner.last_seq += 1;
     let seq = inner.last_seq;
+    if matches!(kind.as_str(), "surface.renamed" | "surface.closed")
+        && let Some(watch) = ids
+            .surface_id
+            .and_then(|id| inner.surface_renames.get(&id))
+            .and_then(Weak::upgrade)
+    {
+        if kind == "surface.closed" {
+            watch.pending().clear();
+        } else {
+            watch.publish(seq);
+        }
+    }
     let workspace_id = ids.workspace_id;
     let mut event = Event {
         seq,
@@ -734,6 +802,69 @@ mod tests {
         assert_eq!(drain(&in_workspace), vec![2]);
         assert!(Filter::new(Some(&["*".to_string()]), None).is_err());
         assert!(Filter::new(Some(&["terminal.*,pane.closed".to_string()]), None).is_ok());
+    }
+
+    #[test]
+    fn own_rename_notices_filter_at_publication_and_discard_a_closed_generation() {
+        use paneflow_api::methods::events::{ChangedAvailability, CloseReason, ClosedSurface};
+
+        let log = EventLog::new("e", SharedLayouts::default());
+        let own = EventIds {
+            surface_id: Some(4),
+            ..pane(7)
+        };
+        let other = EventIds {
+            surface_id: Some(5),
+            ..own.clone()
+        };
+        let notified = log.watch_surface_renames(4).unwrap();
+        let renamed = EventData::SurfaceRenamed(NoData {});
+        log.append(other, &renamed);
+        log.append(
+            own.clone(),
+            &EventData::SurfaceAvailabilityChanged(ChangedAvailability { availability: None }),
+        );
+        let mut delivered = Vec::new();
+        notified.deliver(|surface, seq| {
+            delivered.push((surface, seq));
+            true
+        });
+        assert!(delivered.is_empty());
+        log.append(own.clone(), &renamed);
+        notified.deliver(|_, _| false);
+        log.append(
+            own.clone(),
+            &EventData::SurfaceClosed(ClosedSurface {
+                type_name: "test".into(),
+                variant: "test.plain".into(),
+                label: "Plain".into(),
+                layer_id: None,
+                reason: CloseReason::Request,
+                host: None,
+            }),
+        );
+        notified.deliver(|surface, seq| {
+            delivered.push((surface, seq));
+            true
+        });
+        assert!(delivered.is_empty());
+
+        let first = log.append(own.clone(), &renamed);
+        let mut last = first;
+        for _ in 0..CONTROL_PENDING_EVENTS {
+            last = log.append(own.clone(), &renamed);
+        }
+        notified.deliver(|surface, seq| {
+            delivered.push((surface, seq));
+            true
+        });
+        assert_eq!(delivered.len(), CONTROL_PENDING_EVENTS);
+        assert_eq!(delivered.first(), Some(&(4, first)));
+        assert_eq!(delivered.last(), Some(&(4, last)));
+        assert!(delivered.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        log.append(own, &renamed);
+        log.close();
+        notified.deliver(|_, _| panic!("shutdown clears pending renames"));
     }
 
     #[test]

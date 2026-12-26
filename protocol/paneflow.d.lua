@@ -656,6 +656,7 @@ function paneflow.host(host) end
 ---@field settings? table
 ---@field invoke_actions? string[] Configuration actions this Lua module may invoke during an authenticated window's surface method.
 ---@field invoke_creator_actions? string[] Qualified actions of its own creator this module may invoke during an authenticated window's surface method.
+---@field subscribe_events? string[] Events the module may receive outside a call. Supports surface.renamed on its own live surfaces.
 ---@field enabled? boolean
 ---@field auto_update? boolean Restart a changed local command while its surfaces are open. Defaults to waiting for them to close.
 
@@ -702,6 +703,7 @@ function paneflow.plugin.restart(name) end
 ---@field focus fun(self: paneflow.surface_instance, ev: { focused: boolean })?
 ---@field resize fun(self: paneflow.surface_instance, ev: { width: integer, height: integer })?
 ---@field theme fun(self: paneflow.surface_instance, ev: table)?
+---@field ["surface.renamed"] fun(self: paneflow.surface_instance, ev: { surface_id: integer, seq: integer })? Requires the module's subscribe_events permission.
 
 ---@class paneflow.surface_instance
 ---@field id string

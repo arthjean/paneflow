@@ -13,9 +13,10 @@ use paneflow_plugin::protocol::{
     read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
+use paneflow_script::plugins::Declaration;
 use serde_json::{Map, Value, json};
 
-use crate::event_log::{Delivery, Filter};
+use crate::event_log::{Delivery, Filter, SurfaceRenames};
 use crate::registry::ServeError;
 use crate::server::Worker;
 use crate::surface_types::{SurfaceCaller, SurfaceHandle};
@@ -45,6 +46,7 @@ struct State {
     surfaces: BTreeMap<String, Tracked>,
     closed: Option<Failure>,
     scoped_window: Option<ScopedWindow>,
+    subscribe_renames: bool,
 }
 
 #[derive(Default)]
@@ -141,6 +143,7 @@ struct Tracked {
     handle: SurfaceHandle,
     seen: u64,
     ready: bool,
+    renames: Option<Arc<SurfaceRenames>>,
     outbox: Outbox,
 }
 
@@ -212,9 +215,7 @@ impl Connection {
         pipes: PipedSession,
         mut hello: Hello,
         scratch: tempfile::TempDir,
-        scoped: bool,
-        invoke_actions: BTreeSet<String>,
-        invoke_creator_actions: BTreeSet<String>,
+        declaration: &Declaration,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
     ) -> Result<(Arc<Self>, Welcome), String> {
         let data = Data::listen().map_err(|error| error.to_string())?;
@@ -226,6 +227,7 @@ impl Connection {
         } = pipes;
         let (out, frames) = mpsc::sync_channel(MAX_PENDING);
         let (first, welcome) = mpsc::sync_channel(1);
+        let scoped = declaration.lua_source.is_some();
         let link = Arc::new(Self {
             next: AtomicU64::new(1),
             revision: AtomicU64::new(0),
@@ -233,11 +235,12 @@ impl Connection {
             state: Arc::new(Mutex::new(State {
                 welcome: Some(first),
                 scoped_window: scoped.then(ScopedWindow::default),
+                subscribe_renames: scoped && declaration.subscribe_renames,
                 ..State::default()
             })),
             scoped,
-            invoke_actions,
-            invoke_creator_actions,
+            invoke_actions: declaration.invoke_actions.clone(),
+            invoke_creator_actions: declaration.invoke_creator_actions.clone(),
             session: Mutex::new(Some(session)),
             data,
             _scratch: scratch,
@@ -423,13 +426,16 @@ impl Connection {
             .and_then(|window| window.events.get(&id))
             .and_then(|events| events.back().copied())
             .unwrap_or_default();
+        let subscribed = state.subscribe_renames;
         let std::collections::btree_map::Entry::Vacant(slot) = state.surfaces.entry(id) else {
             return Err(ServeError::internal("this block is already running"));
         };
+        let renames = subscribed.then(|| handle.watch_renames()).flatten();
         slot.insert(Tracked {
             handle,
             seen: 0,
             ready: false,
+            renames,
             outbox: Outbox {
                 sent,
                 ..Outbox::default()
@@ -486,6 +492,42 @@ impl Connection {
             && let Ok(event) = serde_json::to_value(notice)
         {
             let _ = self.event(id, event);
+        }
+    }
+
+    pub fn revoke_renames(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.subscribe_renames = false;
+        for surface in state.surfaces.values_mut() {
+            surface.renames = None;
+        }
+    }
+
+    pub fn deliver_renames(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.subscribe_renames || state.closed.is_some() {
+            return;
+        }
+        let State {
+            surfaces,
+            scoped_window,
+            ..
+        } = &mut *state;
+        for (id, surface) in surfaces {
+            if surface.ready
+                && let Some(renames) = &surface.renames
+            {
+                renames.deliver(|surface_id, seq| {
+                    let event = json!({
+                        "type": "surface.renamed",
+                        "payload": {"surface_id": surface_id, "seq": seq}
+                    });
+                    surface
+                        .outbox
+                        .event(id, event, |frame| self.send_event(scoped_window, id, frame))
+                        .is_ok()
+                });
+            }
         }
     }
 

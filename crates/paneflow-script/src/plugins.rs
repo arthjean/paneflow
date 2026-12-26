@@ -23,6 +23,7 @@ pub struct Declaration {
     pub lua_source: Option<PathBuf>,
     pub invoke_actions: BTreeSet<String>,
     pub invoke_creator_actions: BTreeSet<String>,
+    pub subscribe_renames: bool,
 }
 
 fn name_is_valid(name: &str) -> bool {
@@ -96,6 +97,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
                 | "auto_update"
                 | "invoke_actions"
                 | "invoke_creator_actions"
+                | "subscribe_events"
         ) {
             return Err(format!("unknown member {key:?}"));
         }
@@ -111,7 +113,11 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
     if read(&spec, "module")? != LuaValue::Nil {
         return Err("module must be a string".into());
     }
-    for member in ["invoke_actions", "invoke_creator_actions"] {
+    for member in [
+        "invoke_actions",
+        "invoke_creator_actions",
+        "subscribe_events",
+    ] {
         if read(&spec, member)? != LuaValue::Nil {
             return Err(format!("{member} applies only to Lua modules"));
         }
@@ -176,6 +182,7 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
         lua_source: None,
         invoke_actions: BTreeSet::new(),
         invoke_creator_actions: BTreeSet::new(),
+        subscribe_renames: false,
     })
 }
 
@@ -226,8 +233,15 @@ fn lua_module(
         _ => return Err("settings must be a table".into()),
     };
     let mut declaration = lua_declaration(name, root, &file, settings, enabled(spec)?, source)?;
-    declaration.invoke_actions = action_names(spec, "invoke_actions")?;
-    declaration.invoke_creator_actions = action_names(spec, "invoke_creator_actions")?;
+    declaration.invoke_actions = member_names(spec, "invoke_actions", "action")?;
+    declaration.invoke_creator_actions = member_names(spec, "invoke_creator_actions", "action")?;
+    let events = member_names(spec, "subscribe_events", "event")?;
+    if events.iter().any(|name| name != "surface.renamed") {
+        return Err(
+            "subscribe_events only allows surface.renamed of the module's own surfaces".into(),
+        );
+    }
+    declaration.subscribe_renames = events.contains("surface.renamed");
     for name in &declaration.invoke_creator_actions {
         if !name.split_once('.').is_some_and(|(creator, action)| {
             !creator.trim().is_empty() && !action.trim().is_empty()
@@ -245,19 +259,20 @@ fn lua_module(
     Ok(declaration)
 }
 
-fn action_names(spec: &Table, member: &str) -> Result<BTreeSet<String>, String> {
+fn member_names(spec: &Table, member: &str, kind: &str) -> Result<BTreeSet<String>, String> {
     let allowed = read(spec, member)?;
     if allowed == LuaValue::Nil {
         return Ok(BTreeSet::new());
     }
     let allowed = table(allowed, member)?;
     if allowed.clone().pairs::<LuaValue, LuaValue>().count() != allowed.raw_len() {
-        return Err(format!("{member} must be a list of action names"));
+        return Err(format!("{member} must be a list of {kind} names"));
     }
+    let item = format!("an {kind} name");
     allowed
         .sequence_values::<LuaValue>()
         .map(|value| {
-            let name = string(value.map_err(|error| error.to_string())?, "an action name")?;
+            let name = string(value.map_err(|error| error.to_string())?, &item)?;
             if name.trim().is_empty() {
                 return Err(format!("{member} cannot contain an empty name"));
             }
@@ -302,6 +317,7 @@ fn lua_declaration(
         lua_source: Some(validated.1),
         invoke_actions: BTreeSet::new(),
         invoke_creator_actions: BTreeSet::new(),
+        subscribe_renames: false,
     })
 }
 

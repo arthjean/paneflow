@@ -1075,6 +1075,191 @@ fn a_lua_surface_invokes_only_named_actions_of_its_own_creator() {
 }
 
 #[test]
+fn lua_rename_subscriptions_are_local_to_each_surface_and_follow_owner_consent() {
+    let (home, _) = setup(
+        r#"
+        if settings.fail then error('the replacement module cannot start') end
+        paneflow.surface_type {
+            name = settings.creator,
+            draw = function() end,
+            events = { seen_rename = { fields = {
+                block = 'string', source = 'integer', seq = 'integer', denied = 'string',
+            } } },
+            methods = { observed = function(self)
+                return { count = self.cache.count or 0 }
+            end },
+            on = { ['surface.renamed'] = function(self, event)
+                local _, denied = paneflow.call('surface.describe')
+                self.cache.count = (self.cache.count or 0) + 1
+                self:emit('seen_rename', {
+                    block = self.id, source = event.surface_id, seq = event.seq, denied = denied or 'allowed',
+                })
+            end },
+        }
+    "#,
+    );
+    let head = r#"
+        paneflow.plugin {
+            name = 'silent', module = 'list', settings = { creator = 'silent' },
+        }
+        paneflow.plugin {
+            name = 'witness', module = 'list', settings = { creator = 'witness' },
+            subscribe_events = { 'surface.renamed' },
+        }
+    "#;
+    let write = |declaration: &str| {
+        std::fs::write(
+            home.path().join("init.lua"),
+            format!("{head}\n{declaration}"),
+        )
+        .unwrap();
+    };
+    write(
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { creator = 'local_notice' },
+            subscribe_events = { 'surface.renamed' },
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut owner = connect(home.path());
+    let (observer, events) = Link::open_with_channel(
+        &paneflow_home::host_endpoint_path(home.path()),
+        LinkHello::new("test", "observes Lua rename subscriptions", "1"),
+    )
+    .unwrap();
+    observer
+        .follow("events.follow", json!({"types":["surface.emitted"]}))
+        .unwrap();
+    let pid = until("the Lua subscription plugin", || {
+        list_plugin(&mut owner)["pid"].as_u64()
+    });
+    until("the peer and the ungranted Lua plugin", || {
+        let status = call(&mut owner, "server.status", json!({}));
+        let ready = status["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|plugin| {
+                plugin["pid"].is_u64()
+                    && matches!(plugin["name"].as_str(), Some("silent" | "witness"))
+            });
+        (ready.count() == 2).then_some(())
+    });
+    let (_, terminal) = workspace(&mut owner, home.path());
+    let own = create(&mut owner, terminal, "local_notice.plain");
+    let other = create(&mut owner, terminal, "local_notice.plain");
+    let silent = create(&mut owner, terminal, "silent.plain");
+    let witness = create(&mut owner, terminal, "witness.plain");
+    let rename = |client: &mut Control, surface, name| {
+        assert_eq!(
+            call(
+                client,
+                "surface.rename",
+                json!({"surface_id":surface,"name":name})
+            )["renamed"],
+            true
+        );
+    };
+    let next_notice = |expected: u64| -> u64 {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let frame = events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .expect("the Lua callback announces a rename");
+            if let LinkEvent::Event { payload, .. } = frame
+                && payload["data"]["name"] == "seen_rename"
+            {
+                assert_eq!(payload["surface_id"], expected, "{payload}");
+                let event = &payload["data"]["payload"];
+                assert_eq!(event["block"], expected.to_string(), "{event}");
+                assert_eq!(event["source"], expected, "{event}");
+                assert_eq!(event["denied"], "no authenticated surface call is active");
+                return event["seq"].as_u64().unwrap();
+            }
+        }
+    };
+    let count = |client: &mut Control, surface| {
+        call(
+            client,
+            "surface.call",
+            json!({"surface_id":surface,"method":"observed"}),
+        )["count"]
+            .clone()
+    };
+
+    rename(&mut owner, silent, "without consent");
+    rename(&mut owner, own, "first");
+    let first = next_notice(own);
+    rename(&mut owner, other, "peer");
+    next_notice(other);
+    assert_eq!(count(&mut owner, silent), 0);
+    assert_eq!(count(&mut owner, own), 1);
+    assert_eq!(count(&mut owner, other), 1);
+
+    call(
+        &mut owner,
+        "surface.close",
+        json!({"surface_id":own,"undoable_for_secs":60}),
+    );
+    let closed = owner
+        .call(
+            "surface.rename",
+            json!({"surface_id":own,"name":"while closed"}),
+        )
+        .unwrap();
+    assert!(closed["error"].is_object(), "{closed}");
+    rename(&mut owner, other, "peer while closed");
+    next_notice(other);
+    assert_eq!(
+        call(&mut owner, "client.undo_close", json!({}))["surface_id"],
+        own
+    );
+    rename(&mut owner, own, "restored");
+    assert!(next_notice(own) > first);
+    assert_eq!(count(&mut owner, own), 2);
+
+    write(
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { creator = 'local_notice' },
+            subscribe_events = { 'surface.*' },
+        }
+    "#,
+    );
+    let invalid = call(&mut owner, "config.reload", json!({}));
+    assert!(
+        invalid["problems"].to_string().contains("subscribe_events"),
+        "{invalid}"
+    );
+    rename(&mut owner, own, "invalid config keeps consent");
+    next_notice(own);
+    assert_eq!(count(&mut owner, own), 3);
+
+    write(
+        r#"
+        paneflow.plugin {
+            name = 'list', module = 'list', settings = { creator = 'local_notice', fail = true },
+        }
+    "#,
+    );
+    let replacement = call(&mut owner, "config.reload", json!({}));
+    assert!(
+        replacement["problems"].to_string().contains("plugin list"),
+        "{replacement}"
+    );
+    assert_eq!(list_plugin(&mut owner)["pid"], pid);
+    rename(&mut owner, own, "owner withdrew consent");
+    rename(&mut owner, witness, "active witness");
+    next_notice(witness);
+    assert_eq!(count(&mut owner, own), 3);
+    assert_eq!(count(&mut owner, witness), 1);
+    observer.close();
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_event_wait_observes_only_its_live_surface() {
     let (home, _) = setup(
         r#"

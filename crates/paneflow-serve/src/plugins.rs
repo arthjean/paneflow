@@ -159,15 +159,7 @@ fn launch(
         settings: declaration.settings.clone(),
         data_endpoint: None,
     };
-    let (connection, welcome) = Connection::open(
-        pipes,
-        hello,
-        scratch,
-        declaration.lua_source.is_some(),
-        declaration.invoke_actions.clone(),
-        declaration.invoke_creator_actions.clone(),
-        starting,
-    )?;
+    let (connection, welcome) = Connection::open(pipes, hello, scratch, declaration, starting)?;
     let drivers = welcome
         .creators
         .into_iter()

@@ -129,6 +129,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
         && a.lua_source == b.lua_source
         && a.invoke_actions == b.invoke_actions
         && a.invoke_creator_actions == b.invoke_creator_actions
+        && a.subscribe_renames == b.subscribe_renames
 }
 
 fn trace(message: String, plugin_message: Option<String>) -> ServerPluginError {
@@ -322,11 +323,17 @@ impl Plugins {
                 break;
             }
             let name = &declaration.name;
-            if let Some(entry) = self.entries().get_mut(name)
-                && same(&entry.declaration, &declaration)
-            {
-                entry.declaration.auto_update = declaration.auto_update;
-                continue;
+            if let Some(entry) = self.entries().get_mut(name) {
+                if same(&entry.declaration, &declaration) {
+                    entry.declaration.auto_update = declaration.auto_update;
+                    continue;
+                }
+                if !declaration.subscribe_renames && entry.declaration.subscribe_renames {
+                    entry.declaration.subscribe_renames = false;
+                    if let Some(link) = &entry.link {
+                        link.revoke_renames();
+                    }
+                }
             }
             if !declaration.enabled {
                 self.retire(worker, name);
@@ -604,6 +611,7 @@ impl Plugins {
                 self.failed(worker, &name, failure);
                 continue;
             }
+            link.deliver_renames();
             if !self.health(worker, &name, &link, now) {
                 let (changed, update) = self.check_program(&name, now, link.is_idle());
                 if changed {
@@ -819,6 +827,7 @@ mod tests {
             lua_source: None,
             invoke_actions: Default::default(),
             invoke_creator_actions: Default::default(),
+            subscribe_renames: false,
         });
         entry.program_stamp = stamp(&entry.declaration);
         let plugins = Plugins::default();
@@ -848,6 +857,7 @@ mod tests {
             lua_source: None,
             invoke_actions: Default::default(),
             invoke_creator_actions: Default::default(),
+            subscribe_renames: false,
         };
         let mut entry = Entry::new(declaration);
         let now = Instant::now();

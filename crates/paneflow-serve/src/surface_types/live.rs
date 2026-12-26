@@ -391,6 +391,13 @@ impl SurfaceHandle {
         &self.described
     }
 
+    pub(crate) fn watch_renames(&self) -> Option<Arc<crate::event_log::SurfaceRenames>> {
+        self.worker
+            .upgrade()?
+            .events
+            .watch_surface_renames(self.surface)
+    }
+
     pub(crate) fn event_worker_for(
         &self,
         caller: &SurfaceCaller,
