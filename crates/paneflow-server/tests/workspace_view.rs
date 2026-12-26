@@ -481,6 +481,50 @@ fn workspaces_changed_announces_an_added_renamed_or_removed_workspace() {
 }
 
 #[test]
+fn a_guarded_layout_batch_refuses_a_surface_moved_by_another_window() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (first, _) = open_link(&server, "app");
+    let (second, _) = open_link(&server, "app");
+    let from = call(
+        &first,
+        "workspace.create",
+        json!({"name":"origin","cwd":home.path()}),
+    );
+    let into = call(
+        &first,
+        "workspace.create",
+        json!({"name":"destination","cwd":home.path()}),
+    );
+    let tab = &from["tabs"][0]["tab_id"];
+    let surface = &from["tabs"][0]["panes"][0]["surface"]["surface_id"];
+    call(
+        &second,
+        "layout.apply",
+        json!({"ops":[{"op":"move_tab","tab":tab,"workspace":into["workspace_id"]}]}),
+    );
+    let request = |workspace: &Value| {
+        json!({
+            "ops":[{"op":"rename_surface","surface":surface,"name":"guarded"}],
+            "guards":[{"surface_id":surface,"workspace_id":workspace,"tab_id":tab}],
+        })
+    };
+    let error = first
+        .call("layout.apply", request(&from["workspace_id"]), PATIENCE)
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("no longer in the requested workspace or tab"),
+        "{message}"
+    );
+    let current = || call(&first, "surface.describe", json!({"surface_id":surface}));
+    assert_ne!(current()["surface"]["label"], "guarded");
+    assert_eq!(current()["surface"]["workspace_id"], into["workspace_id"]);
+    call(&first, "layout.apply", request(&into["workspace_id"]));
+    assert_eq!(current()["surface"]["label"], "guarded");
+}
+
+#[test]
 fn a_restarted_server_serves_revisions_above_every_revision_served_before() {
     let home = configured_home();
     let mut server = start_server(home.path());

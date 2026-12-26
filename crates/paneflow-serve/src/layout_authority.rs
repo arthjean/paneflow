@@ -311,6 +311,7 @@ pub struct Requester<'a> {
     pub(crate) authority: Option<&'a Authority>,
     pub(crate) client: Option<ConnectionId>,
     pub(crate) visited: &'a [SurfaceId],
+    pub(crate) guards: &'a [paneflow_api::methods::layout::LayoutGuard],
 }
 
 impl From<ConnectionId> for Requester<'_> {
@@ -320,6 +321,7 @@ impl From<ConnectionId> for Requester<'_> {
             authority: None,
             client: Some(connection),
             visited: &[],
+            guards: &[],
         }
     }
 }
@@ -634,6 +636,29 @@ fn try_batch(
         )?;
         spawns.extend(spawned_surfaces(&applied.effects));
         applied_ops.push(applied);
+    }
+    let state = core.model.state();
+    for guard in requester.guards {
+        let surface = SurfaceId(guard.surface_id);
+        if !ops.iter().any(|entry| {
+            matches!(&entry.op, Op::CloseSurface { surface: target, .. } | Op::RenameSurface { surface: target, .. } if *target == surface)
+        }) {
+            return Err(invalid_params("A layout guard must name a surface the batch closes or renames."));
+        }
+        let matches = state
+            .workspace_of_surface(surface)
+            .is_some_and(|workspace| workspace.id.get() == guard.workspace_id)
+            && guard.tab_id.is_none_or(|tab| {
+                state
+                    .find_surface(surface)
+                    .is_some_and(|place| place.tab.get() == tab)
+            });
+        if !matches {
+            return Err(refused(
+                "surface_moved",
+                "The selected surface is no longer in the requested workspace or tab.",
+            ));
+        }
     }
     let mut launches = launches_of(trial.state(), &spawns);
     launches.retain(|launch| launch.named.is_none());

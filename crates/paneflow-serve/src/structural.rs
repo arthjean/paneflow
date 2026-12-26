@@ -692,6 +692,7 @@ pub(crate) fn requested_by<'a, P>(call: &Call<'a, P>) -> Requester<'a> {
         authority: Some(call.authority),
         client: call.authority.client,
         visited: &[],
+        guards: &[],
     }
 }
 

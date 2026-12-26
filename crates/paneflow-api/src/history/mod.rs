@@ -16,6 +16,7 @@ mod files;
 mod grouped_input;
 mod groups;
 mod key_modes;
+mod layout_guards;
 mod layout_limits;
 mod layouts;
 mod listed_detached;
@@ -54,7 +55,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = prompt_responder::REVISION;
+pub const API_REVISION: u32 = layout_guards::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -299,6 +300,7 @@ impl History {
                 surface_drag::revision(),
                 network_details::revision(),
                 prompt_responder::revision(),
+                layout_guards::revision(),
             ],
         }
     }

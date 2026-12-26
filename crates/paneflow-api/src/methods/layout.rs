@@ -116,6 +116,11 @@ pub struct ApplyParams {
         description = "Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids"
     )]
     pub ops: Option<Vec<LayoutOp>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "With ops, require surfaces the batch closes or renames to still be in their requested workspaces or tabs"
+    )]
+    pub guards: Vec<LayoutGuard>,
     #[schemars(
         description = "The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here"
     )]
@@ -123,6 +128,15 @@ pub struct ApplyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = crate::retry::KEY_DESCRIPTION)]
     pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutGuard {
+    pub surface_id: u64,
+    pub workspace_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

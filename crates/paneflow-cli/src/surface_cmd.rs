@@ -1,10 +1,43 @@
 use clap::Subcommand;
+use paneflow_api::methods::layout::LayoutGuard;
+use paneflow_api::methods::target::TargetKind;
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
-use super::run_cmd::Scope;
+use super::run_cmd::{Scope, Split, placement_ops};
 use super::selector::{LayoutId, resolve_in_layout};
 use super::{CliError, EXIT_OK, SplitDir};
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(super) enum CreateSplit {
+    #[value(alias = "h")]
+    Horizontal,
+    #[value(alias = "v")]
+    Vertical,
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+impl CreateSplit {
+    fn for_placement(self) -> Split {
+        match self {
+            Self::Horizontal | Self::Below => Split::Below,
+            Self::Vertical | Self::Right => Split::Right,
+            Self::Left => Split::Left,
+            Self::Above => Split::Above,
+        }
+    }
+
+    fn direct(self) -> Option<SplitDir> {
+        match self {
+            Self::Horizontal => Some(SplitDir::Horizontal),
+            Self::Vertical => Some(SplitDir::Vertical),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Subcommand, Debug)]
 pub(super) enum SurfaceCommand {
@@ -34,6 +67,8 @@ pub(super) enum SurfaceCommand {
         label: Option<String>,
         #[arg(
             long,
+            short = 'b',
+            visible_alias = "block",
             help = "Create it beside this surface. Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`"
         )]
         target: Option<String>,
@@ -48,10 +83,10 @@ pub(super) enum SurfaceCommand {
             value_name = "DIRECTION",
             help = "Split the pane instead of adding a pane to its group"
         )]
-        split: Option<SplitDir>,
+        split: Option<CreateSplit>,
         #[arg(
             long,
-            conflicts_with = "split",
+            conflicts_with_all = ["split", "focus"],
             help = "Create it outside every tab; `paneflow surface place` shows it"
         )]
         detached: bool,
@@ -62,6 +97,14 @@ pub(super) enum SurfaceCommand {
             help = "Workspace id of a detached surface; the active workspace when absent"
         )]
         workspace: Option<u64>,
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long, requires = "split", value_parser = clap::value_parser!(u8).range(1..=99), help = "Percentage of the split for the new surface")]
+        ratio: Option<u8>,
+        #[arg(long, help = "Give the new surface the focus of its tab")]
+        focus: bool,
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
     },
     #[command(
         about = "Take a surface out of its tab without ending it, and print where it is as JSON",
@@ -200,18 +243,46 @@ fn scoped_surface(
     target: &str,
     scope: &Scope,
 ) -> Result<LayoutId, CliError> {
+    guarded_surface(client, target, scope).map(|(surface, _)| surface)
+}
+
+fn guarded_surface(
+    client: &impl IpcTransport,
+    target: &str,
+    scope: &Scope,
+) -> Result<(LayoutId, Option<LayoutGuard>), CliError> {
     if scope.session.is_none() && scope.window.is_none() {
-        return resolve_in_layout(client, target);
+        return resolve_in_layout(client, target).map(|surface| (surface, None));
     }
-    scope
-        .pick(
-            client,
-            paneflow_api::methods::target::TargetKind::Surface,
-            target,
-        )?
-        .surface_id
-        .map(LayoutId::of_layout)
-        .ok_or_else(|| CliError::target("the target is outside the layout"))
+    let target = scope.pick(client, TargetKind::Surface, target)?;
+    let (Some(surface_id), Some(workspace_id)) = (target.surface_id, target.workspace_id) else {
+        return Err(CliError::target("the target is outside the layout"));
+    };
+    let tab_id = if scope.window.is_some() {
+        Some(
+            target
+                .tab_id
+                .ok_or_else(|| CliError::target("the target is outside the tab"))?,
+        )
+    } else {
+        None
+    };
+    Ok((
+        LayoutId::of_layout(surface_id),
+        Some(LayoutGuard {
+            surface_id,
+            workspace_id,
+            tab_id,
+        }),
+    ))
+}
+
+fn layout_request(ops: Vec<Value>, guard: Option<LayoutGuard>) -> Value {
+    let mut request = json!({"ops":ops});
+    if let Some(guard) = guard {
+        request["guards"] = json!([guard]);
+    }
+    request
 }
 
 pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result<i32, CliError> {
@@ -240,6 +311,10 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             split,
             detached,
             workspace,
+            scope,
+            ratio,
+            focus,
+            json: _,
         } => {
             let mut params = json!({"variant": variant});
             if let Some(options) = object(options, "--options")? {
@@ -248,20 +323,61 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             if let Some(label) = label {
                 params["label"] = label.into();
             }
-            if let Some(target) = target {
-                params["surface_id"] = json!(resolve_in_layout(client, &target)?);
+            let deferred_split = split.filter(|split| split.direct().is_none() || ratio.is_some());
+            let needs_anchor =
+                deferred_split.is_some() || scope.session.is_some() || scope.window.is_some();
+            let anchor = if needs_anchor {
+                Some(
+                    scope
+                        .pick(
+                            client,
+                            TargetKind::Surface,
+                            target.as_deref().unwrap_or_default(),
+                        )?
+                        .surface_id
+                        .map(LayoutId::of_layout)
+                        .ok_or_else(|| CliError::target("the target is outside the layout"))?,
+                )
+            } else {
+                target
+                    .as_deref()
+                    .map(|target| resolve_in_layout(client, target))
+                    .transpose()?
+            };
+            if let Some(anchor) = anchor {
+                params["surface_id"] = json!(anchor);
             }
             if let Some(host) = host {
                 params["host"] = saved_host(client, &host)?.into();
             }
-            if let Some(split) = split {
+            if let Some(split) = split
+                .and_then(CreateSplit::direct)
+                .filter(|_| deferred_split.is_none())
+            {
                 params["direction"] = split.as_ipc().into();
             }
-            if detached {
+            if detached || deferred_split.is_some() {
                 params["detached"] = true.into();
             }
             if let Some(workspace) = workspace {
                 params["workspace_id"] = workspace.into();
+            }
+            if let Some(split) = deferred_split {
+                let anchor = anchor.ok_or_else(|| CliError::target("no surface to split"))?;
+                return create_beside(client, params, anchor, split.for_placement(), ratio, focus);
+            }
+            if focus {
+                let created = client
+                    .call("surface.create", params)
+                    .map_err(CliError::runtime)?;
+                client
+                    .call(
+                        "surface.focus",
+                        json!({"surface_id": created["surface_id"]}),
+                    )
+                    .map_err(CliError::runtime)?;
+                super::print_json(&created)?;
+                return Ok(EXIT_OK);
             }
             ("surface.create", params)
         }
@@ -291,10 +407,13 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             }
             ("surface.place", params)
         }
-        SurfaceCommand::Close { target, scope } => (
-            "layout.apply",
-            json!({"ops": [{"op": "close_surface", "surface": scoped_surface(client, &target, &scope)?}]}),
-        ),
+        SurfaceCommand::Close { target, scope } => {
+            let (surface, guard) = guarded_surface(client, &target, &scope)?;
+            (
+                "layout.apply",
+                layout_request(vec![json!({"op":"close_surface","surface":surface})], guard),
+            )
+        }
         SurfaceCommand::Describe {
             target,
             scope,
@@ -307,10 +426,16 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             target,
             name,
             scope,
-        } => (
-            "layout.apply",
-            json!({"ops":[{"op":"rename_surface", "surface":scoped_surface(client, &target, &scope)?, "name":name}]}),
-        ),
+        } => {
+            let (surface, guard) = guarded_surface(client, &target, &scope)?;
+            (
+                "layout.apply",
+                layout_request(
+                    vec![json!({"op":"rename_surface","surface":surface,"name":name})],
+                    guard,
+                ),
+            )
+        }
         SurfaceCommand::Actions { target } => (
             "surface.actions",
             json!({"surface_id": resolve_in_layout(client, &target)?}),
@@ -337,6 +462,47 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
     };
     let answer = IpcTransport::call(client, method, params).map_err(CliError::runtime)?;
     super::print_json(&answer)?;
+    Ok(EXIT_OK)
+}
+
+fn create_beside(
+    client: &impl IpcTransport,
+    params: Value,
+    anchor: LayoutId,
+    split: Split,
+    ratio: Option<u8>,
+    focus: bool,
+) -> Result<i32, CliError> {
+    let target = client
+        .call("surface.describe", json!({"surface_id":anchor}))
+        .map_err(CliError::runtime)?;
+    let slot = target["surface"]["slot_id"]
+        .as_u64()
+        .ok_or_else(|| CliError::target("the split target is outside the layout"))?;
+    let mut created = client
+        .call("surface.create", params)
+        .map_err(CliError::runtime)?;
+    let surface = created["surface_id"]
+        .as_u64()
+        .ok_or_else(|| CliError::runtime("the server created a surface without an ID"))?;
+    let ops = placement_ops(surface, slot, split, ratio, focus);
+    let placed = client.call("layout.apply", json!({"ops":ops}));
+    if placed.is_err() {
+        let _ = client.call("surface.close", json!({"surface_id":surface}));
+    }
+    let placed = placed.map_err(CliError::runtime)?;
+    let details = client
+        .call("surface.describe", json!({"surface_id":surface}))
+        .map_err(CliError::runtime)?;
+    for key in ["pane_id", "tab_id", "workspace_id"] {
+        created[key] = details["surface"][key].clone();
+    }
+    if let Some(workspace) = created["workspace_id"].as_u64()
+        && let Some(revision) = placed["revisions"].get(workspace.to_string())
+    {
+        created["revision"] = revision.clone();
+    }
+    super::print_json(&created)?;
     Ok(EXIT_OK)
 }
 
@@ -375,9 +541,13 @@ mod tests {
                 label: Some("notes".into()),
                 target: Some("7".into()),
                 host: None,
-                split: Some(SplitDir::Vertical),
+                split: Some(CreateSplit::Vertical),
                 detached: false,
                 workspace: None,
+                scope: Scope::default(),
+                ratio: None,
+                focus: false,
+                json: false,
             },
             SurfaceCommand::Create {
                 variant: "terminal".into(),
@@ -388,6 +558,10 @@ mod tests {
                 split: None,
                 detached: true,
                 workspace: Some(3),
+                scope: Scope::default(),
+                ratio: None,
+                focus: false,
+                json: false,
             },
             SurfaceCommand::Detach { target: "7".into() },
             SurfaceCommand::Place {

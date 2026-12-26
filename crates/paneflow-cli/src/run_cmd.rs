@@ -162,6 +162,30 @@ impl Split {
     }
 }
 
+pub(super) fn placement_ops(
+    surface: u64,
+    target: u64,
+    split: Split,
+    ratio: Option<u8>,
+    focus: bool,
+) -> Vec<Value> {
+    let (direction, edge) = split.placement();
+    const NEW_SLOT: u64 = FIRST_PLACEHOLDER;
+    let mut ops = vec![json!({"op":"place_surface", "surface":surface,
+        "place":{"at":"beside","target":target,"direction":direction,"edge":edge,"slot":NEW_SLOT},
+        "focus":focus})];
+    if let Some(ratio) = ratio {
+        let ratio = f64::from(ratio) / 100.0;
+        let (before, after, ratio) = if edge == "before" {
+            (NEW_SLOT, target, ratio)
+        } else {
+            (target, NEW_SLOT, 1.0 - ratio)
+        };
+        ops.push(json!({"op":"resize_pane","before":before,"after":after,"direction":direction,"ratio":ratio}));
+    }
+    ops
+}
+
 pub(super) fn call(client: &Server, method: &str, params: Value) -> Result<Value, CliError> {
     client.raw(method, params).map_err(|error| {
         let mut mapped = super::server::cli_error(&error);
@@ -214,20 +238,7 @@ fn place(
             client,
             anchor.ok_or_else(|| CliError::target("no surface to split"))?,
         )?;
-        let (direction, edge) = split.placement();
-        const NEW_SLOT: u64 = FIRST_PLACEHOLDER;
-        let mut ops = vec![json!({"op":"place_surface", "surface":surface,
-            "place":{"at":"beside","target":target,"direction":direction,"edge":edge,"slot":NEW_SLOT},
-            "focus":args.focus})];
-        if let Some(ratio) = args.ratio {
-            let ratio = f64::from(ratio) / 100.0;
-            let (before, after, ratio) = if edge == "before" {
-                (NEW_SLOT, target, ratio)
-            } else {
-                (target, NEW_SLOT, 1.0 - ratio)
-            };
-            ops.push(json!({"op":"resize_pane","before":before,"after":after,"direction":direction,"ratio":ratio}));
-        }
+        let ops = placement_ops(surface, target, split, args.ratio, args.focus);
         call(client, "layout.apply", json!({"ops":ops}))?;
     } else {
         call(

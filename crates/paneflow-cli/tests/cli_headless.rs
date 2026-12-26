@@ -1446,6 +1446,179 @@ fn block_listing_and_mutations_stay_in_the_selected_workspace_and_tab() {
 }
 
 #[test]
+fn block_new_places_a_typed_surface_beside_the_scoped_anchor_and_focuses_it() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    let workspace = ok(home.path(), &["new", "--name", "split-workspace"]);
+    ok(home.path(), &["new", "--name", "other-workspace"]);
+    let workspace_id = workspace["workspace_id"].as_u64().unwrap();
+    let view_params = json!({"workspace_id":workspace_id}).to_string();
+    let view = || {
+        ok(
+            home.path(),
+            &["api", "call", "workspace.view", "--args", &view_params],
+        )
+    };
+    let initial = view();
+    let anchor = initial["tabs"][0]["panes"][0]["surface"]["surface_id"]
+        .as_u64()
+        .unwrap();
+    let tab = initial["tabs"][0]["tab_id"].as_u64().unwrap();
+    let target_tab = format!("tab:{tab}");
+    let target_surface = format!("surface:{anchor}");
+    let options = json!({"cwd":home.path()}).to_string();
+    let created = ok(
+        home.path(),
+        &[
+            "block",
+            "new",
+            "files.browser",
+            "--options",
+            &options,
+            "--session",
+            "split-workspace",
+            "--window",
+            &target_tab,
+            "--block",
+            &target_surface,
+            "--split",
+            "left",
+            "--ratio",
+            "35",
+            "--label",
+            "logs",
+            "--focus",
+            "--json",
+        ],
+    );
+    assert_eq!(created["tab_id"], tab);
+    let ready = view();
+    let pane = &ready["tabs"][0]["panes"][0];
+    assert_eq!(pane["surface"]["surface_id"], created["surface_id"]);
+    assert_eq!(pane["surface"]["name"], "logs");
+    assert_eq!(pane["surface"]["variant"], "files.browser");
+    assert_eq!(ready["tabs"][0]["focused_pane_id"], pane["pane_id"]);
+    let root = &ready["tabs"][0]["root"];
+    assert_eq!(root["direction"], "vertical");
+    assert!((root["children"][0]["ratio"].as_f64().unwrap() - 0.35).abs() < 0.0001);
+    let target_block = created["surface_id"].to_string();
+    for (command, switch, zoomed) in [
+        (vec!["block", "zoom"], "--on", true),
+        (vec!["block", "zoom"], "--off", false),
+        (vec!["zoom"], "--on", true),
+        (vec!["zoom"], "--off", false),
+    ] {
+        let mut args = command;
+        args.extend([
+            "--block",
+            &target_block,
+            "--session",
+            "split-workspace",
+            "--window",
+            &target_tab,
+            switch,
+            "--json",
+        ]);
+        let result = ok(home.path(), &args);
+        assert_eq!(result["zoomed"], zoomed);
+        let expected = if zoomed {
+            pane["pane_id"].clone()
+        } else {
+            Value::Null
+        };
+        assert_eq!(view()["tabs"][0]["zoomed_pane_id"], expected);
+    }
+    let other = ok(
+        home.path(),
+        &["block", "ls", "--session", "other-workspace", "--json"],
+    );
+    assert_eq!(other["pane_count"], 1);
+    server.stop();
+}
+
+#[test]
+fn block_new_lists_the_surface_under_its_saved_host() {
+    let local = configured_home(json!({}));
+    let local_server = start_remote_server(local.path());
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let remote = configured_home(
+        json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{address}")]}}),
+    );
+    let remote_server = start_remote_server(remote.path());
+    ok(local.path(), &["new", "--name", "displays"]);
+    ok(
+        local.path(),
+        &["hosts", "add", "studio", &format!("ws://{address}")],
+    );
+    std::fs::write(remote.path().join("remote-marker.txt"), b"machine fixture").unwrap();
+    let options = json!({"cwd":remote.path()}).to_string();
+    let created = ok(
+        local.path(),
+        &[
+            "block",
+            "new",
+            "files.browser",
+            "--host",
+            "studio",
+            "--session",
+            "displays",
+            "--label",
+            "remote files",
+            "--options",
+            &options,
+            "--split",
+            "right",
+            "--json",
+        ],
+    );
+    let rows = ok(
+        local.path(),
+        &[
+            "block",
+            "ls",
+            "--session",
+            "displays",
+            "--host",
+            "studio",
+            "--json",
+        ],
+    );
+    assert_eq!(rows["pane_count"], 1);
+    assert_eq!(rows["surfaces"][0]["surface_id"], created["surface_id"]);
+    assert_eq!(rows["surfaces"][0]["host"], created["host"]);
+    let remote_id = created["surface_id"].to_string();
+    let listing = ok(
+        local.path(),
+        &[
+            "block",
+            "call",
+            &remote_id,
+            "list",
+            "--args",
+            "{\"path\":\"\"}",
+        ],
+    );
+    assert!(
+        listing.to_string().contains("remote-marker.txt"),
+        "{listing}"
+    );
+    let local_rows = ok(
+        local.path(),
+        &["block", "ls", "--session", "displays", "--local", "--json"],
+    );
+    assert_eq!(local_rows["pane_count"], 1);
+    assert_ne!(
+        local_rows["surfaces"][0]["surface_id"],
+        created["surface_id"]
+    );
+    local_server.stop();
+    remote_server.stop();
+}
+
+#[test]
 fn forward_open_keeps_serving_after_the_command_exits_and_closes_by_id() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};

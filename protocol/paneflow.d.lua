@@ -2653,6 +2653,7 @@ paneflow.keymap.list = function(params) end
 paneflow.layout.adopt = function(params) end
 
 ---@class paneflow.layout.apply.params
+---@field guards? table[] With ops, require surfaces the batch closes or renames to still be in their requested workspaces or tabs
 ---@field idempotency_key? string Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused
 ---@field ids_from? integer The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here
 ---@field op? table One op, applied with ids the client leased; exclusive with ops

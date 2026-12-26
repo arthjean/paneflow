@@ -829,6 +829,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 authority: Some(call.authority),
                 client: call.authority.client,
                 visited: &[],
+                guards: &call.params.guards,
             };
             if let Some(ops) = call.params.ops {
                 if call.params.op.is_some() || call.params.ids_from.is_some() {
@@ -857,6 +858,9 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     ids: Some(outcome.ids),
                     results: outcome.results,
                 });
+            }
+            if !call.params.guards.is_empty() {
+                return Err(ServeError::invalid_params("guards require ops"));
             }
             let Some(op) = call.params.op else {
                 return Err(ServeError::invalid_params("layout.apply needs op or ops"));
