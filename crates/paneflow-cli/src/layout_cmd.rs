@@ -10,7 +10,51 @@ use super::server::Server;
 use super::{CliError, EXIT_OK, print_json};
 
 #[derive(Debug, Subcommand)]
+pub(super) enum LayoutCommand {
+    #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
+    Capture(CaptureArgs),
+    #[command(about = "Move a pane beside another pane")]
+    Move(MoveArgs),
+    #[command(about = "Exchange the positions of two panes")]
+    Swap(SwapArgs),
+    #[command(about = "Zoom a pane or restore the split layout")]
+    Zoom(ZoomArgs),
+    #[command(
+        subcommand,
+        about = "Create a surface of any type, or call what its type offers"
+    )]
+    Surface(super::surface_cmd::SurfaceCommand),
+    #[command(subcommand, about = "Inspect and control blocks in the workspace")]
+    Block(BlockCommand),
+    #[command(about = "Give a targeted surface the keyboard focus")]
+    Focus(FocusArgs),
+}
+
+pub(super) fn run(client: &Server, command: LayoutCommand) -> Result<i32, CliError> {
+    match command {
+        LayoutCommand::Capture(args) => capture(client, args),
+        LayoutCommand::Move(args) => move_pane(client, args),
+        LayoutCommand::Swap(args) => swap(client, args),
+        LayoutCommand::Zoom(args) => zoom(client, args),
+        LayoutCommand::Surface(command) => super::surface_cmd::run(client, command),
+        LayoutCommand::Block(command) => block(client, command),
+        LayoutCommand::Focus(args) => focus(client, args),
+    }
+}
+
+#[derive(Debug, Subcommand)]
 pub(super) enum BlockCommand {
+    #[command(about = "List surfaces in the selected workspace or tab")]
+    Ls(BlockListArgs),
+    #[command(about = "Send text to a surface")]
+    Send {
+        #[command(flatten)]
+        input: BlockInput,
+        #[arg(long, help = "Submit the text after sending it")]
+        submit: bool,
+    },
+    #[command(about = "Send a named keystroke to a surface")]
+    SendKey(BlockInput),
     #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
     Capture(CaptureArgs),
     #[command(about = "Give a surface the keyboard focus")]
@@ -27,6 +71,31 @@ pub(super) enum BlockCommand {
 
 pub(super) fn block(client: &Server, command: BlockCommand) -> Result<i32, CliError> {
     match command {
+        BlockCommand::Ls(args) => list_blocks(client, args),
+        BlockCommand::Send { input, submit } => {
+            let (target, text) = input.resolve(client)?;
+            super::send_cmd::send(
+                client,
+                &target,
+                &text,
+                super::send_cmd::SendOptions {
+                    submit,
+                    ..super::send_cmd::SendOptions::polled_by(
+                        &super::poll_profile::PollProfile::for_this_build(),
+                    )
+                },
+                None,
+            )
+        }
+        BlockCommand::SendKey(input) => {
+            let (target, key) = input.resolve(client)?;
+            super::send_cmd::key(
+                client,
+                &target,
+                &key,
+                super::selector::Reach::OwnWorkspaceFirst,
+            )
+        }
         BlockCommand::Capture(args) => capture(client, args),
         BlockCommand::Focus(args) => focus(client, args),
         BlockCommand::Move(args) => move_pane(client, args),
@@ -34,6 +103,191 @@ pub(super) fn block(client: &Server, command: BlockCommand) -> Result<i32, CliEr
         BlockCommand::Zoom(args) => zoom(client, args),
         BlockCommand::Surface(command) => super::surface_cmd::run(client, command),
     }
+}
+
+#[derive(Debug, Args)]
+pub(super) struct BlockInput {
+    #[command(flatten)]
+    scope: Scope,
+    #[arg(
+        long,
+        short = 'b',
+        help = "Target surface instead of the first positional argument"
+    )]
+    block: Option<String>,
+    #[arg(help = "Target surface, or input when --block is given")]
+    target_or_input: String,
+    #[arg(
+        required_unless_present = "block",
+        conflicts_with = "block",
+        help = "Text or named keystroke"
+    )]
+    input: Option<String>,
+}
+
+impl BlockInput {
+    fn resolve(self, client: &Server) -> Result<(String, String), CliError> {
+        let Self {
+            scope,
+            block,
+            target_or_input,
+            input,
+        } = self;
+        let (target, input) = match (block, input) {
+            (Some(target), None) => (target, target_or_input),
+            (None, Some(input)) => (target_or_input, input),
+            _ => return Err(CliError::runtime("Supply a surface and a value.")),
+        };
+        let surface = scope
+            .pick(client, TargetKind::Surface, &target)?
+            .surface_id
+            .ok_or_else(|| CliError::target("the target is outside the layout"))?;
+        Ok((format!("surface:{surface}"), input))
+    }
+}
+
+#[derive(Debug, Args)]
+pub(super) struct BlockListArgs {
+    #[command(flatten)]
+    scope: Scope,
+    #[arg(long, conflicts_with_all = ["session", "window"], help = "List surfaces in every workspace")]
+    all: bool,
+    #[arg(
+        long,
+        conflicts_with = "local",
+        help = "List surfaces on this saved server"
+    )]
+    host: Option<String>,
+    #[arg(long, help = "List only surfaces run by this server")]
+    local: bool,
+    #[arg(long, conflicts_with = "quiet", help = "Print the listing as JSON")]
+    json: bool,
+    #[arg(long, help = "Print only surface IDs")]
+    quiet: bool,
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", help = "Use compact numeric IDs instead of typed IDs")]
+    short: Option<bool>,
+}
+
+fn list_blocks(client: &Server, args: BlockListArgs) -> Result<i32, CliError> {
+    use paneflow_api::methods::workspace::{WorkspaceList, WorkspaceView};
+
+    let tab = args
+        .scope
+        .window
+        .as_deref()
+        .map(|name| args.scope.pick(client, TargetKind::Tab, name))
+        .transpose()?;
+    let workspace_id = if let Some(tab) = &tab {
+        tab.workspace_id
+    } else if let Some(name) = &args.scope.session {
+        args.scope
+            .pick(client, TargetKind::Workspace, name)?
+            .workspace_id
+    } else {
+        None
+    };
+    let tab_id = tab.and_then(|tab| tab.tab_id);
+    let host = args
+        .host
+        .as_deref()
+        .map(|name| super::surface_cmd::saved_host(client, name))
+        .transpose()?;
+    let workspaces: WorkspaceList =
+        serde_json::from_value(call(client, "workspace.list", json!({}))?)
+            .map_err(|error| CliError::runtime(format!("invalid workspace list: {error}")))?;
+    let listing = if args.all {
+        super::read_cmds::listed_panes(client, super::selector::Reach::All)?
+    } else if let Some(id) = workspace_id {
+        call(client, "surface.list", json!({"workspace_id":id}))?
+    } else {
+        super::read_cmds::listed_panes(client, super::selector::Reach::OwnWorkspaceFirst)?
+    };
+    let active = workspaces.workspaces.iter().find(|row| row.active);
+    let selected = workspace_id.or_else(|| {
+        (!args.all)
+            .then(|| {
+                listing["scope_workspace_id"]
+                    .as_u64()
+                    .or_else(|| active.map(|row| row.workspace_id))
+                    .or_else(|| workspaces.workspaces.first().map(|row| row.workspace_id))
+            })
+            .flatten()
+    });
+    let metadata = listing["surfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let mut surfaces = Vec::new();
+    for row in workspaces
+        .workspaces
+        .iter()
+        .filter(|row| selected.is_none_or(|id| id == row.workspace_id))
+    {
+        let view: WorkspaceView = serde_json::from_value(call(
+            client,
+            "workspace.view",
+            json!({"workspace_id":row.workspace_id}),
+        )?)
+        .map_err(|error| CliError::runtime(format!("invalid workspace view: {error}")))?;
+        for tab in view
+            .tabs
+            .into_iter()
+            .filter(|tab| tab_id.is_none_or(|id| id == tab.tab_id))
+        {
+            for pane in tab.panes {
+                let surface = pane.surface;
+                if host
+                    .as_ref()
+                    .is_some_and(|host| surface.host.as_ref() != Some(host))
+                    || (args.local && surface.host.is_some())
+                {
+                    continue;
+                }
+                let source = metadata.iter().copied().find(|record| {
+                    if let Some(session) = record["session"].as_str() {
+                        surface.session.as_deref() == Some(session)
+                    } else {
+                        record["surface_id"].as_u64() == Some(surface.surface_id)
+                    }
+                });
+                let name = surface
+                    .name
+                    .as_deref()
+                    .or_else(|| source.and_then(|record| record["name"].as_str()))
+                    .unwrap_or(&surface.variant);
+                surfaces.push(json!({
+                    "surface_id":surface.surface_id,"name":name,
+                    "title":source.map(|record| &record["title"]).and_then(Value::as_str).unwrap_or(name),
+                    "cwd":source.and_then(|record| record["cwd"].as_str()),
+                    "cmd":source.and_then(|record| record["cmd"].as_str()),
+                    "workspace_id":view.workspace_id,"workspace":row.index,"scope":"layout",
+                    "tab_id":tab.tab_id,"tab_title":tab.name,"space":row.space,
+                    "sandboxed":source.is_some_and(|record| record["sandboxed"].as_bool() == Some(true)),
+                    "detached":false,"host":surface.host,
+                }));
+            }
+        }
+    }
+    let listing = json!({
+        "pane_count":surfaces.len(),"workspace":active.map(|row| row.index),
+        "scope_workspace_id":selected,"surfaces":surfaces,
+    });
+    if args.quiet {
+        for row in surfaces {
+            if let Some(id) = super::read_cmds::surface_name(&row, args.short.unwrap_or(true)) {
+                println!("{id}");
+            }
+        }
+    } else if args.json {
+        print_json(&listing)?;
+    } else {
+        println!(
+            "{}",
+            super::read_cmds::surfaces_table(&listing, args.short.unwrap_or(true))
+        );
+    }
+    Ok(EXIT_OK)
 }
 
 #[derive(Debug, Args)]

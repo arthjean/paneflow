@@ -204,7 +204,7 @@ fn match_lines(result: &Value) -> String {
         .join("\n")
 }
 
-fn listed_panes(client: &impl IpcTransport, reach: Reach) -> Result<Value, CliError> {
+pub(super) fn listed_panes(client: &impl IpcTransport, reach: Reach) -> Result<Value, CliError> {
     let listed = super::reject_legacy_error(
         client
             .call("surface.list", reach.list_params())
@@ -229,7 +229,7 @@ fn active_workspace_listing(mut listed: Value) -> Value {
     listed
 }
 
-fn surface_name(surface: &Value, short: bool) -> Option<String> {
+pub(super) fn surface_name(surface: &Value, short: bool) -> Option<String> {
     if let Some(id) = surface["surface_id"]
         .as_u64()
         .filter(|_| surface["scope"] != "host")
@@ -245,7 +245,7 @@ fn surface_name(surface: &Value, short: bool) -> Option<String> {
         .map(|session| format!("session:{session}"))
 }
 
-fn surfaces_table(result: &Value, short: bool) -> String {
+pub(super) fn surfaces_table(result: &Value, short: bool) -> String {
     let surfaces = result
         .get("surfaces")
         .and_then(Value::as_array)

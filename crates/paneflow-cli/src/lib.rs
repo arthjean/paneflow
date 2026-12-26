@@ -380,90 +380,7 @@ struct StopArgs {
 }
 
 #[derive(Subcommand, Debug)]
-enum Commands {
-    #[command(
-        about = "Print shell completion code",
-        after_help = "Example:\n  paneflow completion bash > paneflow.bash"
-    )]
-    Completion {
-        #[command(subcommand)]
-        shell: Option<completion_cmd::Shell>,
-    },
-    #[command(name = "__complete", hide = true)]
-    Complete {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        words: Vec<String>,
-    },
-    #[command(about = "Capture terminal output as text, HTML, or terminal escapes")]
-    Capture(layout_cmd::CaptureArgs),
-    #[command(about = "Move a pane beside another pane")]
-    Move(layout_cmd::MoveArgs),
-    #[command(about = "Exchange the positions of two panes")]
-    Swap(layout_cmd::SwapArgs),
-    #[command(about = "Zoom a pane or restore the split layout")]
-    Zoom(layout_cmd::ZoomArgs),
-    #[command(
-        about = "Copy files between this machine and a saved server",
-        after_help = "  paneflow cp -r ./site studio:/srv/\n  paneflow cp -r studio:/srv/site ./backup"
-    )]
-    Cp(copy_cmd::CopyArgs),
-    #[command(
-        about = "Run a program in a terminal",
-        after_help = "  paneflow run -- cargo check\n  paneflow run --wait --json -- cargo test\n  paneflow run --split below --ratio 30 -- sleep 30"
-    )]
-    Run(run_cmd::RunArgs),
-    #[command(subcommand, about = "Manage server-owned port and socket forwards")]
-    Forward(forward_cmd::ForwardCommand),
-    #[command(subcommand, about = "List, add, remove, or check saved servers")]
-    Hosts(hosts_cmd::HostsCommand),
-    #[command(
-        about = "Pair a device with this server, or this computer with another server",
-        long_about = pair_cmd::ABOUT,
-        after_help = pair_cmd::EXAMPLES,
-        args_conflicts_with_subcommands = true
-    )]
-    Pair(pair_cmd::PairArgs),
-    #[command(
-        subcommand,
-        about = "List, describe and call every Paneflow method on the process that owns it"
-    )]
-    Api(api_cmd::ApiCommand),
-    #[command(
-        about = "Run a Lua script against Paneflow: a file, -e '<chunk>' or - for stdin",
-        long_about = "Run a Lua 5.4 script in this process against Paneflow. The script reaches every method as paneflow.<namespace>.<method>{...}, reacts to events with paneflow.on and paneflow.wait, sets timers with paneflow.after and paneflow.every, and runs programs with paneflow.exec.\n\nkey=value pairs after the script fill paneflow.args, typed by spelling (n=2 is a number, on=true a boolean). A returned value is printed as one line of JSON. An error prints `Error: <message>` and exits 1; paneflow.stop(n) exits n; Ctrl-C exits 130.\n\nExamples:\n  paneflow do ./split.lua\n  paneflow do -e 'return paneflow.surface.list()'\n  echo 'return paneflow.args.n * 2' | paneflow do - n=21\n\nA name instead of a script runs that action of init.lua on the worker. With --wait it waits at most that long: an action still running prints `running <run_id>` and exits 4, and `paneflow do --resume <run_id>` keeps waiting.\n\n  paneflow do deploy env=prod --wait 20s\n  paneflow do --resume 3f2a --wait 20s"
-    )]
-    Do(do_cmd::DoArgs),
-    #[command(
-        about = "List the actions init.lua declares, as the worker loaded them",
-        long_about = "List the actions init.lua declares, as the worker loaded them: name, title, category and where each is declared. Run one with `paneflow do <name> key=value`.\n\nExamples:\n  paneflow actions\n  paneflow actions --json"
-    )]
-    Actions {
-        #[arg(long, help = "Print the action.list result as JSON")]
-        json: bool,
-    },
-    #[command(
-        subcommand,
-        about = "Reload or check init.lua, the Lua configuration the worker runs"
-    )]
-    Config(config_cmd::ConfigCommand),
-    #[command(
-        subcommand,
-        about = "Install and check Paneflow's terminal description"
-    )]
-    Terminfo(terminfo_cmd::TerminfoCommand),
-    #[command(about = "Open files in a new pane using the server's file opener")]
-    Open {
-        #[arg(required = true, value_name = "PATH")]
-        paths: Vec<std::path::PathBuf>,
-        #[arg(long = "from", value_name = "PANE", help = TARGET_HELP)]
-        opener: Option<String>,
-        #[arg(long = "with", value_name = "VARIANT")]
-        variant: Option<String>,
-        #[arg(long, default_value_t = 0)]
-        index: usize,
-        #[arg(long, value_parser = ["horizontal", "vertical"])]
-        direction: Option<String>,
-    },
+enum ReadCommand {
     #[command(alias = "list_panes", about = "List the panes of the active workspace")]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
@@ -587,6 +504,89 @@ enum Commands {
         )]
         json: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    #[command(
+        about = "Print shell completion code",
+        after_help = "Example:\n  paneflow completion bash > paneflow.bash"
+    )]
+    Completion {
+        #[command(subcommand)]
+        shell: Option<completion_cmd::Shell>,
+    },
+    #[command(name = "__complete", hide = true)]
+    Complete {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
+    #[command(flatten)]
+    Layout(layout_cmd::LayoutCommand),
+    #[command(
+        about = "Copy files between this machine and a saved server",
+        after_help = "  paneflow cp -r ./site studio:/srv/\n  paneflow cp -r studio:/srv/site ./backup"
+    )]
+    Cp(copy_cmd::CopyArgs),
+    #[command(
+        about = "Run a program in a terminal",
+        after_help = "  paneflow run -- cargo check\n  paneflow run --wait --json -- cargo test\n  paneflow run --split below --ratio 30 -- sleep 30"
+    )]
+    Run(run_cmd::RunArgs),
+    #[command(subcommand, about = "Manage server-owned port and socket forwards")]
+    Forward(forward_cmd::ForwardCommand),
+    #[command(subcommand, about = "List, add, remove, or check saved servers")]
+    Hosts(hosts_cmd::HostsCommand),
+    #[command(
+        about = "Pair a device with this server, or this computer with another server",
+        long_about = pair_cmd::ABOUT,
+        after_help = pair_cmd::EXAMPLES,
+        args_conflicts_with_subcommands = true
+    )]
+    Pair(pair_cmd::PairArgs),
+    #[command(
+        subcommand,
+        about = "List, describe and call every Paneflow method on the process that owns it"
+    )]
+    Api(api_cmd::ApiCommand),
+    #[command(
+        about = "Run a Lua script against Paneflow: a file, -e '<chunk>' or - for stdin",
+        long_about = "Run a Lua 5.4 script in this process against Paneflow. The script reaches every method as paneflow.<namespace>.<method>{...}, reacts to events with paneflow.on and paneflow.wait, sets timers with paneflow.after and paneflow.every, and runs programs with paneflow.exec.\n\nkey=value pairs after the script fill paneflow.args, typed by spelling (n=2 is a number, on=true a boolean). A returned value is printed as one line of JSON. An error prints `Error: <message>` and exits 1; paneflow.stop(n) exits n; Ctrl-C exits 130.\n\nExamples:\n  paneflow do ./split.lua\n  paneflow do -e 'return paneflow.surface.list()'\n  echo 'return paneflow.args.n * 2' | paneflow do - n=21\n\nA name instead of a script runs that action of init.lua on the worker. With --wait it waits at most that long: an action still running prints `running <run_id>` and exits 4, and `paneflow do --resume <run_id>` keeps waiting.\n\n  paneflow do deploy env=prod --wait 20s\n  paneflow do --resume 3f2a --wait 20s"
+    )]
+    Do(do_cmd::DoArgs),
+    #[command(
+        about = "List the actions init.lua declares, as the worker loaded them",
+        long_about = "List the actions init.lua declares, as the worker loaded them: name, title, category and where each is declared. Run one with `paneflow do <name> key=value`.\n\nExamples:\n  paneflow actions\n  paneflow actions --json"
+    )]
+    Actions {
+        #[arg(long, help = "Print the action.list result as JSON")]
+        json: bool,
+    },
+    #[command(
+        subcommand,
+        about = "Reload or check init.lua, the Lua configuration the worker runs"
+    )]
+    Config(config_cmd::ConfigCommand),
+    #[command(
+        subcommand,
+        about = "Install and check Paneflow's terminal description"
+    )]
+    Terminfo(terminfo_cmd::TerminfoCommand),
+    #[command(about = "Open files in a new pane using the server's file opener")]
+    Open {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<std::path::PathBuf>,
+        #[arg(long = "from", value_name = "PANE", help = TARGET_HELP)]
+        opener: Option<String>,
+        #[arg(long = "with", value_name = "VARIANT")]
+        variant: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+        #[arg(long, value_parser = ["horizontal", "vertical"])]
+        direction: Option<String>,
+    },
+    #[command(flatten)]
+    Readout(ReadCommand),
     #[command(about = "Create a new workspace")]
     New(session_cmd::NewWorkspace),
     #[command(about = "Select a workspace")]
@@ -612,13 +612,6 @@ enum Commands {
         )]
         target: Option<String>,
     },
-    #[command(
-        subcommand,
-        about = "Create a surface of any type, or call what its type offers"
-    )]
-    Surface(surface_cmd::SurfaceCommand),
-    #[command(subcommand, about = "Inspect and control blocks in the workspace")]
-    Block(layout_cmd::BlockCommand),
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
         long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
@@ -668,8 +661,6 @@ enum Commands {
         long_about = "Ask the user a question in the Paneflow window and print the answer.\n\nWithout --option the user types a line; with options the user picks one, or several with --multiple, each printed on its own line. It waits 20s by default; past --timeout it prints `pending <id>` and exits 4, and `paneflow ask --resume <id>` keeps waiting. A pane can resume only a question it asked itself.\n\nExamples:\n  paneflow ask \"Deploy now?\" --option yes --option no\n  paneflow ask \"Branch name?\" --timeout 2m\n  paneflow ask --resume 7"
     )]
     Ask(ask_cmd::AskArgs),
-    #[command(about = "Give a targeted surface the keyboard focus")]
-    Focus(layout_cmd::FocusArgs),
     #[command(
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
         long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
@@ -939,11 +930,13 @@ pub fn run() -> i32 {
         &command,
         Commands::Run(_)
             | Commands::Cp(_)
-            | Commands::Capture(_)
-            | Commands::Move(_)
-            | Commands::Swap(_)
-            | Commands::Zoom(_)
-            | Commands::Block(_)
+            | Commands::Layout(
+                layout_cmd::LayoutCommand::Capture(_)
+                    | layout_cmd::LayoutCommand::Move(_)
+                    | layout_cmd::LayoutCommand::Swap(_)
+                    | layout_cmd::LayoutCommand::Zoom(_)
+                    | layout_cmd::LayoutCommand::Block(_)
+            )
             | Commands::Session(_)
             | Commands::Window(_)
     );
@@ -1134,10 +1127,7 @@ const CLIENT_NAME: &str = "paneflow-cli";
 
 fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
     match command {
-        Commands::Capture(args) => layout_cmd::capture(client, args),
-        Commands::Move(args) => layout_cmd::move_pane(client, args),
-        Commands::Swap(args) => layout_cmd::swap(client, args),
-        Commands::Zoom(args) => layout_cmd::zoom(client, args),
+        Commands::Layout(command) => layout_cmd::run(client, command),
         Commands::Cp(args) => copy_cmd::run(client, args),
         Commands::Run(args) => run_cmd::run(client, args),
         Commands::Forward(command) => forward_cmd::run(client, command),
@@ -1174,13 +1164,13 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             print_json(&opened)?;
             Ok(EXIT_OK)
         }
-        Commands::Ls {
+        Commands::Readout(ReadCommand::Ls {
             human,
             json: _,
             quiet,
             short,
             scope,
-        } => read_cmds::ls(
+        }) => read_cmds::ls(
             client,
             read_cmds::ListOptions {
                 format: if quiet {
@@ -1193,7 +1183,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 reach: selector::Reach::from_scope(Some(&scope)),
             },
         ),
-        Commands::Read {
+        Commands::Readout(ReadCommand::Read {
             target,
             lines,
             offset,
@@ -1201,7 +1191,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             format,
             raw: _,
             scope,
-        } => {
+        }) => {
             let reach = selector::Reach::from_scope(scope.as_deref());
             match format {
                 Some(format) => read_cmds::read_whole(client, &target, format, reach),
@@ -1217,14 +1207,14 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 ),
             }
         }
-        Commands::Search {
+        Commands::Readout(ReadCommand::Search {
             target,
             pattern,
             max,
             human,
             json: _,
             scope,
-        } => read_cmds::search(
+        }) => read_cmds::search(
             client,
             &target,
             &pattern,
@@ -1238,14 +1228,16 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 reach: selector::Reach::from_scope(scope.as_deref()),
             },
         ),
-        Commands::Ps { json } => read_cmds::ps(client, json),
-        Commands::Ports { target, json } => read_cmds::ports(client, &target, json),
-        Commands::Status { target, json } => read_cmds::status(client, &target, json),
+        Commands::Readout(ReadCommand::Ps { json }) => read_cmds::ps(client, json),
+        Commands::Readout(ReadCommand::Ports { target, json }) => {
+            read_cmds::ports(client, &target, json)
+        }
+        Commands::Readout(ReadCommand::Status { target, json }) => {
+            read_cmds::status(client, &target, json)
+        }
         Commands::New(args) => session_cmd::create_workspace(client, args, true),
         Commands::Select { workspace } => control_cmds::select(client, &workspace),
         Commands::Resolve(args) => resolve_cmd::run(client, args),
-        Commands::Surface(command) => surface_cmd::run(client, command),
-        Commands::Block(command) => layout_cmd::block(client, command),
         Commands::Split { direction, target } => {
             control_cmds::split(client, direction.as_ipc(), target.as_deref())
         }
@@ -1272,7 +1264,6 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             },
             report_file.as_deref(),
         ),
-        Commands::Focus(args) => layout_cmd::focus(client, args),
         Commands::Key {
             target,
             keystroke,
@@ -1486,12 +1477,21 @@ mod tests {
     fn mcp_tool_names_alias_to_their_verbs() {
         let cli = Cli::try_parse_from(["paneflow", "search_pane", "backend", "needle"])
             .expect("parse search_pane");
-        assert!(matches!(cli.command, Some(Commands::Search { .. })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Search { .. }))
+        ));
         let cli =
             Cli::try_parse_from(["paneflow", "read_pane", "backend"]).expect("parse read_pane");
-        assert!(matches!(cli.command, Some(Commands::Read { .. })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Read { .. }))
+        ));
         let cli = Cli::try_parse_from(["paneflow", "list_panes"]).expect("parse list_panes");
-        assert!(matches!(cli.command, Some(Commands::Ls { .. })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Ls { .. }))
+        ));
     }
 
     #[test]
@@ -1511,9 +1511,15 @@ mod tests {
     #[test]
     fn ps_parses_with_optional_json_flag() {
         let cli = Cli::try_parse_from(["paneflow", "ps", "--json"]).expect("parse");
-        assert!(matches!(cli.command, Some(Commands::Ps { json: true })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Ps { json: true }))
+        ));
         let cli = Cli::try_parse_from(["paneflow", "ps"]).expect("parse");
-        assert!(matches!(cli.command, Some(Commands::Ps { json: false })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Ps { json: false }))
+        ));
     }
 
     #[test]
@@ -1521,7 +1527,10 @@ mod tests {
         let err = Cli::try_parse_from(["paneflow", "status"]).expect_err("usage");
         assert_eq!(err.exit_code(), 2);
         let cli = Cli::try_parse_from(["paneflow", "status", "backend"]).expect("parse");
-        assert!(matches!(cli.command, Some(Commands::Status { .. })));
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Readout(ReadCommand::Status { .. }))
+        ));
     }
 
     #[test]
@@ -1763,7 +1772,7 @@ mod tests {
         let cli = Cli::try_parse_from(["paneflow", "ls", "--human"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Some(Commands::Ls { human: true, .. })
+            Some(Commands::Readout(ReadCommand::Ls { human: true, .. }))
         ));
     }
 

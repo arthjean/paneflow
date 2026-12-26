@@ -117,7 +117,7 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn pick(
         &self,
-        client: &Server,
+        client: &impl paneflow_ipc_client::IpcTransport,
         kind: TargetKind,
         query: &str,
     ) -> Result<TargetCandidate, CliError> {
@@ -125,7 +125,7 @@ impl Scope {
             kinds: vec![kind],
             queries: vec![query.to_owned()],
             context: None,
-            scope: Some(TargetScope {
+            scope: (kind != TargetKind::Workspace).then(|| TargetScope {
                 workspace: self.session.clone(),
                 tab: if kind == TargetKind::Surface {
                     self.window.clone()

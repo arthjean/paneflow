@@ -2,7 +2,8 @@ use clap::Subcommand;
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
-use super::selector::resolve_in_layout;
+use super::run_cmd::Scope;
+use super::selector::{LayoutId, resolve_in_layout};
 use super::{CliError, EXIT_OK, SplitDir};
 
 #[derive(Subcommand, Debug)]
@@ -107,12 +108,25 @@ pub(super) enum SurfaceCommand {
     Close {
         #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
+        #[command(flatten)]
+        scope: Scope,
     },
     #[command(about = "Print where a surface is, its type, and its methods and events as JSON")]
     #[command(visible_alias = "inspect")]
     Describe {
         #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
         target: String,
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long, help = "Print the surface description as JSON, the default")]
+        json: bool,
+    },
+    #[command(about = "Rename a surface")]
+    Rename {
+        target: String,
+        name: String,
+        #[command(flatten)]
+        scope: Scope,
     },
     #[command(about = "Print what can be done in a surface now, and the keys that do it, as JSON")]
     Actions {
@@ -121,16 +135,24 @@ pub(super) enum SurfaceCommand {
     },
     #[command(about = "Call a method of a surface and print its answer as JSON")]
     Call {
-        #[arg(help = "Surface id, name, `cmdline:<substr>`, `cwd:<path>`, or `surface:<id>`")]
-        target: String,
-        #[arg(help = "Name of the method, such as send_keystroke")]
-        method: String,
+        #[arg(help = "Target surface, or method if --block is given")]
+        target_or_method: String,
+        #[arg(
+            required_unless_present = "block",
+            conflicts_with = "block",
+            help = "Name of the method"
+        )]
+        method: Option<String>,
+        #[arg(long, short = 'b', help = "Target surface")]
+        block: Option<String>,
         #[arg(
             long,
             value_name = "JSON",
             help = "The arguments as a JSON object, or @path to read them from a file"
         )]
         args: Option<String>,
+        #[command(flatten)]
+        scope: Scope,
     },
 }
 
@@ -171,6 +193,25 @@ pub(super) fn saved_host(client: &impl IpcTransport, label: &str) -> Result<Stri
     let saved = serde_json::from_value(saved)
         .map_err(|error| CliError::runtime(format!("invalid hosts.list response: {error}")))?;
     super::server::find_host(saved, label).map(|host| host.id)
+}
+
+fn scoped_surface(
+    client: &impl IpcTransport,
+    target: &str,
+    scope: &Scope,
+) -> Result<LayoutId, CliError> {
+    if scope.session.is_none() && scope.window.is_none() {
+        return resolve_in_layout(client, target);
+    }
+    scope
+        .pick(
+            client,
+            paneflow_api::methods::target::TargetKind::Surface,
+            target,
+        )?
+        .surface_id
+        .map(LayoutId::of_layout)
+        .ok_or_else(|| CliError::target("the target is outside the layout"))
 }
 
 pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result<i32, CliError> {
@@ -250,25 +291,44 @@ pub(super) fn run(client: &impl IpcTransport, command: SurfaceCommand) -> Result
             }
             ("surface.place", params)
         }
-        SurfaceCommand::Close { target } => (
+        SurfaceCommand::Close { target, scope } => (
             "layout.apply",
-            json!({"ops": [{"op": "close_surface", "surface": resolve_in_layout(client, &target)?}]}),
+            json!({"ops": [{"op": "close_surface", "surface": scoped_surface(client, &target, &scope)?}]}),
         ),
-        SurfaceCommand::Describe { target } => (
+        SurfaceCommand::Describe {
+            target,
+            scope,
+            json: _,
+        } => (
             "surface.describe",
-            json!({"surface_id": resolve_in_layout(client, &target)?}),
+            json!({"surface_id": scoped_surface(client, &target, &scope)?}),
+        ),
+        SurfaceCommand::Rename {
+            target,
+            name,
+            scope,
+        } => (
+            "layout.apply",
+            json!({"ops":[{"op":"rename_surface", "surface":scoped_surface(client, &target, &scope)?, "name":name}]}),
         ),
         SurfaceCommand::Actions { target } => (
             "surface.actions",
             json!({"surface_id": resolve_in_layout(client, &target)?}),
         ),
         SurfaceCommand::Call {
-            target,
+            target_or_method,
             method,
+            block,
             args,
+            scope,
         } => {
+            let (target, method) = match (block, method) {
+                (Some(target), None) => (target, target_or_method),
+                (None, Some(method)) => (target_or_method, method),
+                _ => return Err(CliError::runtime("Supply a surface and a method.")),
+            };
             let mut params =
-                json!({"surface_id": resolve_in_layout(client, &target)?, "method": method});
+                json!({"surface_id": scoped_surface(client, &target, &scope)?, "method": method});
             if let Some(args) = object(args, "--args")? {
                 params["args"] = args.into();
             }
@@ -344,11 +404,16 @@ mod tests {
                 workspace: None,
                 focus: true,
             },
-            SurfaceCommand::Close { target: "7".into() },
-            SurfaceCommand::Call {
+            SurfaceCommand::Close {
                 target: "7".into(),
-                method: "clear".into(),
+                scope: Scope::default(),
+            },
+            SurfaceCommand::Call {
+                target_or_method: "7".into(),
+                method: Some("clear".into()),
+                block: None,
                 args: None,
+                scope: Scope::default(),
             },
         ] {
             assert_eq!(run(&client, command).unwrap(), EXIT_OK);
@@ -385,9 +450,11 @@ mod tests {
             ]
         );
         let refused = SurfaceCommand::Call {
-            target: "7".into(),
-            method: "clear".into(),
+            target_or_method: "7".into(),
+            method: Some("clear".into()),
+            block: None,
             args: Some("[1]".into()),
+            scope: Scope::default(),
         };
         assert!(run(&client, refused).is_err());
         assert_eq!(client.0.borrow().len(), 7);

@@ -1098,6 +1098,251 @@ fn the_installed_agent_guide_opens_a_browser_on_the_selected_server() {
 }
 
 #[test]
+fn block_listing_and_mutations_stay_in_the_selected_workspace_and_tab() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "left"]);
+    ok(home.path(), &["new", "--name", "right"]);
+
+    let list = |workspace| {
+        ok(
+            home.path(),
+            &["block", "ls", "--session", workspace, "--json"],
+        )
+    };
+    let left = list("left");
+    let right = list("right");
+    let left_id = left["surfaces"][0]["surface_id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let right_id = right["surfaces"][0]["surface_id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let detail_params = json!({"surface_id":left_id.parse::<u64>().unwrap()}).to_string();
+    let detail = ok(
+        home.path(),
+        &["api", "call", "surface.describe", "--args", &detail_params],
+    );
+    let left_tab_id = detail["surface"]["tab_id"].as_u64().unwrap();
+    let left_tab = format!("tab:{left_tab_id}");
+    assert_ne!(left_id, right_id);
+    let window = ok(
+        home.path(),
+        &[
+            "block",
+            "ls",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--local",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        window["surfaces"][0]["surface_id"],
+        left["surfaces"][0]["surface_id"]
+    );
+    assert_eq!(window["surfaces"][0]["tab_id"], left_tab_id);
+    assert_eq!(window["pane_count"], 1);
+    assert_eq!(
+        ok_text(
+            home.path(),
+            &[
+                "block",
+                "ls",
+                "--session",
+                "left",
+                "--quiet",
+                "--short=false"
+            ]
+        )
+        .trim(),
+        format!("surface:{left_id}")
+    );
+    let all = ok(home.path(), &["block", "ls", "--all", "--json"]);
+    assert_eq!(all["surfaces"].as_array().unwrap().len(), 2);
+
+    ok(
+        home.path(),
+        &[
+            "block",
+            "rename",
+            &left_id,
+            "build",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+        ],
+    );
+    let described = ok(
+        home.path(),
+        &[
+            "block",
+            "inspect",
+            "build",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--json",
+        ],
+    );
+    assert_eq!(
+        described["surface"]["surface_id"],
+        left["surfaces"][0]["surface_id"]
+    );
+    assert_eq!(described["surface"]["label"], "build");
+    ok(
+        home.path(),
+        &[
+            "block",
+            "send",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--block",
+            "build",
+            "echo t128-key-markeX",
+        ],
+    );
+    let before = ok_text(home.path(), &["read", &left_id]);
+    assert!(!before.lines().any(|line| line.trim() == "t128-key-marker"));
+    let (exit, _, refused) = paneflow(
+        home.path(),
+        &[
+            "block",
+            "send-key",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--block",
+            "build",
+            "Enter",
+        ],
+    );
+    assert_ne!(exit, 0);
+    assert!(refused.contains("--submit"), "{refused}");
+    ok(
+        home.path(),
+        &[
+            "block",
+            "send-key",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--block",
+            "build",
+            "Backspace",
+        ],
+    );
+    ok(
+        home.path(),
+        &[
+            "block",
+            "send",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--submit",
+            "build",
+            "r",
+        ],
+    );
+    printed_line(home.path(), &left_id, "t128-key-marker");
+    let capture = ok(
+        home.path(),
+        &[
+            "block",
+            "capture",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--block",
+            "build",
+            "--format",
+            "html",
+            "--trim",
+            "--unwrap",
+            "--json",
+        ],
+    );
+    assert_eq!(capture["format"], "html");
+    assert!(
+        capture["content"]
+            .as_str()
+            .unwrap()
+            .contains("t128-key-marker")
+    );
+    let result = ok(
+        home.path(),
+        &[
+            "block",
+            "call",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+            "--block",
+            "build",
+            "read",
+            "--args",
+            "{\"lines\":30}",
+        ],
+    );
+    assert!(result.to_string().contains("t128-key-marker"), "{result}");
+    let types = ok(home.path(), &["block", "types", "--json"]);
+    assert!(
+        types["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "terminal")
+    );
+    let other = ok_text(home.path(), &["read", &right_id]);
+    assert!(!other.contains("t128-key-marker"));
+    let (exit, _, error) = paneflow(
+        home.path(),
+        &[
+            "block",
+            "close",
+            &right_id,
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+        ],
+    );
+    assert_ne!(exit, 0, "{error}");
+    assert_eq!(list("right")["surfaces"], right["surfaces"]);
+    ok(
+        home.path(),
+        &[
+            "block",
+            "close",
+            "build",
+            "--session",
+            "left",
+            "--window",
+            &left_tab,
+        ],
+    );
+    assert_eq!(
+        ok(home.path(), &["block", "ls", "--all", "--json"])["pane_count"],
+        1
+    );
+    server.stop();
+}
+
+#[test]
 fn forward_open_keeps_serving_after_the_command_exits_and_closes_by_id() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
