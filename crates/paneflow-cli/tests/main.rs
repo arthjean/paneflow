@@ -22,6 +22,7 @@ mod cli_ports;
 mod cli_read_scope;
 mod cli_relay;
 mod cli_terminfo;
+mod cli_terminfo_profile;
 mod remote_install;
 mod remote_surface;
 mod server_adoption;

@@ -30,7 +30,15 @@ pub fn enter() {
     }
 }
 
-pub fn open_home() {
+pub fn open_home(args: &[String]) {
+    let verb_index = match args.get(1).map(String::as_str) {
+        Some("-S") => 3,
+        Some(first) if first.starts_with("-S") => 2,
+        _ => 1,
+    };
+    if args.get(verb_index).is_some_and(|verb| verb == "terminfo") {
+        return;
+    }
     if let Some(home) = paneflow_home::paneflow_home()
         && let Err(error) =
             paneflow_home::secure_home_dir(&home, paneflow_home::is_default_home(&home))
@@ -138,7 +146,7 @@ impl Invocation {
 pub fn headless() -> i32 {
     enter();
     let args: Vec<String> = std::env::args().collect();
-    open_home();
+    open_home(&args);
     let Some(invocation) = Invocation::of(&args) else {
         eprintln!(
             "{}",

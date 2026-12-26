@@ -29,6 +29,8 @@ mod cli_mcp_tombstone;
 mod cli_read_scope;
 #[path = "../../crates/paneflow-cli/tests/cli_relay.rs"]
 mod cli_relay;
+#[path = "../../crates/paneflow-cli/tests/cli_terminfo_profile.rs"]
+mod cli_terminfo_profile;
 #[path = "../../crates/paneflow-cli/tests/server_adoption.rs"]
 mod server_adoption;
 #[path = "../../crates/paneflow-cli/tests/worker_executable_lock.rs"]
