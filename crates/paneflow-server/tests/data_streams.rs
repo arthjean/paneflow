@@ -1021,6 +1021,56 @@ fn an_explicitly_closed_stream_cannot_resume() {
 }
 
 #[test]
+fn a_ticket_opened_after_the_child_exits_still_replays_its_last_screen() {
+    use paneflow_api::methods::facts::SessionLifecycle;
+
+    let mut harness = harness();
+    let (session, generation) = harness.create(&["emit"]);
+    harness.wait_text(&session, "fixture emit pid");
+    let ticket = harness.ticket(&session);
+    harness
+        .client
+        .input(&session, generation, b"exit\r")
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let summary = harness.client.inspect(&session).unwrap();
+        if matches!(
+            summary.manifest.lifecycle,
+            SessionLifecycle::Exited { code: 0, .. }
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fixture did not exit: {summary:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut reader = Reader::new(
+        DataStream::hello(&harness.endpoint, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
+            .expect("the ticket is still welcomed"),
+    );
+    reader.attach_replica();
+    reader.pump_until_text("fixture emit pid");
+    let deadline = Instant::now() + PATIENCE;
+    while !reader
+        .replica
+        .as_ref()
+        .unwrap()
+        .messages()
+        .iter()
+        .any(|message| matches!(message, StreamMessage::ChildExited { exit_code: Some(0) }))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no child exit in the late stream"
+        );
+        reader.pump(Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn a_surface_closed_before_its_snapshot_closes_the_stream_with_4000() {
     let mut harness = harness();
     let (session, generation) = harness.create(&["idle"]);

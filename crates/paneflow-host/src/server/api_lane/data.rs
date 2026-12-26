@@ -53,6 +53,7 @@ pub(super) enum Target {
     Terminal {
         session: SessionId,
         generation: SessionGeneration,
+        source: Option<(u64, StreamFollower)>,
     },
     Surface(Address),
 }
@@ -344,6 +345,9 @@ impl DataBook {
 
     pub(super) fn sweep(&self) {
         self.surfaces.sweep();
+        let lifetime = self.ticket_lifetime();
+        lock(&self.tickets)
+            .retain(|_, issued| issued.origin.active() && issued.issued.elapsed() <= lifetime);
         let window = self.resume_window();
         lock(&self.streams).retain(|record| {
             if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
@@ -435,11 +439,12 @@ impl HostData {
         (ticket, behind): (&Ticket, Option<&Token>),
         slot: Option<super::super::ConnectionGuard>,
     ) -> Result<Opening, Reject> {
-        let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
+        let mut issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
         let Target::Terminal {
             session,
             generation,
-        } = &issued.target
+            source,
+        } = &mut issued.target
         else {
             return Err(Reject::Unknown);
         };
@@ -447,16 +452,18 @@ impl HostData {
         if !permitted(&self.host, &issued.caller, &session) {
             return Err(Reject::Unknown);
         }
-        let source = self
-            .book
-            .source_for(
-                &self.host,
-                &session,
-                Some(generation),
-                &issued.origin,
-                &issued.caller,
-            )
-            .ok();
+        let source = source.take().or_else(|| {
+            self.book
+                .source_for(
+                    &self.host,
+                    &session,
+                    Some(generation),
+                    &issued.origin,
+                    &issued.caller,
+                )
+                .ok()
+                .map(|(_, runtime_id, stream)| (runtime_id, stream.follow()))
+        });
         let catch_up =
             behind.map(|behind| self.book.catch_up(behind, &issued, (&session, generation)));
         let turn = Turn {
@@ -470,12 +477,12 @@ impl HostData {
             process: issued.process,
             session,
             generation,
-            runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
+            runtime_id: source.as_ref().map(|(runtime_id, _)| *runtime_id),
             nonce: issued.nonce,
             origin: issued.origin,
             opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
-            stream: source.map(|(_, _, stream)| stream.follow()),
+            stream: source.map(|(_, stream)| stream),
             catch_up,
             state: Mutex::new(RecordState {
                 tokens: ResumeTokens::starting_with(turn.token),
@@ -940,6 +947,7 @@ mod tests {
         Target::Terminal {
             session,
             generation,
+            source: None,
         }
     }
 

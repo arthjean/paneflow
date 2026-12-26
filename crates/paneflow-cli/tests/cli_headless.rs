@@ -194,6 +194,53 @@ fn run_wait_returns_the_program_status_and_capture_reads_its_output() {
 }
 
 #[test]
+fn run_wait_returns_the_status_of_a_remote_program_that_exits_immediately() {
+    let local = configured_home(json!({}));
+    let local_server = start_remote_server(local.path());
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let remote = configured_home(
+        json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{address}")]}}),
+    );
+    let remote_server = start_remote_server(remote.path());
+    ok(local.path(), &["new", "--name", "local"]);
+    ok(
+        local.path(),
+        &["hosts", "add", "studio", &format!("ws://{address}")],
+    );
+
+    let script = if cfg!(windows) {
+        "echo remote-fast-exit & exit /b 17"
+    } else {
+        "echo remote-fast-exit; exit 17"
+    };
+    let mut launch = vec![
+        "run",
+        "--host",
+        "studio",
+        "--session",
+        "local",
+        "--wait",
+        "--timeout",
+        "10s",
+        "--keep-open",
+        "--json",
+        "--",
+    ];
+    launch.extend(shell_args(script));
+    let (status, out, err) = paneflow(local.path(), &launch);
+    assert_eq!(status, 17, "{out}{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["exit_code"], 17);
+    let shown = ok_text(local.path(), &["read", &report["surface_id"].to_string()]);
+    assert!(shown.contains("remote-fast-exit"), "{shown}");
+    local_server.stop();
+    remote_server.stop();
+}
+
+#[test]
 fn cp_copies_a_directory_to_a_saved_server_and_back() {
     let local = configured_home(json!({}));
     let local_server = start_remote_server(local.path());

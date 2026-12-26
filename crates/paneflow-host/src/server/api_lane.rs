@@ -2265,7 +2265,7 @@ impl HostApi {
             };
             ApiError::new(ErrorCode::BadRequest, message)
         })?;
-        let (generation, _, _) = self
+        let (generation, runtime_id, stream) = self
             .shared
             .data
             .source_for(&self.host, &session, None, &self.origin, principal)
@@ -2292,6 +2292,7 @@ impl HostApi {
             data::Target::Terminal {
                 session,
                 generation,
+                source: Some((runtime_id, stream.follow())),
             },
             Channel {
                 subprotocol,
