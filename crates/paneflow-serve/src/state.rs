@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use paneflow_agent_config::runtime_catalog::Runtime;
+use paneflow_agent_config::runtime_catalog::{Runtime, runtime_by_id};
 use paneflow_agent_config::usage::accounts::{UsageAgent, session_account_dir};
 use paneflow_api::methods::events::{
     self, EventData, TerminalBellRung, TerminalCwd, TerminalEnd, TerminalForeground,
@@ -486,24 +486,28 @@ impl SessionEntry {
 
     fn reconcile_declared_activity(&mut self, source: ActivitySource, now_ms: u64) -> bool {
         if source == ActivitySource::Declared {
-            let Some(observation) = self.observed_runtime.as_ref() else {
-                return false;
-            };
-            if let Some(summary) = self.activity.as_mut() {
-                if !self.declared_activity || summary.pid == Some(observation.pid) {
-                    return false;
-                }
-                summary.pid = Some(observation.pid);
-                return true;
-            }
-            let Some(tool) = observation
-                .runtime()
-                .and_then(|runtime| runtime.detection.command_aliases.first())
+            let local = self
+                .observed_runtime
+                .as_ref()
+                .and_then(|observation| Some((observation.runtime()?, Some(observation.pid))));
+            let Some((runtime, pid)) =
+                local.or_else(|| self.remote_runtime().map(|runtime| (runtime, None)))
             else {
                 return false;
             };
+            let Some(tool) = runtime.detection.command_aliases.first() else {
+                return false;
+            };
+            if let Some(summary) = self.activity.as_mut() {
+                if !self.declared_activity || (summary.pid == pid && summary.tool == *tool) {
+                    return false;
+                }
+                summary.pid = pid;
+                summary.tool = (*tool).to_owned();
+                return true;
+            }
             let mut summary = declared_agent(tool, now_ms);
-            summary.pid = Some(observation.pid);
+            summary.pid = pid;
             self.activity = Some(summary);
             self.declared_activity = true;
             return true;
@@ -543,15 +547,27 @@ impl SessionEntry {
     pub fn runtime(&self) -> Option<&'static Runtime> {
         self.activity
             .as_ref()
+            .filter(|_| !(self.on_another_host && self.declared_activity))
             .and_then(|summary| runtime_for_tool(&summary.tool))
             .or_else(|| {
                 self.observed_runtime
                     .as_ref()
                     .and_then(RuntimeObservation::runtime)
             })
+            .or_else(|| self.remote_runtime())
+    }
+
+    fn remote_runtime(&self) -> Option<&'static Runtime> {
+        self.on_another_host
+            .then_some(self.foreground_runtime)
+            .flatten()
+            .and_then(runtime_by_id)
     }
 
     pub fn usage_account(&self) -> Option<LedgerAccount> {
+        if self.on_another_host {
+            return None;
+        }
         let runtime = self.runtime()?;
         let config_dir = match UsageAgent::for_runtime_slug(runtime.slug) {
             Some(agent) => {
@@ -1369,6 +1385,13 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         serde_json::from_value(raw["observed_runtime"].clone())
             .ok()
             .flatten();
+    let on_another_host = raw["on_another_host"]
+        .as_bool()
+        .unwrap_or_else(|| held.as_ref().is_some_and(|entry| entry.on_another_host));
+    let remote_foreground = on_another_host
+        .then(|| raw["remote_foreground_runtime_id"].as_str())
+        .flatten()
+        .and_then(runtime_by_id);
     let mut entry = SessionEntry {
         read_order: read_order_of(raw)
             .or_else(|| held.as_ref().map(|entry| entry.read_order))
@@ -1386,9 +1409,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         unsettled_launch,
         process,
         drawn: raw["drawn"].as_bool().unwrap_or(false),
-        on_another_host: raw["on_another_host"]
-            .as_bool()
-            .unwrap_or_else(|| held.as_ref().is_some_and(|entry| entry.on_another_host)),
+        on_another_host,
         core_protocol: raw["host_protocol_version"]
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
@@ -1413,7 +1434,8 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         program_status_capable: raw["program_status_capable"].as_bool().unwrap_or(false),
         program_status_reported: raw["program_status_reported"].as_bool().unwrap_or(false),
         pane_facts: serde_json::from_value(raw["facts"].clone()).unwrap_or_default(),
-        foreground_runtime: foreground_runtime_id(current_observation.as_ref()),
+        foreground_runtime: foreground_runtime_id(current_observation.as_ref())
+            .or_else(|| remote_foreground.map(|runtime| runtime.id)),
         observed_runtime: current_observation.or_else(|| {
             held.as_ref()
                 .and_then(|entry| entry.observed_runtime.clone())
@@ -2272,6 +2294,30 @@ mod tests {
         state.apply_core_snapshot(&[agent_row(&session)]);
 
         assert!(state.get(&session).unwrap().activity.is_none());
+    }
+
+    #[test]
+    fn a_remote_foreground_runtime_projects_status_without_a_local_process_or_account() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        let mut remote = with_declared(core_row(&session), "blocked", "Apply?");
+        remote["on_another_host"] = json!(true);
+        remote["remote_foreground_runtime_id"] = json!(CLAUDE);
+        state.apply_core_snapshot(&[remote.clone()]);
+
+        let held = state.get(&session).unwrap();
+        assert_eq!(held.status(), "attention");
+        assert_eq!(held.foreground_runtime, Some(CLAUDE));
+        assert_eq!(held.activity.as_ref().unwrap().pid, None);
+        assert_eq!(held.activity.as_ref().unwrap().state, "waiting_for_input");
+        assert!(held.usage_account().is_none());
+
+        remote["remote_foreground_runtime_id"] = Value::Null;
+        state.apply_core_snapshot(&[remote]);
+        let held = state.get(&session).unwrap();
+        assert_eq!(held.status(), "idle");
+        assert!(held.activity.is_none());
     }
 
     #[test]

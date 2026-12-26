@@ -129,6 +129,29 @@ impl PaneFlowApp {
         self.open_command_palette(window, cx);
     }
 
+    pub(crate) fn handle_open_terminal_host_picker(
+        &mut self,
+        _: &crate::OpenTerminalHostPicker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_workspace().is_none() {
+            return;
+        }
+        if self.remote_hosts.iter().next().is_none() {
+            self.show_toast("Add a machine in the sidebar first.", cx);
+            return;
+        }
+        if !self.command_palette_open {
+            self.open_command_palette(window, cx);
+        }
+        if self.command_palette_open {
+            self.command_palette_section = None;
+            self.command_palette_lua_category = None;
+            self.enter_palette_scope(Scope::TerminalHost, cx);
+        }
+    }
+
     fn reset_palette_input(&mut self, cx: &mut Context<Self>) {
         let placeholder = match (
             self.command_palette_scope,
@@ -203,6 +226,9 @@ impl PaneFlowApp {
             Needs::ManyTabs => self
                 .active_workspace()
                 .is_some_and(|workspace| workspace.tab_count() > 1),
+            Needs::TerminalHosts => {
+                self.active_workspace().is_some() && self.remote_hosts.iter().next().is_some()
+            }
         }
     }
 
@@ -681,6 +707,20 @@ impl PaneFlowApp {
             Apply::Shell(shell) => self.open_listed_shell(shell, window, cx),
             Apply::Settings(section) => self.open_settings_at(section, window, cx),
             Apply::Surface(surface_id) => self.open_activity_row(surface_id, window, cx),
+            Apply::TerminalOn(host) => {
+                if let Some(target) = self.focused_layout_pane() {
+                    if let Err(message) = self.open_terminal_in_pane_on(
+                        &host,
+                        &target,
+                        Some(crate::layout::SplitDirection::Vertical),
+                        cx,
+                    ) {
+                        self.show_toast(message, cx);
+                    }
+                } else {
+                    self.open_terminal_on(&host, cx);
+                }
+            }
         }
     }
 

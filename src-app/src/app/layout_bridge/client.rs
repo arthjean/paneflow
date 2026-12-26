@@ -10,6 +10,7 @@ use paneflow_api::methods::config::{ClientKeymap, KEYMAP_CHANGED};
 use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::ports::TerminalPorts;
+use paneflow_api::methods::surface::SplitDirection;
 use paneflow_api::methods::workspace::{
     Bootstrap, ViewBounds, WorkspaceList, WorkspaceRow, WorkspaceView,
 };
@@ -58,6 +59,7 @@ pub(crate) enum Request {
     TerminalOn {
         host: String,
         beside: Option<u64>,
+        direction: Option<SplitDirection>,
     },
     Keymap,
     Programs,
@@ -768,8 +770,12 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     continue;
                 }
             },
-            Request::TerminalOn { host, beside } => {
-                open_terminal_on(link, &host, beside, inbox);
+            Request::TerminalOn {
+                host,
+                beside,
+                direction,
+            } => {
+                open_terminal_on(link, &host, beside, direction, inbox);
                 continue;
             }
             Request::Keymap => match read_keymap(link) {
@@ -806,10 +812,19 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
     }
 }
 
-fn open_terminal_on(link: &Link, host: &str, beside: Option<u64>, inbox: &Inbox) {
+fn open_terminal_on(
+    link: &Link,
+    host: &str,
+    beside: Option<u64>,
+    direction: Option<SplitDirection>,
+    inbox: &Inbox,
+) {
     let mut params = json!({"variant": "terminal.shell", "host": host});
     if let Some(surface) = beside {
         params["surface_id"] = json!(surface);
+    }
+    if let Some(direction) = direction {
+        params["direction"] = json!(direction);
     }
     let (link, answers) = (link.clone(), inbox.clone());
     let spawned = std::thread::Builder::new()
@@ -1008,6 +1023,7 @@ mod tests {
         link.send(Request::TerminalOn {
             host: "nowhere".into(),
             beside: first,
+            direction: None,
         });
         let refused = loop {
             let incoming = link.incoming.recv_timeout(PATIENCE);
@@ -1021,6 +1037,7 @@ mod tests {
         link.send(Request::TerminalOn {
             host: host.clone(),
             beside: first,
+            direction: Some(SplitDirection::Vertical),
         });
         let deadline = std::time::Instant::now() + PATIENCE;
         while shown().len() < 2 {
@@ -1039,6 +1056,8 @@ mod tests {
             .collect();
         assert_eq!(hosts, [Value::Null, json!(host)]);
         drop(link);
+        drop(own);
+        network.cut();
     }
 
     #[test]

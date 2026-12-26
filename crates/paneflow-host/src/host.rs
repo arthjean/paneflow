@@ -1462,7 +1462,7 @@ impl SessionHost {
     }
 
     fn snapshot_entries(&self, only: Option<&SessionId>) -> Vec<AgentSnapshotEntry> {
-        let rows_read_in_order: Vec<(u64, SessionSummary, [Option<u64>; 3], TerminalSignals)> = {
+        let rows_read_in_order: Vec<_> = {
             let sessions = self.lock_sessions();
             sessions
                 .iter()
@@ -1485,13 +1485,15 @@ impl SessionHost {
                         self.summary_of(record),
                         terminal_signals,
                         record.terminal_signals(),
+                        record.far.as_ref().and_then(|far| far.foreground_runtime()),
                     )
                 })
                 .collect()
         };
         rows_read_in_order
             .into_iter()
-            .map(|(read_order, summary, terminal_signals, terminal)| {
+            .map(|row| {
+                let (read_order, summary, terminal_signals, terminal, remote_foreground) = row;
                 let summary = match only {
                     Some(_) => summary,
                     None => without_launch_environment(summary),
@@ -1532,6 +1534,7 @@ impl SessionHost {
                         .manifest
                         .runtime
                         .and_then(|runtime| runtime.current_observation),
+                    remote_foreground_runtime_id: remote_foreground.map(str::to_owned),
                     host_protocol_version: summary.manifest.host_protocol_version,
                     host_build_id: summary.manifest.host_build_id,
                     program_feed,

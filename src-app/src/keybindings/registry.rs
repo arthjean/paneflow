@@ -590,6 +590,12 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Application,
     },
     ActionMeta {
+        name: "open_terminal_host_picker",
+        factory: || Box::new(crate::OpenTerminalHostPicker),
+        description: "New terminal on a machine",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
         name: "open_settings",
         factory: || Box::new(OpenSettings),
         description: "Settings",

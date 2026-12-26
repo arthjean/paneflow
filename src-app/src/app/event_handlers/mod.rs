@@ -183,7 +183,8 @@ impl PaneFlowApp {
                 let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
                     return;
                 };
-                let presets = self.new_tab_presets(ws_idx);
+                let mut presets = self.new_tab_presets(ws_idx);
+                presets.extend(self.remote_terminal_presets());
                 pane.update(cx, |pane, cx| pane.open_new_tab_menu(presets, cx));
             }
             PaneEvent::NewTabPreset(preset) => {
@@ -198,6 +199,13 @@ impl PaneFlowApp {
                         crate::layout::group_limit_message(crate::layout::limits().panes_per_group),
                         cx,
                     );
+                    return;
+                }
+                if let crate::app::pane_palette::PresetSource::RemoteTerminal(host) = &preset.source
+                {
+                    if let Err(message) = self.open_terminal_in_pane_on(host, &pane, None, cx) {
+                        self.show_toast(message, cx);
+                    }
                     return;
                 }
                 let crate::app::pane_palette::PresetLaunch {

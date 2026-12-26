@@ -22,6 +22,7 @@ pub(crate) enum Needs {
     ManyWorkspaces,
     Spaces,
     ManyTabs,
+    TerminalHosts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,6 +51,7 @@ pub(crate) enum Scope {
     DefaultEditor,
     OnQuit,
     Activity,
+    TerminalHost,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,6 +163,7 @@ pub(crate) enum Apply {
     Settings(SettingsSection),
     Shell(paneflow_config::schema::Shell),
     Surface(u64),
+    TerminalOn(String),
 }
 
 impl Apply {
@@ -178,7 +181,8 @@ impl Apply {
             | Apply::Action(_)
             | Apply::Settings(_)
             | Apply::Shell(_)
-            | Apply::Surface(_) => false,
+            | Apply::Surface(_)
+            | Apply::TerminalOn(_) => false,
         }
     }
 }
@@ -215,6 +219,7 @@ impl Scope {
             Scope::DefaultEditor => "Editor",
             Scope::OnQuit => "On quit",
             Scope::Activity => "Activity",
+            Scope::TerminalHost => "Machine",
         }
     }
 
@@ -231,6 +236,15 @@ impl Scope {
 
     pub(crate) fn values(self, app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
         match self {
+            Scope::TerminalHost => app
+                .remote_hosts
+                .iter()
+                .map(|host| ScopeValue {
+                    label: host.host.label.clone(),
+                    current: false,
+                    apply: Apply::TerminalOn(host.host.id.clone()),
+                })
+                .collect(),
             Scope::LightTheme => theme_values(app, PaletteAppearance::Light),
             Scope::DarkTheme => theme_values(app, PaletteAppearance::Dark),
             Scope::ThemeMode => mode_values(app),
@@ -775,6 +789,14 @@ fn set_all_expanded(app: &mut PaneFlowApp, expanded: bool, cx: &mut Context<Pane
 }
 
 pub(crate) const COMMANDS: &[Command] = &[
+    Command {
+        label: "New terminal on…",
+        icon: Some("icons/terminal.svg"),
+        keywords: "pane remote machine host server",
+        needs: Needs::TerminalHosts,
+        section: Section::Panes,
+        kind: Kind::Scope(Scope::TerminalHost),
+    },
     Command {
         label: "Split vertical",
         icon: Some("icons/palette/layout-two-column.svg"),

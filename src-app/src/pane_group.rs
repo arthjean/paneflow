@@ -1049,6 +1049,23 @@ impl PaneGroup {
         }
     }
 
+    pub(crate) fn show_host_labels(
+        &mut self,
+        labels: Vec<Option<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for (pane, label) in self.panes.iter_mut().zip(labels) {
+            if pane.host_label != label {
+                pane.host_label = label;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn surfaces(&self) -> impl ExactSizeIterator<Item = &PaneSurface> {
         self.panes.iter().map(Pane::surface)
     }
@@ -1743,6 +1760,18 @@ impl PaneGroup {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_tab_menu_preset(
+        &self,
+        label: &str,
+    ) -> Option<crate::app::pane_palette::Preset> {
+        self.new_tab_menu
+            .as_ref()?
+            .iter()
+            .find(|preset| preset.label == label)
+            .cloned()
+    }
+
     fn render_new_tab_menu(
         &self,
         pane_id: u64,
@@ -1896,10 +1925,14 @@ impl PaneGroup {
                 text: title,
                 directory_start,
             } = pane.text(cx);
+            let named_title = pane
+                .host_label
+                .as_ref()
+                .map_or_else(|| title.clone(), |host| format!("{title} on {host}"));
             let full_title = if sandboxed {
-                format!("{title}\n{SANDBOXED_TAB_TOOLTIP}")
+                format!("{named_title}\n{SANDBOXED_TAB_TOOLTIP}")
             } else {
-                title.clone()
+                named_title.clone()
             };
             let label = truncate_surface_title(&title);
             let (resting, hovered) = if active {
@@ -1964,7 +1997,7 @@ impl PaneGroup {
             };
             let chip = expose_tab(
                 chip,
-                title.clone(),
+                named_title,
                 TabPlace {
                     index,
                     count,
@@ -2059,6 +2092,13 @@ impl PaneGroup {
                         icon
                     }
                 })
+                .children(pane.host_label.as_ref().filter(|_| fit.label).map(|host| {
+                    unified_tab_label(ui.text_muted_color)
+                        .flex_none()
+                        .max_w(px(76.))
+                        .when(reveal_close, |label| label.ml(px(ROUNDED_TAB_GAP)))
+                        .child(host.clone())
+                }))
                 .children(fit.label.then(|| {
                     if unified {
                         unified_tab_label(text)

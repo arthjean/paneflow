@@ -53,6 +53,7 @@ struct BranchOption {
 #[derive(Debug, Clone)]
 pub(crate) enum PresetSource {
     Shell,
+    RemoteTerminal(String),
     Agent(AgentLaunch),
     Custom(ButtonCommand),
     Listed(paneflow_config::schema::Shell),
@@ -75,7 +76,9 @@ pub(crate) struct Preset {
 impl Preset {
     pub(crate) fn icon(&self) -> PresetIcon {
         match &self.source {
-            PresetSource::Shell => PresetIcon::Path("icons/terminal.svg".into()),
+            PresetSource::Shell | PresetSource::RemoteTerminal(_) => {
+                PresetIcon::Path("icons/terminal.svg".into())
+            }
             PresetSource::Agent(launch) => PresetIcon::Agent(launch.agent()),
             PresetSource::Custom(button) => PresetIcon::Path(if button.icon.is_empty() {
                 "icons/terminal.svg".into()
@@ -110,7 +113,7 @@ impl Preset {
 
     fn command(&self, config: &PaneFlowConfig) -> Option<String> {
         match &self.source {
-            PresetSource::Shell | PresetSource::Listed(_) => None,
+            PresetSource::Shell | PresetSource::Listed(_) | PresetSource::RemoteTerminal(_) => None,
             PresetSource::Agent(launch) => Some(launch.launch_command(config)),
             PresetSource::Custom(button) => Some(button.command.clone()),
         }
@@ -242,6 +245,13 @@ impl PaneFlowApp {
                 }),
         );
         presets
+    }
+
+    pub(crate) fn remote_terminal_presets(&self) -> impl Iterator<Item = Preset> + '_ {
+        self.remote_hosts.iter().map(|host| Preset {
+            label: format!("Terminal on {}", host.host.label),
+            source: PresetSource::RemoteTerminal(host.host.id.clone()),
+        })
     }
 
     fn pane_palette_ws_idx(&self) -> Option<usize> {

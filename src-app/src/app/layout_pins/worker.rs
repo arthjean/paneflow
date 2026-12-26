@@ -275,6 +275,251 @@ fn shown_panes(app: &PaneFlowApp) -> usize {
         .map_or(0, |root| root.leaf_count())
 }
 
+#[gpui::test]
+fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContext) {
+    use crate::test_server::{Network, TestServer, pair_through, pairing_address};
+
+    if super::ran_in_its_own_home(pin_a_saved_machine_opens_from_each_window_entry_point) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let far_home = tempfile::tempdir().unwrap();
+    let address = pairing_address();
+    let network = Network::to(address);
+    let config = |pairing| {
+        json!({
+            "default_shell": if cfg!(windows) { "cmd.exe" } else { "/bin/sh" },
+            "shell_integration": false,
+            "server": {"pairing": {"listen": pairing}},
+        })
+    };
+    std::fs::write(
+        paneflow_home::config_path_in(far_home.path()),
+        config(vec![address.to_string()]).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        paneflow_home::config_path_in(&home),
+        config(vec![]).to_string(),
+    )
+    .unwrap();
+    let far = TestServer::start(far_home.path());
+    let near = TestServer::start(&home);
+    let (entry, _) = pair_through(&network, &far, &home);
+    let own = crate::control_link::link(&near.endpoint).unwrap();
+    entry.register(&own, "Studio").unwrap();
+    let workspace = call(
+        &home,
+        "workspace.create",
+        json!({"name": "alpha", "cwd": home}),
+    )["workspace_id"]
+        .clone();
+    attach(&mut rig);
+    pump(&mut rig, "the saved machine reaching the window", |app| {
+        app.remote_hosts
+            .iter()
+            .any(|item| item.host.label == "Studio")
+    });
+
+    let remote_count = |rig: &mut Rig<'_>| {
+        rig.act(|app, _, cx| {
+            crate::workspace::panes_across(&app.workspaces)
+                .iter()
+                .flat_map(|group| group.read(cx).panes())
+                .filter(|pane| pane.host_label.as_deref() == Some("Studio"))
+                .count()
+        })
+    };
+    let settled_count = |rig: &mut Rig<'_>, count| {
+        pump(rig, "the split arriving in the window", |app| {
+            shown_panes(app) == count + 1
+        });
+        assert_eq!(remote_count(rig), count);
+        let view = call(&home, "workspace.view", json!({"workspace_id": workspace}));
+        assert_eq!(view["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            view["tabs"][0]["panes"].as_array().unwrap().len(),
+            count + 1
+        );
+    };
+    rig.act(|app, window, cx| {
+        app.open_command_palette(window, cx);
+        app.command_palette_filter("new terminal on", cx);
+        app.command_palette_choose("New terminal on…", window, cx);
+        app.command_palette_choose("Studio", window, cx);
+    });
+    settled_count(&mut rig, 1);
+    let remote_row = &call(&home, "workspace.view", json!({"workspace_id": workspace}))["tabs"][0]
+        ["panes"][1]["surface"];
+    let remote_id = remote_row["surface_id"].as_u64().unwrap();
+    let far_sessions = crate::test_server::call(&far.endpoint, "session.list", json!({}), PATIENCE);
+    let session = far_sessions["sessions"][0]["session"].as_str().unwrap();
+    let session = paneflow_config::schema::SessionId::parse(session).unwrap();
+    let fixture = far_home
+        .path()
+        .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
+    let args = "--exact app::layout_pins::pane_status::an_agent_that_declares_itself_and_waits --nocapture";
+    #[cfg(windows)]
+    let command = format!(
+        "set \"PANEFLOW_TEST_DECLARED_APP=claude\" && set \"PANEFLOW_TEST_DECLARED_STATE=blocked\" && \"{}\" {args}\r",
+        fixture.display()
+    );
+    #[cfg(unix)]
+    let command = format!(
+        "PANEFLOW_TEST_DECLARED_APP=claude PANEFLOW_TEST_DECLARED_STATE=blocked '{}' {args}\r",
+        fixture.display()
+    );
+    far.host()
+        .input(&session, None, command.into_bytes())
+        .unwrap();
+    let remote_status_selector = Box::leak(format!("agent-status-{remote_id}").into_boxed_str());
+    rig.act(|app, _, cx| {
+        if !app.primary_sidebar_visible() {
+            app.toggle_primary_sidebar(cx);
+        }
+        app.set_agents_section_collapsed(false, cx);
+        app.reread_surface_states(cx);
+    });
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.act(|app, window, cx| {
+            app.process_layout_client(cx);
+            app.process_host_agent_frames(cx);
+            window.refresh();
+        });
+        if rig.cx.debug_bounds(remote_status_selector).is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let candidates = rig.act(|app, _, cx| {
+                crate::app::sidebar::agents::agent_candidates(&app.workspaces, None, cx)
+            });
+            let near_snapshot = call(&home, "agent.snapshot", json!({}));
+            let far_snapshot =
+                crate::test_server::call(&far.endpoint, "agent.snapshot", json!({}), PATIENCE);
+            panic!(
+                "the remote status never reached the sidebar: {remote_row}, {candidates:?}, local snapshot {near_snapshot}, remote snapshot {far_snapshot}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    rig.cx.update(|window, cx| {
+        crate::keybindings::register_editing_keys(cx);
+        window.activate_window();
+    });
+    rig.act(|app, _, _| app.start_lua_config_stream());
+    super::lua::pump_until(&rig.app, rig.cx, "the machine shortcut", |app, _| {
+        app.shortcut_for_action("open_terminal_host_picker")
+            .is_some()
+    });
+    rig.act(|app, window, cx| {
+        app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx);
+    });
+    rig.cx.simulate_keystrokes("secondary-alt-shift-t");
+    super::lua::pump_until(&rig.app, rig.cx, "the machine picker shortcut", |app, _| {
+        app.command_palette_is_open()
+    });
+    rig.act(|app, window, cx| app.command_palette_choose("Studio", window, cx));
+    settled_count(&mut rig, 2);
+
+    let (local, remote) = rig.act(|app, _, cx| {
+        let panes = crate::workspace::panes_across(&app.workspaces);
+        let find = |remote| {
+            panes
+                .iter()
+                .find(|pane| pane.read(cx).active_pane().host_label.is_some() == remote)
+                .unwrap()
+                .clone()
+        };
+        (find(false), find(true))
+    });
+    let remote_surface = rig.act(|_, _, cx| remote.read(cx).surface().clone());
+    rig.act(|_, _, cx| {
+        local.update(cx, |_, cx| {
+            cx.emit(crate::pane_group::PaneEvent::DropSurfaceMove {
+                source_pane_id: remote.entity_id().as_u64(),
+                surface_id: remote_surface.entity_id(),
+                edge: None,
+            });
+        });
+    });
+    assert_converged(&mut rig, &home);
+    rig.act(|_, _, cx| {
+        let group = local.read(cx);
+        assert_eq!(group.panes().len(), 2);
+        assert_eq!(group.panes()[0].host_label, None);
+        assert_eq!(group.panes()[1].host_label.as_deref(), Some("Studio"));
+    });
+    rig.act(|app, _, cx| app.toggle_floating_pane(&local, cx));
+    assert_converged(&mut rig, &home);
+    rig.act(|_, _, cx| {
+        let group = local.read(cx);
+        assert!(group.place().floating);
+        assert_eq!(group.active_pane().host_label.as_deref(), Some("Studio"));
+    });
+    rig.act(|_, _, cx| {
+        local.update(cx, |_, cx| {
+            cx.emit(crate::pane_group::PaneEvent::CloseSurfaceRequested(
+                remote_surface.as_terminal().unwrap().clone(),
+            ));
+        });
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(remote_count(&mut rig), 1);
+    rig.act(|_, _, cx| {
+        let group = local.read(cx);
+        assert_eq!(group.panes().len(), 1);
+        assert_eq!(group.active_pane().host_label, None);
+    });
+    rig.act(|_, _, cx| {
+        local.update(cx, |_, cx| {
+            cx.emit(crate::pane_group::PaneEvent::OpenNewTabMenu)
+        });
+    });
+    let remote_preset = rig.act(|_, _, cx| {
+        local
+            .read(cx)
+            .new_tab_menu_preset("Terminal on Studio")
+            .unwrap()
+    });
+    rig.act(|_, _, cx| {
+        local.update(cx, |group, cx| {
+            group.close_new_tab_menu(cx);
+            cx.emit(crate::pane_group::PaneEvent::NewTabPreset(remote_preset));
+        });
+    });
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let grouped = rig.act(|app, _, cx| {
+            app.process_layout_client(cx);
+            local.read(cx).panes().len() == 2
+        });
+        if grouped {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the native menu did not create its remote tab"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.act(|_, _, cx| {
+        assert_eq!(
+            local.read(cx).active_pane().host_label.as_deref(),
+            Some("Studio")
+        );
+    });
+
+    rig.act(|app, _, _| app.session_exit_pending = true);
+    drop(own);
+    network.cut();
+    near.stop();
+    far.stop();
+}
+
 fn shown_tabs(app: &PaneFlowApp) -> usize {
     app.shown_workspace_idx()
         .and_then(|idx| app.workspaces.get(idx))

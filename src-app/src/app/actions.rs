@@ -97,6 +97,7 @@ actions!(
         DiffNewTerminalTab,
         OpenFileFinder,
         OpenCommandPalette,
+        OpenTerminalHostPicker,
         CloneRepository,
         InsertPath,
         ForkConversation

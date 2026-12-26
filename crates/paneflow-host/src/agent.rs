@@ -225,6 +225,8 @@ pub struct AgentSnapshotEntry {
     pub sandbox_unix_scope: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_runtime: Option<crate::runtime_observer::RuntimeObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_foreground_runtime_id: Option<String>,
     #[serde(default)]
     pub host_protocol_version: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]

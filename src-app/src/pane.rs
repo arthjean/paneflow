@@ -46,6 +46,7 @@ impl PaneSurface {
 pub struct Pane {
     surface: PaneSurface,
     availability: Option<Availability>,
+    pub(crate) host_label: Option<gpui::SharedString>,
     _redraw: Option<Subscription>,
 }
 
@@ -61,6 +62,7 @@ impl Pane {
         let pane = Self {
             surface,
             availability: None,
+            host_label: None,
             _redraw: redraw,
         };
         pane.apply_config(config, cx);

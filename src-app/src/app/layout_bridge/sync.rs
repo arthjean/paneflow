@@ -835,20 +835,61 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn open_terminal_on(&mut self, host: &str, cx: &mut Context<Self>) {
-        self.remote_hosts.local();
         let state = self.layout.model.state();
         let beside = model_focus(state)
             .and_then(|(_, slot)| state.slot(slot))
             .and_then(|slot| slot.active_surface())
             .map(|surface| surface.id.0);
-        let asked = self.layout.sync.push(Request::TerminalOn {
+        if let Err(message) = self.request_terminal_on(host, beside, None, cx) {
+            self.show_toast(message, cx);
+        }
+    }
+
+    pub(crate) fn open_terminal_in_pane_on(
+        &mut self,
+        host: &str,
+        target: &gpui::Entity<crate::pane_group::PaneGroup>,
+        direction: Option<crate::layout::SplitDirection>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let tab = self
+            .active_workspace()
+            .ok_or("No active project")?
+            .active_tab();
+        if direction.is_some() && tab.zoom_covers(target) {
+            return Err("Unzoom before splitting panes");
+        }
+        let surface = self
+            .layout_pane_id(target)
+            .filter(|_| tab.contains_pane(target))
+            .and_then(|slot| self.layout.model.state().slot(slot))
+            .and_then(|slot| slot.active_surface())
+            .ok_or("That pane no longer exists")?;
+        use paneflow_api::methods::surface::SplitDirection;
+        let direction = direction.map(|direction| match direction {
+            crate::layout::SplitDirection::Horizontal => SplitDirection::Horizontal,
+            crate::layout::SplitDirection::Vertical => SplitDirection::Vertical,
+        });
+        self.request_terminal_on(host, Some(surface.id.0), direction, cx)
+    }
+
+    fn request_terminal_on(
+        &mut self,
+        host: &str,
+        beside: Option<u64>,
+        direction: Option<paneflow_api::methods::surface::SplitDirection>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if !self.layout.sync.push(Request::TerminalOn {
             host: host.to_owned(),
             beside,
-        });
-        if !asked {
-            self.show_toast("The Paneflow server is not connected.", cx);
+            direction,
+        }) {
+            return Err("The Paneflow server is not connected.");
         }
+        self.remote_hosts.local();
         cx.notify();
+        Ok(())
     }
 
     pub(crate) fn focused_layout_pane(&self) -> Option<gpui::Entity<crate::pane_group::PaneGroup>> {
@@ -876,6 +917,7 @@ impl PaneFlowApp {
             Incoming::TerminalNotOpened(message) => self.show_toast(message, cx),
             Incoming::Hosts(list) => {
                 self.remote_hosts.replace(list);
+                self.project_host_labels(cx);
                 cx.notify();
             }
             Incoming::Resumed => {

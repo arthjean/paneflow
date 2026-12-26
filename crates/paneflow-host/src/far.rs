@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use paneflow_agent_config::runtime_catalog::runtime_by_id;
 use paneflow_api::history::{
     DETACHED_SURFACES_REVISION, REMOTE_SURFACES_REVISION, SURFACE_TYPES_REVISION,
     TERMINAL_FILES_REVISION,
@@ -832,6 +833,17 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
             event_type,
             payload,
         } if event_type == AGENT_FOLLOW => {
+            if let Some(rows) = payload["sessions"].as_array() {
+                for row in rows {
+                    let terminal = row["session"]
+                        .as_str()
+                        .and_then(|session| lock(terminals).get(session)?.upgrade());
+                    if let Some(terminal) = terminal {
+                        terminal.hear_runtime(row);
+                    }
+                }
+                return;
+            }
             let terminal = payload["session"]
                 .as_str()
                 .and_then(|session| lock(terminals).get(session)?.upgrade());
@@ -892,6 +904,7 @@ pub struct Far {
     outbox: Mutex<Outbox>,
     changed: Condvar,
     foreground: Mutex<Option<ForegroundProcess>>,
+    foreground_runtime: Mutex<Option<&'static str>>,
     ports: Mutex<Option<TerminalPorts>>,
     shown_by: OnceLock<(Weak<SessionHost>, SessionId)>,
 }
@@ -984,6 +997,7 @@ impl Far {
             outbox: Mutex::default(),
             changed: Condvar::new(),
             foreground: Mutex::default(),
+            foreground_runtime: Mutex::default(),
             ports: Mutex::default(),
             shown_by: OnceLock::new(),
             machine: Arc::clone(machine),
@@ -1196,6 +1210,29 @@ impl Far {
         lock(&self.foreground).clone()
     }
 
+    pub(crate) fn foreground_runtime(&self) -> Option<&'static str> {
+        *lock(&self.foreground_runtime)
+    }
+
+    fn hear_runtime(&self, frame: &Value) {
+        let runtime = frame["foreground_runtime_id"]
+            .as_str()
+            .and_then(runtime_by_id)
+            .map(|runtime| runtime.id);
+        {
+            let mut held = lock(&self.foreground_runtime);
+            if *held == runtime {
+                return;
+            }
+            *held = runtime;
+        }
+        if let Some((host, session)) = self.shown_by.get()
+            && let Some(host) = host.upgrade()
+        {
+            host.announce_session_change(session);
+        }
+    }
+
     pub(crate) fn owned_by(&self, client: Option<String>) {
         self.ask(Task::Owner(client));
     }
@@ -1240,6 +1277,7 @@ impl Far {
     }
 
     fn hear(&self, mut frame: Value) {
+        self.hear_runtime(&frame);
         let Some((host, session)) = self.shown_by.get() else {
             return;
         };

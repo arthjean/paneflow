@@ -981,8 +981,9 @@ fn an_agent_that_declares_itself_and_waits() {
     let Ok(app) = std::env::var(DECLARED_APP) else {
         return;
     };
+    let state = std::env::var("PANEFLOW_TEST_DECLARED_STATE").unwrap_or_else(|_| "idle".into());
     let mut output = std::io::stdout();
-    write!(output, "\x1b]7501;state=idle:app={app}\x1b\\").expect("the status is written");
+    write!(output, "\x1b]7501;state={state}:app={app}\x1b\\").expect("the status is written");
     output.flush().expect("the status is sent");
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));

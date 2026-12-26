@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Context, Entity};
+use gpui::{Context, Entity, SharedString};
 use paneflow_layout::{Direction, Node};
 
 use crate::PaneFlowApp;
@@ -272,14 +272,54 @@ impl PaneFlowApp {
         app_ws: u64,
         cx: &mut Context<Self>,
     ) -> Entity<PaneGroup> {
-        if let Some(pane) = self.layout.pane(slot.id) {
+        let pane = if let Some(pane) = self.layout.pane(slot.id) {
             let active = slot.active;
             pane.update(cx, |pane, cx| pane.project_surfaces(surfaces, active, cx));
-            return pane;
-        }
-        let pane = self.create_pane_with_surfaces(surfaces, slot.active, app_ws, cx);
-        self.layout.register_pane(slot.id, pane.clone());
+            pane
+        } else {
+            let pane = self.create_pane_with_surfaces(surfaces, slot.active, app_ws, cx);
+            self.layout.register_pane(slot.id, pane.clone());
+            pane
+        };
+        self.project_slot_hosts(slot, &pane, cx);
         pane
+    }
+
+    pub(super) fn project_host_labels(&self, cx: &mut Context<Self>) {
+        for slot in self
+            .layout
+            .model
+            .state()
+            .workspaces
+            .iter()
+            .flat_map(paneflow_layout::Workspace::slots)
+        {
+            if let Some(pane) = self.layout.pane(slot.id) {
+                self.project_slot_hosts(slot, &pane, cx);
+            }
+        }
+    }
+
+    fn project_slot_hosts(
+        &self,
+        slot: paneflow_layout::Slot<'_>,
+        pane: &Entity<PaneGroup>,
+        cx: &mut Context<Self>,
+    ) {
+        let labels = slot
+            .surfaces()
+            .filter(|surface| self.layout.surface(surface.id).is_some())
+            .map(|surface| {
+                let id = surface.definition.host.as_ref()?;
+                let label = self
+                    .remote_hosts
+                    .iter()
+                    .find(|remote| remote.host.id == *id)
+                    .map_or(id, |remote| &remote.host.label);
+                Some(SharedString::from(label.clone()))
+            })
+            .collect();
+        pane.update(cx, |pane, cx| pane.show_host_labels(labels, cx));
     }
 }
 

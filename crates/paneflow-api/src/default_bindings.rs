@@ -430,6 +430,11 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         context: None,
     },
     DefaultBinding {
+        key: "secondary-alt-shift-t",
+        action_name: "open_terminal_host_picker",
+        context: None,
+    },
+    DefaultBinding {
         key: "secondary-,",
         action_name: "open_settings",
         context: None,
