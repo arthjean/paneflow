@@ -11,6 +11,7 @@ use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::ports::TerminalPorts;
 use paneflow_api::methods::surface::SplitDirection;
+use paneflow_api::methods::surface_type::SurfaceTypeList;
 use paneflow_api::methods::workspace::{
     Bootstrap, ViewBounds, WorkspaceList, WorkspaceRow, WorkspaceView,
 };
@@ -29,13 +30,14 @@ const RETRY: Duration = Duration::from_millis(500);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
 const REACH_DEADLINE: Duration = Duration::from_secs(90);
 const IDLE_CHECK: Duration = Duration::from_millis(500);
-pub(crate) const VIEW_EVENTS: [&str; 6] = [
+pub(crate) const VIEW_EVENTS: [&str; 7] = [
     "hosts_changed",
     "workspace_view_changed",
     "workspaces_changed",
     "surface_event",
     "agent_changed",
     paneflow_api::methods::events::USAGE_CHANGED,
+    paneflow_api::methods::events::SURFACE_TYPES_CHANGED,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +58,7 @@ pub(crate) enum Request {
     },
     List,
     Hosts,
+    SurfaceCatalog,
     TerminalOn {
         host: String,
         beside: Option<u64>,
@@ -86,6 +89,7 @@ impl Request {
             Self::View { .. }
             | Self::List
             | Self::Hosts
+            | Self::SurfaceCatalog
             | Self::TerminalOn { .. }
             | Self::Keymap
             | Self::Programs
@@ -129,6 +133,8 @@ pub(crate) enum Incoming {
     Unavailable,
     HostsChanged,
     Hosts(HostList),
+    SurfaceCatalogChanged,
+    SurfaceCatalog(SurfaceTypeList),
     RemoteError(String),
     TerminalNotOpened(String),
     AccessRemoved,
@@ -770,6 +776,16 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     continue;
                 }
             },
+            Request::SurfaceCatalog => match call(link, "surface_type.list", json!({}))
+                .map_err(|error| error.message)
+                .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
+            {
+                Ok(catalog) => Incoming::SurfaceCatalog(catalog),
+                Err(error) => {
+                    log::debug!("paneflow: cannot read the surface catalog: {error}");
+                    continue;
+                }
+            },
             Request::TerminalOn {
                 host,
                 beside,
@@ -897,6 +913,7 @@ pub(crate) fn relayed(tagged: &Value) -> Option<Incoming> {
         "workspaces_changed" => Incoming::ListChanged,
         "surface_event" => Incoming::Surface(payload.clone()),
         "agent_changed" => Incoming::Agent(payload.clone()),
+        paneflow_api::methods::events::SURFACE_TYPES_CHANGED => Incoming::SurfaceCatalogChanged,
         paneflow_api::methods::events::USAGE_CHANGED => {
             Incoming::Usage(payload["data"]["usage"].clone())
         }

@@ -53,6 +53,7 @@ struct BranchOption {
 #[derive(Debug, Clone)]
 pub(crate) enum PresetSource {
     Shell,
+    Catalog(Box<crate::app::surface_creator::SurfaceChoice>),
     RemoteTerminal(String),
     Agent(AgentLaunch),
     Custom(ButtonCommand),
@@ -79,6 +80,7 @@ impl Preset {
             PresetSource::Shell | PresetSource::RemoteTerminal(_) => {
                 PresetIcon::Path("icons/terminal.svg".into())
             }
+            PresetSource::Catalog(choice) => PresetIcon::Path(choice.icon().into()),
             PresetSource::Agent(launch) => PresetIcon::Agent(launch.agent()),
             PresetSource::Custom(button) => PresetIcon::Path(if button.icon.is_empty() {
                 "icons/terminal.svg".into()
@@ -92,6 +94,14 @@ impl Preset {
     }
 
     pub(crate) fn menu_glyph(&self) -> MenuGlyph {
+        if let PresetSource::Catalog(choice) = &self.source
+            && choice.icon().starts_with("icons/tiles/")
+        {
+            let path = choice.icon();
+            return MenuGlyph::Element(std::rc::Rc::new(move || {
+                crate::device_svg::stretched_device_svg(path, gpui::size(1., 1.))
+            }));
+        }
         match self.icon() {
             PresetIcon::Path(path) => MenuGlyph::Icon(path),
             PresetIcon::Shell(icon) => {
@@ -113,7 +123,10 @@ impl Preset {
 
     fn command(&self, config: &PaneFlowConfig) -> Option<String> {
         match &self.source {
-            PresetSource::Shell | PresetSource::Listed(_) | PresetSource::RemoteTerminal(_) => None,
+            PresetSource::Shell
+            | PresetSource::Listed(_)
+            | PresetSource::RemoteTerminal(_)
+            | PresetSource::Catalog(_) => None,
             PresetSource::Agent(launch) => Some(launch.launch_command(config)),
             PresetSource::Custom(button) => Some(button.command.clone()),
         }
@@ -252,6 +265,15 @@ impl PaneFlowApp {
             label: format!("Terminal on {}", host.host.label),
             source: PresetSource::RemoteTerminal(host.host.id.clone()),
         })
+    }
+
+    pub(crate) fn catalog_presets(&self) -> impl Iterator<Item = Preset> + '_ {
+        self.surface_choices()
+            .filter(|choice| choice.variant.variant != "terminal.shell")
+            .map(|choice| Preset {
+                label: choice.title.clone(),
+                source: PresetSource::Catalog(Box::new(choice)),
+            })
     }
 
     fn pane_palette_ws_idx(&self) -> Option<usize> {

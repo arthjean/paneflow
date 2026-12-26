@@ -60,6 +60,7 @@ pub mod sidebar;
 pub mod sidebar_actions_menu;
 pub(crate) mod spaces;
 pub(crate) mod star_prompt;
+pub(crate) mod surface_creator;
 pub mod system_info_dialog;
 pub mod tab_worktree;
 pub mod telemetry_events;

@@ -1257,6 +1257,7 @@ impl Render for PaneFlowApp {
         }
 
         app_content = app_content.children(self.render_set_aside_dialog(window, cx));
+        app_content = app_content.children(self.render_surface_creator(window, cx));
 
         if self.system_info_dialog.is_some() {
             app_content = app_content.child(self.render_system_info_dialog(cx));

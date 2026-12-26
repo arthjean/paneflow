@@ -276,6 +276,160 @@ fn shown_panes(app: &PaneFlowApp) -> usize {
 }
 
 #[gpui::test]
+fn pin_the_window_creates_catalog_panes_and_keeps_refused_options(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_window_creates_catalog_panes_and_keeps_refused_options) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().unwrap();
+    let server = crate::test_server::TestServer::start(&home);
+    call(
+        &home,
+        "workspace.create",
+        json!({"name": "alpha", "cwd": home}),
+    );
+    attach(&mut rig);
+    pump(&mut rig, "the creation catalog", |app| {
+        app.surface_choices()
+            .any(|choice| choice.variant.variant == "files.browser")
+    });
+    rig.cx
+        .update(|_, cx| crate::keybindings::register_editing_keys(cx));
+    let active = rig.act(|app, _, _| app.focused_layout_pane().unwrap());
+    let pane = active.entity_id().as_u64();
+    let plus = Box::leak(format!("pane-{pane}-tab-new").into_boxed_str());
+    let point = rig.cx.debug_bounds(plus).unwrap().center();
+    rig.cx.simulate_click(point, gpui::Modifiers::default());
+    assert_converged(&mut rig, &home);
+    rig.act(|app, _, cx| {
+        assert_eq!(active.read(cx).panes().len(), 2);
+        assert!(app.surface_creator.is_none());
+    });
+
+    rig.cx
+        .simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+    rig.act(|_, _, _| {});
+    let browser = rig.act(|app, _, cx| {
+        assert!(
+            active
+                .read(cx)
+                .new_tab_menu_preset("File Browser")
+                .is_some()
+        );
+        app.new_tab_presets(0).len()
+            + app
+                .catalog_presets()
+                .position(|preset| preset.label == "File Browser")
+                .unwrap()
+    });
+    let row = Box::leak(format!("pane-{pane}-new-tab-{browser}").into_boxed_str());
+    let item = rig.cx.debug_bounds(row).unwrap().center();
+    rig.cx.simulate_click(item, gpui::Modifiers::default());
+    rig.act(|_, _, _| {});
+    assert!(rig.cx.debug_bounds("surface-creator").is_some());
+
+    let fill = |rig: &mut Rig<'_>, name, value: &str| {
+        rig.act(|app, _, cx| {
+            let input = app
+                .surface_creator
+                .as_ref()
+                .unwrap()
+                .option_input(name)
+                .unwrap();
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), cx));
+        });
+    };
+    let wait = |rig: &mut Rig<'_>, variant: &str| {
+        pump(rig, &format!("the new catalog surface {variant}"), |app| {
+            if let Some(reason) = app.surface_creator.as_ref().and_then(|draft| draft.error()) {
+                panic!("{variant} was refused: {reason}");
+            }
+            app.layout.model().state().workspaces[0]
+                .surfaces()
+                .any(|surface| surface.definition.variant.as_deref() == Some(variant))
+        });
+    };
+    fill(&mut rig, "cwd", home.to_str().unwrap());
+    let button = rig
+        .cx
+        .debug_bounds("surface-create-confirm")
+        .unwrap()
+        .center();
+    rig.cx.simulate_click(button, gpui::Modifiers::default());
+    wait(&mut rig, "browser");
+    pump(&mut rig, "the dismissed options dialog", |app| {
+        app.surface_creator.is_none()
+    });
+
+    let keyboard_pick = |rig: &mut Rig<'_>, label| {
+        rig.act(|app, window, cx| {
+            app.open_command_palette(window, cx);
+            app.command_palette_filter("new pane", cx);
+        });
+        rig.cx.simulate_keystrokes("enter");
+        rig.act(|app, _, cx| app.command_palette_filter(label, cx));
+        rig.cx.simulate_keystrokes("enter");
+        rig.act(|_, _, _| {});
+    };
+    let notes = home.join("example.txt");
+    std::fs::write(&notes, "example contents").unwrap();
+    keyboard_pick(&mut rig, "File Viewer");
+    fill(&mut rig, "path", notes.to_str().unwrap());
+    rig.cx.simulate_keystrokes("enter");
+    wait(&mut rig, "file");
+    pump(&mut rig, "the dismissed viewer dialog", |app| {
+        app.surface_creator.is_none()
+    });
+
+    keyboard_pick(&mut rig, "Dial Tunnel");
+    rig.cx.simulate_keystrokes("enter");
+    pump(&mut rig, "the server's option refusal", |app| {
+        app.surface_creator
+            .as_ref()
+            .and_then(|draft| draft.error())
+            .is_some_and(|error| error.contains("target port"))
+    });
+    assert!(rig.cx.debug_bounds("surface-creator").is_some());
+    fill(&mut rig, "port", "1");
+    rig.cx.simulate_keystrokes("enter");
+    wait(&mut rig, "dial");
+    pump(&mut rig, "the dismissed tunnel dialog", |app| {
+        app.surface_creator.is_none()
+    });
+
+    let worker = server.worker();
+    worker.register_surface_type(Arc::new(Counter)).unwrap();
+    worker
+        .withdraw_surface_type(
+            "counter",
+            paneflow_serve::surface_types::Outage {
+                reason: "crashed".into(),
+                message: "The counter stopped.".into(),
+                retry_at: None,
+            },
+        )
+        .unwrap();
+    pump(&mut rig, "the unavailable plugin in the catalog", |app| {
+        app.surface_choices()
+            .any(|choice| choice.unavailable.as_deref() == Some("The counter stopped."))
+    });
+    keyboard_pick(&mut rig, "counter.plain");
+    rig.act(|app, _, cx| {
+        assert!(app.command_palette_is_open());
+        assert!(
+            app.command_palette_entries(cx)
+                .iter()
+                .any(|(label, reason)| {
+                    label == "Counter" && reason.as_deref() == Some("The counter stopped.")
+                })
+        );
+        assert!(app.surface_creator.is_none());
+    });
+    rig.act(|app, _, _| app.session_exit_pending = true);
+    server.stop();
+}
+
+#[gpui::test]
 fn pin_a_saved_machine_opens_from_each_window_entry_point(cx: &mut TestAppContext) {
     use crate::test_server::{Network, TestServer, pair_through, pairing_address};
 

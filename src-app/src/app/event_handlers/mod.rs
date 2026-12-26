@@ -184,6 +184,7 @@ impl PaneFlowApp {
                     return;
                 };
                 let mut presets = self.new_tab_presets(ws_idx);
+                presets.extend(self.catalog_presets());
                 presets.extend(self.remote_terminal_presets());
                 pane.update(cx, |pane, cx| pane.open_new_tab_menu(presets, cx));
             }
@@ -206,6 +207,10 @@ impl PaneFlowApp {
                     if let Err(message) = self.open_terminal_in_pane_on(host, &pane, None, cx) {
                         self.show_toast(message, cx);
                     }
+                    return;
+                }
+                if let crate::app::pane_palette::PresetSource::Catalog(choice) = &preset.source {
+                    self.pick_surface(&choice.variant.variant, Some(&pane), cx);
                     return;
                 }
                 let crate::app::pane_palette::PresetLaunch {

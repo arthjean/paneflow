@@ -540,6 +540,8 @@ impl PaneFlowApp {
             command_palette_context: Default::default(),
             command_palette_restore_focus: None,
             pane_palette: None,
+            surface_catalog: Vec::new(),
+            surface_creator: None,
             pane_palette_focus: cx.focus_handle(),
             pending_palette_focus: false,
             self_update: crate::SelfUpdateState {

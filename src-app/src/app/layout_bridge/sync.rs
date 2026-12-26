@@ -914,6 +914,13 @@ impl PaneFlowApp {
             Incoming::HostsChanged => {
                 self.layout.sync.push(Request::Hosts);
             }
+            Incoming::SurfaceCatalogChanged => {
+                self.layout.sync.push(Request::SurfaceCatalog);
+            }
+            Incoming::SurfaceCatalog(catalog) => {
+                self.surface_catalog = catalog.types;
+                cx.notify();
+            }
             Incoming::TerminalNotOpened(message) => self.show_toast(message, cx),
             Incoming::Hosts(list) => {
                 self.remote_hosts.replace(list);
@@ -923,6 +930,7 @@ impl PaneFlowApp {
             Incoming::Resumed => {
                 self.keep_the_focus_after_a_cut();
                 self.layout.sync.push(Request::Hosts);
+                self.layout.sync.push(Request::SurfaceCatalog);
                 self.layout.sync.phase = Phase::Live;
                 self.layout.sync.unsaved_resumed();
                 self.layout.sync.list_wanted = true;
@@ -932,6 +940,7 @@ impl PaneFlowApp {
             }
             Incoming::Connected(connected) => {
                 self.layout.sync.push(Request::Hosts);
+                self.layout.sync.push(Request::SurfaceCatalog);
                 self.layout_connected(*connected, cx);
             }
             Incoming::Applied { token, ids } => {

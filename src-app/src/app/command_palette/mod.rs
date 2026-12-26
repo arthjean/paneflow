@@ -61,6 +61,7 @@ enum Trailing {
 enum Source {
     Command(usize),
     Value(usize),
+    SurfaceType(usize),
     Section(Section),
     LuaCategory(usize),
     LuaAction(usize),
@@ -229,6 +230,11 @@ impl PaneFlowApp {
             Needs::TerminalHosts => {
                 self.active_workspace().is_some() && self.remote_hosts.iter().next().is_some()
             }
+            Needs::SurfaceCatalog => {
+                self.remote_hosts.shown().is_none()
+                    && self.active_workspace().is_some()
+                    && self.surface_choices().next().is_some()
+            }
         }
     }
 
@@ -240,17 +246,27 @@ impl PaneFlowApp {
         match self.command_palette_scope {
             Some(scope) => {
                 for (idx, value) in scope.values(self, cx).into_iter().enumerate() {
-                    let Some(matched) = matcher::match_entry(&value.label, None, "", query) else {
+                    let (source, icon, details, keywords) = match &value.apply {
+                        Apply::CreateSurface(choice) => (
+                            Source::SurfaceType(idx),
+                            Some(choice.icon()),
+                            choice.unavailable.clone(),
+                            choice.variant.variant.as_str(),
+                        ),
+                        _ => (Source::Value(idx), None, None, ""),
+                    };
+                    let Some(matched) = matcher::match_entry(&value.label, None, keywords, query)
+                    else {
                         continue;
                     };
                     ranked.push((
                         matched.rank,
                         PaletteRow {
-                            source: Source::Value(idx),
-                            icon: None,
+                            source,
+                            icon,
                             label: value.label,
                             highlights: matched.highlights,
-                            value: None,
+                            value: details,
                             shortcut: None,
                             trailing: if value.current {
                                 Trailing::Check
@@ -707,6 +723,9 @@ impl PaneFlowApp {
             Apply::Shell(shell) => self.open_listed_shell(shell, window, cx),
             Apply::Settings(section) => self.open_settings_at(section, window, cx),
             Apply::Surface(surface_id) => self.open_activity_row(surface_id, window, cx),
+            Apply::CreateSurface(choice) => {
+                self.pick_surface(&choice.variant.variant, None, cx);
+            }
             Apply::TerminalOn(host) => {
                 if let Some(target) = self.focused_layout_pane() {
                     if let Err(message) = self.open_terminal_in_pane_on(
@@ -731,12 +750,18 @@ impl PaneFlowApp {
         self.command_palette_select(idx, cx);
 
         let command = match (source, self.command_palette_scope) {
-            (Source::Value(value), Some(scope)) => {
+            (Source::Value(value) | Source::SurfaceType(value), Some(scope)) => {
                 let Some(value) = scope.values(self, cx).into_iter().nth(value) else {
                     return;
                 };
                 if value.apply.applies_in_place() {
                     self.apply_scope_value(value, window, cx);
+                    return;
+                }
+                if let Apply::CreateSurface(choice) = &value.apply
+                    && let Some(reason) = &choice.unavailable
+                {
+                    self.show_toast(reason.clone(), cx);
                     return;
                 }
                 self.close_command_palette(window, cx);
@@ -760,7 +785,7 @@ impl PaneFlowApp {
                 return;
             }
             (Source::Command(command), _) => command,
-            (Source::Value(_), None) => return,
+            (Source::Value(_) | Source::SurfaceType(_), None) => return,
         };
 
         let Some(command) = COMMANDS.get(command) else {
@@ -1054,6 +1079,7 @@ impl PaletteRow {
             Source::Section(_)
             | Source::LuaCategory(_)
             | Source::LuaAction(_)
+            | Source::SurfaceType(_)
             | Source::ConfigCommand(_) => false,
         };
         checkable.then_some(self.trailing == Trailing::Check)
@@ -1084,14 +1110,15 @@ fn palette_option(
     )
     .on_activate(on_press);
     if let Some(icon) = row.icon {
-        element = element.child(
-            svg()
-                .relative()
-                .flex_none()
-                .size(px(GLYPH_SIZE))
-                .path(icon)
-                .text_color(muted_color),
-        );
+        element = element.child(div().relative().flex_none().size(px(GLYPH_SIZE)).child(
+            crate::app::surface_creator::catalog_tile(icon).unwrap_or_else(|| {
+                svg()
+                    .size_full()
+                    .path(icon)
+                    .text_color(muted_color)
+                    .into_any_element()
+            }),
+        ));
     }
     element = element.child(compact_pick::label(row.label.clone(), &row.highlights, ui));
 

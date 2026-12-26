@@ -432,6 +432,8 @@ struct PaneFlowApp {
     command_palette_context: crate::app::command_palette::PaletteContext,
     command_palette_restore_focus: Option<FocusHandle>,
     pane_palette: Option<app::pane_palette::PanePaletteState>,
+    surface_catalog: Vec<paneflow_api::methods::surface_type::SurfaceType>,
+    surface_creator: Option<app::surface_creator::SurfaceCreator>,
     pane_palette_focus: FocusHandle,
     pending_palette_focus: bool,
     self_update: SelfUpdateState,

@@ -23,6 +23,7 @@ pub(crate) enum Needs {
     Spaces,
     ManyTabs,
     TerminalHosts,
+    SurfaceCatalog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +53,7 @@ pub(crate) enum Scope {
     OnQuit,
     Activity,
     TerminalHost,
+    SurfaceType,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,6 +166,7 @@ pub(crate) enum Apply {
     Shell(paneflow_config::schema::Shell),
     Surface(u64),
     TerminalOn(String),
+    CreateSurface(Box<crate::app::surface_creator::SurfaceChoice>),
 }
 
 impl Apply {
@@ -182,7 +185,8 @@ impl Apply {
             | Apply::Settings(_)
             | Apply::Shell(_)
             | Apply::Surface(_)
-            | Apply::TerminalOn(_) => false,
+            | Apply::TerminalOn(_)
+            | Apply::CreateSurface(_) => false,
         }
     }
 }
@@ -220,6 +224,7 @@ impl Scope {
             Scope::OnQuit => "On quit",
             Scope::Activity => "Activity",
             Scope::TerminalHost => "Machine",
+            Scope::SurfaceType => "Pane type",
         }
     }
 
@@ -236,6 +241,14 @@ impl Scope {
 
     pub(crate) fn values(self, app: &PaneFlowApp, cx: &gpui::App) -> Vec<ScopeValue> {
         match self {
+            Scope::SurfaceType => app
+                .surface_choices()
+                .map(|choice| ScopeValue {
+                    label: choice.title.clone(),
+                    current: false,
+                    apply: Apply::CreateSurface(Box::new(choice)),
+                })
+                .collect(),
             Scope::TerminalHost => app
                 .remote_hosts
                 .iter()
@@ -789,6 +802,14 @@ fn set_all_expanded(app: &mut PaneFlowApp, expanded: bool, cx: &mut Context<Pane
 }
 
 pub(crate) const COMMANDS: &[Command] = &[
+    Command {
+        label: "New pane…",
+        icon: Some("icons/tiles/shell.svg"),
+        keywords: "create block terminal shell files browser viewer tunnel plugin program",
+        needs: Needs::SurfaceCatalog,
+        section: Section::Panes,
+        kind: Kind::Scope(Scope::SurfaceType),
+    },
     Command {
         label: "New terminal on…",
         icon: Some("icons/terminal.svg"),

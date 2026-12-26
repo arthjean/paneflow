@@ -203,6 +203,10 @@ impl TestServer {
         &self.host
     }
 
+    pub(crate) fn worker(&self) -> &Arc<paneflow_serve::server::Worker> {
+        self.worker.as_ref().expect("the worker runs").worker()
+    }
+
     pub(crate) fn restore_every_terminal(&self) {
         if let Some(worker) = &self.worker {
             worker

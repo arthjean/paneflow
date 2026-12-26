@@ -2238,6 +2238,7 @@ impl PaneGroup {
             let menu_open = self.new_tab_menu.is_some();
             let new_tab_button = div()
                 .id(SharedString::from(format!("pane-{pane_id}-tab-new")))
+                .debug_selector(move || format!("pane-{pane_id}-tab-new"))
                 .flex_none()
                 .size(px(TAB_BAR_HEIGHT))
                 .w(px(ACTION_BUTTON_WIDTH))
@@ -2758,6 +2759,14 @@ fn new_tab_menu_item(
     index: usize,
     preset: &crate::app::pane_palette::Preset,
 ) -> MenuItem<crate::app::pane_palette::Preset> {
+    if let crate::app::pane_palette::PresetSource::Catalog(choice) = &preset.source
+        && let Some(reason) = choice.unavailable.as_deref()
+    {
+        return MenuItem::disabled(preset.label.clone())
+            .id(format!("pane-{pane_id}-new-tab-{index}"))
+            .glyph(Some(preset.menu_glyph()))
+            .detail(reason);
+    }
     let item = MenuItem::new(preset.label.clone(), preset.clone())
         .id(format!("pane-{pane_id}-new-tab-{index}"))
         .glyph(Some(preset.menu_glyph()));
