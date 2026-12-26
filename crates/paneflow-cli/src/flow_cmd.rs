@@ -628,6 +628,23 @@ impl<T: IpcTransport> Engine<'_, T> {
                 return Ok(());
             }
         };
+        match super::send_cmd::document_refusal(self.client, &sid) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => {
+                self.fail(i, &refusal, false);
+                return Ok(());
+            }
+            Err(error) => {
+                let refusal = request_refusal(error)
+                    .map_err(|lost| format!("instance unreachable: {lost}"))?;
+                self.fail(
+                    i,
+                    &format!("nothing was sent to pane {sid}: {refusal}"),
+                    false,
+                );
+                return Ok(());
+            }
+        }
         let submit = self.runs[i].unit.submit;
         let before_submit = if submit {
             super::send_cmd::status_of(self.client, &sid)
@@ -1178,6 +1195,7 @@ mod tests {
         refusals: RefCell<HashMap<&'static str, String>>,
         lost: RefCell<HashSet<&'static str>>,
         status: RefCell<Value>,
+        ui: RefCell<Value>,
     }
     impl FakeInstance {
         fn new() -> Self {
@@ -1187,6 +1205,7 @@ mod tests {
                 refusals: RefCell::new(HashMap::new()),
                 lost: RefCell::new(HashSet::new()),
                 status: RefCell::new(json!({})),
+                ui: RefCell::new(json!(["terminal"])),
             }
         }
         fn refuse(&self, method: &'static str, error: &str) {
@@ -1246,6 +1265,7 @@ mod tests {
                     }
                 }
                 "surface.send_text" => Ok(json!({ "sent": true })),
+                "surface.describe" => Ok(json!({ "surface": { "ui": *self.ui.borrow() } })),
                 "server.status" => Ok(self.status.borrow().clone()),
                 other => Err(format!("unexpected method {other}")),
             }
@@ -1516,6 +1536,27 @@ mod tests {
         assert_eq!(
             code, EXIT_RUNTIME,
             "the report is printed and the run fails"
+        );
+    }
+
+    #[test]
+    fn a_send_step_toward_a_document_fails_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let _root = paneflow_git::worktree::test_support::scoped_root(dir.path().join("wt"));
+        let file = flow_file(
+            &dir,
+            "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"done\" }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"next\" }\n",
+        );
+        let fake = FakeInstance::new();
+        fake.push_reads(1, &["done"]);
+        *fake.ui.borrow_mut() = json!(["document", "terminal"]);
+        assert_eq!(run_flow(&fake, &file), EXIT_RUNTIME);
+        let calls = fake.calls.borrow();
+        assert!(calls.iter().any(|(method, _)| method == "surface.describe"));
+        assert!(
+            calls
+                .iter()
+                .all(|(method, _)| method != "surface.send_text")
         );
     }
 

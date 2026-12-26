@@ -2287,7 +2287,7 @@ paneflow.client.inspect = function(params) end
 ---@field prefix? string[] The keys pressed before this one when it ends a key sequence, in order, such as ["ctrl-b"]. The key then reaches only the binding of that exact sequence. The server remembers no key between requests
 ---@field program_only? boolean Write the key to the program without looking for a shortcut, as for the keys of a sequence that was abandoned
 ---@field shortcut_only? boolean Run the shortcut the key is bound to, if any, and never write the key to the program
----@field surface_id? integer The terminal the key is typed in; the one in front of the workspace by default
+---@field surface_id? integer The terminal the key is typed in; the one in front of the workspace by default. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it
 ---@field window_id? integer
 ---@field workspace_id integer
 
@@ -2330,7 +2330,7 @@ paneflow.client.keymap = function(params) end
 ---@field keys table[] The keys in the order they were typed, at most 256
 ---@field option_as_meta? boolean
 ---@field run_by? integer Start no key once the server's clock_ms has reached this value. Compute it from the clock_ms of an earlier answer, plus the time the caller still gives this call
----@field surface_id integer
+---@field surface_id integer The terminal the keys are typed in. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it
 ---@field window_id? integer
 ---@field workspace_id integer
 

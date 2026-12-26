@@ -2073,6 +2073,9 @@ impl HostApi {
             .surface_id
             .or_else(|| desk.lane.surface_in_front(params.workspace_id))
             .ok_or_else(no_matching_surface)?;
+        if params.attachment.is_none() && desk.lane.a_window_draws_the_document(surface_id) {
+            return Err(no_matching_surface());
+        }
         let (session, generation) =
             self.key_target(desk, params.workspace_id, surface_id, params.attachment)?;
         let event = params.key.clone();
@@ -3308,6 +3311,13 @@ impl HostApi {
                     ),
                 )
             };
+            if asked.attachment.is_none()
+                && host
+                    .worker_lane()
+                    .is_some_and(|lane| lane.a_window_draws_the_document(asked.surface_id))
+            {
+                return Err(missing());
+            }
             let session = host
                 .worker_lane()
                 .and_then(|lane| {

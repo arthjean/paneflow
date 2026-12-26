@@ -646,6 +646,41 @@ fn open_puts_a_relative_markdown_file_beside_the_named_pane() {
 }
 
 #[test]
+fn a_document_in_front_or_named_takes_no_input() {
+    let home = configured_home(json!({}));
+    let work = tempfile::tempdir().unwrap();
+    let notes = work.path().join("notes.md");
+    std::fs::write(&notes, "# Notes\n").unwrap();
+    let _server = support::InProcessServer::start(home.path());
+    ok(home.path(), &["new", "--name", "Notes"]);
+    let initial = ok(home.path(), &["ls", "--json"]);
+    let terminal = format!("surface:{}", initial["surfaces"][0]["surface_id"]);
+    let opened = ok(
+        home.path(),
+        &["open", notes.to_str().unwrap(), "--from", &terminal],
+    );
+    let document = format!("surface:{}", opened["surface_id"]);
+    ok(home.path(), &["focus", &document]);
+    for typed in [
+        &["key", "--session", "Notes", "pagedown"][..],
+        &["send", "--session", "Notes", "echo lost"],
+        &["key", &document, "pagedown"],
+        &["send", &document, "echo lost"],
+        &["send", &document, "echo lost", "--force"],
+    ] {
+        let (code, out, err) = paneflow(home.path(), typed);
+        assert_eq!(code, 3, "{typed:?}: {out}{err}");
+        assert!(err.contains("shows a document"), "{typed:?}: {err}");
+    }
+    let (code, out, err) = paneflow(home.path(), &["send", &document, "--broadcast", "lost"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("shows a document"), "{out}");
+    ok(home.path(), &["focus", &terminal]);
+    let typed = ok(home.path(), &["key", "--session", "Notes", "x"]);
+    assert_eq!(typed["sent"], true, "{typed}");
+}
+
+#[test]
 fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
     let home = configured_home(json!({}));
     let work = tempfile::tempdir().unwrap();

@@ -50,6 +50,23 @@ impl EchoPane {
         }
     }
 
+    fn with_a_document_in_front(&self, contents: &str) -> (u64, Value) {
+        let terminal = first_pane(&view(&self.link, self.workspace));
+        let document = self.home.path().join("notes.md");
+        std::fs::write(&document, contents).unwrap();
+        let applied = call(
+            &self.link,
+            "layout.apply",
+            json!({"ops": [{"op": "split", "target": terminal, "direction": "vertical", "edge": "after",
+                "pane": {"id": PLACEHOLDER, "surfaces": [{"id": PLACEHOLDER + 1,
+                    "definition": {"surface_type": "markdown", "path": document}}], "active": 0},
+                "focus": true}]}),
+        );
+        let in_front = applied["ids"][(PLACEHOLDER + 1).to_string()].clone();
+        assert!(in_front.is_u64(), "{applied}");
+        (terminal, in_front)
+    }
+
     fn typed(&self, key: Value, more: Value) -> Value {
         let mut params = json!({"workspace_id": self.workspace, "key": key});
         params
@@ -265,19 +282,7 @@ fn a_key_without_a_surface_is_refused_while_a_document_is_in_front() {
         "paneflow.bind('ctrl-e', 'open_settings')\n\
          paneflow.bind('ctrl-y', 'jump_next_waiting')",
     );
-    let terminal = first_pane(&view(&pane.link, pane.workspace));
-    let document = pane.home.path().join("notes.md");
-    std::fs::write(&document, "# Notes\n").unwrap();
-    let applied = call(
-        &pane.link,
-        "layout.apply",
-        json!({"ops": [{"op": "split", "target": terminal, "direction": "vertical", "edge": "after",
-            "pane": {"id": PLACEHOLDER, "surfaces": [{"id": PLACEHOLDER + 1,
-                "definition": {"surface_type": "markdown", "path": document}}], "active": 0},
-            "focus": true}]}),
-    );
-    let in_front = applied["ids"][(PLACEHOLDER + 1).to_string()].clone();
-    assert!(in_front.is_u64(), "{applied}");
+    let (terminal, in_front) = pane.with_a_document_in_front("# Notes\n");
     let ways = [json!({}), json!({"surface_id": in_front})];
     for key in [letter('a'), named("key_e", "ctrl")] {
         for way in &ways {
@@ -304,6 +309,56 @@ fn a_key_without_a_surface_is_refused_while_a_document_is_in_front() {
     let action = next_event(&pane.events, |kind, _| kind == "client_action");
     assert_eq!(action["action"], "jump_next_waiting");
     pane.only_received("b");
+    pane.link.close();
+}
+
+#[test]
+fn a_client_that_draws_a_document_as_a_terminal_types_in_it_and_no_other_does() {
+    let pane = EchoPane::open("");
+    let lines: String = (100..400).map(|line| format!("- line {line}\n")).collect();
+    let (_, document) = pane.with_a_document_in_front(&lines);
+    let session = surface_session(&pane.link, pane.workspace, document.as_u64().unwrap());
+    let read = || {
+        let read = json!({"session": session, "from": 0});
+        let frame = pane.link.call("session.text", read, PATIENCE);
+        frame.map_or_else(|_| String::new(), |frame| frame["text"].to_string())
+    };
+    let first_page = |wanted: bool| {
+        let deadline = Instant::now() + PATIENCE;
+        while !read().contains("line ") || read().contains("line 100") != wanted {
+            assert!(Instant::now() < deadline, "{wanted}: {}", read());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    first_page(true);
+    let live = call(&pane.link, "session.list", json!({}));
+    let generation = live["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|known| known["session"] == session.as_str())
+        .unwrap()["generation"]
+        .clone();
+    let paste = |attachment: Value| {
+        json!({"workspace_id": pane.workspace, "surface_id": document, "attachment": attachment,
+            "event": {"type": "paste", "payload": {"text": "g"}}})
+    };
+    let refused = refusal(&pane.link, "surface.event", paste(Value::Null));
+    assert_eq!(refused.code, "not_found", "{refused:?}");
+    assert!(refused.message.contains("no live terminal"), "{refused:?}");
+    let keys = json!({"workspace_id": pane.workspace, "surface_id": document,
+        "keys": [{"key": named("page_down", "")}]});
+    let answers = call(&pane.link, "client.keys", keys)["answers"].take();
+    assert_eq!(
+        answers[0]["error"]["message"],
+        "no matching terminal surface"
+    );
+    let attachment = json!({"session": session, "generation": generation});
+    let held = json!({"surface_id": document, "attachment": attachment});
+    assert_eq!(outcome(&pane.press(named("page_down", ""), held)), WRITTEN);
+    first_page(false);
+    call(&pane.link, "surface.event", paste(attachment));
+    first_page(true);
     pane.link.close();
 }
 

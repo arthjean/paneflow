@@ -1517,6 +1517,14 @@ impl LayoutAuthority {
         state.surface(surface)?.definition.session.clone()
     }
 
+    pub fn a_window_draws_the_document(&self, surface: SurfaceId) -> bool {
+        self.lock()
+            .model
+            .state()
+            .surface(surface)
+            .is_some_and(|held| held.definition.document_a_window_draws().is_some())
+    }
+
     pub fn limits(&self) -> Limits {
         self.lock().model.limits()
     }

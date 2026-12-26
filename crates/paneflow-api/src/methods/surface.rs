@@ -673,7 +673,8 @@ method! {
         notes: &[
             "The server keeps the selection of each client. A left press, motion with left held, then a release select text when the program does not listen to the mouse, or whenever shift is held. A double click selects a word, a triple click a line, and alt during the drag a rectangle.",
             "The release sends terminal.selection_copied to this client alone, in a surface_event. A click that selects nothing on a link sends terminal.url_clicked instead. The server opens no link and touches no clipboard.",
-            "sent is false when nothing went to the program, as for a selection."
+            "sent is false when nothing went to the program, as for a selection.",
+            "A surface whose ui lists document before terminal takes no event, unless attachment names the session of the terminal the client draws for it."
         ],
         params: EventParams,
         result: Sent,

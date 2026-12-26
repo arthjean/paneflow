@@ -384,6 +384,18 @@ fn sanitize_layout_node(node: LayoutNode, leaf_budget: &mut usize) -> Option<Lay
 pub const TERMINAL_SURFACE: &str = "terminal";
 pub const TERMINAL_UI: &str = "terminal";
 pub const DOCUMENT_SURFACE: &str = "document";
+pub const DOCUMENT_UI: &str = "document";
+
+pub fn a_window_draws_the_document<'a>(
+    interfaces: impl IntoIterator<Item = &'a str>,
+    host: Option<&str>,
+) -> bool {
+    host.is_none()
+        && interfaces
+            .into_iter()
+            .find(|ui| [DOCUMENT_UI, TERMINAL_UI].contains(ui))
+            == Some(DOCUMENT_UI)
+}
 const DOCUMENT_BEFORE_TYPES: &str = "markdown";
 
 fn current_surface_type<'de, D: serde::Deserializer<'de>>(
@@ -500,6 +512,23 @@ impl SurfaceDefinition {
         self.is_terminal()
             || self.type_name() == DOCUMENT_SURFACE
             || self.ui.iter().any(|shown| shown == TERMINAL_UI)
+    }
+
+    pub fn interfaces(&self) -> Vec<&str> {
+        if !self.ui.is_empty() {
+            return self.ui.iter().map(String::as_str).collect();
+        }
+        match self.type_name() {
+            TERMINAL_SURFACE => vec![TERMINAL_UI],
+            DOCUMENT_SURFACE => vec![DOCUMENT_UI, TERMINAL_UI],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn document_a_window_draws(&self) -> Option<&str> {
+        self.path
+            .as_deref()
+            .filter(|_| a_window_draws_the_document(self.interfaces(), self.host.as_deref()))
     }
 
     pub fn type_name(&self) -> &str {

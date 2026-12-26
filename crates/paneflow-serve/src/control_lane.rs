@@ -560,6 +560,14 @@ impl WorkerLane for ControlLane {
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
     }
 
+    fn a_window_draws_the_document(&self, surface: u64) -> bool {
+        self.worker.upgrade().is_some_and(|worker| {
+            worker
+                .layout
+                .a_window_draws_the_document(paneflow_layout::SurfaceId(surface))
+        })
+    }
+
     fn workspace_terminals(
         &self,
         workspace: u64,

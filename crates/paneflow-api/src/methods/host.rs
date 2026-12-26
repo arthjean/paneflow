@@ -881,7 +881,7 @@ pub struct ClientKeyParams {
     pub workspace_id: u64,
     #[serde(default)]
     #[schemars(
-        description = "The terminal the key is typed in; the one in front of the workspace by default"
+        description = "The terminal the key is typed in; the one in front of the workspace by default. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it"
     )]
     pub surface_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -919,6 +919,9 @@ pub struct ClientKeysParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
     pub workspace_id: u64,
+    #[schemars(
+        description = "The terminal the keys are typed in. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it"
+    )]
     pub surface_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<SurfaceAttachment>,

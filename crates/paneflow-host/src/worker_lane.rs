@@ -189,6 +189,8 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
 
+    fn a_window_draws_the_document(&self, surface: u64) -> bool;
+
     fn workspace_terminals(
         &self,
         workspace: u64,

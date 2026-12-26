@@ -23580,7 +23580,7 @@
           },
           "surface_id": {
             "default": null,
-            "description": "The terminal the key is typed in; the one in front of the workspace by default",
+            "description": "The terminal the key is typed in; the one in front of the workspace by default. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -23830,6 +23830,7 @@
             ]
           },
           "surface_id": {
+            "description": "The terminal the keys are typed in. A surface whose ui lists document before terminal takes no key, unless attachment names the session of the terminal the client draws for it",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"

@@ -698,7 +698,7 @@ enum Commands {
     Split(Box<run_cmd::SplitArgs>),
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
-        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
+        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly.\n\nA pane that shows a document takes no input: the command writes nothing and exits with 3. With `--broadcast`, that pane is listed in `failed`."
     )]
     Send {
         #[command(flatten)]
@@ -745,7 +745,7 @@ enum Commands {
     #[command(
         visible_alias = "send-key",
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
-        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
+        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`.\n\nA pane that shows a document takes no key: the command writes nothing and exits with 3."
     )]
     Key {
         #[command(flatten)]

@@ -1,7 +1,8 @@
 use clap::{Args, ValueEnum};
 use paneflow_api::client_key::KeyAction;
 use paneflow_api::methods::target::TargetScope;
-use paneflow_ipc_client::IpcTransport;
+use paneflow_config::schema::a_window_draws_the_document;
+use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -83,6 +84,36 @@ impl SendOptions<'_> {
             submit_start_timeout: poll.submit_start_timeout,
             submit_start_poll: poll.submit_start_poll,
         }
+    }
+}
+
+pub(super) fn document_refusal(
+    client: &impl IpcTransport,
+    pane: &Pane,
+) -> Result<Option<String>, IpcCallError> {
+    if !matches!(pane, Pane::Layout(_)) {
+        return Ok(None);
+    }
+    let described = client.try_call("surface.describe", pane.params())?;
+    let Some(interfaces) = described["surface"]["ui"].as_array() else {
+        return Err(IpcCallError::Failed(format!(
+            "surface.describe did not say what pane {pane} shows"
+        )));
+    };
+    let interfaces = interfaces.iter().filter_map(Value::as_str);
+    let host = described["surface"]["host"].as_str();
+    Ok(a_window_draws_the_document(interfaces, host).then(|| {
+        format!("pane {pane} shows a document, which takes no input: name a terminal instead")
+    }))
+}
+
+fn refuse_a_document(client: &impl IpcTransport, pane: &Pane) -> Result<(), CliError> {
+    match document_refusal(client, pane) {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(CliError::target(refusal)),
+        Err(error) => Err(CliError::runtime(format!(
+            "nothing was sent, because what pane {pane} shows is unknown: {error}"
+        ))),
     }
 }
 
@@ -186,6 +217,7 @@ fn send_to(
     text: &str,
     options: SendOptions<'_>,
 ) -> Result<Value, CliError> {
+    refuse_a_document(client, pane)?;
     let mut before = status_of(client, pane);
     if !options.force
         && let Some(status) = before.as_mut()
@@ -294,6 +326,7 @@ pub fn key(
     action: Option<KeyAction>,
 ) -> Result<i32, CliError> {
     let pane = resolve_target_scoped(client, target, reach, scope)?;
+    refuse_a_document(client, &pane)?;
     let mut params = pane.params_with(json!({ "keystroke": keystroke }));
     if let Some(action) = action {
         params["action"] = json!(action);
@@ -318,6 +351,7 @@ mod tests {
         calls: RefCell<Vec<(String, Value)>>,
         replies: RefCell<Vec<Result<Value, String>>>,
         statuses: RefCell<Vec<Value>>,
+        described: Result<Value, String>,
     }
     impl ScriptedTransport {
         fn new(replies: Vec<Result<Value, String>>) -> Self {
@@ -329,6 +363,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 replies: RefCell::new(replies),
                 statuses: RefCell::new(statuses),
+                described: Ok(json!({ "surface": { "ui": ["terminal"] } })),
             }
         }
 
@@ -350,6 +385,9 @@ mod tests {
                     { "surface_id": 12, "name": "shard-api" },
                     { "surface_id": 18, "name": "shard-ui" },
                 ]}));
+            }
+            if method == "surface.describe" {
+                return self.described.clone();
             }
             if method == "surface.status" {
                 let mut statuses = self.statuses.borrow_mut();
@@ -607,6 +645,47 @@ mod tests {
         let result = send_to(&fake, &Pane::of_layout(12), "hi", opts(false, true, false))
             .expect("inline shell submit is ok");
         assert!(result.get("started").is_none());
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_document_or_to_a_pane_that_could_not_be_checked() {
+        let answers = [
+            (
+                Ok(json!({ "surface": { "ui": ["document", "terminal"] } })),
+                crate::EXIT_TARGET,
+                "shows a document",
+            ),
+            (Err("the check failed".to_string()), EXIT_RUNTIME, "check"),
+            (Ok(json!({})), EXIT_RUNTIME, "did not say"),
+        ];
+        for (described, code, reason) in answers {
+            let mut fake = ScriptedTransport::new(vec![]);
+            fake.described = described;
+            let forced = SendOptions {
+                force: true,
+                ..opts(false, false, false)
+            };
+            let refusals = [
+                send(&fake, "shard-api", "x", opts(false, false, false), None),
+                send(&fake, "shard-api", "x", forced, None),
+                key(&fake, "shard-api", "x", Reach::All, None, None),
+            ];
+            for refusal in refusals {
+                let refusal = refusal.expect_err("refused");
+                assert_eq!(refusal.code, code, "{}", refusal.message);
+                assert!(refusal.message.contains(reason), "{}", refusal.message);
+            }
+            assert!(fake.calls.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_document_of_another_host_is_a_terminal_and_takes_input() {
+        let mut fake = ScriptedTransport::new(vec![]);
+        fake.described =
+            Ok(json!({ "surface": { "ui": ["document", "terminal"], "host": "studio" } }));
+        send(&fake, "shard-api", "x", opts(false, false, false), None).expect("sent");
+        assert_eq!(fake.writes(), 1);
     }
 
     #[test]

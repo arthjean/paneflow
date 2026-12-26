@@ -5,7 +5,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Window, div,
 };
 use paneflow_api::methods::availability::{Availability, REMOTE_CONNECTION_NEEDS_ANSWER};
-use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition, TERMINAL_SURFACE};
+use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition, TERMINAL_SURFACE, TERMINAL_UI};
 
 use crate::markdown::MarkdownView;
 use crate::pane::PaneSurface;
@@ -14,17 +14,6 @@ use crate::pane::PaneSurface;
 pub(crate) enum KnownUi {
     Terminal,
     Document(PathBuf),
-}
-
-fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
-    if !definition.ui.is_empty() {
-        return definition.ui.iter().map(String::as_str).collect();
-    }
-    match definition.type_name() {
-        TERMINAL_SURFACE => vec!["terminal"],
-        DOCUMENT_SURFACE => vec!["document", "terminal"],
-        _ => Vec::new(),
-    }
 }
 
 #[derive(Clone)]
@@ -89,14 +78,13 @@ pub(crate) fn as_declared(
 }
 
 pub(crate) fn known_ui(definition: &SurfaceDefinition) -> Option<KnownUi> {
-    interfaces(definition).into_iter().find_map(|ui| match ui {
-        "terminal" => Some(KnownUi::Terminal),
-        "document" if definition.host.is_none() => definition
-            .path
-            .as_ref()
-            .map(|path| KnownUi::Document(PathBuf::from(path))),
-        _ => None,
-    })
+    if let Some(path) = definition.document_a_window_draws() {
+        return Some(KnownUi::Document(PathBuf::from(path)));
+    }
+    definition
+        .interfaces()
+        .contains(&TERMINAL_UI)
+        .then_some(KnownUi::Terminal)
 }
 
 pub(crate) fn view_without_terminal<T: 'static>(
@@ -197,7 +185,7 @@ impl UnsupportedView {
             return format!("The server draws the type {name}, and it has not started this pane.")
                 .into();
         }
-        let interfaces = interfaces(&self.definition);
+        let interfaces = self.definition.interfaces();
         if interfaces.is_empty() {
             return format!("This window has no view for the type {name}.").into();
         }
