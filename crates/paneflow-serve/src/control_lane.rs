@@ -639,6 +639,22 @@ impl WorkerLane for ControlLane {
         self.worker.upgrade().map(|worker| worker.work_counters())
     }
 
+    fn plugins(&self) -> (u64, Vec<paneflow_api::methods::host::ServerPluginStatus>) {
+        self.worker
+            .upgrade()
+            .map_or_else(|| (0, Vec::new()), |worker| worker.plugins.status())
+    }
+
+    fn restart_plugin(&self, name: &str) -> Result<(), paneflow_wire::ApiError> {
+        let worker = self.worker.upgrade().ok_or_else(|| {
+            paneflow_wire::ApiError::new(
+                paneflow_wire::ErrorCode::Conflict,
+                "The session worker stopped.",
+            )
+        })?;
+        worker.plugins.restart(&worker, name)
+    }
+
     fn loaded_config(&self) -> paneflow_api::methods::server::LoadedConfig {
         self.worker
             .upgrade()

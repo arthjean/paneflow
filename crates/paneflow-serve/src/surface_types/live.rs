@@ -345,6 +345,7 @@ pub(super) struct Instance {
     pub(super) placed: bool,
     pub(super) try_now: bool,
     pub(super) save_at: Option<Instant>,
+    pub(super) plugin_slow: Option<Availability>,
     failures: u32,
     failure: Option<String>,
     waiting: Vec<EventData>,
@@ -359,6 +360,7 @@ impl Instance {
             placed,
             try_now: false,
             save_at: None,
+            plugin_slow: None,
             failures,
             failure: None,
             waiting: Vec::new(),
@@ -729,6 +731,15 @@ impl Worker {
                 Err(error)
             }
             Err(error) => {
+                if let Some(availability) = error
+                    .data
+                    .clone()
+                    .and_then(|data| serde_json::from_value::<Availability>(data).ok())
+                    .filter(|availability| availability.reason == "plugin_block_failed")
+                {
+                    instance.stage = Stage::Unavailable(availability);
+                    return Err(error);
+                }
                 instance.failures += 1;
                 instance.failure = Some(error.message.clone());
                 let failed = FailedStart::after(instance.failures);
@@ -761,6 +772,38 @@ impl Worker {
             }
             None => {}
         }
+    }
+
+    pub(crate) fn plugin_surface_slow(&self, surface: u64, slow: bool) {
+        if let Some(instance) = self.surfaces.live().get_mut(&surface) {
+            instance.plugin_slow = slow.then(|| {
+                Availability::unavailable(
+                    "plugin_unresponsive",
+                    "The plugin has stopped answering this surface.",
+                )
+            });
+        }
+        self.surfaces.tell_change();
+        self.show_availability();
+    }
+
+    pub(crate) fn plugin_surface_fault(self: &Arc<Self>, surface: u64, message: String) {
+        let running = {
+            let mut live = self.surfaces.live();
+            let Some(instance) = live.get_mut(&surface) else {
+                return;
+            };
+            let availability = Availability::unavailable("plugin_block_failed", message);
+            match std::mem::replace(&mut instance.stage, Stage::Unavailable(availability)) {
+                Stage::Running(running) => Some(running),
+                _ => None,
+            }
+        };
+        if let Some(running) = running {
+            running.go_away();
+        }
+        self.surfaces.tell_change();
+        self.show_availability();
     }
 
     pub(crate) fn settle_surfaces(self: &Arc<Self>) -> bool {

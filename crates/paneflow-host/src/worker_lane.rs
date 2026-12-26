@@ -183,6 +183,17 @@ pub trait WorkerLane: Send + Sync {
 
     fn server_build_id(&self) -> &str;
 
+    fn plugins(&self) -> (u64, Vec<paneflow_api::methods::host::ServerPluginStatus>) {
+        (0, Vec::new())
+    }
+
+    fn restart_plugin(&self, _name: &str) -> Result<(), paneflow_wire::ApiError> {
+        Err(paneflow_wire::ApiError::new(
+            paneflow_wire::ErrorCode::NotFound,
+            "No plugin is loaded.",
+        ))
+    }
+
     fn loaded_config(&self) -> paneflow_api::methods::server::LoadedConfig;
 
     fn follow(

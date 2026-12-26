@@ -28,6 +28,7 @@ assert hello["settings"] == {"test": True}
 assert hello["paneflow_version"]
 assert hello["sessions_saved"] is True
 assert os.environ["PANEFLOW_PLUGIN_FIXTURE"] == "counter"
+started_before = state.joinpath("hello").exists()
 state.joinpath("hello").write_text(json.dumps(hello))
 if hello["name"] in ("stubborn", "crash-check"):
     child = subprocess.Popen([
@@ -96,7 +97,8 @@ for text in sys.stdin:
     result = None
     if kind == "block.create":
         assert message["session_id"]
-        assert message["caller"]["principal"]["kind"]
+        if not started_before:
+            assert message["caller"]["principal"]["kind"]
         blocks[block] = message.get("options", {}).get("from", 0)
         action(block, "api", {"target": block, "method": "status", "id": 17, "args": {}})
     elif kind == "block.restore":
@@ -108,6 +110,19 @@ for text in sys.stdin:
         assert not pending_acks
         assert message["caller"]["client_id"]
         change = message["args"]["by"]
+        if change == -10:
+            os._exit(23)
+        if change == -11:
+            waiting = message["id"]
+            continue
+        if change == -12:
+            send({"type": "block.fault", "block_id": block, "message": "the counter stopped", "stack": "count:1"})
+            send({"type": "reply", "id": message["id"], "error": {"code": "fault", "message": "the counter stopped"}})
+            continue
+        if change == -13:
+            for _ in range(21):
+                send({"type": "fixture.noop"})
+            continue
         if change == -1:
             send({"type": "reply", "id": message["id"], "error": {
                 "code": "out_of_range", "message": "the counter only goes up",
@@ -123,6 +138,8 @@ for text in sys.stdin:
         result = blocks[block]
         action(block, "event", {"name": "counted", "payload": {"count": result}})
         action(block, "checkpoint", {})
+    elif kind == "ping":
+        pass
     elif kind == "block.snapshot":
         Path(message["dir"], "count").write_text(str(blocks[block]))
     elif kind == "block.close":
@@ -145,6 +162,7 @@ for text in sys.stdin:
             body = event["payload"]
             assert body["id"] == 17 and body["result"] is None and body["error"]
             authorized_denials.add(block)
+        send({"type": "ack", "block_id": block, "seq": message["seq"]})
         continue
     elif kind == "ack":
         assert pending_acks.pop(message["seq"]) == block

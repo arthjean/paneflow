@@ -516,6 +516,9 @@ impl Runtime {
             crate::timers::install(&lua, &paneflow, &guard)?;
             crate::events::install(&lua, &paneflow, &guard)?;
             crate::api::install_call(&lua, &paneflow, &guard)?;
+            if !options.isolated {
+                crate::plugins::install_restart(&lua, &paneflow, &guard)?;
+            }
             crate::surface::install(&lua, &paneflow, &guard)?;
             crate::config::install(&lua, &paneflow, &guard)?;
             crate::ui::install(&lua, &paneflow, &guard)?;

@@ -253,7 +253,7 @@ fn saved_files(home: &Path) -> Vec<String> {
     found
 }
 
-fn files_of(home: &Path, surface: u64) -> Vec<String> {
+pub(super) fn files_of(home: &Path, surface: u64) -> Vec<String> {
     let of = format!("{surface}/contents/");
     saved_files(home)
         .into_iter()

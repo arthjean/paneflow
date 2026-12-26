@@ -313,6 +313,9 @@ logged_events! {
     UsageChanged(UsageChange) = "usage.changed", Usage, Nothing,
         "The plan limits or the activity ledger changed.",
         UsageChange { usage: example_usage() };
+    PluginsChanged(PluginsChanged) = "plugins_changed", Config, Nothing,
+        "The list of configured plugins changed",
+        PluginsChanged { generation: 3 };
     SurfaceTypesChanged(ChangedTypes) = "surface_types_changed", Config, Nothing,
         "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event.",
         ChangedTypes { generation: 3, types: vec!["meter".into()] };
@@ -510,6 +513,11 @@ pub struct ChangedAvailability {
         description = "The availability workspace.view and surface.describe now give; absent once the surface can be used"
     )]
     pub availability: Option<Availability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginsChanged {
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

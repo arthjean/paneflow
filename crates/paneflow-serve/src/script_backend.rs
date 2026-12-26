@@ -229,6 +229,24 @@ impl Backend for WorkerBackend {
             ));
         };
         let mut acting = self.acting(grant)?;
+        if method == paneflow_api::methods::host::ServerPluginRestart::SPEC.name {
+            if acting.principal != Principal::Worker {
+                return Err(CallError::new(
+                    "a delegated script action cannot restart a server plugin",
+                    paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+                ));
+            }
+            let asked: paneflow_api::methods::host::ServerPluginRestartParams =
+                serde_json::from_value(params).map_err(|error| {
+                    CallError::new(error.to_string(), CallError::INVALID_PARAMS)
+                })?;
+            let worker = self.worker()?;
+            worker
+                .plugins
+                .restart(&worker, &asked.name)
+                .map_err(|error| CallError::new(error.message, CallError::UNAVAILABLE))?;
+            return Ok(json!({}));
+        }
         if method == CallSurface::SPEC.name
             && let Some((method, mut routed)) =
                 crate::surface_types::methods::api_call(&self.worker()?, &params)

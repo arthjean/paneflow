@@ -19,6 +19,7 @@ mod moved_surfaces;
 mod navigation;
 mod pairing;
 mod pairing_relay;
+mod plugin_lifecycle;
 mod pointer_input;
 mod ports;
 mod program_records;
@@ -41,7 +42,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = terminal_launch::REVISION;
+pub const API_REVISION: u32 = plugin_lifecycle::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -271,6 +272,7 @@ impl History {
                 pairing_relay::revision(),
                 surface_plugins::revision(),
                 terminal_launch::revision(),
+                plugin_lifecycle::revision(),
             ],
         }
     }

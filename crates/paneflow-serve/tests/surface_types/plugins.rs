@@ -168,6 +168,22 @@ fn config_identifies_the_lines_for_invalid_declarations_and_incompatible_revisio
     let problems = status["problems"].as_array().unwrap();
     assert_eq!(problems.len(), 4, "{status}");
     assert!(!home.path().join("plugins/disabled").exists());
+    assert_eq!(
+        refused(
+            &mut client,
+            "server.plugin_restart",
+            json!({"name": "unknown"})
+        )["code"],
+        "not_found"
+    );
+    assert_eq!(
+        refused(
+            &mut client,
+            "server.plugin_restart",
+            json!({"name": "disabled"})
+        )["code"],
+        "conflict"
+    );
     for (line, text) in [
         (1, "absolute"),
         (2, "regular file"),
@@ -220,28 +236,40 @@ fn the_plugin_protocol_reports_an_error_cancels_a_request_and_reports_a_departur
     )["surface_id"]
         .as_u64()
         .unwrap();
-    let mut request = |by| {
+    let request = |client: &mut Client, by| {
         refused(
-            &mut client,
+            client,
             "surface.call",
             json!({
-                "surface_id": surface,
-                "method": "add",
-                "args": {"by": by}
+                "surface_id": surface, "method": "add", "args": {"by": by}
             }),
         )
     };
     assert_eq!(
-        request(-1)["message"],
+        request(&mut client, -1)["message"],
         "out_of_range: the counter only goes up"
     );
     assert_eq!(
-        request(-2)["message"],
+        request(&mut client, -2)["message"],
         "the plugin did not answer before the deadline"
     );
     let state = home.path().join("plugins/counter/state");
     assert_eq!(fixture_text(&state.join("canceled")), "abandoned");
-    assert_eq!(request(-3)["message"], "the counter retired");
+    ok(
+        &mut client,
+        "server.plugin_restart",
+        json!({"name": "counter"}),
+    );
+    until("the explicitly restarted plugin is ready", || {
+        can_call(&mut client, surface)
+    });
+    assert_eq!(request(&mut client, -3)["message"], "the counter retired");
+    until("the voluntary departure is reported", || {
+        plugin_status(&mut client, "counter")["availability"]["reason"] == "plugin_stopped"
+    });
+    let stopped = plugin_status(&mut client, "counter");
+    assert!(stopped["availability"]["retry_at"].is_null());
+    assert!(stopped["pid"].is_null());
     drop(client);
     server.stop();
 }
@@ -359,6 +387,11 @@ fn shutdown_cancels_a_plugin_that_has_not_finished_its_handshake() {
     let server = support::open(home.path()).unwrap();
     let worker = Arc::clone(server.worker());
     let process = FixtureProcess::named(&home.path().join("plugins/starting/state/process"));
+    let mut client = saved::client(home.path());
+    let starting = plugin_status(&mut client, "starting");
+    assert_eq!(starting["availability"]["state"], "starting");
+    assert_eq!(starting["availability"]["reason"], "plugin_starting");
+    drop(client);
     server.stop();
     process.wait_until_stopped();
     let status = worker.config.status();
@@ -428,4 +461,351 @@ fn the_plugin_and_its_child_stop_when_the_worker_is_killed() {
     for process in &processes {
         process.wait_until_stopped();
     }
+}
+
+fn plugin_status(client: &mut Client, name: &str) -> Value {
+    let status = ok(client, "server.status", json!({}));
+    status["plugins"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|plugin| plugin["name"] == name))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn until(message: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "{message}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn can_call(client: &mut Client, surface: u64) -> bool {
+    client
+        .call(
+            "surface.call",
+            json!({"surface_id": surface, "method": "add", "args": {"by": 0}}),
+            WAIT,
+        )
+        .is_ok()
+}
+
+fn configured(home: &Path) -> (support::Server, Client, u64, u64) {
+    let server = support::open(home).unwrap();
+    let mut client = saved::client(home);
+    assert_eq!(loaded(&mut client)["problems"], json!([]));
+    let (_, terminal) = saved::terminal(home, &mut client);
+    let surface = ok(
+        &mut client,
+        "surface.create",
+        json!({"variant": "plugin_counter", "surface_id": terminal}),
+    )["surface_id"]
+        .as_u64()
+        .unwrap();
+    (server, client, terminal, surface)
+}
+
+#[test]
+fn a_crashed_plugin_reports_its_retry_and_restores_its_surface() {
+    let (home, executable, fixture) = setup();
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &executable, &fixture, 1),
+    )
+    .unwrap();
+    let (server, mut client, _, surface) = configured(home.path());
+    assert_eq!(count(&mut client, surface, 14), 14);
+    until("the checkpoint is saved", || {
+        !saved::files_of(home.path(), surface).is_empty()
+    });
+    let first = plugin_status(&mut client, "counter");
+    assert_eq!(first["version"], "fixture-v1");
+    assert_eq!(first["creators"], json!(["plugin_counter"]));
+    let mut events = saved::client(home.path());
+    ok(&mut events, "events.follow", json!({}));
+    refused(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": surface, "method": "add", "args": {"by": -10}}),
+    );
+    let event = next(&mut events, |event| event["type"] == "plugins_changed");
+    assert!(event["data"]["generation"].as_u64().unwrap() > 0);
+    let crashed = plugin_status(&mut client, "counter");
+    assert_eq!(crashed["availability"]["reason"], "plugin_crashed");
+    assert!(crashed["availability"]["retry_at"].is_string());
+    let shown = ok(
+        &mut client,
+        "surface.describe",
+        json!({"surface_id": surface}),
+    );
+    assert_eq!(shown["surface"]["availability"]["reason"], "plugin_crashed");
+    until("the same surface runs from its checkpoint", || {
+        ok(
+            &mut client,
+            "surface.describe",
+            json!({"surface_id": surface}),
+        )["surface"]["live"]
+            == true
+    });
+    let started = plugin_status(&mut client, "counter");
+    assert_eq!(started["restarts"], 1);
+    assert_ne!(started["pid"], first["pid"]);
+    assert!(started["last_error"]["at"].is_string());
+    assert_eq!(count(&mut client, surface, 1), 15);
+    drop(client);
+    drop(events);
+    server.stop();
+}
+
+#[test]
+fn reload_keeps_a_working_plugin_until_a_replacement_can_run_and_removes_its_types() {
+    let (home, executable, fixture) = setup();
+    let init = home.path().join("init.lua");
+    std::fs::write(&init, config("counter", &executable, &fixture, 1)).unwrap();
+    let (server, mut client, _, surface) = configured(home.path());
+    let original = plugin_status(&mut client, "counter");
+    assert_eq!(count(&mut client, surface, 4), 4);
+
+    std::fs::write(&init, config("counter", &executable, &fixture, 99)).unwrap();
+    let report = ok(&mut client, "config.reload", json!({}));
+    assert!(report["problems"].as_array().unwrap().iter().any(|entry| {
+        entry["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside the server")
+    }));
+    assert_eq!(
+        plugin_status(&mut client, "counter")["pid"],
+        original["pid"]
+    );
+    assert_eq!(count(&mut client, surface, 5), 9);
+
+    std::fs::write(&init, config("counter", &executable, &fixture, 0)).unwrap();
+    assert_eq!(
+        ok(&mut client, "config.reload", json!({}))["problems"],
+        json!([])
+    );
+    let replaced = plugin_status(&mut client, "counter");
+    assert_ne!(replaced["pid"], original["pid"]);
+    assert_eq!(replaced["restarts"], 1);
+    assert_eq!(count(&mut client, surface, 1), 10);
+
+    ok(
+        &mut client,
+        "server.plugin_restart",
+        json!({"name": "counter"}),
+    );
+    assert_ne!(
+        plugin_status(&mut client, "counter")["pid"],
+        replaced["pid"]
+    );
+    assert_eq!(count(&mut client, surface, 1), 11);
+
+    std::fs::write(&init, "").unwrap();
+    assert_eq!(
+        ok(&mut client, "config.reload", json!({}))["problems"],
+        json!([])
+    );
+    assert!(plugin_status(&mut client, "counter").is_null());
+    let shown = ok(
+        &mut client,
+        "surface.describe",
+        json!({"surface_id": surface}),
+    );
+    assert_eq!(shown["surface"]["availability"]["reason"], "type_missing");
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn a_stalled_surface_is_reported_without_holding_the_terminal_and_its_plugin_recovers() {
+    let (home, executable, fixture) = setup();
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &executable, &fixture, 1),
+    )
+    .unwrap();
+    let (server, mut client, terminal, surface) = configured(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    std::thread::scope(|scope| {
+        let hung = scope.spawn(|| {
+            let mut asks = Client::connect(&endpoint, "hung").unwrap();
+            refused(
+                &mut asks,
+                "surface.call",
+                json!({"surface_id": surface, "method": "add", "args": {"by": -11}}),
+            )
+        });
+        until("the stalled surface is visible before a restart", || {
+            ok(
+                &mut client,
+                "surface.describe",
+                json!({"surface_id": surface}),
+            )["surface"]["availability"]["reason"]
+                == "plugin_unresponsive"
+        });
+        let terminal = ok(
+            &mut client,
+            "surface.describe",
+            json!({"surface_id": terminal}),
+        );
+        assert_eq!(terminal["surface"]["live"], true);
+        let _ = hung.join().unwrap();
+    });
+    until("the plugin restarted and lost its stall", || {
+        plugin_status(&mut client, "counter")["restarts"] == 1 && can_call(&mut client, surface)
+    });
+    assert_eq!(count(&mut client, surface, 1), 1);
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn the_sixth_crash_leaves_the_plugin_stopped_until_a_local_restart() {
+    let (home, executable, fixture) = setup();
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &executable, &fixture, 1),
+    )
+    .unwrap();
+    let (server, mut client, _, surface) = configured(home.path());
+    for restarted in 1..=6 {
+        let _ = refused(
+            &mut client,
+            "surface.call",
+            json!({
+                "surface_id": surface, "method": "add", "args": {"by": -10}
+            }),
+        );
+        if restarted < 6 {
+            until("the plugin recovered again", || {
+                plugin_status(&mut client, "counter")["restarts"] == restarted
+                    && client
+                        .call(
+                            "surface.call",
+                            json!({
+                                "surface_id": surface, "method": "add", "args": {"by": 0}
+                            }),
+                            WAIT,
+                        )
+                        .is_ok()
+            });
+        }
+    }
+    until("the retry budget has been exhausted", || {
+        plugin_status(&mut client, "counter")["availability"]["reason"] == "plugin_failed"
+    });
+    let failed = plugin_status(&mut client, "counter");
+    assert_eq!(failed["restarts"], 5);
+    assert!(failed["availability"]["retry_at"].is_null());
+    let shown = ok(
+        &mut client,
+        "surface.describe",
+        json!({"surface_id": surface}),
+    );
+    assert_eq!(shown["surface"]["availability"]["reason"], "plugin_failed");
+    ok(
+        &mut client,
+        "server.plugin_restart",
+        json!({"name": "counter"}),
+    );
+    assert_eq!(plugin_status(&mut client, "counter")["restarts"], 6);
+    assert_eq!(count(&mut client, surface, 1), 1);
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn the_local_init_script_can_request_a_plugin_restart() {
+    let (home, executable, fixture) = setup();
+    let body = config("counter", &executable, &fixture, 1)
+        + "paneflow.after(0.25, function() assert(paneflow.plugin.restart('counter')) end)\n";
+    std::fs::write(home.path().join("init.lua"), body).unwrap();
+    let server = support::open(home.path()).unwrap();
+    let mut client = saved::client(home.path());
+    assert_eq!(loaded(&mut client)["problems"], json!([]));
+    until("the init timer restarted the local plugin", || {
+        let problems = ok(&mut client, "config.status", json!({}));
+        assert_eq!(problems["timer_errors"], 0, "{problems}");
+        plugin_status(&mut client, "counter")["restarts"] == 1
+    });
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn a_block_fault_reports_its_stack_and_keeps_the_other_block_running() {
+    let (home, executable, fixture) = setup();
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &executable, &fixture, 1),
+    )
+    .unwrap();
+    let (server, mut client, terminal, surface) = configured(home.path());
+    let other = ok(
+        &mut client,
+        "surface.create",
+        json!({
+            "variant": "plugin_counter", "surface_id": terminal,
+        }),
+    )["surface_id"]
+        .as_u64()
+        .unwrap();
+    let first = plugin_status(&mut client, "counter");
+    assert_eq!(count(&mut client, other, 2), 2);
+    refused(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": surface, "method": "add", "args": {"by": -12}}),
+    );
+    until("the fault is shown on its surface", || {
+        ok(
+            &mut client,
+            "surface.describe",
+            json!({"surface_id": surface}),
+        )["surface"]["availability"]["reason"]
+            == "plugin_block_failed"
+    });
+    let plugin = plugin_status(&mut client, "counter");
+    assert_eq!(plugin["pid"], first["pid"]);
+    assert_eq!(
+        plugin["last_error"]["plugin_message"],
+        "the counter stopped count:1"
+    );
+    assert_eq!(count(&mut client, other, 1), 3);
+    ok(
+        &mut client,
+        "server.plugin_restart",
+        json!({"name": "counter"}),
+    );
+    until("manual restart tried the failed block again", || {
+        can_call(&mut client, surface)
+    });
+    drop(client);
+    server.stop();
+}
+
+#[test]
+fn an_excess_of_unsupported_plugin_frames_counts_as_a_crash() {
+    let (home, executable, fixture) = setup();
+    std::fs::write(
+        home.path().join("init.lua"),
+        config("counter", &executable, &fixture, 1),
+    )
+    .unwrap();
+    let (server, mut client, _, surface) = configured(home.path());
+    refused(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": surface, "method": "add", "args": {"by": -13}}),
+    );
+    until("the plugin's failure reason is reported", || {
+        plugin_status(&mut client, "counter")["last_error"]["message"]
+            == "the plugin sent too many unsupported control messages"
+    });
+    until("the plugin recovered from the failed run", || {
+        plugin_status(&mut client, "counter")["restarts"] == 1 && can_call(&mut client, surface)
+    });
+    drop(client);
+    server.stop();
 }

@@ -57,6 +57,61 @@ pub struct ServerStatusResult {
         description = "Identifies the machine and account the server runs as. Servers that see the same files report the same value"
     )]
     pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<ServerPluginStatus>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub plugins_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerPluginStatus {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub availability: Option<super::availability::Availability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restarts: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<ServerPluginError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creators: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_pending: bool,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerPluginError {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_message: Option<String>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerPluginRestartParams {
+    pub name: String,
+}
+
+method! {
+    ServerPluginRestart {
+        name: "server.plugin_restart",
+        summary: "Restart a plugin declared in the server configuration. Only callers on this machine may restart a plugin.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: ServerPluginRestartParams,
+        result: super::NoParams,
+        examples: [({"name": "counter"} => {})],
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -335,7 +390,7 @@ method! {
 method! {
     ServerStatus {
         name: "server.status",
-        summary: "Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters.",
+        summary: "Report the running server's identity, supported API revisions, listeners, configuration, plugins, sessions, uptime, and work counters.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

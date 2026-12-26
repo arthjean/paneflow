@@ -1,12 +1,12 @@
 mod control;
+mod lifecycle;
+pub(crate) use lifecycle::Plugins;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use paneflow_api::methods::config::{ConfigProblem, Severity};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
     SurfaceAction, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
@@ -140,101 +140,12 @@ impl Creator {
     }
 }
 
-struct Held {
-    connection: Arc<Connection>,
-    ready: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct Plugins {
-    held: Mutex<BTreeMap<String, Held>>,
-}
-
-impl Plugins {
-    pub fn declare(
-        &self,
-        worker: &Arc<Worker>,
-        declarations: Vec<Declaration>,
-    ) -> Vec<ConfigProblem> {
-        let mut problems = Vec::new();
-        for declaration in declarations {
-            if worker.shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            if !declaration.enabled
-                || self
-                    .held
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .contains_key(&declaration.name)
-            {
-                continue;
-            }
-            let started = launch(worker, &declaration, |connection| {
-                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-                if worker.shutdown.load(Ordering::Acquire) {
-                    return Err("the server stopped while the plugin started".into());
-                }
-                held.insert(
-                    declaration.name.clone(),
-                    Held {
-                        connection: Arc::clone(connection),
-                        ready: false,
-                    },
-                );
-                Ok(())
-            })
-            .and_then(|drivers| {
-                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-                let plugin = held
-                    .get_mut(&declaration.name)
-                    .ok_or("the server stopped while the plugin started")?;
-                if worker.shutdown.load(Ordering::Acquire) {
-                    return Err("the server stopped while the plugin started".into());
-                }
-                worker.register_plugin_surface_types(drivers)?;
-                plugin.ready = true;
-                Ok(())
-            });
-            if let Err(error) = started {
-                if let Some(plugin) = self
-                    .held
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&declaration.name)
-                {
-                    plugin.connection.cancel_start();
-                }
-                let source = &declaration.source;
-                let message = format!("{source}: plugin {}: {error}", declaration.name);
-                problems.push(paneflow_script::config::problem_from_message(
-                    Severity::Warning,
-                    &message,
-                ));
-            }
-        }
-        problems
-    }
-
-    pub fn stop(&self) {
-        let held = std::mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner));
-        std::thread::scope(|scope| {
-            for (_, plugin) in held {
-                if plugin.ready {
-                    scope.spawn(move || plugin.connection.stop());
-                } else {
-                    plugin.connection.cancel_start();
-                }
-            }
-        });
-    }
-}
-
 fn launch(
     worker: &Arc<Worker>,
     declaration: &Declaration,
     starting: impl FnOnce(&Arc<Connection>) -> Result<(), String>,
-) -> Result<Vec<Arc<dyn SurfaceDriver>>, String> {
+    blocked: Arc<Mutex<BTreeSet<String>>>,
+) -> Result<Loaded, String> {
     let owned = worker.home.join("plugins").join(&declaration.name);
     let state = owned.join("state");
     std::fs::create_dir_all(&state).map_err(|error| error.to_string())?;
@@ -267,9 +178,8 @@ fn launch(
     if let Some(settings) = &declaration.settings {
         hello["settings"] = settings.clone();
     }
-    let (connection, welcome) =
-        Connection::open(declaration.name.clone(), pipes, hello, scratch, starting)?;
-    welcome
+    let (connection, welcome) = Connection::open(pipes, hello, scratch, starting)?;
+    let drivers = welcome
         .creators
         .into_iter()
         .map(|creator| {
@@ -277,14 +187,38 @@ fn launch(
             Ok(Arc::new(Driver {
                 described,
                 connection: Arc::clone(&connection),
+                blocked: Arc::clone(&blocked),
             }) as Arc<dyn SurfaceDriver>)
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let version = welcome.version.as_deref().and_then(plugin_text);
+    Ok(Loaded {
+        connection,
+        drivers,
+        version,
+    })
+}
+
+fn plugin_text(text: &str) -> Option<String> {
+    let line: String = text
+        .chars()
+        .take(256)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let line = line[..line.floor_char_boundary(256)].trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+struct Loaded {
+    connection: Arc<Connection>,
+    drivers: Vec<Arc<dyn SurfaceDriver>>,
+    version: Option<String>,
 }
 
 struct Driver {
     described: SurfaceType,
     connection: Arc<Connection>,
+    blocked: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl SurfaceDriver for Driver {
@@ -305,6 +239,21 @@ impl SurfaceDriver for Driver {
             .workspace
             .ok_or_else(|| ServeError::internal("the surface has no workspace"))?;
         let id = starting.surface.to_string();
+        if self
+            .blocked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+        {
+            let availability = paneflow_api::methods::availability::Availability::unavailable(
+                "plugin_block_failed",
+                "The plugin stopped this surface. Restart the plugin to try again.",
+            );
+            return Err(crate::surface_types::availability::unavailable(
+                "the surface",
+                &availability,
+            ));
+        }
         let kind = if starting.saved.is_some() {
             "block.restore"
         } else {

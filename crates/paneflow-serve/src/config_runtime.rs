@@ -645,6 +645,7 @@ impl ConfigRuntime {
         .shortcuts;
         if !self.path.exists() {
             self.declare_hosts(worker, DeclaredHosts::default());
+            worker.plugins.declare(worker, Vec::new(), false);
             let had_config = {
                 let mut active = self.lock();
                 let had_config = active.loaded || active.status.found;
@@ -681,11 +682,15 @@ impl ConfigRuntime {
         if generation.is_some() {
             let declared = std::mem::take(&mut report.hosts);
             report.problems.extend(self.declare_hosts(worker, declared));
-            report.problems.extend(
-                worker
-                    .plugins
-                    .declare(worker, std::mem::take(&mut report.plugins)),
-            );
+            let keep_missing = report
+                .problems
+                .iter()
+                .any(|problem| problem.message.starts_with("paneflow.plugin:"));
+            report.problems.extend(worker.plugins.declare(
+                worker,
+                std::mem::take(&mut report.plugins),
+                keep_missing,
+            ));
         }
         {
             let mut active = self.lock();

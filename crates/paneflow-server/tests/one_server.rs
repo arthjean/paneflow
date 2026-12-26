@@ -2125,6 +2125,17 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
             403
         );
     }
+    let restart = json!({
+        "api_revision": paneflow_api::history::API_REVISION,
+        "method": "server.plugin_restart",
+        "payload": {"name": "counter"},
+    });
+    assert_eq!(
+        call_once(endpoint.clone(), &restart, PATIENCE)
+            .unwrap()
+            .status,
+        403
+    );
     let connected = local.call("server.status", json!({})).unwrap();
     assert_eq!(
         connected["payload"]["pairing"]["devices"][0]["connected"],

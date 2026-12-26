@@ -4420,6 +4420,67 @@
       "stream": false
     },
     {
+      "description": "The list of configured plugins changed Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "data": {
+            "generation": 3
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "plugins_changed"
+        }
+      ],
+      "name": "plugins_changed",
+      "payload": {
+        "$defs": {
+          "PluginsChanged": {
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "generation"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/PluginsChanged"
+          },
+          "seq": {
+            "description": "Position in the worker's log: consecutive from 1 for a worker start",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ts": {
+            "description": "Milliseconds since the Unix epoch when the worker appended it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "plugins_changed"
+          }
+        },
+        "required": [
+          "seq",
+          "ts",
+          "type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "since_revision": 41,
+      "stream": false
+    },
+    {
       "description": "Types of surface were added, replaced, removed, stopped or started again: read surface_type.list. Changes close together come as one event. Sent to every client attached to a workspace.",
       "examples": [
         {
@@ -7831,6 +7892,14 @@
         },
         {
           "data": {
+            "generation": 3
+          },
+          "seq": 42,
+          "ts": 1763600000000,
+          "type": "plugins_changed"
+        },
+        {
+          "data": {
             "generation": 3,
             "types": [
               "meter"
@@ -8856,6 +8925,19 @@
               "used_percent",
               "window_secs",
               "resets_at"
+            ],
+            "type": "object"
+          },
+          "PluginsChanged": {
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "generation"
             ],
             "type": "object"
           },
@@ -12006,6 +12088,35 @@
               },
               "type": {
                 "const": "usage.changed"
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/PluginsChanged"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "plugins_changed"
               }
             },
             "required": [
@@ -28099,6 +28210,52 @@
               }
             ]
           },
+          "Availability": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "description": "The reason as a sentence for people, written by the server",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "A short stable word that says why: restoring, restore_failed, type_missing, still_ending (its previous run has not ended), type_busy (too many surfaces of its type are starting), or the word given for a type that stopped. More may come: show one you do not know as it is, or show message",
+                "type": "string"
+              },
+              "retry_at": {
+                "description": "When the surface is next tried without anyone asking, as an RFC 3339 time in UTC; absent when no time is set",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/AvailabilityState",
+                "description": "Treat a value you do not know as unavailable"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "AvailabilityState": {
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "Calls wait until it runs",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "Calls and input fail at once with the code surface_unavailable",
+                "type": "string"
+              }
+            ]
+          },
           "LayoutLimits": {
             "description": "How many of each the server holds before it refuses a new one, as set when it started; 0 means no limit",
             "properties": {
@@ -28362,6 +28519,86 @@
             ],
             "type": "object"
           },
+          "ServerPluginError": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "plugin_message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "message",
+              "at"
+            ],
+            "type": "object"
+          },
+          "ServerPluginStatus": {
+            "properties": {
+              "availability": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "creators": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "last_error": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ServerPluginError"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "restarts": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "update_pending": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
           "Transport": {
             "enum": [
               "unix",
@@ -28460,6 +28697,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "plugins": {
+            "items": {
+              "$ref": "#/$defs/ServerPluginStatus"
+            },
+            "type": "array"
+          },
+          "plugins_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "session_count": {
             "default": 0,
             "description": "How many sessions run a program",
@@ -28511,7 +28759,47 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters."
+      "summary": "Report the running server's identity, supported API revisions, listeners, configuration, plugins, sessions, uptime, and work counters."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "name": "counter"
+          },
+          "result": {}
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.plugin_restart",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ServerPluginRestartParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Restart a plugin declared in the server configuration. Only callers on this machine may restart a plugin."
     },
     {
       "audience": "anyone",

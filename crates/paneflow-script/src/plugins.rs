@@ -154,7 +154,31 @@ fn parse(lua: &Lua, value: LuaValue, source: String) -> Result<Declaration, Stri
 }
 
 pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
-    paneflow.set("plugin", lua.create_function(declare)?)
+    let table = lua.create_table()?;
+    let metatable = lua.create_table()?;
+    metatable.set(
+        "__call",
+        lua.create_function(|lua, (_table, value): (Table, LuaValue)| declare(lua, value))?,
+    )?;
+    table.set_metatable(Some(metatable))?;
+    paneflow.set("plugin", table)
+}
+
+pub(crate) fn install_restart(
+    lua: &Lua,
+    paneflow: &Table,
+    guard: &mlua::Function,
+) -> mlua::Result<()> {
+    let table: Table = paneflow.get("plugin")?;
+    let restart = lua.create_async_function(|lua, name: String| async move {
+        let args = lua.create_table()?;
+        args.set("name", name)?;
+        crate::api::invoke(lua, "server.plugin_restart".into(), LuaValue::Table(args)).await
+    })?;
+    table.set(
+        "restart",
+        crate::guard::guarded(guard, "paneflow.plugin.restart", restart)?,
+    )
 }
 
 fn declare(lua: &Lua, value: LuaValue) -> mlua::Result<LuaValue> {

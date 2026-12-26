@@ -3183,6 +3183,26 @@ impl HostApi {
             )?;
             return Ok(serde_json::json!(opened));
         }
+        if method == "server.plugin_restart" {
+            if !self.origin.is_local()
+                || self.is_sandboxed(principal)
+                || matches!(principal, Principal::Unverified { .. })
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    "A plugin can only be restarted from the local server.",
+                ));
+            }
+            let asked: paneflow_api::methods::host::ServerPluginRestartParams =
+                serde_json::from_value(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a plugin name."))?;
+            let lane = host.worker_lane().ok_or_else(|| {
+                ApiError::new(ErrorCode::Conflict, "The session worker is unavailable.")
+            })?;
+            paneflow_wire::step_aside();
+            lane.restart_plugin(&asked.name)?;
+            return Ok(serde_json::json!({}));
+        }
         if method == "server.status" {
             let mut counters = host.work_counters();
             if let (Value::Object(all), Some(Value::Object(worker))) = (
@@ -3193,9 +3213,14 @@ impl HostApi {
             }
             let identity = host.identity();
             let history = History::shipped();
+            let (plugins_generation, plugins) = host
+                .worker_lane()
+                .map_or_else(|| (0, Vec::new()), |lane| lane.plugins());
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
                     pairing: local_owner.then(|| self.shared.pairing.status(host.home())),
+                    plugins_generation,
+                    plugins,
                     counters,
                     pid: identity.pid,
                     version: identity.version.clone(),

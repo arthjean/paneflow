@@ -137,7 +137,8 @@ impl Surfaces {
             return match &instance.stage {
                 Stage::Starting => instance.placed.then(Availability::starting),
                 Stage::Unavailable(availability) => Some(availability.clone()),
-                Stage::Running(_) | Stage::Ended => None,
+                Stage::Running(_) => instance.plugin_slow.clone(),
+                Stage::Ended => None,
             };
         }
         self.outage_of(type_name)

@@ -277,9 +277,12 @@ function paneflow.host(host) end
 ---@field auto_update? boolean
 
 ---Declare a program plugin while init.lua loads. An invalid entry is left out and reported with its line.
----@param plugin paneflow.plugin.options
----@return true?
-function paneflow.plugin(plugin) end
+---@overload fun(plugin: paneflow.plugin.options): true?
+paneflow.plugin = {}
+
+---Restart a plugin declared in the local server configuration.
+---@param name string
+function paneflow.plugin.restart(name) end
 
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"

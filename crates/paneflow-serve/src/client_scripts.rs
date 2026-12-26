@@ -329,6 +329,12 @@ struct ScriptBackend {
 
 impl ScriptBackend {
     fn say(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        if method == paneflow_api::methods::host::ServerPluginRestart::SPEC.name {
+            return Err(CallError::new(
+                "a client script cannot restart a server plugin",
+                paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+            ));
+        }
         self.speak(|| {
             (self.voice)(method, params).map_err(|error| CallError::new(error.message, error.code))
         })

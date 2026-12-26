@@ -485,10 +485,11 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn register_plugin_surface_types(
+    pub(crate) fn replace_plugin_surface_types(
         self: &Arc<Self>,
+        plugin: &str,
         drivers: Vec<Arc<dyn SurfaceDriver>>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let mut entries = Vec::new();
         let mut names = BTreeSet::new();
         for driver in drivers {
@@ -507,28 +508,49 @@ impl Worker {
                 slots: Arc::default(),
             }));
         }
-        {
-            let mut types = self.surfaces.types();
+        let old = {
+            let types = self.surfaces.types();
+            let mut old = Vec::new();
             for entry in &types.registered {
-                if names.contains(&entry.described.name) {
+                if entry.described.plugin.as_deref() == Some(plugin) {
+                    old.push(entry.described.name.clone());
+                } else if names.contains(&entry.described.name) {
                     return Err(format!(
                         "there is already a surface type {}",
                         entry.described.name
                     ));
                 }
             }
-            types.generation += entries.len() as u64;
+            old
+        };
+        for name in &old {
+            self.withdraw_surface_type(
+                name,
+                Outage {
+                    reason: "plugin_starting".into(),
+                    message: format!("The plugin {plugin} is changing processes."),
+                    retry_at: None,
+                },
+            )?;
+        }
+        {
+            let mut types = self.surfaces.types();
+            types.generation += (old.len() + names.len()) as u64;
             types.changed.extend(names.iter().cloned());
+            types.changed.extend(old);
+            types
+                .registered
+                .retain(|entry| entry.described.plugin.as_deref() != Some(plugin));
             types.registered.extend(entries);
         }
-        for name in names {
-            self.surfaces.try_the_failed_ones_again(&name);
+        for name in &names {
+            self.surfaces.try_the_failed_ones_again(name);
         }
         self.announce_surface_types();
         if !self.settle_surfaces() {
             self.show_availability();
         }
-        Ok(())
+        Ok(names.into_iter().collect())
     }
 
     fn announce_surface_types(self: &Arc<Self>) {
@@ -557,5 +579,45 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_changes_during_an_announcement_wait_are_reported_together() {
+        let surfaces = Surfaces::default();
+        {
+            let mut types = surfaces.types();
+            types.generation = 1;
+            types.changed.insert("ledger".into());
+        }
+        assert!(matches!(surfaces.changes_to_announce(), Announce::Now(_)));
+        {
+            let mut types = surfaces.types();
+            types.generation += 1;
+            types.changed.insert("notes".into());
+        }
+        assert!(matches!(surfaces.changes_to_announce(), Announce::After(_)));
+        {
+            let mut types = surfaces.types();
+            types.generation += 2;
+            types.changed.insert("notes".into());
+            types.changed.insert("worklog".into());
+            assert!(types.announcing);
+        }
+        assert!(matches!(surfaces.changes_to_announce(), Announce::Nothing));
+        {
+            let mut types = surfaces.types();
+            types.announcing = false;
+            types.announced = None;
+        }
+        let Announce::Now(changes) = surfaces.changes_to_announce() else {
+            panic!("the pending changes are announced");
+        };
+        assert_eq!(changes.generation, 4);
+        assert_eq!(changes.types, ["notes", "worklog"]);
     }
 }

@@ -340,6 +340,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PairingList>(),
         Descriptor::of::<host::PairingOpen>(),
         Descriptor::of::<host::ServerStatus>(),
+        Descriptor::of::<host::ServerPluginRestart>(),
         Descriptor::of::<server::ServerStop>(),
         Descriptor::of::<server::ServerVersion>(),
     ]

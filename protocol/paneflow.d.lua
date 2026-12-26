@@ -650,9 +650,12 @@ function paneflow.host(host) end
 ---@field auto_update? boolean
 
 ---Declare a program plugin while init.lua loads. An invalid entry is left out and reported with its line.
----@param plugin paneflow.plugin.options
----@return true?
-function paneflow.plugin(plugin) end
+---@overload fun(plugin: paneflow.plugin.options): true?
+paneflow.plugin = {}
+
+---Restart a plugin declared in the local server configuration.
+---@param name string
+function paneflow.plugin.restart(name) end
 
 ---@class paneflow.matcher
 ---@field match "any"|"id"|"name"|"uuid"|"under"
@@ -992,6 +995,12 @@ function buffer.unpack(b, offset, format) end
 ---@field same_slot boolean Whether the focus stayed in its place and moved to another pane of the group there
 ---@field type "pane.focused"
 
+---The list of configured plugins changed
+---Example: `{ generation = 3, payload = { generation = 3 }, seq = 42, source = "server", type = "plugins_changed" }`
+---@class paneflow.event.plugins_changed: paneflow.event
+---@field generation integer
+---@field type "plugins_changed"
+
 ---A place was removed from a tab.
 ---Example: `{ payload = {}, seq = 42, source = "session", type = "slot.closed", workspace_id = 1 }`
 ---@class paneflow.event.slot.closed: paneflow.event
@@ -1260,6 +1269,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "pane.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.closed)): boolean
 ---@overload fun(event: "pane.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.created)): boolean
 ---@overload fun(event: "pane.focused", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.pane.focused)): boolean
+---@overload fun(event: "plugins_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.plugins_changed)): boolean
 ---@overload fun(event: "slot.closed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.closed)): boolean
 ---@overload fun(event: "slot.created", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.slot.created)): boolean
 ---@overload fun(event: "surface.availability_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.surface.availability_changed)): boolean
@@ -1509,6 +1519,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { previous = "busy", state = "attention", tool = "claude" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.state_changed", workspace_id = 1 }`
 ---Example: `{ data = { activity_source = "declared", agent = { last_event_at_ms = 1763600000000, last_result = "Tests pass", pid = 4242, provider_session_id = "7d0c", source = "terminal", state = "finished", tool = "claude", updated_at_ms = 1763600000000 }, declared_status = nil, emitted_at_ms = 1763600000000, event_source = nil, exit_code = nil, facts = {}, foreground_runtime_id = nil, hook_payload = nil, kind = "ai.stop", notify = nil, outcome = "completed", pid = 4242, program_status_capable = false, program_status_reported = false, runtime_id = nil, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", status = "idle", title = nil, tool = "claude", tool_name = nil, type = "event", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "agent.projection", workspace_id = 1 }`
 ---Example: `{ data = { usage = { import = { files = 0, running = false }, ledger_revision = 3, plans = { { agent = "codex", config_dir = "/home/me/.codex", label = "Default", primary = { resets_at = 1763610000, used_percent = 12.5, window_secs = 18000 }, received_at_ms = 1763600000000, state = "reported", updated_at_ms = 1763600000000 } } } }, seq = 42, ts = 1763600000000, type = "usage.changed" }`
+---Example: `{ data = { generation = 3 }, seq = 42, ts = 1763600000000, type = "plugins_changed" }`
 ---Example: `{ data = { generation = 3, types = { "meter" } }, seq = 42, ts = 1763600000000, type = "surface_types_changed" }`
 ---Example: `{ data = { actions = 2, bindings = 1, errors = 1, found = true, ok = false, path = "/home/me/.paneflow/init.lua", problem = { file = "init.lua", line = 7, message = "unexpected symbol near 'end'", severity = "error" }, warnings = 0 }, seq = 42, ts = 1763600000000, type = "config.reloaded" }`
 ---Example: `{ data = { generation = 2, hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", revision = 4 }, seq = 42, ts = 1763600000000, type = "keymap_changed" }`
@@ -1524,7 +1535,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.availability_changed"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.size_changed"|"terminal.bell"|"terminal.clipboard_written"|"terminal.desktop_notification"|"terminal.progress_report"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"plugins_changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1585,6 +1596,14 @@ function paneflow.on(event, fn) end
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
 ---@field type "pane.focused"
 ---@field workspace_id? integer
+
+---The payload a connected client receives; a script does not hear it. The list of configured plugins changed Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ data = { generation = 3 }, seq = 42, ts = 1763600000000, type = "plugins_changed" }`
+---@class paneflow.sent.plugins_changed
+---@field data table
+---@field seq integer Position in the worker's log: consecutive from 1 for a worker start
+---@field ts integer Milliseconds since the Unix epoch when the worker appended it
+---@field type "plugins_changed"
 
 ---The payload a connected client receives; a script does not hear it. Sent after client.follow names the stream of the same name; the payload is one frame of that stream.
 ---Example: `{ id = 3, remaining_ms = 300000, requested_at_ms = 1763600000000, spec = { kind = "input", title = "Branch name" }, type = "requested" }`
@@ -2800,6 +2819,18 @@ paneflow.server.pairing.remove = function(params) end
 ---@return integer? code
 paneflow.server.pairing.set_relay = function(params) end
 
+---@class paneflow.server.plugin_restart.params
+---@field name string
+
+---@class paneflow.server.plugin_restart.result
+
+---Restart a plugin declared in the server configuration. Only callers on this machine may restart a plugin.
+---@param params paneflow.server.plugin_restart.params
+---@return paneflow.server.plugin_restart.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.plugin_restart = function(params) end
+
 ---@class paneflow.server.status.params
 
 ---@class paneflow.server.status.result
@@ -2817,13 +2848,15 @@ paneflow.server.pairing.set_relay = function(params) end
 ---@field listeners table[]
 ---@field pairing? table
 ---@field pid integer
+---@field plugins? table[]
+---@field plugins_generation? integer
 ---@field session_count integer
 ---@field sleep_after_ms integer
 ---@field started_at string
 ---@field uptime_ms integer
 ---@field version string
 
----Report the running server's identity, supported API revisions, listeners, configuration, sessions, uptime, and work counters.
+---Report the running server's identity, supported API revisions, listeners, configuration, plugins, sessions, uptime, and work counters.
 ---@param params paneflow.server.status.params?
 ---@return paneflow.server.status.result? result
 ---@return string? message
