@@ -45,6 +45,7 @@ pub mod server_copy;
 mod session_import;
 mod session_reports;
 pub mod snapshot_digest;
+mod ssh_reconnect;
 pub mod state;
 pub mod state_store;
 pub mod structural;

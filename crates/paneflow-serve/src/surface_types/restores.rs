@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use paneflow_api::methods::availability::{Availability, RESTORE_FAILED};
+use paneflow_api::methods::availability::{
+    Availability, REMOTE_CONNECTION_NEEDS_ANSWER, RESTORE_FAILED,
+};
 use paneflow_config::schema::SessionId;
 use paneflow_host::HostError;
 
@@ -83,7 +85,9 @@ impl Worker {
         over: impl FnOnce() + Send + Sync + 'static,
     ) {
         let over = Arc::new(WhenOver(Some(over)));
-        let _ = self.surfaces.restored.set(restored);
+        if self.surfaces.restored.set(restored).is_ok() {
+            self.core.host().resume_remote_closures();
+        }
         for (surface, session) in self.layout.terminals() {
             self.start_restoring(restored, surface, session, &over);
         }
@@ -104,6 +108,25 @@ impl Worker {
         }
     }
 
+    pub(crate) fn retry_saved_remote_with(
+        self: &Arc<Self>,
+        session: &SessionId,
+        asker: impl paneflow_host::ssh::Asker + 'static,
+    ) -> bool {
+        let Some((_, surface)) = self.layout.terminal_address(session.as_str()) else {
+            return false;
+        };
+        let needs_answer = self
+            .surfaces
+            .failed_restore(surface)
+            .is_some_and(|availability| availability.reason == REMOTE_CONNECTION_NEEDS_ANSWER);
+        if !needs_answer || !self.core.host().authorize_saved_reconnect(session, asker) {
+            return false;
+        }
+        self.came_back(surface, session.clone());
+        true
+    }
+
     fn start_restoring<T: Send + Sync + 'static>(
         self: &Arc<Self>,
         restored: Restored,
@@ -120,8 +143,7 @@ impl Worker {
             Restored::DrawnByTheServer => known.manifest.launch.drawn,
             Restored::Nothing => false,
         };
-        let on_another_host = known.manifest.launch.host.is_some();
-        if known.owned || known.live || on_another_host || !wanted {
+        if known.owned || known.live || !wanted {
             return;
         }
         if let Some(folder) = self.layout.folder_of_its_conversation(surface) {
@@ -185,6 +207,21 @@ impl Worker {
             }
             Err(error) => error,
         };
+        if host.saved_remote_needs_answer(session) {
+            self.surfaces.failed_restores().insert(
+                surface,
+                FailedRestore {
+                    session: session.clone(),
+                    availability: Availability::unavailable(
+                        REMOTE_CONNECTION_NEEDS_ANSWER,
+                        "Reconnect to answer the SSH question for this terminal.",
+                    ),
+                },
+            );
+            host.expect_restore(session, false);
+            self.show_availability();
+            return None;
+        }
         waiting.failures += 1;
         log::warn!(
             "paneflow-serve: session {session} did not start again (try {} of {TRIES}): {error}",

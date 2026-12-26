@@ -677,6 +677,26 @@ pub struct TrustFolderParams {
     pub folder: String,
 }
 
+pub const SESSION_RECONNECT: &str = "session.reconnect";
+
+method! {
+    Reconnect {
+        name: "session.reconnect",
+        summary: "Retry a remote terminal connection that needs an SSH answer.",
+        owner: Owner::Worker,
+        fallback: NO_FALLBACK,
+        audience: Audience::WindowOnly,
+        reply: Reply::Ready,
+        local: true,
+        notes: &[
+            "An SSH question is shown privately to the window that requests the retry.",
+        ],
+        params: SessionParams,
+        result: Fields,
+        examples: [({"session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"} => {"retrying": true})],
+    }
+}
+
 method! {
     SandboxTrustFolder {
         name: "sandbox.trust_folder",

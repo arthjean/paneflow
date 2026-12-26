@@ -105,7 +105,7 @@ struct Login {
     hint: String,
     questions: Questions,
     session: Mutex<Option<Arc<Session>>>,
-    needs_an_answer: Mutex<Option<String>>,
+    needs_an_answer: Mutex<Option<(usize, String)>>,
 }
 
 enum Attempt<T> {
@@ -197,8 +197,11 @@ impl Login {
         timeout: Duration,
         greet: Greet<'_, T>,
     ) -> io::Result<(T, StdioSession)> {
-        if let Some(reason) = lock(&self.needs_an_answer).clone() {
-            return Err(io::Error::other(reason));
+        let serial = self.questions.reconnect_serial();
+        if let Some((blocked, reason)) = lock(&self.needs_an_answer).as_ref()
+            && *blocked == serial
+        {
+            return Err(io::Error::other(reason.clone()));
         }
         let questions = Arc::new(LoginQuestions::new(
             self.questions.clone(),
@@ -213,7 +216,8 @@ impl Login {
                 Attempt::Dropped(error) => error,
                 Attempt::Failed(error) => {
                     if self.questions.stopped().is_none() {
-                        *lock(&self.needs_an_answer) = questions.failure();
+                        *lock(&self.needs_an_answer) =
+                            questions.failure().map(|reason| (serial, reason));
                     }
                     return Err(error);
                 }

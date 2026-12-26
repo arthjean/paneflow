@@ -615,6 +615,7 @@ impl Surfaces {
     }
 
     pub(crate) fn forget(&self, surface: u64) {
+        self.set_remote_outage(surface, None);
         let removed = self.live().remove(&surface);
         if let Some(Stage::Running(running)) = removed.map(|instance| instance.stage) {
             stop_running(&running);

@@ -4,7 +4,7 @@ use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Window, div,
 };
-use paneflow_api::methods::availability::Availability;
+use paneflow_api::methods::availability::{Availability, REMOTE_CONNECTION_NEEDS_ANSWER};
 use paneflow_config::schema::{DOCUMENT_SURFACE, SurfaceDefinition, TERMINAL_SURFACE};
 
 use crate::markdown::MarkdownView;
@@ -122,7 +122,10 @@ pub(crate) fn view_without_terminal<T: 'static>(
 
 pub(crate) fn hides_the_view(surface: &PaneSurface, availability: &Availability) -> bool {
     match surface {
-        PaneSurface::Terminal(_) => false,
+        PaneSurface::Terminal(_) => matches!(
+            availability.reason.as_str(),
+            "remote_connection_lost" | REMOTE_CONNECTION_NEEDS_ANSWER
+        ),
         PaneSurface::Markdown(_) => !availability.is_starting(),
         PaneSurface::Unsupported(_) => true,
     }

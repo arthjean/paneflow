@@ -133,6 +133,15 @@ impl Surfaces {
         if let Some(failed) = self.failed_restore(surface) {
             return Some(failed);
         }
+        if let Some(outage) = self
+            .remote_outages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&surface)
+            .cloned()
+        {
+            return Some(outage);
+        }
         if let Some(instance) = self.live().get(&surface) {
             return match &instance.stage {
                 Stage::Starting => instance.placed.then(Availability::starting),
@@ -142,6 +151,25 @@ impl Surfaces {
             };
         }
         self.outage_of(type_name)
+    }
+
+    pub(crate) fn set_remote_outage(&self, surface: u64, outage: Option<Availability>) -> bool {
+        let mut outages = self
+            .remote_outages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if outages.get(&surface) == outage.as_ref() {
+            return false;
+        }
+        match outage {
+            Some(outage) => {
+                outages.insert(surface, outage);
+            }
+            None => {
+                outages.remove(&surface);
+            }
+        }
+        true
     }
 
     pub(crate) fn ready(&self, surface: u64, type_name: &str) -> Result<Running, ServeError> {
@@ -265,7 +293,7 @@ impl Worker {
         self.show_availability();
     }
 
-    pub(super) fn show_availability(&self) {
+    pub(crate) fn show_availability(&self) {
         self.layout
             .refresh_views(&|events| self.log_layout_events(events));
     }

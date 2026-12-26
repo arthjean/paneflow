@@ -197,6 +197,7 @@ struct SessionRecord {
     resume_attempt: Option<ResumeAttemptReport>,
     far: Option<Arc<crate::far::Far>>,
     awaits_restore: bool,
+    remote_close_queued: bool,
 }
 
 impl SessionRecord {
@@ -220,6 +221,7 @@ impl SessionRecord {
             resume_attempt: None,
             far: None,
             awaits_restore: false,
+            remote_close_queued: false,
         }
     }
 
@@ -636,6 +638,15 @@ impl SessionHost {
 
     pub fn copies_budget(&self) -> Arc<paneflow_files::Budget> {
         Arc::clone(self.transfers.budget())
+    }
+
+    pub fn reconnect_far_terminal(
+        &self,
+        session: &SessionId,
+        asker: impl crate::ssh::Asker + 'static,
+    ) -> bool {
+        self.far_terminal(session)
+            .is_some_and(|far| far.reconnect_with(asker))
     }
 
     pub(crate) fn far_terminal(&self, session: &SessionId) -> Option<Arc<crate::far::Far>> {
@@ -1658,7 +1669,7 @@ impl SessionHost {
         let asked_from = self
             .sandbox_inherited_from(caller)
             .map(|inherited| PathBuf::from(inherited.folder_request()));
-        self.restart_staying_in(session, generation, resume, asked_from)
+        self.restart_staying_in(session, generation, resume, asked_from, None)
     }
 
     pub fn use_sandbox_helper(&self, helper: PathBuf) {
@@ -2018,6 +2029,13 @@ impl SessionHost {
     ) -> Result<crate::far::FarSession, crate::far::FarError> {
         let record = self.control_shared().known_host(self.home(), host)?;
         let opened = crate::far::Far::open(&self.machines, &record, self.home(), asked)?;
+        if let Err(error) = opened.terminal.save_record(self.home(), &session) {
+            opened.terminal.end();
+            return Err(HostError::Storage(format!(
+                "cannot save the location of remote terminal {session}: {error}"
+            ))
+            .into());
+        }
         opened.terminal.shown_by(self.weak_self(), session.clone());
         let request = CreateSession {
             session: Some(session),
@@ -2388,7 +2406,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
     ) -> Result<SessionSummary, HostError> {
-        self.restart_staying_in(session, generation, resume, None)
+        self.restart_staying_in(session, generation, resume, None, None)
     }
 
     fn restart_staying_in(
@@ -2397,6 +2415,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
         asked_from: Option<PathBuf>,
+        far: Option<Arc<crate::far::Far>>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
@@ -2423,7 +2442,7 @@ impl SessionHost {
                     requested,
                 });
             }
-            self.refuse_replacement(session, record, &current)?;
+            self.refuse_replacement(session, record, &current, far.as_deref())?;
             current
         };
         #[cfg(test)]
@@ -2505,7 +2524,7 @@ impl SessionHost {
                             requested: prior.generation,
                         });
                     }
-                    self.refuse_replacement(session, record, &current)
+                    self.refuse_replacement(session, record, &current, far.as_deref())
                 },
             )?;
             let record = sessions
@@ -2653,7 +2672,7 @@ impl SessionHost {
                 xt_checksum: settings.xt_checksum,
                 session: Some(guard.session.clone()),
                 program_resume: None,
-                far: None,
+                far: far.clone(),
                 sandbox,
                 drawn: drawn.clone(),
                 timings: self.timings,
@@ -2661,6 +2680,7 @@ impl SessionHost {
             };
             drop(guard);
             record.drawn = drawn;
+            record.far.clone_from(&far);
             record.launch = Some(PendingLaunch {
                 operation,
                 generation: next,
@@ -2733,11 +2753,15 @@ impl SessionHost {
         session: &SessionId,
         record: &SessionRecord,
         current: &SessionManifest,
+        far: Option<&crate::far::Far>,
     ) -> Result<(), HostError> {
+        if record.remote_close_queued {
+            return Err(HostError::SessionNotFound(session.clone()));
+        }
         if record.launch.is_some() {
             return Err(HostError::LaunchPending(session.clone()));
         }
-        if current.launch.host.is_some() && !record.is_live() {
+        if current.launch.host.as_deref() != far.map(crate::far::Far::record) && !record.is_live() {
             return Err(HostError::InvalidRequest(
                 "a terminal of another machine does not start again here; create a new one".into(),
             ));
@@ -3027,7 +3051,11 @@ impl SessionHost {
         }
     }
 
-    fn weak_self(&self) -> Weak<Self> {
+    pub(crate) fn machines(&self) -> &crate::far::Machines {
+        &self.machines
+    }
+
+    pub(crate) fn weak_self(&self) -> Weak<Self> {
         self.weak.clone()
     }
 
@@ -3452,6 +3480,23 @@ impl SessionHost {
                 .clone()
                 .filter(|runtime| runtime.owns_process() || runtime.unverified().is_some());
             let Some(runtime) = owned else {
+                if record.runtime.is_none()
+                    && record.far.is_none()
+                    && let Some(host) = &guard.launch.host
+                    && self
+                        .queue_saved_remote_close(session, host)
+                        .map_err(|error| {
+                            HostError::Storage(format!(
+                                "cannot record the remote terminal closing: {error}"
+                            ))
+                        })?
+                {
+                    record.remote_close_queued = true;
+                    guard.lifecycle = SessionLifecycle::Failed {
+                        reason: "The remote terminal was closed here.".into(),
+                    };
+                    guard.updated_at_ms = now_ms();
+                }
                 if record.runtime.is_none() {
                     if matches!(guard.lifecycle, SessionLifecycle::Unverified { .. })
                         && guard.host_instance == *self.instance()
@@ -4380,7 +4425,7 @@ impl SessionHost {
         } else {
             Ok(())
         };
-        let outcome = saved.and_then(|()| self.shutdown_until(admits, limit()));
+        let outcome = saved.and_then(|()| self.shutdown_until(admits, limit(), save_first));
         if outcome.is_err() {
             self.enter_shutdown_step(None);
         }
@@ -4422,6 +4467,7 @@ impl SessionHost {
         &self,
         admits: impl FnOnce(usize) -> Result<(), HostError>,
         deadline: Instant,
+        preserve_remote: bool,
     ) -> Result<ShutdownReport, HostError> {
         let owned = {
             let mut sessions = self.lock_sessions();
@@ -4439,6 +4485,9 @@ impl SessionHost {
             self.shutdown_attempts.fetch_add(1, Ordering::AcqRel);
             for record in sessions.values_mut() {
                 record.awaits_restore = false;
+                if preserve_remote && let Some(far) = &record.far {
+                    far.leave();
+                }
             }
             owned
         };

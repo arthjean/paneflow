@@ -120,6 +120,13 @@ pub trait WorkerLane: Send + Sync {
 
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;
 
+    fn remote_availability(
+        &self,
+        _session: &paneflow_config::schema::SessionId,
+        _availability: Option<paneflow_api::methods::availability::Availability>,
+    ) {
+    }
+
     fn handle_binding(
         &self,
         caller: &LaneCaller<'_>,

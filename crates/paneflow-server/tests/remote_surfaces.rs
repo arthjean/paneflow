@@ -151,6 +151,14 @@ fn overheard(address: String) -> (String, Heard) {
 type Cut = Arc<Mutex<Vec<TcpStream>>>;
 
 fn relayed(address: String, newest: Option<u32>) -> (String, Heard, Cut) {
+    relayed_while(address, newest, Arc::default())
+}
+
+fn relayed_while(
+    address: String,
+    newest: Option<u32>,
+    offline: Arc<AtomicBool>,
+) -> (String, Heard, Cut) {
     let open = Cut::default();
     let kept = Arc::clone(&open);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -160,11 +168,16 @@ fn relayed(address: String, newest: Option<u32>) -> (String, Heard, Cut) {
     let named = shown.clone();
     std::thread::spawn(move || {
         for mut near in listener.incoming().flatten() {
+            let mut active = kept.lock().unwrap();
+            if offline.load(Ordering::Acquire) {
+                continue;
+            }
             let Ok(mut far) = TcpStream::connect(&address) else {
                 continue;
             };
             let (back, to_far) = (far.try_clone().unwrap(), near.try_clone().unwrap());
-            kept.lock().unwrap().push(near.try_clone().unwrap());
+            active.push(near.try_clone().unwrap());
+            drop(active);
             let answers = Arc::clone(&answers);
             let names = (named.clone(), address.clone());
             std::thread::spawn(move || {
@@ -606,9 +619,94 @@ fn a_host_of_an_older_revision_runs_the_surface_and_closes_it() {
 }
 
 #[test]
-fn a_cut_connection_ends_the_remote_terminal_and_leaves_the_local_one() {
+fn a_cut_connection_keeps_both_terminals_and_delivers_the_far_output() {
     let (near, far) = (Machine::start(&[]), Machine::listening());
-    let (address, _, open) = relayed(far.address(), None);
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, local) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
+    );
+    let remote = &created["session"];
+    let mut stream = client.follow(remote);
+    let far_terminal = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true)
+        .unwrap();
+    let far_session = far_terminal["session"].clone();
+    let pid = far_terminal["pid"].as_u64().expect("the far shell PID");
+    let mut far_client = Client::of(&far);
+    far_client.type_in(&far_session, "echo before-the-cut");
+    shows(&mut stream, "before-the-cut");
+    {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+    wait_for(
+        "the remote pane to show its connection error and retry time",
+        || {
+            client.surfaces(workspace).iter().find_map(|shown| {
+                let availability = &shown["availability"];
+                (shown["surface_id"] == created["surface_id"]
+                    && availability["reason"] == "remote_connection_lost"
+                    && availability["retry_at"]
+                        .as_str()
+                        .is_some_and(|at| at.ends_with('Z')))
+                .then_some(())
+            })
+        },
+    );
+    far_client.type_in(&far_session, "echo after-the-cut");
+    offline.store(false, Ordering::Release);
+    shows(&mut stream, "after-the-cut");
+    wait_for(
+        "the active remote pane to clear its connection error",
+        || {
+            client.surfaces(workspace).iter().find_map(|shown| {
+                (shown["surface_id"] == created["surface_id"] && shown["availability"].is_null())
+                    .then_some(())
+            })
+        },
+    );
+    assert!(
+        near.sessions()
+            .iter()
+            .any(|row| row["session"] == *remote && row["live"] == true)
+    );
+    assert_eq!(
+        near.sessions()
+            .iter()
+            .filter(|row| row["live"] == true)
+            .count(),
+        2
+    );
+    let reopened = far.sessions();
+    assert!(
+        reopened
+            .iter()
+            .any(|row| row["session"] == far_session && row["pid"] == pid && row["live"] == true)
+    );
+    client.call("session.stop", json!({"session": remote}));
+    wait_for("the remote terminal to stop", || {
+        far.sessions()
+            .iter()
+            .all(|row| row["live"] == false)
+            .then_some(())
+    });
+}
+
+#[test]
+fn closing_a_terminal_during_a_cut_reaches_its_host_when_it_returns() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
     let mut client = Client::of(&near);
     let host = client.save_host("lab", &format!("ws://{address}"));
     let (_, local) = client.open_workspace(near.home.path());
@@ -616,20 +714,94 @@ fn a_cut_connection_ends_the_remote_terminal_and_leaves_the_local_one() {
         "surface.create",
         json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
     );
-    let mut stream = client.follow(&created["session"]);
-    for connection in open.lock().unwrap().iter() {
-        let _ = connection.shutdown(Shutdown::Both);
+    {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
     }
-    shows(&mut stream, "The connection to lab was lost.");
-    wait_for("the end of the remote terminal", || {
-        let rows = near.sessions();
-        let ended = |session: &Value| {
-            rows.iter()
-                .any(|row| row["session"] == *session && row["live"] == false)
-        };
-        ended(&created["session"]).then_some(())
-    });
+
+    client.call("session.stop", json!({"session": created["session"]}));
+    assert!(far.sessions().iter().any(|row| row["live"] == true));
+    offline.store(false, Ordering::Release);
+    wait_for(
+        "the closed terminal and its workspace to disappear on the far host",
+        || {
+            (far.sessions().iter().all(|row| row["live"] == false) && far_workspaces(&far) == 0)
+                .then_some(())
+        },
+    );
     assert!(near.sessions().iter().any(|row| row["live"] == true));
+}
+
+#[test]
+fn a_closed_terminal_is_stopped_after_the_local_server_restarts_during_the_cut() {
+    check_saved_close(false);
+}
+
+#[test]
+fn a_terminal_closed_during_a_disconnected_restore_still_stops_remotely() {
+    check_saved_close(true);
+}
+
+fn check_saved_close(close_after_restart: bool) {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (_, local) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
+    );
+    let far_id = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true)
+        .expect("the relayed session")["session"]
+        .clone();
+    let _ = Client::of(&far).open_workspace(far.home.path());
+    let other = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true && row["session"] != far_id)
+        .expect("the independent session")["session"]
+        .clone();
+    {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+
+    if !close_after_restart {
+        client.call("session.stop", json!({"session": created["session"]}));
+    }
+    client.call("server.stop", json!({}));
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    assert!(is_live(&far, &far_id));
+    if close_after_restart {
+        let mut client = Client::of(&near);
+        wait_for("the saved pane to report its failed remote restore", || {
+            let shown = client.call(
+                "surface.describe",
+                json!({"surface_id": created["surface_id"]}),
+            );
+            (shown["surface"]["availability"]["reason"] == "restore_failed").then_some(())
+        });
+        client.call("session.stop", json!({"session": created["session"]}));
+    }
+    offline.store(false, Ordering::Release);
+    wait_for("the saved close to reach the original process", || {
+        (!is_live(&far, &far_id)).then_some(())
+    });
+    assert!(is_live(&far, &other));
 }
 
 fn forwarded(control: &mut Control, client: &str, method: &str, payload: Value) -> Value {
@@ -991,7 +1163,7 @@ fn a_stopped_server_leaves_no_terminal_on_its_hosts() {
 }
 
 #[test]
-fn a_restart_brings_back_the_local_terminal_and_never_starts_the_remote_one_here() {
+fn a_saved_restart_recovers_the_same_remote_terminal_without_starting_it_locally() {
     let (mut near, far) = (Machine::start(&[]), Machine::listening());
     let mut client = Client::of(&near);
     let host = client.save_host("lab", &format!("ws://{}", far.address()));
@@ -1000,27 +1172,117 @@ fn a_restart_brings_back_the_local_terminal_and_never_starts_the_remote_one_here
         "surface.create",
         json!({"variant": "terminal.shell", "host": host, "surface_id": local}),
     );
+    let remote = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true)
+        .unwrap();
+    let far_id = remote["session"].clone();
+    let far_pid = remote["pid"].as_u64().expect("the far shell PID");
+    client.call("server.stop", json!({}));
     drop(client);
     let child = near.server.child.take().unwrap();
     assert!(stop_child(near.home.path(), child));
     near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
     let mut client = Client::of(&near);
-    wait_for("the local terminal", || {
-        near.sessions()
+    wait_for("the local shell and the recovered remote terminal", || {
+        let rows = near.sessions();
+        let local_shells = rows
             .iter()
-            .any(|row| row["live"] == true)
-            .then_some(())
+            .filter(|row| row["pid"].is_u64() && row["live"] == true);
+        (local_shells.count() == 1
+            && rows
+                .iter()
+                .any(|row| row["session"] == created["session"] && row["live"] == true))
+        .then_some(())
     });
-    std::thread::sleep(Duration::from_secs(3));
-    let rows = near.sessions();
-    let live = rows.iter().filter(|row| row["live"] == true).count();
-    assert_eq!(live, 1, "{rows:?}");
+    let mut stream = client.follow(&created["session"]);
+    Client::of(&far).type_in(&far_id, "echo after-local-restart");
+    shows(&mut stream, "after-local-restart");
+    assert!(
+        far.sessions().iter().any(|row| {
+            row["session"] == far_id && row["pid"] == far_pid && row["live"] == true
+        })
+    );
     let shown = client.surfaces(workspace);
     let remote = shown
         .iter()
         .find(|surface| surface["surface_id"] == created["surface_id"])
         .unwrap_or_else(|| panic!("{shown:?}"));
     assert!(!remote.to_string().contains("restore_failed"), "{remote}");
+}
+
+#[test]
+fn the_near_terminal_recovers_a_fresh_screen_after_the_far_server_restarts() {
+    check_far_screen_after_restart(true);
+}
+
+#[test]
+fn the_near_terminal_recovers_when_its_far_server_stops_while_connected() {
+    check_far_screen_after_restart(false);
+}
+
+fn check_far_screen_after_restart(cut_first: bool) {
+    let (near, mut far) = (Machine::start(&[]), Machine::listening());
+    let far_address = far.address();
+    let listen = format!("tcp://{far_address}");
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far_address, None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &address, far.home.path());
+    let remote = far
+        .sessions()
+        .into_iter()
+        .find(|row| row["live"] == true)
+        .expect("the far shell")["session"]
+        .clone();
+    let mut existing = client.follow(&created["session"]);
+    Client::of(&far).type_in(&remote, "echo before-far-server-restart");
+    shows(&mut existing, "before-far-server-restart");
+    if cut_first {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+
+    Client::of(&far).call("server.stop", json!({}));
+    let child = far.server.child.take().unwrap();
+    assert!(stop_child(far.home.path(), child));
+    far.server = serve(
+        far.home.path(),
+        &server_executable(),
+        &["--restore", "--allow-anonymous", "--extra-listen", &listen],
+    );
+    wait_for(
+        "the far shell to restart under its original session",
+        || is_live(&far, &remote).then_some(()),
+    );
+    let mut far_client = Client::of(&far);
+    far_client.type_in(&remote, "echo after-far-server-restart");
+    wait_for("the new text on the far server", || {
+        far_client
+            .typed_in(&json!({"session": remote}))
+            .contains("after-far-server-restart")
+            .then_some(())
+    });
+    offline.store(false, Ordering::Release);
+    wait_for("the same near pane to show the renewed far screen", || {
+        client
+            .typed_in(&created)
+            .contains("after-far-server-restart")
+            .then_some(())
+    });
+    assert!(is_live(&near, &created["session"]));
+    wait_for(
+        "the existing near stream to request a fresh screen",
+        || match existing.read(Duration::from_millis(250)) {
+            StreamRead::Closed(Some((paneflow_wire::data::CLOSE_RECONNECT, _))) => Some(()),
+            StreamRead::Idle | StreamRead::Bytes(_) => None,
+            result => panic!("unexpected end of the near terminal stream: {result:?}"),
+        },
+    );
 }
 
 fn far_workspaces(machine: &Machine) -> usize {

@@ -2362,7 +2362,11 @@ fn a_queued_create_returns_shutting_down_as_soon_as_shutdown_begins() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert!(!ninth.is_finished(), "the create is queued");
-    let _ = host.shutdown_until(|_| Ok(()), Instant::now() + Duration::from_millis(500));
+    let _ = host.shutdown_until(
+        |_| Ok(()),
+        Instant::now() + Duration::from_millis(500),
+        false,
+    );
     let (result, waited) = ninth.join().unwrap();
     assert!(
         matches!(&result, Err(HostError::ShuttingDown)),

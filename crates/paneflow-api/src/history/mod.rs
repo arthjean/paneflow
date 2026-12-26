@@ -26,6 +26,7 @@ mod pointer_input;
 mod ports;
 mod program_records;
 mod remote_surfaces;
+mod remote_terminal_retry;
 mod repeated_takes;
 mod retry_keys;
 mod saved_layout;
@@ -44,7 +45,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = file_viewer::REVISION;
+pub const API_REVISION: u32 = remote_terminal_retry::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -277,6 +278,7 @@ impl History {
                 plugin_lifecycle::revision(),
                 file_browser::revision(),
                 file_viewer::revision(),
+                remote_terminal_retry::revision(),
             ],
         }
     }

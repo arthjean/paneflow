@@ -8,6 +8,7 @@ pub const RESTORE_FAILED: &str = "restore_failed";
 pub const TYPE_MISSING: &str = "type_missing";
 pub const STILL_ENDING: &str = "still_ending";
 pub const TYPE_BUSY: &str = "type_busy";
+pub const REMOTE_CONNECTION_NEEDS_ANSWER: &str = "remote_connection_needs_answer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

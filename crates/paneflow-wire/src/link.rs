@@ -23,8 +23,6 @@ pub const TIMED_OUT: &str = "timeout";
 pub const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 pub const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
 
-const RECONNECT_FIRST: Duration = Duration::from_millis(250);
-const RECONNECT_CEILING: Duration = Duration::from_secs(5);
 const READ_SLICE: Duration = Duration::from_secs(1);
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 const CLOSE_DEADLINE: Duration = Duration::from_millis(500);
@@ -32,6 +30,32 @@ const OPEN_DEADLINE: Duration = Duration::from_secs(10);
 const REFUSED_FIRST_PAUSE: Duration = Duration::from_millis(10);
 const REFUSED_PAUSE_CEILING: Duration = Duration::from_millis(320);
 const RESEND_ANSWER_MARGIN: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+pub struct ReconnectBackoff {
+    first: Duration,
+    ceiling: Duration,
+}
+
+impl ReconnectBackoff {
+    pub fn new(first: Duration, ceiling: Duration) -> Self {
+        let first = first.max(Duration::from_millis(1));
+        Self {
+            first,
+            ceiling: ceiling.max(first),
+        }
+    }
+
+    fn after(self, delay: Duration) -> Duration {
+        delay.saturating_mul(2).min(self.ceiling)
+    }
+}
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self::new(Duration::from_millis(250), Duration::from_secs(5))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LinkHello {
@@ -336,10 +360,12 @@ struct State {
     follows: Vec<(String, Value)>,
     closed: bool,
     generation: u64,
+    retry_at: Option<Instant>,
+    retry_now: bool,
 }
 
 struct Inner {
-    reconnect: bool,
+    reconnect: Option<ReconnectBackoff>,
     endpoint: Endpoint,
     hello: LinkHello,
     state: Mutex<State>,
@@ -442,7 +468,16 @@ impl Link {
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
-        Self::connect(endpoint.into(), hello, handler, true)
+        Self::open_with_backoff(endpoint, hello, ReconnectBackoff::default(), handler)
+    }
+
+    pub fn open_with_backoff(
+        endpoint: impl Into<Endpoint>,
+        hello: LinkHello,
+        backoff: ReconnectBackoff,
+        handler: impl Fn(&Link, LinkEvent) + Send + 'static,
+    ) -> Result<Self, LinkError> {
+        Self::connect(endpoint.into(), hello, handler, Some(backoff))
     }
 
     pub fn open_once(
@@ -450,14 +485,14 @@ impl Link {
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
-        Self::connect(endpoint.into(), hello, handler, false)
+        Self::connect(endpoint.into(), hello, handler, None)
     }
 
     fn connect(
         endpoint: Endpoint,
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
-        reconnect: bool,
+        reconnect: Option<ReconnectBackoff>,
     ) -> Result<Self, LinkError> {
         let (events, received) = channel();
         let link = Self {
@@ -623,6 +658,18 @@ impl Link {
         lock(&self.inner.state).connection.is_some()
     }
 
+    pub fn next_reconnect(&self) -> Option<Instant> {
+        lock(&self.inner.state).retry_at
+    }
+
+    pub fn reconnect_now(&self) {
+        let mut state = lock(&self.inner.state);
+        if state.connection.is_none() && !state.closed {
+            state.retry_now = true;
+            self.inner.changed.notify_all();
+        }
+    }
+
     pub fn connections(&self) -> u64 {
         lock(&self.inner.state).generation
     }
@@ -685,6 +732,7 @@ impl Link {
         if !keeps_keys {
             state.keys += 1;
         }
+        state.retry_at = None;
         state.connection = Some(Connection {
             outgoing,
             peer,
@@ -829,7 +877,7 @@ impl Link {
             }
         }
         let closed = state.closed;
-        if !self.inner.reconnect {
+        if self.inner.reconnect.is_none() {
             state.closed = true;
         }
         self.inner.changed.notify_all();
@@ -838,20 +886,35 @@ impl Link {
         if !closed {
             self.emit(LinkEvent::Disconnected);
         }
-        !closed && self.inner.reconnect
+        !closed && self.inner.reconnect.is_some()
     }
 
     fn reconnect(self) {
-        let mut delay = RECONNECT_FIRST;
+        let Some(backoff) = self.inner.reconnect else {
+            return;
+        };
+        let mut delay = backoff.first;
         loop {
-            std::thread::sleep(delay);
-            delay = (delay * 2).min(RECONNECT_CEILING);
-            let token = {
-                let state = lock(&self.inner.state);
-                if state.closed {
-                    return;
-                }
-                (!state.token.is_empty()).then(|| state.token.clone())
+            let mut state = lock(&self.inner.state);
+            if state.closed {
+                return;
+            }
+            state.retry_at = Some(Instant::now() + delay);
+            let (mut state, _) = self
+                .inner
+                .changed
+                .wait_timeout_while(state, delay, |state| !state.closed && !state.retry_now)
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                return;
+            }
+            let token = (!state.token.is_empty()).then(|| state.token.clone());
+            let retry_now = std::mem::take(&mut state.retry_now);
+            drop(state);
+            delay = if retry_now {
+                backoff.first
+            } else {
+                backoff.after(delay)
             };
             let hello = self.inner.hello.message(token.as_deref());
             let greeted = greet(&self.inner.endpoint, &hello);
@@ -1105,7 +1168,7 @@ impl Link {
             && let Some(lost) = sent.filter(|sent| {
                 request.key.is_some()
                     && sent.revision >= RETRY_KEYS_REVISION
-                    && self.inner.reconnect
+                    && self.inner.reconnect.is_some()
             })
             && self.reconnected_with_the_same_keys(lost, resend_by)
             && started.elapsed() < lost.keys_last / 2
@@ -1233,6 +1296,7 @@ impl Link {
     pub fn close(&self) {
         let mut state = lock(&self.inner.state);
         state.closed = true;
+        state.retry_at = None;
         if let Some(connection) = state.connection.take() {
             close_after_what_waits(&connection.outgoing);
             connection.peer.break_off();

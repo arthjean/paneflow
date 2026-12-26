@@ -443,6 +443,19 @@ impl WorkerLane for ControlLane {
         self.worker.upgrade()?.layout.terminal_address(session)
     }
 
+    fn remote_availability(
+        &self,
+        session: &paneflow_config::schema::SessionId,
+        availability: Option<paneflow_api::methods::availability::Availability>,
+    ) {
+        if let Some(worker) = self.worker.upgrade()
+            && let Some((_, surface)) = worker.layout.terminal_address(session.as_str())
+            && worker.surfaces.set_remote_outage(surface, availability)
+        {
+            worker.show_availability();
+        }
+    }
+
     fn handle_binding(
         &self,
         caller: &LaneCaller<'_>,

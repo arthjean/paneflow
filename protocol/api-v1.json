@@ -31299,6 +31299,48 @@
       "summary": "List the key bindings init.lua declared and the keys it unbound, for the window to apply."
     },
     {
+      "audience": "window_only",
+      "examples": [
+        {
+          "params": {
+            "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"
+          },
+          "result": {
+            "retrying": true
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "session.reconnect",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Fields",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Retry a remote terminal connection that needs an SSH answer."
+    },
+    {
       "audience": "anyone",
       "examples": [
         {

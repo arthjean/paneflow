@@ -1,8 +1,8 @@
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, StyleRefinement, Styled, Subscription, div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, StyleRefinement, Styled, Subscription, div,
 };
-use paneflow_api::methods::availability::Availability;
+use paneflow_api::methods::availability::{Availability, REMOTE_CONNECTION_NEEDS_ANSWER};
 
 use crate::markdown::MarkdownView;
 use crate::pane_group::PaneGroup;
@@ -121,12 +121,45 @@ impl Pane {
 
     pub(crate) fn render_content(&self, cx: &App) -> AnyElement {
         if let Some(availability) = &self.availability {
+            let mut notice = crate::surface_ui::availability_notice(availability);
+            if availability.reason == REMOTE_CONNECTION_NEEDS_ANSWER
+                && let Some(view) = self.surface.as_terminal()
+            {
+                let session = view.read(cx).terminal.session_id.clone();
+                notice = notice.child(
+                    crate::settings::components::secondary_button(
+                        format!("reconnect-terminal-{session}"),
+                        "Reconnect",
+                        crate::theme::active_palette(),
+                        move |_, _, cx| {
+                            let session = session.clone();
+                            cx.background_spawn(async move {
+                                let Some(endpoint) = crate::control_link::current_endpoint() else {
+                                    return;
+                                };
+                                if let Err(error) = crate::control_link::request(
+                                    &endpoint,
+                                    "session.reconnect",
+                                    serde_json::json!({"session": session}),
+                                    std::time::Duration::from_secs(5),
+                                ) {
+                                    log::warn!(
+                                        "paneflow: reconnect could not be requested: {error}"
+                                    );
+                                }
+                            })
+                            .detach();
+                        },
+                    )
+                    .debug_selector(|| "remote-terminal-reconnect".into()),
+                );
+            }
             return div()
                 .debug_selector(|| "unavailable-surface".into())
                 .track_focus(&self.focus_handle(cx))
                 .size_full()
                 .flex()
-                .child(crate::surface_ui::availability_notice(availability))
+                .child(notice)
                 .into_any_element();
         }
         match &self.surface {

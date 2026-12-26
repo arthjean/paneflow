@@ -408,6 +408,21 @@ impl OutputStream {
         self.sealed_output().file.damage();
     }
 
+    pub(crate) fn invalidate_screen(&self) {
+        let mut state = self.lock();
+        let Some(tail) = state.tail.as_ref() else {
+            return;
+        };
+        let capacity = tail.capacity();
+        state.end_offset = state.end_offset.saturating_add(1);
+        state.tail = Some(OutputTail::starting_at(state.end_offset, capacity));
+        state.sealed = None;
+        state.inband.clear();
+        state.publications += 1;
+        drop(state);
+        self.changed.notify_all();
+    }
+
     pub fn finish(&self) {
         let mut state = self.lock();
         state.live = false;

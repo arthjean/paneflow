@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -87,12 +87,20 @@ struct Inner {
     asker: Box<dyn Asker>,
     settled: AtomicBool,
     unanswered: AtomicBool,
+    reconnect_asker: Mutex<Option<Box<dyn Asker>>>,
+    reconnect_serial: AtomicUsize,
     stop: Mutex<Option<Stop>>,
     missing_at: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
 pub struct Questions(Arc<Inner>);
+
+impl fmt::Debug for Questions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Questions(..)")
+    }
+}
 
 impl Questions {
     pub fn to(asker: impl Asker + 'static) -> Self {
@@ -101,6 +109,8 @@ impl Questions {
             asker: Box::new(asker),
             settled: AtomicBool::new(false),
             unanswered: AtomicBool::new(false),
+            reconnect_asker: Mutex::default(),
+            reconnect_serial: AtomicUsize::new(0),
             stop: Mutex::new(None),
             missing_at: Mutex::new(None),
         }))
@@ -141,6 +151,20 @@ impl Questions {
         self.0.unanswered.load(Ordering::Acquire)
     }
 
+    pub(crate) fn offer_reconnect(&self, asker: impl Asker + 'static) -> bool {
+        let mut offered = lock(&self.0.reconnect_asker);
+        if !self.0.unanswered.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        *offered = Some(Box::new(asker));
+        self.0.reconnect_serial.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    pub(super) fn reconnect_serial(&self) -> usize {
+        self.0.reconnect_serial.load(Ordering::Acquire)
+    }
+
     pub fn note_missing(&self, address: &str) {
         *lock(&self.0.missing_at) = Some(address.to_owned());
     }
@@ -151,7 +175,12 @@ impl Questions {
 
     pub fn put(&self, question: &Question, abandoned: &dyn Fn() -> bool) -> Answer {
         let answer = if self.0.settled.load(Ordering::Acquire) {
-            Unattended.ask(question, &|| false)
+            let offered = lock(&self.0.reconnect_asker).take();
+            match offered.map(|asker| asker.ask(question, abandoned)) {
+                Some(Answer::Given(value)) => Answer::Given(value),
+                Some(Answer::Unavailable(message)) => Answer::Unavailable(message),
+                Some(Answer::Refused) | None => Answer::Unavailable(UNATTENDED.into()),
+            }
         } else {
             self.0
                 .asker
@@ -383,6 +412,44 @@ fn printable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settled_ssh_connection_asks_once_after_an_explicit_retry() {
+        struct Counted(Arc<AtomicUsize>);
+        impl Asker for Counted {
+            fn ask(&self, _: &Question, _: &dyn Fn() -> bool) -> Answer {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Answer::Given(Secret::new("fixture answer".into()))
+            }
+        }
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let questions = Questions::to(Counted(Arc::clone(&asked)));
+        questions.settle();
+        let prompt = Question {
+            kind: QuestionKind::Secret,
+            destination: "lab".into(),
+            text: "Password:".into(),
+            after_a_cut: false,
+        };
+        assert!(!questions.offer_reconnect(Counted(Arc::clone(&asked))));
+        assert!(matches!(
+            questions.put(&prompt, &|| false),
+            Answer::Unavailable(_)
+        ));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(questions.offer_reconnect(Counted(Arc::clone(&asked))));
+        assert!(!questions.offer_reconnect(Counted(Arc::clone(&asked))));
+        assert!(matches!(
+            questions.put(&prompt, &|| false),
+            Answer::Given(_)
+        ));
+        assert!(matches!(
+            questions.put(&prompt, &|| false),
+            Answer::Unavailable(_)
+        ));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn only_a_lasting_password_waits_for_another_login() {

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,8 @@ use paneflow_api::methods::hosts::Host;
 use paneflow_config::schema::SessionId;
 use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream};
 use paneflow_wire::data::{DataStream, InbandScanner, Piece, StreamRead, Ticket};
-use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
+use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello, ReconnectBackoff};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agent::AgentEvent;
@@ -23,6 +24,7 @@ use crate::ssh::Questions;
 use crate::worker_lane::ERR_NOT_FOUND;
 
 mod heard;
+mod records;
 mod relay;
 mod terminal;
 
@@ -31,6 +33,8 @@ pub(crate) use terminal::{FarChild, FarPty};
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_SLICE: Duration = Duration::from_millis(250);
+const RECONNECT_FIRST: Duration = Duration::from_secs(1);
+const RECONNECT_CEILING: Duration = Duration::from_secs(30);
 const AGENT_FOLLOW: &str = "agent.follow";
 const TERMINAL_TYPE: &str = "terminal";
 const NEW_WORKSPACE: u64 = 1 << 52;
@@ -134,13 +138,13 @@ pub struct Machine {
     record: String,
     label: String,
     link: Link,
+    questions: Questions,
     revision: u32,
     windows: bool,
     host_id: Option<String>,
     workspace: Mutex<Option<u64>>,
     terminals: Arc<Terminals>,
     opening: AtomicUsize,
-    lost: Arc<AtomicBool>,
     relays: Arc<Relays>,
 }
 
@@ -195,6 +199,7 @@ impl Drop for Opening<'_> {
 struct Known {
     machine: Weak<Machine>,
     failed: Option<(Instant, FarError)>,
+    questions: Option<Questions>,
 }
 
 #[derive(Debug, Default)]
@@ -202,6 +207,7 @@ pub struct Machines {
     known: Mutex<HashMap<String, Arc<Mutex<Known>>>>,
     host_ids: Mutex<HashMap<String, String>>,
     relays: Arc<Relays>,
+    saved_closures: OnceLock<Option<std::thread::Thread>>,
 }
 
 impl Machines {
@@ -210,7 +216,7 @@ impl Machines {
         let slot = Arc::clone(lock(&self.known).entry(record.id.clone()).or_default());
         let mut held = lock(&slot);
         let connected = held.machine.upgrade();
-        if let Some(machine) = connected.filter(|machine| machine.is_connected()) {
+        if let Some(machine) = connected.filter(|machine| !machine.link.is_closed()) {
             return Ok(machine);
         }
         if let Some((at, error)) = &held.failed
@@ -218,7 +224,14 @@ impl Machines {
         {
             return Err(error.clone());
         }
-        let machine = match Machine::open(record, home, &self.relays) {
+        let questions = held
+            .questions
+            .get_or_insert_with(Questions::unattended)
+            .clone();
+        if questions.went_unanswered() {
+            return Err(FarError::unreachable(crate::ssh::UNATTENDED));
+        }
+        let machine = match Machine::open(record, home, &self.relays, &questions) {
             Ok(machine) => Arc::new(machine),
             Err(error) => {
                 held.failed = Some((Instant::now(), error.clone()));
@@ -229,7 +242,36 @@ impl Machines {
             lock(&self.host_ids).insert(record.id.clone(), id.clone());
         }
         held.machine = Arc::downgrade(&machine);
+        held.questions = None;
         Ok(machine)
+    }
+
+    pub(crate) fn saved_remote_needs_answer(&self, record: &str) -> bool {
+        let slot = lock(&self.known).get(record).cloned();
+        slot.and_then(|slot| {
+            slot.try_lock().ok().map(|held| {
+                held.questions
+                    .as_ref()
+                    .is_some_and(Questions::went_unanswered)
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    pub(crate) fn authorize_saved_reconnect(
+        &self,
+        record: &str,
+        asker: impl crate::ssh::Asker + 'static,
+    ) -> bool {
+        let Some(slot) = lock(&self.known).get(record).cloned() else {
+            return false;
+        };
+        let Ok(held) = slot.try_lock() else {
+            return false;
+        };
+        held.questions
+            .as_ref()
+            .is_some_and(|questions| questions.offer_reconnect(asker))
     }
 
     pub(crate) fn wait_for_closed_terminals(&self, until: Instant) {
@@ -255,31 +297,36 @@ impl Machines {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Remote {
     session: String,
     surface: Option<u64>,
+    workspace: Option<u64>,
 }
 
 impl Machine {
-    fn open(record: &Host, home: &std::path::Path, relays: &Arc<Relays>) -> Result<Self, FarError> {
+    fn open(
+        record: &Host,
+        home: &std::path::Path,
+        relays: &Arc<Relays>,
+        questions: &Questions,
+    ) -> Result<Self, FarError> {
         let terminals: Arc<Terminals> = Arc::default();
-        let lost = Arc::new(AtomicBool::new(false));
-        let (link, _, _) =
-            crate::remote::connect(record, home, &Questions::unattended(), |endpoint| {
-                let terminals = Arc::clone(&terminals);
-                let lost = Arc::clone(&lost);
-                Link::open_once(
-                    endpoint,
-                    LinkHello::new(
-                        CLIENT_KIND,
-                        &crate::machine::name(),
-                        env!("CARGO_PKG_VERSION"),
-                    ),
-                    move |_, event| hear(&terminals, &lost, event),
-                )
-                .map_err(|error| error.to_string())
-            })
-            .map_err(FarError::unreachable)?;
+        let (link, _, _) = crate::remote::connect(record, home, questions, |endpoint| {
+            let terminals = Arc::clone(&terminals);
+            Link::open_with_backoff(
+                endpoint,
+                LinkHello::new(
+                    CLIENT_KIND,
+                    &crate::machine::name(),
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                ReconnectBackoff::new(RECONNECT_FIRST, RECONNECT_CEILING),
+                move |_, event| hear(&terminals, event),
+            )
+            .map_err(|error| error.to_string())
+        })
+        .map_err(FarError::unreachable)?;
         let label = record.label.clone();
         let revision = link
             .revision()
@@ -303,16 +350,16 @@ impl Machine {
                 .is_some_and(|platform| platform.starts_with("windows")),
             host_id: status["host_id"].as_str().and_then(heard::token),
             link,
+            questions: questions.clone(),
             workspace: Mutex::new(None),
             terminals,
             opening: AtomicUsize::new(0),
-            lost,
             relays: Arc::clone(relays),
         })
     }
 
     fn is_connected(&self) -> bool {
-        !self.lost.load(Ordering::Acquire) && self.link.is_connected()
+        self.link.is_connected()
     }
 
     fn call(&self, method: &str, payload: Value) -> Result<Value, FarError> {
@@ -388,6 +435,7 @@ impl Machine {
         Ok(Remote {
             session: session.to_owned(),
             surface: None,
+            workspace: None,
         })
     }
 
@@ -422,6 +470,7 @@ impl Machine {
             Ok(Remote {
                 session: session.to_owned(),
                 surface: created["surface_id"].as_u64(),
+                workspace: Some(into),
             })
         })
     }
@@ -510,24 +559,64 @@ impl Machine {
         })
     }
 
-    fn end(&self, remote: &Remote) {
-        let stopped = self.link.call(
-            "session.stop",
-            json!({"session": remote.session}),
-            CLOSE_TIMEOUT,
-        );
-        if let Err(error) = &stopped {
-            log::debug!("paneflow-host: {} stop: {error}", self.label);
-        }
-        if let Some(surface) = remote.surface {
-            let _ = self.link.call(
-                "layout.apply",
-                json!({"ops": [{"op": "close_surface", "surface": surface}]}),
-                CLOSE_TIMEOUT,
-            );
-        }
+    fn open_screen(&self, session: &str) -> Result<(Opened, Vec<u8>), FarError> {
+        let mut stream = self.follow(session)?;
+        let (snapshot, pending) =
+            read_snapshot(&mut stream, CALL_TIMEOUT, &|| !self.is_connected())
+                .map_err(|error| FarError::unreachable(format!("{}: {error}", self.label)))?;
+        Ok((Opened { stream, pending }, snapshot))
+    }
+
+    fn end(&self, remote: &Remote, retry: bool) -> bool {
+        let closed = self.stop_terminal(remote, retry);
         lock(&self.terminals).remove(&remote.session);
         self.close_if_unused();
+        closed
+    }
+
+    fn stop_terminal(&self, remote: &Remote, retry: bool) -> bool {
+        let should_retry =
+            |error: &LinkError| retry && error.is_transport() && !self.link.is_closed();
+        loop {
+            let stopped = self.link.call(
+                "session.stop",
+                json!({"session": remote.session}),
+                CLOSE_TIMEOUT,
+            );
+            if let Err(error) = &stopped {
+                if should_retry(error) {
+                    continue;
+                }
+                log::debug!("paneflow-host: {} stop: {error}", self.label);
+                if !matches!(
+                    crate::client::legacy_code(error),
+                    ERR_NOT_FOUND
+                        | crate::protocol::ERR_SESSION_NOT_FOUND
+                        | crate::protocol::ERR_SESSION_NOT_LIVE
+                ) {
+                    break false;
+                }
+            }
+            if let Some(surface) = remote.surface {
+                let closed = self.link.call(
+                    "layout.apply",
+                    json!({"ops": [{"op": "close_surface", "surface": surface}]}),
+                    CLOSE_TIMEOUT,
+                );
+                if let Err(error) = closed {
+                    if should_retry(&error) {
+                        continue;
+                    }
+                    if !matches!(
+                        crate::client::legacy_code(&error),
+                        ERR_NOT_FOUND | crate::protocol::ERR_SURFACE_GONE
+                    ) {
+                        break false;
+                    }
+                }
+            }
+            break true;
+        }
     }
 }
 
@@ -537,7 +626,7 @@ impl Drop for Machine {
     }
 }
 
-fn hear(terminals: &Terminals, lost: &AtomicBool, event: LinkEvent) {
+fn hear(terminals: &Terminals, event: LinkEvent) {
     match event {
         LinkEvent::Event {
             event_type,
@@ -550,8 +639,7 @@ fn hear(terminals: &Terminals, lost: &AtomicBool, event: LinkEvent) {
                 terminal.hear(payload);
             }
         }
-        LinkEvent::Disconnected => {
-            lost.store(true, Ordering::Release);
+        LinkEvent::Disconnected | LinkEvent::Connected { .. } => {
             let held: Vec<_> = lock(terminals).values().filter_map(Weak::upgrade).collect();
             for terminal in held {
                 terminal.wake();
@@ -569,7 +657,7 @@ enum Task {
     Appearance(SessionAppearance),
     Clear,
     Reset,
-    End,
+    End { close_remote: bool },
 }
 
 #[derive(Debug, Default)]
@@ -631,15 +719,20 @@ impl Far {
 
     fn start(machine: &Arc<Machine>, asked: &FarRequest) -> Result<FarTerminal, FarError> {
         let remote = machine.create(asked)?;
-        let opened = machine.follow(&remote.session).and_then(|mut stream| {
-            read_snapshot(&mut stream, CALL_TIMEOUT, &|| !machine.is_connected())
-                .map(|(snapshot, pending)| (Opened { stream, pending }, snapshot))
-                .map_err(|error| FarError::unreachable(format!("{}: {error}", machine.label)))
-        });
-        let (opened, snapshot) = match opened {
+        Self::attach(machine, remote, true)
+    }
+
+    fn attach(
+        machine: &Arc<Machine>,
+        remote: Remote,
+        stop_if_unreadable: bool,
+    ) -> Result<FarTerminal, FarError> {
+        let (opened, snapshot) = match machine.open_screen(&remote.session) {
             Ok(opened) => opened,
             Err(error) => {
-                machine.end(&remote);
+                if stop_if_unreadable {
+                    machine.end(&remote, false);
+                }
                 return Err(error);
             }
         };
@@ -654,10 +747,20 @@ impl Far {
             shown_by: OnceLock::new(),
             machine: Arc::clone(machine),
         });
-        lock(&terminal.machine.terminals)
-            .insert(terminal.remote.session.clone(), Arc::downgrade(&terminal));
+        {
+            let mut attached = lock(&terminal.machine.terminals);
+            let slot = attached.entry(terminal.remote.session.clone()).or_default();
+            if slot.upgrade().is_some() {
+                return Err(FarError::invalid(
+                    "the remote terminal is already attached here",
+                ));
+            }
+            *slot = Arc::downgrade(&terminal);
+        }
         if let Err(error) = relay::start(&terminal) {
-            terminal.machine.end(&terminal.remote);
+            if stop_if_unreadable {
+                terminal.machine.end(&terminal.remote, false);
+            }
             return Err(FarError::unreachable(format!(
                 "cannot relay a terminal: {error}"
             )));
@@ -734,6 +837,55 @@ impl Far {
         let _ = self.shown_by.set((host, session));
     }
 
+    pub(crate) fn reconnect_with(&self, asker: impl crate::ssh::Asker + 'static) -> bool {
+        if self.machine.is_connected() || !self.machine.questions.offer_reconnect(asker) {
+            return false;
+        }
+        self.machine.link.reconnect_now();
+        self.wake();
+        true
+    }
+
+    fn report_outage(&self, retry: Option<Instant>, needs_answer: bool) {
+        let Some((host, session)) = self.shown_by.get() else {
+            return;
+        };
+        let Some(host) = host.upgrade() else {
+            return;
+        };
+        let Some(lane) = host.worker_lane() else {
+            return;
+        };
+        let outage = if needs_answer {
+            Some(
+                paneflow_api::methods::availability::Availability::unavailable(
+                    paneflow_api::methods::availability::REMOTE_CONNECTION_NEEDS_ANSWER,
+                    format!(
+                        "Reconnect to {} to answer its SSH question.",
+                        self.machine.label
+                    ),
+                ),
+            )
+        } else {
+            retry.map(|at| {
+                let time =
+                    std::time::SystemTime::now() + at.saturating_duration_since(Instant::now());
+                let elapsed = time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let mut outage = paneflow_api::methods::availability::Availability::unavailable(
+                    "remote_connection_lost",
+                    format!("The connection to {} was interrupted.", self.machine.label),
+                );
+                outage.retry_at = Some(paneflow_api::time::rfc3339(
+                    elapsed.as_secs() + u64::from(elapsed.subsec_nanos() != 0),
+                ));
+                outage
+            })
+        };
+        lane.remote_availability(session, outage);
+    }
+
     pub(crate) fn foreground(&self) -> Option<ForegroundProcess> {
         lock(&self.foreground).clone()
     }
@@ -755,10 +907,23 @@ impl Far {
     }
 
     pub(crate) fn end(&self) {
+        self.finish(true);
+    }
+
+    pub(crate) fn leave(&self) {
+        self.finish(false);
+    }
+
+    fn finish(&self, close_remote: bool) {
         let mut outbox = lock(&self.outbox);
         if !std::mem::replace(&mut outbox.ending, true) {
-            outbox.tasks.retain(|task| matches!(task, Task::Input(_)));
-            outbox.tasks.push_back(Task::End);
+            if close_remote {
+                self.record_closing();
+            }
+            outbox
+                .tasks
+                .retain(|task| close_remote && matches!(task, Task::Input(_)));
+            outbox.tasks.push_back(Task::End { close_remote });
             outbox.exit.get_or_insert(STOPPED_EXIT);
             self.changed.notify_all();
         }

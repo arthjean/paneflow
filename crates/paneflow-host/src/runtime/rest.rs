@@ -60,6 +60,25 @@ impl EngineSetup {
         .map_err(|e| format!("terminal engine initialization failed: {e}"))
     }
 
+    pub(super) fn remote_terminal(
+        &self,
+        snapshot: &[u8],
+        size: ghostty::WindowSize,
+        cell: CellSize,
+        appearance: Option<&SessionAppearance>,
+    ) -> Result<ghostty::DisplayTerminal, String> {
+        let mut terminal = crate::data_stream::restore_snapshot(
+            snapshot,
+            cell,
+            self.scrollback_lines,
+            ghostty::TerminalAppearance::default(),
+        )?;
+        terminal
+            .resize(size)
+            .map_err(|error| format!("invalid terminal size: {error}"))?;
+        self.prepare(terminal, appearance)
+    }
+
     pub(super) fn prepare(
         &self,
         mut terminal: ghostty::DisplayTerminal,
@@ -293,6 +312,37 @@ fn seal(
 }
 
 impl Session {
+    pub(super) fn replace_remote_screen(&mut self, snapshot: &[u8]) -> bool {
+        if self.far.is_none() || self.completed || self.stop.is_some() {
+            return false;
+        }
+        let restored = window_size(self.cols, self.rows, self.cell)
+            .map_err(|error| error.to_string())
+            .and_then(|size| {
+                self.rest
+                    .setup
+                    .remote_terminal(snapshot, size, self.cell, self.appearance.as_ref())
+            });
+        let terminal = match restored {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                log::warn!("paneflow-host: the remote screen could not be restored: {error}");
+                return false;
+            }
+        };
+        self.rest.end_sleep();
+        self.shared.asleep.store(false, Ordering::Release);
+        self.shared.inbox.take_slice(usize::MAX);
+        self.unfed.clear();
+        self.fed = 0;
+        self.image_read = None;
+        self.images = ImageRelay::default();
+        self.unsent_replies.clear();
+        self.terminal = Some(terminal);
+        self.shared.stream.invalidate_screen();
+        true
+    }
+
     pub(super) fn note_change(&mut self) {
         self.rest.note_change();
     }

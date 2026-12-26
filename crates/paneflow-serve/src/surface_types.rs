@@ -248,6 +248,7 @@ pub struct Surfaces {
     pub(crate) callers: Callers,
     streaming: Arc<AtomicUsize>,
     failed_restores: Mutex<HashMap<u64, FailedRestore>>,
+    remote_outages: Mutex<HashMap<u64, Availability>>,
     restored: OnceLock<Restored>,
     saved_sessions: Mutex<HashMap<u64, SavedSession>>,
     unread_sessions: Mutex<HashMap<u64, UnreadSession>>,

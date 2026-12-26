@@ -271,6 +271,7 @@ enum Command {
 
 enum Message {
     OutputReady,
+    ReplaceRemoteScreen(Vec<u8>, SyncSender<bool>),
     Eof,
     ChildExited(Result<ExitOutcome, String>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1281,6 +1282,11 @@ fn serve_loop(session: &mut Session, rx: &Receiver<Message>) {
         };
         match received {
             Ok(Message::OutputReady) => output_pending = session.drain_inbox(),
+            Ok(Message::ReplaceRemoteScreen(snapshot, reply)) => {
+                let restored = session.replace_remote_screen(&snapshot);
+                output_pending &= !restored;
+                let _ = reply.send(restored);
+            }
             Ok(Message::Eof) => session.reader_eof = true,
             Ok(Message::ChildExited(outcome)) => session.on_child_exited(outcome),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1405,22 +1411,10 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     let size = window_size(spec.cols, spec.rows, cell)
         .map_err(|e| format!("invalid terminal size: {e}"))?;
     let setup = EngineSetup::of(spec);
-    let terminal = match &spec.far {
-        Some(far) => {
-            let mut shown = crate::data_stream::restore_snapshot(
-                far.snapshot(),
-                cell,
-                spec.scrollback_lines,
-                ghostty::TerminalAppearance::default(),
-            )?;
-            shown
-                .resize(size)
-                .map_err(|e| format!("invalid terminal size: {e}"))?;
-            shown
-        }
-        None => setup.empty_terminal(size)?,
-    };
-    setup.prepare(terminal, spec.appearance.as_ref())
+    if let Some(far) = &spec.far {
+        return setup.remote_terminal(far.snapshot(), size, cell, spec.appearance.as_ref());
+    }
+    setup.prepare(setup.empty_terminal(size)?, spec.appearance.as_ref())
 }
 
 fn screen_modes(terminal: &ghostty::DisplayTerminal) -> ghostty::Result<ScreenModes> {
@@ -1641,9 +1635,7 @@ fn start(
             .master
             .as_ref()
             .ok_or_else(|| "the PTY master is missing".to_string())
-            .and_then(|master| {
-                wire_pty(master.as_ref(), tx, Arc::clone(shared), spec.far.is_some())
-            })
+            .and_then(|master| wire_pty(master.as_ref(), tx, Arc::clone(shared), spec.far.as_ref()))
     }))
     .unwrap_or_else(|_| Err("PTY wiring panicked after child creation".into()));
     if session.far.is_none() && ProcessIdentity::capture(child_pid).started_at.is_none() {
@@ -1832,14 +1824,25 @@ fn wire_pty(
     master: &(dyn portable_pty::MasterPty + Send),
     tx: SyncSender<Message>,
     shared: Arc<Shared>,
-    far: bool,
+    far: Option<&Arc<crate::far::Far>>,
 ) -> Result<SyncSender<Vec<u8>>, String> {
-    let reader = master
-        .try_clone_reader()
-        .map_err(|e| format!("failed to clone the PTY reader: {e}"))?;
+    let reader = if let Some(far) = far {
+        let runtime = tx.clone();
+        crate::far::FarPty(Arc::clone(far)).reader(Some(Box::new(move |snapshot| {
+            let (reply, restored) = sync_channel(1);
+            runtime
+                .send(Message::ReplaceRemoteScreen(snapshot, reply))
+                .is_ok()
+                && restored.recv().unwrap_or(false)
+        })))
+    } else {
+        master.try_clone_reader()
+    }
+    .map_err(|e| format!("failed to clone the PTY reader: {e}"))?;
     let writer = master
         .take_writer()
         .map_err(|e| format!("failed to take the PTY writer: {e}"))?;
+    let far = far.is_some();
     let reader_shared = Arc::clone(&shared);
     let accounting = shared;
     std::thread::Builder::new()

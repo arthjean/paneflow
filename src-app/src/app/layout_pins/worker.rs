@@ -1862,6 +1862,61 @@ fn told_unavailable(app: &PaneFlowApp, cx: &gpui::App) -> Vec<(u64, Value)> {
 }
 
 #[gpui::test]
+fn pin_a_remote_terminal_asks_to_reconnect_only_when_ssh_needs_an_answer(cx: &mut TestAppContext) {
+    use paneflow_api::methods::availability::{Availability, REMOTE_CONNECTION_NEEDS_ANSWER};
+
+    if super::ran_in_its_own_home(
+        pin_a_remote_terminal_asks_to_reconnect_only_when_ssh_needs_an_answer,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    let worker = server.worker.as_ref().expect("the worker runs").worker();
+    let lane = worker.core.host().worker_lane().expect("the worker lane");
+    let snapshot = server_view(&home);
+    let session = snapshot.state.workspaces[0]
+        .panes()
+        .next()
+        .expect("a terminal pane")
+        .surface
+        .definition
+        .session
+        .as_ref()
+        .expect("the terminal session");
+    attach(&mut rig);
+
+    for (reason, reconnect) in [
+        (Some("remote_connection_lost"), false),
+        (Some(REMOTE_CONNECTION_NEEDS_ANSWER), true),
+        (None, false),
+    ] {
+        lane.remote_availability(
+            session,
+            reason.map(|reason| Availability::unavailable(reason, "The connection was lost.")),
+        );
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            rig.act(|app, _, cx| app.process_layout_client(cx));
+            rig.cx.update(|window, _| window.refresh());
+            rig.cx.run_until_parked();
+            let shows_outage = rig.cx.debug_bounds("unavailable-surface").is_some();
+            let shows_reconnect = rig.cx.debug_bounds("remote-terminal-reconnect").is_some();
+            if shows_outage == reason.is_some() && shows_reconnect == reconnect {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{reason:?}: outage={shows_outage}, reconnect={shows_reconnect}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
 fn pin_a_surface_whose_type_leaves_keeps_its_pane_and_says_when_it_is_tried_again(
     cx: &mut TestAppContext,
 ) {

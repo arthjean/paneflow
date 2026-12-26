@@ -84,6 +84,8 @@ fn main() {
     match host {
         "missing" => exit(127),
         "probe@lab" => assert_eq!(&args[1..4], ["-p", "2222", "--"]),
+        "reconnect@lab" if login == 1 => {}
+        "reconnect@lab" => expect(PASSWORD, "hunter2"),
         "passphrase@lab" => expect(PASSPHRASE, "open sésame"),
         "password@lab" | "narrow@lab" | "freezing@lab" => expect(PASSWORD, "hunter2"),
         "everything@lab" => {
@@ -128,6 +130,7 @@ fn main() {
     match host {
         "narrow@lab" => relay(Some(16 * 1024), None),
         "freezing@lab" if login == 1 => relay(None, Some(beside("frozen"))),
+        "reconnect@lab" if login == 1 => relay_until_cut(),
         _ => {}
     }
     let status = dial_stdio(Stdio::inherit(), Stdio::inherit())
@@ -156,6 +159,22 @@ fn relay(bytes_a_second: Option<usize>, frozen: Option<PathBuf>) -> ! {
     std::thread::spawn(move || pump(std::io::stdin(), stdin, bytes_a_second, stays));
     pump(stdout, std::io::stdout(), None, frozen);
     exit(remote.wait().unwrap().code().unwrap_or(1));
+}
+
+fn relay_until_cut() -> ! {
+    let mut remote = dial_stdio(Stdio::piped(), Stdio::piped());
+    let (stdin, stdout) = (remote.stdin.take().unwrap(), remote.stdout.take().unwrap());
+    std::thread::spawn(move || pump(std::io::stdin(), stdin, None, None));
+    std::thread::spawn(move || pump(stdout, std::io::stdout(), None, None));
+    while !beside("cut").exists() {
+        if let Some(status) = remote.try_wait().unwrap() {
+            exit(status.code().unwrap_or(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = remote.kill();
+    let _ = remote.wait();
+    fail("Connection closed by 192.0.2.1 port 22");
 }
 
 fn pump(

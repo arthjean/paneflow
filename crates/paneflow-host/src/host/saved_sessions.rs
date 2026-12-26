@@ -171,9 +171,10 @@ impl SessionHost {
         session: &SessionId,
         generation: SessionGeneration,
         resume: Option<&ResumeRequest>,
+        far: Option<Arc<crate::far::Far>>,
     ) -> Result<super::SessionSummary, HostError> {
         loop {
-            match self.restart_with(session, Some(generation), resume) {
+            match self.restart_staying_in(session, Some(generation), resume, None, far.clone()) {
                 Err(HostError::Busy(_)) => {}
                 outcome => return outcome,
             }
@@ -196,26 +197,46 @@ impl SessionHost {
         let expected = if runs {
             manifest.generation
         } else {
-            let resume = self
-                .resume_candidate(&manifest, false)
-                .filter(|candidate| candidate.settled && candidate.blocked.is_none())
-                .filter(|candidate| {
-                    manifest
-                        .program_resume
-                        .get(candidate.record)
-                        .is_some_and(|record| {
-                            ProcessIdentity {
-                                pid: record.owner.pid,
-                                started_at: Some(record.owner.started_at),
-                            }
-                            .verify()
-                                == ProcessVerdict::Gone
-                        })
-                })
-                .map(|candidate| ResumeRequest {
-                    record: Some(candidate.record),
-                });
-            match self.restart_when_a_slot_is_free(session, manifest.generation, resume.as_ref()) {
+            let far = manifest
+                .launch
+                .host
+                .as_deref()
+                .map(|host| self.restore_remote_terminal(host, session))
+                .transpose()?;
+            let resume =
+                far.is_none()
+                    .then(|| {
+                        self.resume_candidate(&manifest, false)
+                            .filter(|candidate| candidate.settled && candidate.blocked.is_none())
+                            .filter(|candidate| {
+                                manifest.program_resume.get(candidate.record).is_some_and(
+                                    |record| {
+                                        ProcessIdentity {
+                                            pid: record.owner.pid,
+                                            started_at: Some(record.owner.started_at),
+                                        }
+                                        .verify()
+                                            == ProcessVerdict::Gone
+                                    },
+                                )
+                            })
+                            .map(|candidate| ResumeRequest {
+                                record: Some(candidate.record),
+                            })
+                    })
+                    .flatten();
+            let starting = self.restart_when_a_slot_is_free(
+                session,
+                manifest.generation,
+                resume.as_ref(),
+                far.clone(),
+            );
+            if !matches!(&starting, Ok(_) | Err(HostError::LaunchPending(_)))
+                && let Some(far) = far
+            {
+                far.leave();
+            }
+            match starting {
                 Ok(_) => manifest.generation.next(),
                 Err(HostError::LaunchPending(_)) => {
                     let generation = manifest.generation.next();
@@ -232,6 +253,39 @@ impl SessionHost {
             Err(HostError::GenerationMismatch { .. }) => Ok(()),
             outcome => outcome,
         }
+    }
+
+    pub fn saved_remote_needs_answer(&self, session: &SessionId) -> bool {
+        self.saved_remote_host(session)
+            .is_some_and(|host| self.machines.saved_remote_needs_answer(&host))
+    }
+
+    pub fn authorize_saved_reconnect(
+        &self,
+        session: &SessionId,
+        asker: impl crate::ssh::Asker + 'static,
+    ) -> bool {
+        self.saved_remote_host(session)
+            .is_some_and(|host| self.machines.authorize_saved_reconnect(&host, asker))
+    }
+
+    fn restore_remote_terminal(
+        &self,
+        host: &str,
+        session: &SessionId,
+    ) -> Result<Arc<crate::far::Far>, HostError> {
+        let failed = |error: crate::far::FarError| HostError::SpawnFailed {
+            session: session.clone(),
+            reason: error.message,
+        };
+        let record = self
+            .control_shared()
+            .known_host(self.home(), host)
+            .map_err(|error| failed(error.into()))?;
+        let far = crate::far::Far::restore(&self.machines, &record, self.home(), session)
+            .map_err(failed)?;
+        far.terminal.shown_by(self.weak_self(), session.clone());
+        Ok(far.terminal)
     }
 
     pub fn resumes_a_program(&self, session: &SessionId) -> bool {

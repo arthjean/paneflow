@@ -776,6 +776,9 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .and_then(to_value)
         })
         .ready::<config::ListKeymap>(|worker, _| to_value(worker.config.keymap()))
+        .ready::<paneflow_api::methods::session::Reconnect>(|worker, call| {
+            crate::ssh_reconnect::reconnect(worker, call.connection, &call.params.session)
+        })
         .ready::<prompt::Request>(|worker, call| {
             worker
                 .request_prompt(call.params, &call.authority.principal, call.connection)

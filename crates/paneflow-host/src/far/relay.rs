@@ -103,10 +103,21 @@ impl Relay {
                 }
                 Task::Clear => self.tell("session.clear_history", json!({})),
                 Task::Reset => self.tell("session.reset", json!({})),
-                Task::End => break,
+                Task::End { close_remote: true } => break,
+                Task::End {
+                    close_remote: false,
+                } => {
+                    lock(&self.far.machine.terminals).remove(&self.far.remote.session);
+                    return;
+                }
             }
         }
-        self.far.machine.end(&self.far.remote);
+        if !lock(&self.far.outbox).ending {
+            self.far.record_closing();
+        }
+        if self.far.machine.end(&self.far.remote, true) {
+            self.far.clear_record();
+        }
     }
 
     fn time_left(&self, give_up_at: Instant) -> Option<Duration> {
