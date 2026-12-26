@@ -366,6 +366,7 @@ struct State {
 
 struct Inner {
     reconnect: Option<ReconnectBackoff>,
+    open_deadline: Duration,
     endpoint: Endpoint,
     hello: LinkHello,
     state: Mutex<State>,
@@ -504,6 +505,7 @@ impl Link {
             inner: Arc::new(Inner {
                 endpoint,
                 reconnect,
+                open_deadline: timeout.unwrap_or(OPEN_DEADLINE),
                 hello,
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
@@ -516,7 +518,7 @@ impl Link {
         let welcome = match greet(
             link.endpoint(),
             &link.inner.hello.message(None),
-            timeout.unwrap_or(OPEN_DEADLINE),
+            link.inner.open_deadline,
         ) {
             Ok(Greeted::Welcome(control)) => control,
             Ok(Greeted::NoCommonRevision(reason)) => {
@@ -589,7 +591,7 @@ impl Link {
             move |_, event| {
                 let _ = lock(&sender).send(event);
             },
-            None,
+            Some(ReconnectBackoff::default()),
             timeout,
         )?;
         Ok((link, receiver))
@@ -957,7 +959,7 @@ impl Link {
                 backoff.after(delay)
             };
             let hello = self.inner.hello.message(token.as_deref());
-            let greeted = greet(&self.inner.endpoint, &hello, OPEN_DEADLINE);
+            let greeted = greet(&self.inner.endpoint, &hello, self.inner.open_deadline);
             if let Ok(Greeted::DeviceNotPaired(_)) = greeted {
                 self.close();
                 return;
