@@ -8,7 +8,9 @@ use paneflow_api::methods::surface_type::{
 };
 use paneflow_serve::Launching;
 use paneflow_serve::registry::ServeError;
-use paneflow_serve::surface_types::{RunningSurface, Starting, SurfaceDriver, SurfaceHandle};
+use paneflow_serve::surface_types::{
+    Restored, RunningSurface, Starting, SurfaceDriver, SurfaceHandle,
+};
 use serde_json::{Map, Value, json};
 
 use crate::support::{self, Client};
@@ -265,16 +267,18 @@ impl Bench {
         } else {
             Vec::new()
         };
-        self.server = Some(
-            support::open_with(
-                self.home.path(),
-                Launching {
-                    surface_types,
-                    ..Launching::default()
-                },
-            )
-            .unwrap(),
-        );
+        let server = support::open_with(
+            self.home.path(),
+            Launching {
+                surface_types,
+                ..Launching::default()
+            },
+        )
+        .unwrap();
+        server
+            .worker()
+            .restore_sessions(Restored::DrawnByTheServer, || ());
+        self.server = Some(server);
     }
 
     fn client(&self) -> Client {

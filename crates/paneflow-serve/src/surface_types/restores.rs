@@ -92,6 +92,39 @@ impl Worker {
         for (surface, session) in self.layout.terminals() {
             self.start_restoring(restored, surface, session, &over);
         }
+        if restored != Restored::Nothing {
+            self.start_the_drawings_without_a_record(&over);
+        }
+    }
+
+    fn start_the_drawings_without_a_record<T: Send + Sync + 'static>(
+        self: &Arc<Self>,
+        over: &Arc<T>,
+    ) {
+        for surface in self.layout.drawings_without_a_record() {
+            let (worker, over) = (Arc::clone(self), Arc::clone(over));
+            let spawned = std::thread::Builder::new()
+                .name("paneflow-restore".into())
+                .spawn(move || {
+                    let started = worker
+                        .layout
+                        .start_drawing(surface, &|events| worker.log_layout_events(events));
+                    if let Err(error) = started {
+                        log::warn!(
+                            "paneflow-serve: surface {} is not drawn: {}",
+                            surface.get(),
+                            error.message
+                        );
+                    }
+                    drop(over);
+                });
+            if let Err(error) = spawned {
+                log::warn!(
+                    "paneflow-serve: surface {} is not drawn: {error}",
+                    surface.get()
+                );
+            }
+        }
     }
 
     pub(super) fn retire_remote_surface(&self, surface: u64, host: &str) {

@@ -2291,6 +2291,64 @@ impl LayoutAuthority {
         }
     }
 
+    pub(crate) fn drawings_without_a_record(&self) -> Vec<SurfaceId> {
+        let drawings: Vec<(SurfaceId, Option<SessionId>)> = self
+            .lock()
+            .model
+            .state()
+            .surfaces()
+            .filter(|surface| {
+                surface.has_session() && !surface.is_terminal() && surface.definition.host.is_none()
+            })
+            .map(|surface| (surface.id, surface.session().cloned()))
+            .collect();
+        drawings
+            .into_iter()
+            .filter(|(_, session)| {
+                session
+                    .as_ref()
+                    .is_none_or(|session| self.host.host().inspect(session).is_err())
+            })
+            .map(|(surface, _)| surface)
+            .collect()
+    }
+
+    pub(crate) fn start_drawing(
+        &self,
+        surface: SurfaceId,
+        log_events: LogEvents<'_>,
+    ) -> Result<(), ServeError> {
+        let state = self.lock().model.state().clone();
+        let Some(Launch { named, inputs, .. }) = launches_of(&state, &[surface]).pop() else {
+            return Ok(());
+        };
+        let binds = named.is_none();
+        let session = named.unwrap_or_default();
+        let mut link = self
+            .starter
+            .connect()
+            .map_err(|error| launch_refused(&error))?;
+        self.lock().unplaced.insert(session.clone());
+        let created = self.create_session(
+            link.as_mut(),
+            &state,
+            surface,
+            session.clone(),
+            inputs,
+            None,
+        );
+        if created.is_err() || !binds {
+            self.lock().settle_launch(&session);
+            self.wake_the_worker();
+            return created.map(drop);
+        }
+        let place = (surface, workspace_of(&state, surface));
+        let stopped = Some(HostWork::Stop(session.clone()));
+        let shown = self.show_started(place, &session, None, stopped, log_events);
+        self.wake_the_worker();
+        shown.map_err(|error| not_started_in(&error))
+    }
+
     pub fn launch(
         &self,
         connection: ConnectionId,

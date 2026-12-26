@@ -862,6 +862,80 @@ fn pin_a_restored_pane_the_server_lays_out_attaches_its_session_once(cx: &mut Te
 }
 
 #[gpui::test]
+fn pin_a_document_of_0_20_is_shown_in_its_pane_before_and_after_the_server_draws_it(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_document_of_0_20_is_shown_in_its_pane_before_and_after_the_server_draws_it,
+    ) {
+        return;
+    }
+    cx.executor().allow_parking();
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let markdown = home.join("notes.md");
+    std::fs::write(&markdown, "# Kept document\n").expect("a file");
+    let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
+        "version": 3,
+        "active_workspace": 0,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": home,
+            "tabs": [{"layout": {"type": "pane",
+                "surfaces": [{"surface_type": "markdown", "path": markdown}]}}],
+            "active_tab": 0,
+        }],
+    }))
+    .expect("a restorable session");
+    let (mut rig, server) = Rig::mount_restored_beside(
+        cx,
+        &state,
+        Vec::new(),
+        crate::app::fake_host::FakeHost::default(),
+        || Running::open(&home),
+    );
+    pump(&mut rig, "the window settling", settled);
+    let shows_the_document = |rig: &mut Rig<'_>| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let shown = rig.act(|app, _, cx| {
+                let panes = app.workspaces[0].tabs()[0].collect_panes();
+                let pane = panes.first()?.read(cx);
+                let crate::pane::PaneSurface::Markdown(view) = pane.panes().first()?.surface()
+                else {
+                    return None;
+                };
+                view.read(cx).rendered_text()
+            });
+            if shown.is_some_and(|text| text.contains("Kept document")) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pane never shows the document"
+            );
+            rig.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    shows_the_document(&mut rig);
+    server
+        .worker
+        .as_ref()
+        .expect("the worker runs")
+        .worker()
+        .restore_sessions(
+            paneflow_serve::surface_types::Restored::DrawnByTheServer,
+            || (),
+        );
+    pump(&mut rig, "the document getting its session", |app| {
+        let state = app.layout.model().state();
+        settled(app) && state.surfaces().all(|surface| surface.session().is_some())
+    });
+    shows_the_document(&mut rig);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
 fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast(
     cx: &mut TestAppContext,
 ) {

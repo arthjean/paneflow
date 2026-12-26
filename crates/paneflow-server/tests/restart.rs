@@ -1016,3 +1016,85 @@ fn no_start_takes_the_place_of_a_terminal_whose_saved_copy_is_not_read_yet() {
     link.close();
     server.stop();
 }
+
+fn document_in(home: &Path) -> PathBuf {
+    let document = home.join("notes.md");
+    std::fs::write(&document, "# Restart marker\n").unwrap();
+    document
+}
+
+fn shows_the_document(server: &Server, surface: u64) -> Value {
+    let link = server.link();
+    let shown = until("the document runs", || {
+        Some(described(&link, surface)).filter(|shown| shown["live"] == true)
+    });
+    until("the document is read in its pane", || {
+        let read = link
+            .call(
+                "surface.read",
+                json!({"session": shown["session"]}),
+                PATIENCE,
+            )
+            .ok()?;
+        read["text"]
+            .as_str()?
+            .contains("Restart marker")
+            .then_some(())
+    });
+    link.close();
+    shown
+}
+
+#[test]
+fn a_document_is_read_in_its_pane_after_every_way_to_start_again() {
+    let home = configured(&json!({}));
+    let document = document_in(home.path());
+    let mut server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let made = call(
+        &link,
+        "surface.create",
+        json!({"variant": "document.markdown", "options": {"path": document},
+            "surface_id": first, "direction": "vertical", "label": "notes"}),
+    );
+    let surface = made["surface_id"].as_u64().unwrap();
+    link.close();
+    let before = shows_the_document(&server, surface);
+    for flags in [&[][..], &["--restore"][..]] {
+        server.stop();
+        server = Server::start(home.path(), flags, &[]);
+        assert_eq!(shows_the_document(&server, surface), before, "{flags:?}");
+    }
+    server.kill();
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    assert_eq!(shows_the_document(&server, surface), before);
+    server.stop();
+}
+
+#[test]
+fn a_document_of_0_20_is_read_in_its_pane() {
+    let home = configured(&json!({}));
+    let document = document_in(home.path());
+    let layout = json!({"version": 3, "active_workspace": 0, "workspaces": [{
+        "title": "older", "cwd": home.path(), "tabs": [{"layout": {"type": "pane",
+            "surfaces": [{"surface_type": "markdown", "path": document}]}}]}]});
+    std::fs::write(home.path().join("session.json"), layout.to_string()).unwrap();
+    let mut bound: Option<Value> = None;
+    for has_lost_its_record in [false, false, true] {
+        if let Some(session) = bound.clone().filter(|_| has_lost_its_record) {
+            let session = serde_json::from_value(session).unwrap();
+            std::fs::remove_file(manifest_path(home.path(), &session)).unwrap();
+            std::fs::remove_dir_all(paneflow_home::surface_states_dir_in(home.path())).unwrap();
+        }
+        let server = Server::start(home.path(), &["--restore"], &[]);
+        let link = server.link();
+        let surface = state(&link)["workspaces"][0]["tabs"][0]["root"]["surface"]["id"]
+            .as_u64()
+            .unwrap();
+        link.close();
+        let shown = shows_the_document(&server, surface)["session"].take();
+        assert_eq!(*bound.get_or_insert_with(|| shown.clone()), shown);
+        server.stop();
+    }
+}

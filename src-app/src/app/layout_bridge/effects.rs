@@ -159,8 +159,13 @@ impl PaneFlowApp {
                 Self::build_restored_surface(app_ws, &definition, &workspace_cwd, cx)
             })
         });
-        let PaneSurface::Terminal(view) = built else {
-            return;
+        let view = match built {
+            PaneSurface::Terminal(view) => view,
+            PaneSurface::Markdown(_) => {
+                self.layout.register_surface(surface, built);
+                return;
+            }
+            PaneSurface::Unsupported(_) => return,
         };
         let session = view.read(cx).terminal.session_id.clone();
         self.layout
