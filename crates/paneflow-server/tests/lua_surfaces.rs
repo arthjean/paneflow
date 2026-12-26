@@ -1,6 +1,7 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::{API_MIN_REVISION, API_REVISION};
@@ -120,6 +121,40 @@ fn setup(contents: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (home, module)
 }
 
+fn lua_helper(home: &Path, module: &Path) -> Child {
+    let mut command = Command::new(server_executable());
+    command
+        .args(["__internal", paneflow_script::lua_plugin::COMMAND, "--root"])
+        .arg(home)
+        .arg("--file")
+        .arg(module)
+        .current_dir(home)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        command.env("SystemRoot", root);
+    }
+    command.spawn().unwrap()
+}
+
+fn lua_helper_frames(child: Child) -> Vec<Value> {
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[test]
 fn the_internal_lua_helper_negotiates_and_serves_calls_over_standard_streams() {
     let (home, module) = setup(
@@ -132,23 +167,7 @@ fn the_internal_lua_helper_negotiates_and_serves_calls_over_standard_streams() {
         }
     "#,
     );
-    let mut command = Command::new(server_executable());
-    command
-        .args(["__internal", paneflow_script::lua_plugin::COMMAND, "--root"])
-        .arg(home.path())
-        .arg("--file")
-        .arg(module)
-        .current_dir(home.path())
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if cfg!(windows)
-        && let Some(root) = std::env::var_os("SystemRoot")
-    {
-        command.env("SystemRoot", root);
-    }
-    let mut child = command.spawn().unwrap();
+    let mut child = lua_helper(home.path(), &module);
     let mut input = child.stdin.take().unwrap();
     let frames = [
         json!({"type":"hello", "api_revision":4, "api_min_revision":3, "name":"control-fixture", "paneflow_version":"test", "state_dir":home.path(), "scratch_dir":home.path(), "settings":{"label":"control"}}),
@@ -161,18 +180,8 @@ fn the_internal_lua_helper_negotiates_and_serves_calls_over_standard_streams() {
         .iter()
         .try_for_each(|frame| writeln!(input, "{frame}"));
     drop(input);
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let responses = lua_helper_frames(child);
     written.unwrap();
-    let responses: Vec<Value> = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
     assert_eq!(responses[0]["type"], "welcome");
     assert_eq!(responses[0]["creators"][0]["name"], "control_only");
     let replies: Vec<_> = responses
@@ -186,6 +195,154 @@ fn the_internal_lua_helper_negotiates_and_serves_calls_over_standard_streams() {
     }
     assert_eq!(replies[1]["result"], "control through stdin");
     assert_eq!(responses.last().unwrap()["type"], "stopping");
+}
+
+fn lua_paint(listener: &TcpListener, stream_id: u64, text: &str) -> BufReader<TcpStream> {
+    let stream = until("the Lua drawing channel", || match listener.accept() {
+        Ok((stream, _)) => Some(stream),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(error) => panic!("the Lua drawing channel: {error}"),
+    });
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut stream = BufReader::new(stream);
+    let mut opening = String::new();
+    stream.read_line(&mut opening).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&opening).unwrap()["stream_id"],
+        stream_id
+    );
+    loop {
+        let (kind, content) = lua_packet(&mut stream);
+        assert_eq!(kind, 1, "{}", String::from_utf8_lossy(&content));
+        if String::from_utf8_lossy(&content).contains(text) {
+            return stream;
+        }
+    }
+}
+
+fn lua_packet(stream: &mut impl Read) -> (u8, Vec<u8>) {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header).unwrap();
+    let count = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    assert!(count <= 1024 * 1024);
+    let mut bytes = vec![0; count];
+    stream.read_exact(&mut bytes).unwrap();
+    (header[0], bytes)
+}
+
+#[test]
+fn lua_close_runs_once_before_acknowledgement_and_after_a_restore_on_shutdown() {
+    let (home, module) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'closing',
+            create = function(self, start)
+                self.state.label = self.state.label or 'saved value'
+                self.cache.kind = start.restored and 'restored' or 'created'
+            end,
+            close = function(self)
+                if self.options.busy then while true do end end
+                self:emit('cleanup', { kind = self.cache.kind, label = self.state.label })
+                self.state.label = 'too late to save'
+                if self.cache.kind == 'created' then error('cleanup callback failed') end
+            end,
+            draw = function(self, frame)
+                frame:print(1, 1, self.cache.kind .. ': ' .. self.state.label)
+            end,
+        }
+    "#,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let saved = home.path().join("snapshot");
+    std::fs::create_dir(&saved).unwrap();
+    let mut helper = lua_helper(home.path(), &module);
+    let mut input = helper.stdin.take().unwrap();
+    let mut send = |frame: Value| writeln!(input, "{frame}").unwrap();
+    let terminal_open = |id, stream_id| {
+        json!({
+            "type":"terminal.open", "id": id, "timeout_ms":5000, "block_id":"one",
+            "stream_id":stream_id, "token":"drawing-fixture", "size":{"columns":40,"rows":8,"cell_width":10,"cell_height":20}
+        })
+    };
+    send(
+        json!({"type":"hello", "api_revision":4, "api_min_revision":3, "name":"cleanup-fixture", "paneflow_version":"test", "state_dir":home.path(), "scratch_dir":home.path(), "data_endpoint":listener.local_addr().unwrap()}),
+    );
+    send(
+        json!({"type":"block.create", "id":1, "timeout_ms":5000, "block_id":"one", "session_id":"test", "creator":"closing", "flavor":"plain"}),
+    );
+    send(terminal_open(2, 1));
+    let first = lua_paint(&listener, 1, "created: saved value");
+    send(
+        json!({"type":"block.snapshot", "id":3, "timeout_ms":5000, "block_id":"one", "dir":saved}),
+    );
+    send(json!({"type":"block.close", "id":4, "timeout_ms":5000, "block_id":"one"}));
+    send(json!({"type":"block.close", "id":7, "timeout_ms":5000, "block_id":"one"}));
+    send(
+        json!({"type":"block.create", "id":8, "timeout_ms":5000, "block_id":"busy", "session_id":"test", "creator":"closing", "flavor":"plain", "options":{"busy":true}}),
+    );
+    send(json!({"type":"block.close", "id":9, "timeout_ms":5000, "block_id":"busy"}));
+    send(
+        json!({"type":"block.restore", "id":5, "timeout_ms":5000, "block_id":"one", "session_id":"test", "creator":"closing", "flavor":"plain", "dir":saved}),
+    );
+    send(terminal_open(6, 2));
+    let restored = lua_paint(&listener, 2, "restored: saved value");
+    send(json!({"type":"shutdown", "grace_ms":5000}));
+    drop(input);
+    let responses = lua_helper_frames(helper);
+    let reports: Vec<_> = responses
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| {
+            frame["type"] == "block.action" && frame["action"]["payload"]["name"] == "cleanup"
+        })
+        .map(|(index, frame)| (index, &frame["action"]["payload"]["payload"]))
+        .collect();
+    assert_eq!(reports.len(), 2, "{responses:?}");
+    let (closed_at, closed) = responses
+        .iter()
+        .enumerate()
+        .find(|(_, frame)| frame["type"] == "reply" && frame["id"] == 4)
+        .unwrap();
+    assert!(reports[0].0 < closed_at);
+    assert!(
+        closed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cleanup callback failed")
+    );
+    let reply = |id| {
+        responses
+            .iter()
+            .find(|frame| frame["type"] == "reply" && frame["id"] == id)
+            .unwrap_or_else(|| panic!("missing reply {id}: {responses:?}"))
+    };
+    assert!(reply(7).get("error").is_none());
+    assert!(
+        reply(9)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("deadline")
+    );
+    assert_eq!(
+        reports[0].1,
+        &json!({"kind":"created", "label":"saved value"})
+    );
+    assert_eq!(
+        reports[1].1,
+        &json!({"kind":"restored", "label":"saved value"})
+    );
+    for mut stream in [first, restored] {
+        loop {
+            let (kind, content) = lua_packet(&mut stream);
+            if kind == 2 {
+                let event: Value = serde_json::from_slice(&content).unwrap();
+                assert_eq!(event["type"], "closed");
+                assert_eq!(event["payload"]["code"], "ok");
+                break;
+            }
+        }
+    }
 }
 
 #[test]

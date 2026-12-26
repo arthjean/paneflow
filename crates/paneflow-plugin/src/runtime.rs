@@ -51,6 +51,10 @@ pub trait Block: Send + Sync + 'static {
         Ok(())
     }
 
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn data(&self, _open: DataOpen, mut channel: Channel) -> io::Result<()> {
         channel.event(&StreamEvent::Closed(Closed {
             code: EndCode::RefNotFound,
@@ -125,6 +129,7 @@ pub fn run(mut plugin: impl Plugin) -> io::Result<()> {
             break;
         }
     }
+    runtime.close_all();
     Ok(())
 }
 
@@ -145,6 +150,20 @@ impl Default for Runtime {
 }
 
 impl Runtime {
+    fn close_all(&mut self) {
+        std::thread::scope(|scope| {
+            for block in std::mem::take(&mut self.blocks).into_values() {
+                let worker = Arc::clone(&block);
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, move || worker.close())
+                    .is_err()
+                {
+                    let _ = block.close();
+                }
+            }
+        });
+    }
+
     fn send(&self, frame: PluginFrame) -> io::Result<()> {
         let mut output = lock(&self.output);
         write_control(&mut *output, &frame)
@@ -250,8 +269,11 @@ impl Runtime {
                     .map(|()| Value::Null),
             )?,
             HostFrame::Close { id, block_id, .. } => {
-                self.blocks.remove(&block_id);
-                self.reply(id, Ok(Value::Null))?;
+                let result = self
+                    .blocks
+                    .remove(&block_id)
+                    .map_or(Ok(()), |block| block.close());
+                self.reply(id, result.map(|()| Value::Null))?;
             }
             HostFrame::Event {
                 block_id,
@@ -278,7 +300,6 @@ impl Runtime {
             HostFrame::Ping { id, .. } => self.reply(id, Ok(Value::Null))?,
             HostFrame::Shutdown { .. } => {
                 self.send(PluginFrame::Stopping)?;
-                self.blocks.clear();
                 return Ok(false);
             }
             HostFrame::Ack { .. } | HostFrame::Cancel { .. } | HostFrame::Reply { .. } => {}

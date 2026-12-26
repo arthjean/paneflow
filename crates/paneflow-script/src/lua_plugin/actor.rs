@@ -34,11 +34,12 @@ enum Request {
     Attach(TerminalOpen, Channel),
     Packet(u64, Packet),
     Detach(u64),
-    Stop,
+    Wake,
 }
 
 pub(super) struct Proxy {
     queue: SyncSender<Request>,
+    stop: SyncSender<Option<Reply<()>>>,
 }
 
 impl Proxy {
@@ -49,13 +50,14 @@ impl Proxy {
         context: Context,
     ) -> Result<Self, String> {
         let (queue, messages) = mpsc::sync_channel(MAILBOX);
+        let (stop, stops) = mpsc::sync_channel(1);
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("paneflow-lua-surface".into())
             .spawn(move || match Actor::new(source, settings, block, context) {
                 Ok(mut actor) => {
                     if ready.send(Ok(())).is_ok() {
-                        actor.run(&messages);
+                        actor.run(&messages, &stops);
                     }
                 }
                 Err(error) => {
@@ -66,7 +68,7 @@ impl Proxy {
         result
             .recv_timeout(REQUEST_WAIT)
             .map_err(|_| "the Lua surface did not start".to_string())??;
-        Ok(Self { queue })
+        Ok(Self { queue, stop })
     }
 
     fn request<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
@@ -82,7 +84,8 @@ impl Proxy {
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        let _ = self.queue.try_send(Request::Stop);
+        let _ = self.stop.try_send(None);
+        let _ = self.queue.try_send(Request::Wake);
     }
 }
 
@@ -102,6 +105,17 @@ impl Block for Proxy {
 
     fn snapshot(&self, directory: &Path) -> Result<(), String> {
         self.request(|reply| Request::Save(directory.to_path_buf(), reply))
+    }
+
+    fn close(&self) -> Result<(), String> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.stop
+            .try_send(Some(reply))
+            .map_err(|error| error.to_string())?;
+        let _ = self.queue.try_send(Request::Wake);
+        result
+            .recv_timeout(REQUEST_WAIT)
+            .map_err(|_| "the Lua surface did not finish closing".to_string())?
     }
 
     fn terminal(&self, open: TerminalOpen, mut channel: Channel) -> io::Result<()> {
@@ -283,8 +297,15 @@ impl Actor {
         Ok(actor)
     }
 
-    fn run(&mut self, messages: &Receiver<Request>) {
+    fn run(&mut self, messages: &Receiver<Request>, stops: &Receiver<Option<Reply<()>>>) {
         loop {
+            if let Ok(reply) = stops.try_recv() {
+                let result = self.finish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+                return;
+            }
             self.run_timers();
             self.redraw();
             if self.window.is_some() && self.pending.borrow().redraw && !self.faulted {
@@ -303,16 +324,39 @@ impl Actor {
                 None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
-                Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                    if !self.faulted {
-                        let _ = self.callback("close", LuaValue::Nil);
-                    }
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = self.finish();
                     return;
                 }
                 Ok(request) => self.handle(request),
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.discard_prompt();
+        let result = self.close_callback();
+        self.window = None;
+        result
+    }
+
+    fn close_callback(&self) -> Result<(), String> {
+        if self.faulted {
+            return Ok(());
+        }
+        let function: Option<Function> = self
+            .spec
+            .raw_get("close")
+            .map_err(|error| error.to_string())?;
+        if let Some(function) = function {
+            self.vm
+                .call("close", CALL, || {
+                    function.call::<()>((self.this.clone(), LuaValue::Nil))
+                })
+                .map_err(|error| error.message)?;
+        }
+        Ok(())
     }
 
     fn handle(&mut self, request: Request) {
