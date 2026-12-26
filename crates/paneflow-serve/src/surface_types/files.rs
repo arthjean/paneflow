@@ -219,12 +219,7 @@ enum Transfer {
         replace: bool,
     },
     Download(Plan),
-    Drop {
-        share: Share,
-        destination: Destination,
-        announced: Totals,
-        folder: bool,
-    },
+    Drop(browser::IncomingDrop),
 }
 
 struct Waiting {
@@ -287,7 +282,13 @@ impl Transfers {
                 data: None,
             });
         }
-        if table.waiting.len() >= WAITING_AT_ONCE {
+        if table
+            .waiting
+            .values()
+            .filter(|waiting| !matches!(waiting.transfer, Transfer::Drop(_)))
+            .count()
+            >= WAITING_AT_ONCE
+        {
             return Err(ServeError {
                 code: ERR_BUSY,
                 message: format!(
@@ -317,6 +318,11 @@ impl Transfers {
                 transfer,
             },
         );
+        self.start_expiry(&mut table);
+        Ok(u64::try_from(REF_LASTS.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn start_expiry(self: &Arc<Self>, table: &mut Table) {
         if !table.expiring {
             let transfers = Arc::clone(self);
             table.expiring = std::thread::Builder::new()
@@ -324,7 +330,6 @@ impl Transfers {
                 .spawn(move || transfers.expire())
                 .is_ok();
         }
-        Ok(u64::try_from(REF_LASTS.as_millis()).unwrap_or(u64::MAX))
     }
 
     fn expire(&self) {
@@ -484,6 +489,30 @@ impl Service {
         }
         let plan = Plan::new(&sources, params.recursive, share, &goes_on).map_err(refused)?;
         drop(sources);
+        self.wait_for_download(params.reference, plan)
+    }
+
+    fn download_entry(
+        &self,
+        path: PathBuf,
+        reference: String,
+    ) -> Result<DownloadBegun, ServeError> {
+        let _local = paneflow_git::shares::refuse_indirect_shares(&path)
+            .map_err(ServeError::invalid_params)?;
+        let until = Instant::now() + self.counts_for;
+        let share = self.budget.share().map_err(|error| refused(error.into()))?;
+        let plan = Plan::new(&[path], true, share, &|| {
+            Instant::now() < until && !self.transfers.table().stopped
+        })
+        .map_err(refused)?;
+        self.wait_for_download(reference, plan)
+    }
+
+    fn wait_for_download(
+        &self,
+        reference: String,
+        plan: Plan,
+    ) -> Result<DownloadBegun, ServeError> {
         let Totals {
             roots,
             entries,
@@ -493,11 +522,9 @@ impl Service {
             roots,
             entries,
             size,
-            expires_in_ms: self.transfers.wait(
-                params.reference,
-                DOWNLOAD,
-                Transfer::Download(plan),
-            )?,
+            expires_in_ms: self
+                .transfers
+                .wait(reference, DOWNLOAD, Transfer::Download(plan))?,
         })
     }
 
@@ -623,12 +650,7 @@ impl RunningSurface for Service {
                 replace,
             } => self.receive(&bytes, &Arc::new(share), destination, announced, replace),
             Transfer::Download(plan) => send(&bytes, &plan),
-            Transfer::Drop {
-                share,
-                destination,
-                announced,
-                folder,
-            } => self.receive_drop(&bytes, share, destination, announced, folder),
+            Transfer::Drop(drop) => self.receive_drop(&bytes, drop),
         };
         bytes.end(code);
     }

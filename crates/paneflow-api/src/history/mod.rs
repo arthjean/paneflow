@@ -37,6 +37,7 @@ mod saved_layout;
 mod server_selection;
 pub mod server_surfaces;
 mod sleeping_terminals;
+mod surface_drag;
 mod surface_plugins;
 mod surface_types;
 mod targets;
@@ -51,7 +52,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = empty_workspace::REVISION;
+pub const API_REVISION: u32 = surface_drag::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
@@ -293,6 +294,7 @@ impl History {
                 tunnels::revision(),
                 terminal_launch_options::revision(),
                 empty_workspace::revision(),
+                surface_drag::revision(),
             ],
         }
     }

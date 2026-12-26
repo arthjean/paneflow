@@ -15,7 +15,9 @@ use paneflow_api::methods::surface_type::{
 };
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend};
 use paneflow_config::schema::SurfaceDefinition;
-use paneflow_files::{Budget, Destination, ROOM_LEFT_FREE, RetainedFile, Staged, Totals};
+use paneflow_files::{
+    Budget, Destination, Plan, ROOM_LEFT_FREE, RetainedFile, RetainedFolder, Staged, Totals,
+};
 use paneflow_home::held::Folder;
 use paneflow_host::drawn::{Screen, ScreenEvent, ScreenHandle, ScreenSize, Waited};
 use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream, EndCode};
@@ -234,7 +236,7 @@ fn check_path(path: &Path, kind: Option<&str>) -> Result<(), ServeError> {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Saved {
     items: Vec<Item>,
@@ -242,6 +244,8 @@ struct Saved {
     offset: u64,
     navigator: bool,
     received: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received_folder_size: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -252,9 +256,16 @@ struct Items {
 }
 
 struct Received {
-    file: Mutex<File>,
-    _temporary: Option<RetainedFile>,
+    content: ReceivedContent,
     _space: Space,
+}
+
+enum ReceivedContent {
+    File {
+        file: Mutex<File>,
+        _temporary: Option<RetainedFile>,
+    },
+    Folder(RetainedFolder),
 }
 
 struct Space {
@@ -321,6 +332,7 @@ impl View {
         self.saved.index = index;
         self.saved.offset = 0;
         self.saved.received = upload.is_some();
+        self.saved.received_folder_size = None;
         self.upload = upload;
         self.notice = None;
         self.changed();
@@ -367,15 +379,30 @@ fn running(
         }
         let upload = if saved.received {
             let file = folder.file(OsStr::new(UPLOAD)).map_err(show_error)?;
-            let size = file.metadata().map_err(show_error)?.len();
+            let size = if let Some(size) = saved.received_folder_size {
+                size
+            } else {
+                file.metadata().map_err(show_error)?.len()
+            };
             if size > MAX_DROP {
-                return Err(show_error("The saved viewer file is too large."));
+                return Err(show_error("The saved viewer content is too large."));
             }
-            Some(Arc::new(Received {
-                file: Mutex::new(file),
-                _temporary: None,
-                _space: Space::take(&stored, size)?,
-            }))
+            let space = Space::take(&stored, size)?;
+            let received = if saved.received_folder_size.is_some() {
+                let home = home
+                    .as_deref()
+                    .ok_or_else(|| show_error("The viewer has no directory for streamed drops."))?;
+                receive_content(file, home, &budget, space, true)?
+            } else {
+                Received {
+                    content: ReceivedContent::File {
+                        file: Mutex::new(file),
+                        _temporary: None,
+                    },
+                    _space: space,
+                }
+            };
+            Some(Arc::new(received))
         } else {
             None
         };
@@ -417,6 +444,58 @@ fn running(
 
 fn show_error(error: impl std::fmt::Display) -> ServeError {
     ServeError::invalid_params(error.to_string())
+}
+
+fn receive_content(
+    input: impl Read,
+    home: &Path,
+    budget: &Arc<Budget>,
+    mut space: Space,
+    folder: bool,
+) -> Result<Received, ServeError> {
+    paneflow_home::create_private_dir_all(home).map_err(show_error)?;
+    let destination = Destination::find(home, true, 1).map_err(show_error)?;
+    let size = space.size;
+    destination
+        .check(size, ROOM_LEFT_FREE, false)
+        .map_err(show_error)?;
+    let share = Arc::new(budget.share().map_err(show_error)?);
+    let retained = Staged::beside(destination, Some(&home.join("journal")), share)
+        .map_err(show_error)?
+        .with_files_up_to(Some(MAX_DROP))
+        .receive(
+            input,
+            Totals {
+                roots: 1,
+                entries: if folder {
+                    paneflow_files::MOST_ENTRIES
+                } else {
+                    1
+                },
+                size,
+            },
+            ROOM_LEFT_FREE,
+        )
+        .map_err(show_error)?;
+    let content = if folder {
+        ReceivedContent::Folder(retained.retain_only_folder().map_err(show_error)?)
+    } else {
+        let retained = retained.retain_only_file().map_err(show_error)?;
+        let file = retained.file.try_clone().map_err(show_error)?;
+        let arrived = file.metadata().map_err(show_error)?.len();
+        if arrived > size {
+            return Err(show_error("The dropped file exceeded its reserved size."));
+        }
+        space.shorten(arrived);
+        ReceivedContent::File {
+            file: Mutex::new(file),
+            _temporary: Some(retained),
+        }
+    };
+    Ok(Received {
+        content,
+        _space: space,
+    })
 }
 
 impl RunningSurface for Running {
@@ -512,7 +591,7 @@ impl RunningSurface for Running {
             pending.stream = Some(Arc::clone(&bytes));
             (pending.item.clone(), space)
         };
-        let uploaded = self.receive(&bytes, space);
+        let uploaded = self.receive(&bytes, space, item.kind.as_deref() == Some("directory"));
         let mut view = lock(&self.view);
         if !view
             .pending
@@ -583,27 +662,41 @@ impl RunningSurface for Running {
     }
 
     fn save(&self, folder: &Folder) -> Result<bool, ServeError> {
-        let (data, upload) = {
+        let (mut saved, upload) = {
             let view = lock(&self.view);
-            (
-                serde_json::to_vec(&view.saved).map_err(show_error)?,
-                view.upload.clone(),
-            )
+            (view.saved.clone(), view.upload.clone())
         };
+        if let Some(upload) = upload {
+            let output = folder
+                .new_private_file(OsStr::new(UPLOAD))
+                .map_err(show_error)?;
+            match &upload.content {
+                ReceivedContent::File { file, .. } => {
+                    let mut file = lock(file);
+                    file.seek(SeekFrom::Start(0)).map_err(show_error)?;
+                    io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file())
+                        .map_err(show_error)?;
+                }
+                ReceivedContent::Folder(retained) => {
+                    let share = self.budget.share().map_err(show_error)?;
+                    let plan =
+                        Plan::new(std::slice::from_ref(&retained.path), true, share, &|| true)
+                            .map_err(show_error)?;
+                    if plan.totals().size > MAX_DROP {
+                        return Err(show_error("The saved viewer content is too large."));
+                    }
+                    plan.pack(output.file()).map_err(show_error)?;
+                    saved.received_folder_size = Some(plan.totals().size);
+                }
+            }
+        }
+        let data = serde_json::to_vec(&saved).map_err(show_error)?;
         if data.len() as u64 > MAX_SAVED {
             return Err(show_error("The viewer snapshot is too large."));
         }
         folder
             .new_file(OsStr::new(STATE), &data)
             .map_err(show_error)?;
-        if let Some(upload) = upload {
-            let mut file = lock(&upload.file);
-            file.seek(SeekFrom::Start(0)).map_err(show_error)?;
-            let output = folder
-                .new_private_file(OsStr::new(UPLOAD))
-                .map_err(show_error)?;
-            io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file()).map_err(show_error)?;
-        }
         Ok(true)
     }
 
@@ -614,9 +707,9 @@ impl RunningSurface for Running {
 
 impl Running {
     fn await_drop(&self, item: Item, caller: Option<SurfaceCaller>) -> Result<Value, ServeError> {
-        if item.kind.as_deref() != Some("file") {
+        if !matches!(item.kind.as_deref(), Some("file" | "directory")) {
             return Err(show_error(
-                "Only a regular file can be streamed to the viewer.",
+                "Only a regular file or folder can be streamed to the viewer.",
             ));
         }
         let name = item
@@ -659,43 +752,17 @@ impl Running {
         }))
     }
 
-    fn receive(&self, bytes: &ByteStream, mut space: Space) -> Result<Received, ServeError> {
+    fn receive(
+        &self,
+        bytes: &ByteStream,
+        space: Space,
+        folder: bool,
+    ) -> Result<Received, ServeError> {
         let home = self
             .home
             .as_deref()
             .ok_or_else(|| show_error("No directory for streamed drops."))?;
-        paneflow_home::create_private_dir_all(home).map_err(show_error)?;
-        let destination = Destination::find(home, true, 1).map_err(show_error)?;
-        let size = space.size;
-        destination
-            .check(size, ROOM_LEFT_FREE, false)
-            .map_err(show_error)?;
-        let share = Arc::new(self.budget.share().map_err(show_error)?);
-        let received = Staged::beside(destination, Some(&home.join("journal")), share)
-            .map_err(show_error)?
-            .with_files_up_to(Some(MAX_DROP))
-            .receive(
-                bytes,
-                Totals {
-                    roots: 1,
-                    entries: 1,
-                    size,
-                },
-                ROOM_LEFT_FREE,
-            )
-            .map_err(show_error)?;
-        let retained = received.retain_only_file().map_err(show_error)?;
-        let file = retained.file.try_clone().map_err(show_error)?;
-        let arrived = file.metadata().map_err(show_error)?.len();
-        if arrived > size {
-            return Err(show_error("The dropped file exceeded its reserved size."));
-        }
-        space.shorten(arrived);
-        Ok(Received {
-            file: Mutex::new(file),
-            _temporary: Some(retained),
-            _space: space,
-        })
+        receive_content(bytes, home, &self.budget, space, folder)
     }
 
     fn frame(&self) -> Frame {
@@ -803,15 +870,19 @@ impl Frame {
             ));
         }
         if let Some(upload) = &self.upload {
-            let file = lock(&upload.file);
-            return preview::file(
-                file.try_clone()?,
-                Path::new(item.title()),
-                None,
-                self.offset,
-                rows,
-                cols,
-            );
+            return match &upload.content {
+                ReceivedContent::File { file, .. } => preview::file(
+                    lock(file).try_clone()?,
+                    Path::new(item.title()),
+                    None,
+                    self.offset,
+                    rows,
+                    cols,
+                ),
+                ReceivedContent::Folder(folder) => {
+                    preview::directory(&folder.path, self.offset, rows, cols)
+                }
+            };
         }
         if let Some(text) = &item.data {
             let at = usize::try_from(self.offset)

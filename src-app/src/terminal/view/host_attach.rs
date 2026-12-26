@@ -808,6 +808,7 @@ impl TerminalView {
         self.scrollbar_paging = None;
         self.mouse_down_link = None;
         self.mouse_down_cell = None;
+        self.file_drag_press = None;
         self.mouse_down_address = None;
     }
 

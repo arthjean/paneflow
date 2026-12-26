@@ -401,6 +401,40 @@ fn a_streamed_drop_replaces_the_view_only_after_the_copy_and_survives_restart() 
 }
 
 #[test]
+fn a_streamed_folder_is_rendered_and_restored_by_the_viewer() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    let id = made["surface_id"].as_u64().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().join("drop folder");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("streamed folder marker.txt"), b"payload").unwrap();
+    let budget = std::sync::Arc::<paneflow_files::Budget>::default();
+    let archive =
+        paneflow_files::Plan::new(&[root], true, budget.share().unwrap(), &|| true).unwrap();
+    let pending = ok(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": id, "method": "drop", "args": {
+            "items": [{"kind": "directory", "name": "drop folder", "size": archive.totals().size}]
+        }}),
+    );
+    let reference = pending["send"][0]["ref"].as_str().unwrap();
+    let issued = ticket(&mut client, id, reference);
+    let stream = open_stream(&*bench.endpoint(), issued).unwrap();
+    archive.pack(&mut &stream).unwrap();
+    stream.finish_writing();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+    visible(&mut client, &made, "streamed folder marker.txt");
+
+    std::mem::drop(client);
+    bench.restart();
+    visible(&mut bench.client(), &made, "streamed folder marker.txt");
+}
+
+#[test]
 fn a_terminal_client_reads_a_document_with_the_native_markdown_interface() {
     let bench = Bench::open();
     let mut client = bench.client();

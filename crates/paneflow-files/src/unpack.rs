@@ -197,6 +197,11 @@ pub struct RetainedFile {
     _staging: Closed,
 }
 
+pub struct RetainedFolder {
+    pub path: PathBuf,
+    _staging: Closed,
+}
+
 pub struct Staged {
     largest_file: Option<u64>,
     share: Arc<Share>,
@@ -663,6 +668,31 @@ impl Received {
         let file = folder.file(&name).map_err(|error| failed(&error))?;
         Ok(RetainedFile {
             file,
+            _staging: self.staging.close(),
+        })
+    }
+
+    pub fn retain_only_folder(self) -> Result<RetainedFolder, Problem> {
+        if let Some(problem) = self.first_failure() {
+            return Err(problem.clone());
+        }
+        let folder = self.staging.folder();
+        let failed = |error: &io::Error| Problem::of(error, &shown(folder.path()));
+        let mut names = folder.list().map_err(|error| failed(&error))?;
+        let (Some(name), None) = (names.pop(), names.pop()) else {
+            return Err(Problem::new(
+                Reason::BadPath,
+                "the copy must hold one folder",
+            ));
+        };
+        if !matches!(folder.kind_of(&name), Ok(Some(Held::Folder))) {
+            return Err(Problem::new(
+                Reason::BadPath,
+                "the copy must hold one folder",
+            ));
+        }
+        Ok(RetainedFolder {
+            path: folder.path().join(name),
             _staging: self.staging.close(),
         })
     }

@@ -251,6 +251,10 @@ pub struct TerminalView {
     pub(super) open_url: fn(String) -> std::io::Result<()>,
     pub(super) mouse_down_link: Option<HyperlinkZone>,
     pub(super) mouse_down_cell: Option<Point>,
+    pub(super) file_drag_press: Option<(
+        paneflow_api::methods::surface_type::DragCell,
+        gpui::MouseDownEvent,
+    )>,
     pub(super) held_buttons: Vec<paneflow_api::methods::surface::MouseButton>,
     pub(super) mouse_down_address: Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>>,
     ime_marked_text: String,
@@ -1008,6 +1012,7 @@ impl TerminalView {
             open_url: |url| crate::external_open::open_url(&url),
             mouse_down_link: None,
             mouse_down_cell: None,
+            file_drag_press: None,
             held_buttons: Vec::new(),
             mouse_down_address: None,
             ime_marked_text: String::new(),
@@ -2088,6 +2093,7 @@ impl Render for TerminalView {
                 self.hover_link_cache = None;
                 self.mouse_down_link = None;
                 self.mouse_down_cell = None;
+                self.file_drag_press = None;
                 self.ime_marked_text.clear();
                 self.path_picker = None;
                 *self
@@ -2257,7 +2263,6 @@ impl Render for TerminalView {
             .id("terminal-view")
             .key_context(self.dispatch_context())
             .track_focus(&self.focus_handle)
-            .cursor(self.pointer_style(window.mouse_position()))
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_key_up(cx.listener(Self::handle_key_up))
@@ -2329,6 +2334,7 @@ impl Render for TerminalView {
                 }),
             )
             .on_drop(cx.listener(Self::handle_file_drop))
+            .on_drop(cx.listener(Self::handle_surface_file_drop))
             .on_action(
                 cx.listener(|this, _: &crate::ClearScrollHistory, _window, cx| {
                     this.clear_scroll_history(cx);
@@ -2342,6 +2348,33 @@ impl Render for TerminalView {
             }))
             .size_full()
             .child(terminal_body);
+
+        let accepts_files = self.can_take_surface_file();
+        el = el.drag_over::<super::SurfaceFileDrag>(move |style, drag, _, _| {
+            if drag.0.borrow().is_none() {
+                return style;
+            }
+            if accepts_files {
+                style.cursor(gpui::CursorStyle::DragCopy)
+            } else {
+                drag.refused(style)
+            }
+        });
+        if self.offers_surface_file() {
+            use super::file_drop::FileDragPreview;
+            let source = cx.entity().downgrade();
+            el = el.on_drag(
+                super::SurfaceFileDrag(std::cell::RefCell::new(None)),
+                move |drag, _, _, cx| {
+                    *drag.0.borrow_mut() = source.upgrade().and_then(|view| {
+                        view.update(cx, |view, _| view.take_surface_file_drag_origin())
+                    });
+                    cx.new(|_| FileDragPreview)
+                },
+            );
+        } else {
+            el = el.cursor(self.pointer_style(window.mouse_position()));
+        }
 
         if search_active {
             el = el.child(self.render_find_bar(cx));

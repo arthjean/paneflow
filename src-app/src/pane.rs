@@ -7,7 +7,7 @@ use paneflow_api::methods::availability::{Availability, REMOTE_CONNECTION_NEEDS_
 use crate::markdown::MarkdownView;
 use crate::pane_group::PaneGroup;
 use crate::pane_text::PaneText;
-use crate::terminal::{TerminalEvent, TerminalView};
+use crate::terminal::{SurfaceFileDrag, TerminalEvent, TerminalView};
 
 const MAX_SURFACE_TITLE_LEN: usize = 24;
 
@@ -159,6 +159,7 @@ impl Pane {
                 .track_focus(&self.focus_handle(cx))
                 .size_full()
                 .flex()
+                .drag_over::<SurfaceFileDrag>(|style, drag, _, _| drag.refused(style))
                 .child(notice)
                 .into_any_element();
         }
@@ -168,10 +169,18 @@ impl Pane {
                 StyleRefinement::default().size_full(),
             )
             .into_any_element(),
-            PaneSurface::Markdown(view) => view.clone().into_any_element(),
-            PaneSurface::Unsupported(view) => view.clone().into_any_element(),
+            PaneSurface::Markdown(view) => reject_file_drop(view.clone()),
+            PaneSurface::Unsupported(view) => reject_file_drop(view.clone()),
         }
     }
+}
+
+fn reject_file_drop(content: impl IntoElement) -> AnyElement {
+    div()
+        .size_full()
+        .drag_over::<SurfaceFileDrag>(|style, drag, _, _| drag.refused(style))
+        .child(content)
+        .into_any_element()
 }
 
 fn redraw_group_on_change(

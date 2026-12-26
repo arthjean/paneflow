@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -5,7 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use gpui::Context;
+use gpui::{Context, IntoElement, Render, Styled, Window, div};
+use paneflow_api::methods::surface_type::{Described, DragCell, Dragged};
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend, MOST_ITEMS_DROPPED, UPLOAD};
 use paneflow_files::{Budget, Plan, shown};
 use paneflow_wire::bytes::{self, BYTES_SUBPROTOCOL, ByteStream, EndCode};
@@ -29,6 +31,32 @@ const SERVER_TOO_OLD: &str =
 pub(super) enum Given {
     Paths(Vec<PathBuf>),
     Image(PathBuf),
+}
+
+pub(crate) struct SurfaceFileDrag(pub(super) RefCell<Option<DragOrigin>>);
+
+impl SurfaceFileDrag {
+    pub(crate) fn refused(&self, style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+        if self.0.borrow().is_some() {
+            style.cursor(gpui::CursorStyle::OperationNotAllowed)
+        } else {
+            style
+        }
+    }
+}
+
+pub(super) struct DragOrigin {
+    route: HostRoute,
+    surface: u64,
+    at: DragCell,
+}
+
+pub(super) struct FileDragPreview;
+
+impl Render for FileDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_0()
+    }
 }
 
 enum Outcome {
@@ -86,50 +114,99 @@ impl Target {
             items.push(described(path, plan.as_ref())?);
             plans.push(plan);
         }
+        let Some(dropped) = self.request_drop(json!(items), None)? else {
+            return Ok(Outcome::Unsupported);
+        };
+        send_all(&dropped.send, |item| {
+            plans
+                .get(item.item as usize)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| "The server can't open what you dropped".to_owned())
+                .and_then(|plan| self.send_item(plan, item))
+        })?;
+        Ok(Outcome::Pasted)
+    }
+
+    fn request_drop(&self, items: Value, at: Option<DragCell>) -> Result<Option<Dropped>, String> {
+        let mut args = json!({"items": items});
+        if let Some(at) = at {
+            args["at"] = json!(at);
+        }
         let answer = if self.surface_drop.is_some() {
             self.link
                 .call_if_supported(
                     "surface.call",
-                    json!({"surface_id": self.surface, "method": "drop", "args": {"items": items}}),
+                    json!({"surface_id": self.surface, "method": "drop", "args": args}),
                     ANSWER,
                 )
                 .map_err(|error| error.message)?
-                .map(|response| response.get("result").cloned().unwrap_or(response))
+                .map(surface_result)
         } else {
             self.call("terminal.drop", json!({"items": items}))
                 .map_err(|error| error.message)?
         };
-        let Some(answer) = answer else {
-            return Ok(Outcome::Unsupported);
-        };
-        let dropped: Dropped = serde_json::from_value(answer).map_err(|error| error.to_string())?;
-        self.send_all(&plans, &dropped.send)?;
-        Ok(Outcome::Pasted)
+        answer
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| error.to_string())
     }
 
-    fn send_all(&self, plans: &[Option<Plan>], items: &[ItemToSend]) -> Result<(), String> {
-        let next = AtomicUsize::new(0);
-        let failed: Mutex<Option<String>> = Mutex::default();
-        let first_failure = || failed.lock().unwrap_or_else(PoisonError::into_inner);
-        std::thread::scope(|scope| {
-            for _ in 0..SENT_TOGETHER.min(items.len()) {
-                scope.spawn(|| {
-                    while first_failure().is_none()
-                        && let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed))
-                    {
-                        let sent = plans
-                            .get(item.item as usize)
-                            .and_then(Option::as_ref)
-                            .ok_or_else(|| "The server can't open what you dropped".to_owned())
-                            .and_then(|plan| self.send_item(plan, item));
-                        if let Err(reason) = sent {
-                            first_failure().get_or_insert(reason);
-                        }
-                    }
-                });
+    fn drop_from(&self, origin: DragOrigin, at: DragCell) -> Result<Option<Outcome>, String> {
+        let from = origin.route.link().map_err(|error| error.to_string())?;
+        let source = described_surface(&from, origin.surface)?;
+        let target = described_surface(&self.link, self.surface)?;
+        if source.surface.drag.is_empty() || target.surface.drop.is_empty() {
+            return Ok(Some(Outcome::Unsupported));
+        }
+        let same_disk =
+            source.surface.host_id.is_some() && source.surface.host_id == target.surface.host_id;
+        let result = from
+            .call(
+                "surface.call",
+                json!({"surface_id": origin.surface, "method": "drag", "args": {"at": origin.at}}),
+                ANSWER,
+            )
+            .map_err(|error| error.message)?;
+        let Dragged { mut items } =
+            serde_json::from_value(surface_result(result)).map_err(|error| error.to_string())?;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        if matches!(self.surface_drop, Some(SurfaceDrop::FirstFile)) {
+            items.truncate(1);
+        }
+        let references = items
+            .iter_mut()
+            .map(|item| {
+                if !same_disk {
+                    item.path = None;
+                }
+                item.reference.take()
+            })
+            .collect::<Vec<_>>();
+        let sends_position = target
+            .api
+            .methods
+            .get("drop")
+            .is_some_and(|drop| drop.input_schema["properties"].get("at").is_some());
+        let Some(dropped) = self.request_drop(json!(items), sends_position.then_some(at))? else {
+            return Ok(Some(Outcome::Unsupported));
+        };
+        send_all(&dropped.send, |item| {
+            let reference = references
+                .get(item.item as usize)
+                .and_then(Option::as_deref)
+                .ok_or("The source did not offer the requested file")?;
+            let source = open_stream(&from, origin.surface, reference)?;
+            let target = self.open(&item.reference)?;
+            if let Err(error) = relay_archive(&source, &target) {
+                source.end(EndCode::Aborted);
+                target.end(EndCode::Aborted);
+                return Err(error);
             }
-        });
-        first_failure().take().map_or(Ok(()), Err)
+            finish(&target, Ok(()))
+        })?;
+        Ok(Some(Outcome::Pasted))
     }
 
     fn send_item(&self, plan: &Plan, item: &ItemToSend) -> Result<(), String> {
@@ -158,30 +235,89 @@ impl Target {
     }
 
     fn open(&self, reference: &str) -> Result<ByteStream, String> {
-        let connected = self
-            .link
-            .call(
-                "data.connect",
-                json!({
-                    "surface_id": self.surface,
-                    "ref": reference,
-                    "subprotocol": BYTES_SUBPROTOCOL,
-                }),
-                ANSWER,
-            )
-            .map_err(|error| error.message)?;
-        let ticket = connected["ticket"]
-            .as_str()
-            .and_then(Ticket::decode)
-            .ok_or("The server gave no ticket")?;
-        bytes::open(
-            self.link.endpoint().clone(),
-            BYTES_SUBPROTOCOL,
-            ticket,
+        open_stream(&self.link, self.surface, reference)
+    }
+}
+
+fn relay_archive(source: &ByteStream, target: &ByteStream) -> Result<(), String> {
+    const TAR_END: usize = 1024;
+    let mut buffer = vec![0; PIECE + TAR_END];
+    let mut kept = 0;
+    loop {
+        let read = source
+            .read(&mut buffer[kept..])
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        let total = kept + read;
+        let forwarded = total.saturating_sub(TAR_END);
+        target
+            .write_all(&buffer[..forwarded])
+            .map_err(|error| error.to_string())?;
+        buffer.copy_within(forwarded..total, 0);
+        kept = total - forwarded;
+    }
+    if source.wait_for_the_end() != EndCode::Ok {
+        return Err("The copy was interrupted".into());
+    }
+    target
+        .write_all(&buffer[..kept])
+        .map_err(|error| error.to_string())
+}
+
+fn described_surface(link: &Link, surface: u64) -> Result<Described, String> {
+    let response = link
+        .call("surface.describe", json!({"surface_id": surface}), ANSWER)
+        .map_err(|error| error.message)?;
+    serde_json::from_value(response).map_err(|error| error.to_string())
+}
+
+fn surface_result(response: Value) -> Value {
+    response.get("result").cloned().unwrap_or(response)
+}
+
+fn send_all(
+    items: &[ItemToSend],
+    send_item: impl Fn(&ItemToSend) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let failed: Mutex<Option<String>> = Mutex::default();
+    let first_failure = || failed.lock().unwrap_or_else(PoisonError::into_inner);
+    std::thread::scope(|scope| {
+        for _ in 0..SENT_TOGETHER.min(items.len()) {
+            scope.spawn(|| {
+                while first_failure().is_none()
+                    && let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    if let Err(reason) = send_item(item) {
+                        first_failure().get_or_insert(reason);
+                    }
+                }
+            });
+        }
+    });
+    first_failure().take().map_or(Ok(()), Err)
+}
+
+fn open_stream(link: &Link, surface: u64, reference: &str) -> Result<ByteStream, String> {
+    let connected = link
+        .call(
+            "data.connect",
+            json!({
+                "surface_id": surface,
+                "ref": reference,
+                "subprotocol": BYTES_SUBPROTOCOL,
+            }),
             ANSWER,
         )
+        .map_err(|error| error.message)?;
+    let ticket = connected["ticket"]
+        .as_str()
+        .and_then(Ticket::decode)
+        .ok_or("The server gave no ticket")?;
+    bytes::open(link.endpoint().clone(), BYTES_SUBPROTOCOL, ticket, ANSWER)
         .map_err(|error| error.to_string())
-    }
 }
 
 fn finish(stream: &ByteStream, written: io::Result<()>) -> Result<(), String> {
@@ -249,6 +385,77 @@ impl TerminalView {
         })
     }
 
+    pub(super) fn take_surface_file_drag_origin(&mut self) -> Option<DragOrigin> {
+        let (at, _) = self.file_drag_press.take()?;
+        self.held_buttons
+            .retain(|button| *button != paneflow_api::methods::surface::MouseButton::Left);
+        Some(DragOrigin {
+            route: self.route_for_files()?,
+            surface: self.surface_id(),
+            at,
+        })
+    }
+
+    pub(super) fn offers_surface_file(&self) -> bool {
+        matches!(
+            self.declared_type().and_then(DeclaredType::surface_drop),
+            Some(SurfaceDrop::AllFiles)
+        )
+    }
+
+    pub(super) fn can_take_surface_file(&self) -> bool {
+        self.route_for_files().is_some()
+            && self
+                .declared_type()
+                .is_none_or(|declared| declared.surface_drop().is_some())
+    }
+
+    pub(super) fn handle_surface_file_drop(
+        &mut self,
+        drag: &SurfaceFileDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_take_surface_file() {
+            return;
+        }
+        let (Some(route), Some(at), Some(origin)) = (
+            self.route_for_files(),
+            self.file_drag_cell_at(window.mouse_position()),
+            drag.0.borrow_mut().take(),
+        ) else {
+            return;
+        };
+        let session = self.terminal.session_id.to_string();
+        let surface = self.surface_id();
+        let surface_drop = self.declared_type().and_then(DeclaredType::surface_drop);
+        spawn_blocking_then(
+            cx,
+            move || {
+                let link = route.link().map_err(|error| error.to_string())?;
+                Target {
+                    link,
+                    session,
+                    surface,
+                    reads_this_disk: false,
+                    surface_drop,
+                }
+                .drop_from(origin, at)
+            },
+            |view: &mut Self, outcome, cx| match outcome {
+                Ok(Some(Outcome::Pasted)) => {
+                    view.terminal.session_backend().clear_selection();
+                    view.show_what_was_pasted(cx);
+                }
+                Ok(Some(Outcome::Unsupported)) => {
+                    cx.emit(TerminalEvent::Notice(SERVER_TOO_OLD.into()))
+                }
+                Ok(None) => {}
+                Err(reason) => cx.emit(TerminalEvent::Notice(reason)),
+            },
+        );
+    }
+
     pub(super) fn give_files(&mut self, given: Given, cx: &mut Context<Self>) {
         let Some(route) = self.route_for_files() else {
             return self.paste_paths_here(&given, cx);
@@ -311,7 +518,10 @@ mod tests {
     use std::rc::Rc;
     use std::time::Instant;
 
-    use gpui::{Entity, ExternalPaths, FileDropEvent, TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext, Entity, ExternalPaths, FileDropEvent, Modifiers, MouseButton, ParentElement,
+        TestAppContext, VisualTestContext, point, px,
+    };
     use paneflow_config::schema::SessionId;
     use paneflow_wire::link::LinkHello;
     use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
@@ -549,6 +759,197 @@ mod tests {
     }
 
     const PHOTO: &str = "it's my été.txt";
+
+    struct DropPanes {
+        left: Entity<TerminalView>,
+        right: Entity<TerminalView>,
+        viewer: Entity<TerminalView>,
+    }
+
+    impl Render for DropPanes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let panes = [&self.left, &self.right, &self.viewer];
+            div()
+                .flex()
+                .size_full()
+                .children(panes.map(|pane| div().flex_1().min_w_0().h_full().child(pane.clone())))
+        }
+    }
+
+    #[gpui::test]
+    fn a_browser_file_crosses_panes_only_when_the_drag_finishes_on_the_target(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let name = "from-left.txt";
+        fs::write(source.path().join(name), "from the left browser").unwrap();
+        let server = TestServer::start(home.path());
+        let hello = LinkHello::new("app", "paneflow-desktop", env!("CARGO_PKG_VERSION"));
+        let link = Link::open(server.endpoint.as_path(), hello, |_, _| {}).unwrap();
+        let call = |method, params| link.call(method, params, PATIENCE).unwrap();
+        call("workspace.attach_all", json!({"event_scope": "all"}));
+        let workspace = call(
+            "workspace.create",
+            json!({"name": "files", "cwd": source.path()}),
+        )["workspace_id"]
+            .as_u64()
+            .unwrap();
+        let prepare = |variant, options| {
+            let created = call(
+                "surface.create",
+                json!({"variant": variant, "options": options}),
+            );
+            let id = created["surface_id"].as_u64().unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                let shown = call("workspace.view", json!({"workspace_id": workspace}));
+                let layout: paneflow_layout::Workspace =
+                    serde_json::from_value(shown["layout"].clone()).unwrap();
+                if let Some(surface) = layout.surfaces().find(|surface| surface.id.0 == id)
+                    && let Some(session) = &surface.definition.session
+                {
+                    return (id, session.clone(), surface.definition.clone());
+                }
+                assert!(Instant::now() < deadline, "{shown}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (left_id, left_session, left) = prepare("files.browser", json!({"cwd": source.path()}));
+        let (right_id, right_session, right) =
+            prepare("files.browser", json!({"cwd": destination.path()}));
+        let (viewer_id, viewer_session, viewer) = prepare("viewer.file", json!({}));
+        let layout = || {
+            call(
+                "workspace.list_surfaces",
+                json!({"workspace_id": workspace}),
+            )
+        };
+        let before = layout()["surfaces"].as_array().unwrap().len();
+        let left_read = left_session.clone();
+        let viewer_read = viewer_session.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let pane = |id, session, definition, cx: &mut Context<DropPanes>| {
+                cx.new(|cx| {
+                    TerminalView::attach_existing(
+                        workspace,
+                        None,
+                        definition,
+                        session,
+                        Some((id, link.clone())),
+                        cx,
+                    )
+                })
+            };
+            DropPanes {
+                left: pane(left_id, left_session, &left, cx),
+                right: pane(right_id, right_session, &right, cx),
+                viewer: pane(viewer_id, viewer_session, &viewer, cx),
+            }
+        });
+        cx.simulate_resize(gpui::size(px(960.), px(480.)));
+        let (left, right, viewer) = root.read_with(cx, |root, _| {
+            (root.left.clone(), root.right.clone(), root.viewer.clone())
+        });
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        for target in [&right, &viewer] {
+            let heard = Rc::clone(&notices);
+            cx.update(|_, cx| {
+                cx.subscribe(target, move |_, event: &TerminalEvent, _| {
+                    if let TerminalEvent::Notice(notice) = event {
+                        heard.borrow_mut().push(notice.clone());
+                    }
+                })
+                .detach();
+            });
+        }
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            cx.run_until_parked();
+            let appeared = server.host().text(&left_read).unwrap().text.contains(name);
+            let attached = [&left, &right, &viewer].iter().all(|view| {
+                view.read_with(cx, |view, _| {
+                    view.terminal.host_link == HostLinkState::Attached
+                })
+            });
+            if appeared && attached {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the browser panes did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let cell = |view: &Entity<TerminalView>, row: u16, cx: &mut VisualTestContext| {
+            let (origin, width, height) = view.read_with(cx, |view, _| view.first_cell_for_test());
+            origin + point(px(width * 3.5), px(height * (f32::from(row) + 0.5)))
+        };
+        let start = cell(&left, 2, cx);
+        let end = cell(&right, 4, cx);
+        let view_end = cell(&viewer, 4, cx);
+        assert!(start.x < end.x && end.x < view_end.x);
+        let drag = |cx: &mut VisualTestContext, end| {
+            let modifiers = Modifiers::default();
+            cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+            left.read_with(cx, |view, _| {
+                let (at, _) = view
+                    .file_drag_press
+                    .as_ref()
+                    .expect("the file cell received the press");
+                assert_eq!(view.surface_id(), left_id);
+                assert_eq!(*at, DragCell { row: 2, column: 3 });
+            });
+            cx.simulate_mouse_move(
+                start + point(px(8.), px(0.)),
+                Some(MouseButton::Left),
+                modifiers,
+            );
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+            cx.update(|_, cx| assert!(cx.has_active_drag()));
+        };
+        let dropped = destination.path().join(name);
+        drag(cx, end);
+        cx.update(|window, cx| assert!(cx.stop_active_drag(window)));
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!dropped.exists());
+
+        drag(cx, end);
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        let deadline = Instant::now() + PATIENCE;
+        while !dropped.exists() {
+            cx.run_until_parked();
+            assert!(
+                Instant::now() < deadline && notices.borrow().is_empty(),
+                "the browser did not receive the file: {:?}",
+                notices.borrow()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            fs::read_to_string(dropped).unwrap(),
+            "from the left browser"
+        );
+
+        drag(cx, view_end);
+        cx.simulate_mouse_up(view_end, MouseButton::Left, Modifiers::default());
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            cx.run_until_parked();
+            let text = server.host().text(&viewer_read).unwrap().text;
+            if text.contains("from the left browser") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline && notices.borrow().is_empty(),
+                "the viewer did not receive the file: {:?}",
+                notices.borrow()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(layout()["surfaces"].as_array().unwrap().len(), before);
+        link.close();
+    }
 
     #[gpui::test]
     fn a_desktop_drop_reaches_a_browser_on_another_server(cx: &mut TestAppContext) {

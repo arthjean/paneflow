@@ -83,6 +83,8 @@ pub(super) struct Listing {
     pub(super) selected: Option<usize>,
     pub(super) offset: usize,
     pub(super) page: usize,
+    pub(super) drawn_width: u16,
+    pub(super) drawn_entries: u16,
     pub(super) error: Option<String>,
     pub(super) loading: bool,
 }
@@ -96,6 +98,8 @@ impl Listing {
             selected: None,
             offset: 0,
             page: 1,
+            drawn_width: 0,
+            drawn_entries: 0,
             error: None,
             loading: false,
         }

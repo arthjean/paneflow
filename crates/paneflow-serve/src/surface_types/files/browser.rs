@@ -1,5 +1,6 @@
 mod drop;
 mod listing;
+pub(super) use drop::IncomingDrop;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -9,7 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use paneflow_api::methods::surface_type::{SurfaceMethod, SurfaceVariant};
+use paneflow_api::methods::files::{DOWNLOAD, FileKind};
+use paneflow_api::methods::surface_type::{
+    DragCell, DragItem, DragParams, Dragged, SurfaceMethod, SurfaceVariant, drag_method,
+};
 use paneflow_home::held::Folder;
 use paneflow_host::drawn::{Screen, ScreenHandle};
 use ratatui_core::style::{Modifier, Style};
@@ -33,6 +37,7 @@ pub(super) fn variant() -> SurfaceVariant {
         description: "Browse the server's files in a pane.".into(),
         options_schema: Some(paneflow_api::methods::files::options_schema()),
         ui: vec!["terminal".into()],
+        drag: vec!["file".into(), "directory".into()],
         drop: vec!["file".into(), "directory".into()],
         ..SurfaceVariant::default()
     }
@@ -103,6 +108,7 @@ pub(super) fn methods() -> BTreeMap<String, SurfaceMethod> {
             actions: Vec::new(),
         },
     );
+    described.insert("drag".into(), drag_method());
     described.insert(
         "drop".into(),
         SurfaceMethod {
@@ -387,6 +393,51 @@ impl Browser {
         }).collect::<Vec<_>>()})
     }
 
+    fn drag(&self, at: DragCell) -> Result<Dragged, ServeError> {
+        let (path, name, kind) = {
+            let rows = lock(&self.state.rows);
+            let Some(entry) = entry_at(&rows, at).and_then(|index| rows.at(index)) else {
+                return Ok(Dragged::default());
+            };
+            if !matches!(entry.kind, FileKind::File | FileKind::Folder) {
+                return Err(ServeError::invalid_params(
+                    "Drag a regular file or a folder.",
+                ));
+            }
+            let name = entry
+                .name
+                .to_str()
+                .ok_or_else(|| ServeError::invalid_params("The file name is not valid UTF-8."))?;
+            (
+                rows.saved.folder.join(&entry.name),
+                name.to_owned(),
+                entry.kind,
+            )
+        };
+        let absolute = path
+            .to_str()
+            .ok_or_else(|| ServeError::invalid_params("The selected path is not valid UTF-8."))?;
+        let reference = format!("{DOWNLOAD}{}", uuid::Uuid::new_v4());
+        let download = self.files.download_entry(path.clone(), reference.clone())?;
+        let folder = kind == FileKind::Folder;
+        let mime = if folder {
+            Some("inode/directory")
+        } else {
+            mime_guess::from_path(&path).first_raw()
+        };
+        Ok(Dragged {
+            items: vec![DragItem {
+                kind: if folder { "directory" } else { "file" }.into(),
+                name: Some(name),
+                mime: mime.map(str::to_owned),
+                size: Some(download.size),
+                path: Some(absolute.into()),
+                data: None,
+                reference: Some(reference),
+            }],
+        })
+    }
+
     fn drop_items(&self, args: Map<String, Value>) -> Result<Value, ServeError> {
         let folder = lock(&self.state.rows).saved.folder.clone();
         let items = args
@@ -407,6 +458,11 @@ impl Browser {
     fn action(&self, name: &str, args: Map<String, Value>) -> Result<Value, ServeError> {
         match name {
             "selected" => return self.selected(),
+            "drag" => {
+                let DragParams { at } = serde_json::from_value(Value::Object(args))
+                    .map_err(|error| ServeError::invalid_params(error.to_string()))?;
+                return crate::server::to_value(self.drag(at)?);
+            }
             "drop" => return self.drop_items(args),
             "shortcuts" => return Ok(self.shortcuts()),
             "cancel_read" => self.state.cancel(),
@@ -642,6 +698,8 @@ impl Drawing for View<'_> {
         let area = page.area();
         let body = area.height.saturating_sub(HEADER + 1);
         rows.page = usize::from(body.max(1));
+        rows.drawn_width = area.width;
+        rows.drawn_entries = if self.help { 0 } else { body };
         if let Some(index) = rows.selected {
             rows.pick(index);
         }
@@ -720,9 +778,13 @@ impl Drawing for View<'_> {
                 let mut clicked = None;
                 match pointer.action {
                     PointerAction::Press(MouseButton::Left) if pointer.row >= HEADER => {
-                        let index = rows.offset + usize::from(pointer.row - HEADER);
-                        if rows.at(index).is_some() && usize::from(pointer.row - HEADER) < rows.page
-                        {
+                        if let Some(index) = entry_at(
+                            &rows,
+                            DragCell {
+                                row: pointer.row,
+                                column: pointer.column,
+                            },
+                        ) {
                             rows.pick(index);
                             clicked = rows.path();
                         }
@@ -759,4 +821,11 @@ impl Drawing for View<'_> {
         }
         Flow::Draw
     }
+}
+
+fn entry_at(rows: &Listing, cell: DragCell) -> Option<usize> {
+    let within = cell.row.checked_sub(HEADER)?;
+    let index = rows.offset + usize::from(within);
+    (within < rows.drawn_entries && cell.column < rows.drawn_width && rows.at(index).is_some())
+        .then_some(index)
 }

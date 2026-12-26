@@ -130,6 +130,61 @@ pub struct SurfaceVariant {
     pub open: Vec<OpenFormat>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DragCell {
+    #[schemars(description = "Column in the pane, starting at zero")]
+    pub column: u16,
+    #[schemars(description = "Row in the pane, starting at zero")]
+    pub row: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DragParams {
+    pub at: DragCell,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DragItem {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Absolute path. Pass this to a target only if its host_id matches the source's"
+    )]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "One-use source reference for data.connect. This reference is private to the source"
+    )]
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Dragged {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DragItem>,
+}
+
+pub fn drag_method() -> SurfaceMethod {
+    SurfaceMethod {
+        description: "Prepare the displayed file or folder under a cell for a drag.".into(),
+        input_schema: serde_json::json!(schemars::schema_for!(DragParams)),
+        output_schema: serde_json::json!(schemars::schema_for!(Dragged)),
+        actions: Vec::new(),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceAction {

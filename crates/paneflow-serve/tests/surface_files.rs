@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -970,4 +970,122 @@ fn a_drop_lands_in_the_browser_folder_even_if_it_changes_before_copying() {
     );
     assert_eq!(fs::read(machine.at("drop 2.txt")).unwrap(), b"copied");
     assert!(names(&machine.at("another")).is_empty());
+}
+
+#[test]
+fn a_browser_drag_offers_only_the_entry_under_the_cell_and_relays_its_tree() {
+    let mut source = Machine::new();
+    let mut target = Machine::new();
+    fs::create_dir(source.at("notes")).unwrap();
+    fs::write(source.at("notes/saved.txt"), b"the folder marker").unwrap();
+    fs::write(source.at("readme.txt"), b"the file marker").unwrap();
+    let source_id = browser(&mut source);
+    browser(&mut target);
+    read_selection(&mut source, "notes");
+    let description = ok(
+        &mut source.client,
+        "surface.describe",
+        json!({"surface_id": source_id}),
+    );
+    assert_eq!(description["surface"]["drag"], json!(["file", "directory"]));
+    assert!(description["api"]["methods"]["drag"].is_object());
+    assert_eq!(
+        source.call("drag", json!({"at": {"row": 0, "column": 4}})),
+        json!({})
+    );
+    assert_eq!(
+        source.call("drag", json!({"at": {"row": 5, "column": 4}})),
+        json!({})
+    );
+
+    for (row, kind, name) in [(2, "directory", "notes"), (3, "file", "readme.txt")] {
+        let drag = source.call("drag", json!({"at": {"row": row, "column": 4}}));
+        let mut item = drag["items"][0].as_object().unwrap().clone();
+        assert_eq!(item["kind"], kind);
+        assert_eq!(item["name"], name);
+        assert_eq!(Path::new(item["path"].as_str().unwrap()), source.at(name));
+        let send_from = item.remove("ref").unwrap();
+        item.remove("path");
+        let drop = target.call("drop", json!({"items": [item]}));
+        let send_to = drop["send"][0]["ref"].as_str().unwrap();
+        let input = source.stream(send_from.as_str().unwrap());
+        let output = target.stream(send_to);
+        io::copy(&mut &input, &mut &output).unwrap();
+        assert_eq!(input.wait_for_the_end(), EndCode::Ok);
+        output.finish_writing();
+        assert_eq!(output.wait_for_the_end(), EndCode::Ok);
+    }
+    assert_eq!(
+        fs::read(target.at("notes/saved.txt")).unwrap(),
+        b"the folder marker"
+    );
+    assert_eq!(
+        fs::read(target.at("readme.txt")).unwrap(),
+        b"the file marker"
+    );
+    target.is_clean();
+}
+
+#[test]
+fn a_browser_commits_three_hundred_drops_together_and_leaves_no_copy_when_aborted() {
+    let mut target = Machine::new();
+    browser(&mut target);
+    let offer = |target: &mut Machine, count| {
+        let items: Vec<_> = (0..count)
+            .map(|index| json!({"kind":"file","name":format!("entry-{index:03}.txt"),"size":1}))
+            .collect();
+        target.call("drop", json!({"items": items}))
+    };
+
+    let aborted = offer(&mut target, 2);
+    let completed = target.stream(aborted["send"][0]["ref"].as_str().unwrap());
+    completed
+        .write_all(&tar_of(&[("entry-000.txt", b"a")]))
+        .unwrap();
+    completed.finish_writing();
+    assert_eq!(completed.wait_for_the_end(), EndCode::Ok);
+    assert!(!target.at("entry-000.txt").exists());
+    let cut = target.stream(aborted["send"][1]["ref"].as_str().unwrap());
+    cut.end(EndCode::Aborted);
+    assert_eq!(cut.wait_for_the_end(), EndCode::Aborted);
+    target.is_clean();
+    assert!(target.names().is_empty());
+
+    let batch = offer(&mut target, 300);
+    let send = batch["send"].as_array().unwrap();
+    assert_eq!(send.len(), 300);
+    for (index, item) in send.iter().enumerate() {
+        assert_eq!(item["item"], index);
+        let stream = target.stream(item["ref"].as_str().unwrap());
+        let name = format!("entry-{index:03}.txt");
+        let content = [(index % 256) as u8];
+        stream.write_all(&tar_of(&[(&name, &content)])).unwrap();
+        stream.finish_writing();
+        assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+        if index < send.len() - 1 {
+            assert!(!target.at("entry-000.txt").exists());
+        }
+    }
+    for index in 0..300 {
+        let path = target.at(&format!("entry-{index:03}.txt"));
+        assert_eq!(fs::read(path).unwrap(), [(index % 256) as u8]);
+    }
+    let id = target.files;
+    let described = ok(
+        &mut target.client,
+        "surface.describe",
+        json!({"surface_id": id}),
+    );
+    let session = &described["surface"]["session"];
+    wait_for_value("the browser displays the count of copied entries", || {
+        let read = target
+            .client
+            .call("surface.read", json!({"session": session}), WAIT)
+            .ok()?;
+        read["text"]
+            .as_str()?
+            .contains("300 entries")
+            .then_some(read)
+    });
+    target.is_clean();
 }

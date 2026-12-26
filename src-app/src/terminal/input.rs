@@ -526,6 +526,17 @@ impl TerminalView {
         self.pointed_at_offset(self.pane_relative(position))
     }
 
+    pub(super) fn file_drag_cell_at(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+    ) -> Option<paneflow_api::methods::surface_type::DragCell> {
+        let point = self.pointed_at(position).pointer.cell;
+        Some(paneflow_api::methods::surface_type::DragCell {
+            column: u16::try_from(point.column.0).ok()?,
+            row: u16::try_from(point.line.0).ok()?,
+        })
+    }
+
     fn pointed_at_offset(&self, position: (f32, f32)) -> PointedCell {
         let painted = self
             .painted_rows
@@ -843,6 +854,9 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Left {
+            self.file_drag_press = None;
+        }
         self.hold_button(reported_mouse_button(event.button));
         self.focus_handle(cx).focus(window, cx);
         self.terminal.claim_terminal();
@@ -877,6 +891,16 @@ impl TerminalView {
             self.scrollbar_reveal
                 .set_dragging(true, std::time::Instant::now());
             cx.notify();
+            return;
+        }
+
+        if event.button == MouseButton::Left
+            && self.offers_surface_file()
+            && !event.modifiers.shift
+            && !open_link_modifier_held(&event.modifiers)
+            && let Some(cell) = self.file_drag_cell_at(event.position)
+        {
+            self.file_drag_press = Some((cell, event.clone()));
             return;
         }
 
@@ -1214,6 +1238,33 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Left && self.offers_surface_file() {
+            if let Some((cell, press)) = self.file_drag_press.take() {
+                let clicked = self.file_drag_cell_at(event.position) == Some(cell);
+                if clicked {
+                    self.write_mouse_report(ReportedMouseInput {
+                        position: press.position,
+                        action: ReportedMouseAction::Press,
+                        reported_button: Some(ReportedMouseButton::Left),
+                        modifiers: press.modifiers,
+                    });
+                }
+                self.held_buttons
+                    .retain(|held| *held != ReportedMouseButton::Left);
+                if clicked {
+                    self.write_mouse_report(ReportedMouseInput {
+                        position: event.position,
+                        action: ReportedMouseAction::Release,
+                        reported_button: Some(ReportedMouseButton::Left),
+                        modifiers: event.modifiers,
+                    });
+                }
+                return;
+            }
+            if !self.held_buttons.contains(&ReportedMouseButton::Left) {
+                return;
+            }
+        }
         let released = reported_mouse_button(event.button);
         self.held_buttons.retain(|held| Some(*held) != released);
         if self.scrollbar_paging.is_some() && event.button == MouseButton::Left {
