@@ -585,9 +585,14 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         match remote {
-            Some((surface_id, link)) => {
-                Self::attach_remote(workspace_id, surface_id, session, link, cx)
-            }
+            Some((surface_id, link)) => Self::attach_remote(
+                workspace_id,
+                surface_id,
+                session,
+                link,
+                start.into().declared,
+                cx,
+            ),
             None => Self::attach_restored(workspace_id, cwd, start, session, cx),
         }
     }
@@ -2747,7 +2752,8 @@ mod tests {
                 .clone();
             move |_, cx| {
                 let link = crate::control_link::link(&endpoint).expect("the window's link");
-                let mut view = TerminalView::attach_remote(workspace, surface, session, link, cx);
+                let mut view =
+                    TerminalView::attach_remote(workspace, surface, session, link, None, cx);
                 view.terminal.remote = false;
                 view
             }

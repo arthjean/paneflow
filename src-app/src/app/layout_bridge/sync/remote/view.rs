@@ -453,7 +453,7 @@ impl RemoteHosts {
                             TerminalView::attach_existing(
                                 workspace,
                                 None,
-                                None,
+                                &surface.definition,
                                 session.clone(),
                                 Some((sid.0, link.clone())),
                                 cx,

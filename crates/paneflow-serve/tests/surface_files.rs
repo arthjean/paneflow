@@ -680,3 +680,293 @@ fn a_server_told_so_offers_no_files() {
         assert_eq!(types.iter().any(|known| known["name"] == "files"), files);
     }
 }
+
+fn browser(machine: &mut Machine) -> u64 {
+    let made = ok(
+        &mut machine.client,
+        "surface.create",
+        json!({"variant": "files.browser", "options": {"cwd": machine.disk.path()}}),
+    );
+    let id = made["surface_id"].as_u64().unwrap();
+    machine.files = id;
+    id
+}
+
+fn read_selection(machine: &mut Machine, expected: &str) -> Value {
+    wait_for_value(&format!("selection should become {expected:?}"), || {
+        let result = machine
+            .client
+            .call(
+                "surface.call",
+                json!({"surface_id": machine.files, "method": "selected"}),
+                WAIT,
+            )
+            .ok()?;
+        (result["items"][0]["name"] == expected).then(|| result["items"][0].clone())
+    })
+}
+
+fn wait_for_value(message: &str, mut ask: impl FnMut() -> Option<Value>) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(result) = ask() {
+            return result;
+        }
+        assert!(Instant::now() < deadline, "{message}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_browser_filters_renames_and_restores_the_selected_file() {
+    let mut machine = Machine::new();
+    fs::create_dir(machine.at("folder")).unwrap();
+    fs::write(machine.at("folder/a.txt"), b"a").unwrap();
+    fs::write(machine.at("folder/b.txt"), b"b").unwrap();
+    fs::write(machine.at("folder/.private"), b"x").unwrap();
+    let browser = browser(&mut machine);
+    assert_eq!(read_selection(&mut machine, "folder")["kind"], "directory");
+    machine.call("enter_folder", json!({}));
+    read_selection(&mut machine, "a.txt");
+    machine.call("toggle_hidden", json!({}));
+    machine.call("select_first", json!({}));
+    read_selection(&mut machine, ".private");
+    machine.call("toggle_hidden", json!({}));
+    read_selection(&mut machine, "a.txt");
+    machine.call("page_down", json!({}));
+    read_selection(&mut machine, "b.txt");
+    machine.call("page_up", json!({}));
+    read_selection(&mut machine, "a.txt");
+    machine.call("select_last", json!({}));
+    read_selection(&mut machine, "b.txt");
+    machine.call("select_previous", json!({}));
+    read_selection(&mut machine, "a.txt");
+    machine.call("select_next", json!({}));
+    read_selection(&mut machine, "b.txt");
+    machine.call("filter", json!({"text": "B.TXT"}));
+    machine.call("select_first", json!({}));
+    read_selection(&mut machine, "b.txt");
+    machine.call("clear_filter", json!({}));
+    machine.call("rename", json!({"path": "a.txt", "name": "first.txt"}));
+    read_selection(&mut machine, "first.txt");
+    machine.call("select_first", json!({}));
+    read_selection(&mut machine, "b.txt");
+    machine.call("rename", json!({"name": "last.txt"}));
+    let renamed = read_selection(&mut machine, "last.txt");
+    assert_eq!(fs::read(machine.at("folder/last.txt")).unwrap(), b"b");
+    assert_eq!(renamed["mime"], "text/plain");
+    assert_eq!(renamed["size"], 1);
+    assert!(
+        renamed["modified_at"]
+            .as_str()
+            .is_some_and(|time| time.ends_with('Z'))
+    );
+    let path = &renamed["path"];
+    let cwd = machine.at("folder");
+    let described = ok(
+        &mut machine.client,
+        "surface.describe",
+        json!({"surface_id": browser}),
+    );
+    let session = &described["surface"]["session"];
+    assert!(session.is_string());
+    assert_eq!(
+        machine.call("shortcuts", json!({}))["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        21
+    );
+    wait_for_value("the screen reports its directory", || {
+        let answer = machine
+            .client
+            .call("terminal.cwd", json!({"session": session}), WAIT)
+            .ok()?;
+        (Path::new(answer["cwd"].as_str()?) == cwd).then_some(answer)
+    });
+    machine.call("copy_path", json!({}));
+    wait_for_value("the screen copies the selected path", || {
+        let answer = machine
+            .client
+            .call("terminal.clipboard_read", json!({"session": session}), WAIT)
+            .ok()?;
+        (&answer["data"] == path).then_some(answer)
+    });
+    machine.call("copy_folder_path", json!({}));
+    wait_for_value("the screen copies the visible folder", || {
+        let answer = machine
+            .client
+            .call("terminal.clipboard_read", json!({"session": session}), WAIT)
+            .ok()?;
+        (answer["data"] == paneflow_files::shown(&cwd)).then_some(answer)
+    });
+    let Machine {
+        home,
+        disk,
+        server,
+        client,
+        ..
+    } = machine;
+    drop(client);
+    server.stop();
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let server = support::open_with(
+        home.path(),
+        Launching {
+            surface_types: vec![Arc::new(Files::new(home.path()).leaving_free(0))],
+            ..Launching::default()
+        },
+    )
+    .unwrap();
+    server.worker().restore_sessions(
+        paneflow_serve::surface_types::Restored::DrawnByTheServer,
+        || (),
+    );
+    let client = Client::connect(&endpoint, "browser-restarted").unwrap();
+    let mut machine = Machine {
+        home,
+        disk,
+        server,
+        client,
+        files: browser,
+    };
+    read_selection(&mut machine, "last.txt");
+    machine.call("go_parent", json!({}));
+    read_selection(&mut machine, "folder");
+    fs::write(machine.at("new.txt"), b"new").unwrap();
+    machine.call("reload", json!({}));
+    machine.call("select_last", json!({}));
+    wait_for_value("reload sees the newly added file", || {
+        let result = machine.call("selected", json!({}));
+        if result["items"][0]["name"] == "new.txt" {
+            return Some(result);
+        }
+        machine.call("select_last", json!({}));
+        None
+    });
+    machine.call("go_home", json!({}));
+    let home = std::env::home_dir().unwrap();
+    wait_for_value("the browser reports the account home directory", || {
+        let answer = machine
+            .client
+            .call("terminal.cwd", json!({"session": session}), WAIT)
+            .ok()?;
+        (Path::new(answer["cwd"].as_str()?) == home).then_some(answer)
+    });
+    machine.call("close", json!({}));
+    wait_for_value("the browser closes", || {
+        machine
+            .client
+            .call("surface.describe", json!({"surface_id": browser}), WAIT)
+            .err()
+            .filter(|error| error["code"] == "not_found")
+    });
+}
+
+#[test]
+fn a_local_drop_copies_the_tree_without_replacing_existing_items() {
+    let mut machine = Machine::new();
+    let source = tempfile::tempdir().unwrap();
+    let notes = source.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("summary.txt"), b"the incoming copy").unwrap();
+    fs::create_dir(machine.at("notes")).unwrap();
+    fs::write(machine.at("notes/summary.txt"), b"the existing copy").unwrap();
+    browser(&mut machine);
+    machine.call(
+        "drop",
+        json!({"items": [{"kind": "directory", "path": notes}]}),
+    );
+    assert_eq!(
+        fs::read(machine.at("notes/summary.txt")).unwrap(),
+        b"the existing copy"
+    );
+    assert_eq!(
+        fs::read(machine.at("notes 2/summary.txt")).unwrap(),
+        b"the incoming copy"
+    );
+}
+
+#[test]
+fn a_browser_opens_markdown_beside_it_through_the_registered_viewer() {
+    let mut machine = Machine::new();
+    fs::write(machine.at("notes.md"), b"# Notes").unwrap();
+    let explorer = browser(&mut machine);
+    read_selection(&mut machine, "notes.md");
+    let described = ok(
+        &mut machine.client,
+        "surface.describe",
+        json!({"surface_id": explorer}),
+    );
+    let workspace = &described["surface"]["workspace_id"];
+    let tab = &described["surface"]["tab_id"];
+    machine.call("open_entry", json!({"path": "notes.md"}));
+    let opened = wait_for_value("a Markdown surface opens in the browser's tab", || {
+        let response = machine
+            .client
+            .call(
+                "workspace.list_surfaces",
+                json!({"workspace_id": workspace}),
+                WAIT,
+            )
+            .ok()?;
+        response["surfaces"]
+            .as_array()?
+            .iter()
+            .find(|surface| surface["variant"] == "document.markdown")
+            .cloned()
+    });
+    assert_eq!(&opened["tab_id"], tab);
+    assert_eq!(opened["ui"][0], "document");
+}
+
+#[test]
+fn a_drop_lands_in_the_browser_folder_even_if_it_changes_before_copying() {
+    let mut machine = Machine::new();
+    fs::create_dir(machine.at("another")).unwrap();
+    fs::write(machine.at("drop.txt"), b"The existing file").unwrap();
+    browser(&mut machine);
+    let far = Far::of(&machine);
+    let result = far.ask(
+        "surface.call",
+        json!({"surface_id": machine.files, "method": "drop", "args": {
+            "items": [{"kind": "file", "name": "drop.txt", "size": 6}]
+        }}),
+    );
+    machine.call("go_to", json!({"path": "another"}));
+    let another = machine.at("another");
+    let id = machine.files;
+    let described = ok(
+        &mut machine.client,
+        "surface.describe",
+        json!({"surface_id": id}),
+    );
+    let session = &described["surface"]["session"];
+    wait_for_value(
+        "the browser has changed folders before the copy starts",
+        || {
+            let answer = machine
+                .client
+                .call("terminal.cwd", json!({"session": session}), WAIT)
+                .ok()?;
+            (Path::new(answer["cwd"].as_str()?) == another).then_some(answer)
+        },
+    );
+    let ticket = far.ask(
+        "data.connect",
+        json!({"surface_id": machine.files, "ref": result["send"][0]["ref"]}),
+    );
+    let ticket = Ticket::decode(ticket["ticket"].as_str().unwrap()).unwrap();
+    let stream = open(far.endpoint, ticket).unwrap();
+    stream
+        .write_all(&tar_of(&[("drop.txt", b"copied")]))
+        .unwrap();
+    stream.finish_writing();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+    assert_eq!(
+        fs::read(machine.at("drop.txt")).unwrap(),
+        b"The existing file"
+    );
+    assert_eq!(fs::read(machine.at("drop 2.txt")).unwrap(), b"copied");
+    assert!(names(&machine.at("another")).is_empty());
+}

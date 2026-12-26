@@ -377,6 +377,22 @@ pub struct SurfaceHandle {
 }
 
 impl SurfaceHandle {
+    pub(crate) fn open_file(&self, path: &std::path::Path) -> Result<Value, ServeError> {
+        let worker = self
+            .worker
+            .upgrade()
+            .ok_or_else(|| not_running(self.surface))?;
+        if !worker
+            .surfaces
+            .live()
+            .get(&self.surface)
+            .is_some_and(|instance| Arc::ptr_eq(&instance.attempt, &self.attempt))
+        {
+            return Err(not_running(self.surface));
+        }
+        super::methods::open_file(&worker, self.surface, path)
+    }
+
     pub fn emit(&self, name: &str, payload: Value) -> Result<(), ServeError> {
         let type_name = &self.described.name;
         let schema = self.described.api.events.get(name).ok_or_else(|| {

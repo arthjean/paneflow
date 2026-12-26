@@ -23,6 +23,7 @@ path = "tests/snapshot_retention.rs"
 getrandom = "0.4.3"
 jiff = { workspace = true, features = ["serde"] }
 log.workspace = true
+mime_guess = "2.0.5"
 notify.workspace = true
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-api.workspace = true
@@ -49,10 +50,10 @@ sha2 = "0.10"
 tempfile.workspace = true
 thiserror.workspace = true
 which.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 ratatui-widgets = { version = "0.3.2", default-features = false, features = ["std"] }
-uuid.workspace = true
 paneflow-git = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

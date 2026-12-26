@@ -6311,6 +6311,7 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff",
  "log",
+ "mime_guess",
  "notify",
  "paneflow-agent-config",
  "paneflow-agent-integrations",

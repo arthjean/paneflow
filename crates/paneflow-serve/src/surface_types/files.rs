@@ -1,3 +1,5 @@
+mod browser;
+
 use std::collections::HashMap;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
@@ -89,6 +91,8 @@ impl Files {
 
 impl SurfaceDriver for Files {
     fn describe(&self) -> SurfaceType {
+        let mut methods = methods();
+        methods.extend(browser::methods());
         SurfaceType {
             name: FILES_SURFACE.into(),
             title: "Files".into(),
@@ -103,9 +107,9 @@ impl SurfaceDriver for Files {
                 description: "Has no interface of its own: create it detached and call its methods.".into(),
                 options_schema: Some(options_schema()),
                 ..SurfaceVariant::default()
-            }],
+            }, browser::variant()],
             api: SurfaceApi {
-                methods: methods(),
+                methods,
                 ..SurfaceApi::default()
             },
             ..SurfaceType::default()
@@ -120,12 +124,17 @@ impl SurfaceDriver for Files {
         let FilesOptions { cwd } = read(options)?;
         let home = home_folder()?;
         let folder = paneflow_files::resolve(&home, &home, cwd.as_deref().unwrap_or_default())
-            .and_then(|folder| paneflow_files::folder_named(&folder))
             .map_err(refused)?;
+        let folder = if variant.ui.is_empty() {
+            paneflow_files::folder_named(&folder).map_err(refused)?
+        } else {
+            folder
+        };
         Ok(SurfaceDefinition {
             surface_type: Some(FILES_SURFACE.into()),
             variant: Some(variant.name.clone()),
             cwd: Some(paneflow_files::shown(&folder)),
+            ui: variant.ui.clone(),
             ..SurfaceDefinition::default()
         })
     }
@@ -140,10 +149,11 @@ impl SurfaceDriver for Files {
 
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
         let home = home_folder()?;
-        Ok(Arc::new(Service {
+        let files = Service {
             cwd: starting
                 .definition
                 .cwd
+                .as_ref()
                 .map_or_else(|| home.clone(), PathBuf::from),
             home,
             journal: self.journal.clone(),
@@ -152,7 +162,12 @@ impl SurfaceDriver for Files {
             counts_for: self.counts_for,
             budget: Arc::clone(&self.budget),
             transfers: Arc::default(),
-        }))
+        };
+        if starting.definition.variant.as_deref() == Some("browser") {
+            return browser::Browser::start(files, starting)
+                .map(|browser| Arc::new(browser) as Arc<dyn RunningSurface>);
+        }
+        Ok(Arc::new(files))
     }
 }
 
@@ -204,6 +219,12 @@ enum Transfer {
         replace: bool,
     },
     Download(Plan),
+    Drop {
+        share: Share,
+        destination: Destination,
+        announced: Totals,
+        folder: bool,
+    },
 }
 
 struct Waiting {
@@ -348,6 +369,7 @@ impl Transfers {
     }
 }
 
+#[derive(Clone)]
 struct Service {
     cwd: PathBuf,
     home: PathBuf,
@@ -601,6 +623,12 @@ impl RunningSurface for Service {
                 replace,
             } => self.receive(&bytes, &Arc::new(share), destination, announced, replace),
             Transfer::Download(plan) => send(&bytes, &plan),
+            Transfer::Drop {
+                share,
+                destination,
+                announced,
+                folder,
+            } => self.receive_drop(&bytes, share, destination, announced, folder),
         };
         bytes.end(code);
     }

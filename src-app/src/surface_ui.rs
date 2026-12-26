@@ -31,6 +31,11 @@ fn interfaces(definition: &SurfaceDefinition) -> Vec<&str> {
 pub(crate) struct DeclaredType(SurfaceDefinition);
 
 impl DeclaredType {
+    pub(crate) fn is_files_browser(&self) -> bool {
+        self.0.type_name() == paneflow_api::methods::files::FILES_SURFACE
+            && matches!(self.0.variant.as_deref(), Some("browser" | "files.browser"))
+    }
+
     pub(crate) fn of(definition: &SurfaceDefinition) -> Option<Self> {
         let built_in = [TERMINAL_SURFACE, DOCUMENT_SURFACE].contains(&definition.type_name());
         (!built_in).then(|| {

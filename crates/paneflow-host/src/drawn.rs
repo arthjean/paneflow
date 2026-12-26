@@ -361,6 +361,13 @@ impl Screen {
         self.line.state().size
     }
 
+    pub fn directory(&self, path: &std::path::Path) -> Result<(), ScreenClosed> {
+        if let Ok(url) = url::Url::from_directory_path(path) {
+            self.write(format!("\x1b]7;{url}\x1b\\").as_bytes())?;
+        }
+        Ok(())
+    }
+
     pub fn appearance(&self) -> Option<SessionAppearance> {
         self.line.state().appearance.clone()
     }

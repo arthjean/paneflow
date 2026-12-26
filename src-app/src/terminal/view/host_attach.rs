@@ -166,6 +166,7 @@ impl TerminalView {
         surface_id: u64,
         session: paneflow_config::schema::SessionId,
         link: paneflow_wire::link::Link,
+        declared: Option<crate::surface_ui::DeclaredType>,
         cx: &mut Context<Self>,
     ) -> Self {
         let profile = TerminalSurfaceProfile::Normal;
@@ -181,7 +182,7 @@ impl TerminalView {
             confine_to: None,
             fallback_to: None,
             space_env: None,
-            declared: None,
+            declared,
         };
         let (mut terminal, pending) = TerminalState::new_pending_with_shell_quoting(
             80,

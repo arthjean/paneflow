@@ -6,7 +6,8 @@ use paneflow_api::methods::NoParams;
 use paneflow_api::methods::surface::SplitDirection;
 use paneflow_api::methods::surface_type::{
     AvailableAction, AvailableActions, CallParams, CreateParams, Created, Described, DetachParams,
-    Detached, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList, SurfaceIdParams,
+    Detached, OpenRank, PlaceParams, Placed, Placement, SurfaceDetails, SurfaceDetailsList,
+    SurfaceIdParams,
 };
 use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
@@ -304,7 +305,68 @@ pub(crate) fn create(
         return create_there(worker, &host, call.params, (&state, &destination));
     }
     let caller = caller(worker, &call);
-    let (known, mut definition) = defined(worker, call.params, call.authority)?;
+    let (known, definition) = defined(worker, call.params, call.authority)?;
+    create_local(worker, &state, destination, &known, definition, caller)
+}
+
+pub(super) fn open_file(
+    worker: &Arc<Worker>,
+    anchor: u64,
+    path: &Path,
+) -> Result<Value, ServeError> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let options: Map<String, Value> =
+        Map::from_iter([("path".into(), Value::String(paneflow_files::shown(path)))]);
+    let catalogue = worker.surfaces.list();
+    for rank in [OpenRank::Default, OpenRank::Fallback] {
+        for kind in &catalogue.types {
+            let Some(known) = worker.surfaces.get(&kind.name) else {
+                continue;
+            };
+            if kind.process || known.check_available().is_err() {
+                continue;
+            }
+            for variant in &kind.variants {
+                let opens_it = variant.open.iter().any(|format| {
+                    format.rank == rank
+                        && format.types.iter().any(|name| {
+                            name.eq_ignore_ascii_case(ext)
+                                || (rank == OpenRank::Fallback
+                                    && matches!(name.as_str(), "*" | "*/*"))
+                        })
+                });
+                if !opens_it || check(variant.options_schema.as_ref(), &options, "options").is_err()
+                {
+                    continue;
+                }
+                let definition = known.driver.define(variant, options.clone())?;
+                return create_local(
+                    worker,
+                    &worker.layout.current_state(),
+                    Destination::Pane(Some(anchor), None),
+                    &known,
+                    definition,
+                    None,
+                );
+            }
+        }
+    }
+    Err(ServeError::invalid_params(
+        "no viewer is registered for this file",
+    ))
+}
+
+fn create_local(
+    worker: &Arc<Worker>,
+    state: &State,
+    destination: Destination,
+    known: &Arc<Registered>,
+    mut definition: SurfaceDefinition,
+    caller: Option<SurfaceCaller>,
+) -> Result<Value, ServeError> {
     let surface = SurfaceId(worker.layout.reserve_id());
     let mut typed = None;
     if known.described.process {
@@ -313,7 +375,7 @@ pub(crate) fn create(
         };
         let cwd = match &destination {
             Destination::Pane(anchor, _) => {
-                let (index, tab, _) = anchor_slot(&state, *anchor)?;
+                let (index, tab, _) = anchor_slot(state, *anchor)?;
                 let workspace = &state.workspaces[index];
                 decide_split(
                     definition.cwd.as_deref(),
@@ -349,13 +411,13 @@ pub(crate) fn create(
             initial_input,
         );
     }
-    let op = placement(worker, &state, surface, definition.clone(), &destination)?;
+    let op = placement(worker, state, surface, definition.clone(), &destination)?;
     if !known.described.process
         && let Err(error) = worker.start_before_placing(
-            &known,
+            known,
             surface.get(),
             SurfaceOrigin {
-                workspace: Some(destination.workspace(&state)?.get()),
+                workspace: Some(destination.workspace(state)?.get()),
                 caller,
             },
             definition,

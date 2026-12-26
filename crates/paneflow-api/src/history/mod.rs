@@ -7,6 +7,7 @@ mod client_server_names;
 mod data_streams;
 mod detached_surfaces;
 mod event_schemas;
+mod file_browser;
 mod files;
 mod grouped_input;
 mod groups;
@@ -42,7 +43,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = plugin_lifecycle::REVISION;
+pub const API_REVISION: u32 = file_browser::REVISION;
 pub const PAIRING_REVISION: u32 = pairing::REVISION;
 pub const REMOTE_SURFACES_REVISION: u32 = remote_surfaces::REVISION;
 pub const DETACHED_SURFACES_REVISION: u32 = detached_surfaces::REVISION;
@@ -273,6 +274,7 @@ impl History {
                 surface_plugins::revision(),
                 terminal_launch::revision(),
                 plugin_lifecycle::revision(),
+                file_browser::revision(),
             ],
         }
     }

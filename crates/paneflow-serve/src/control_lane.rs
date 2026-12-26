@@ -592,9 +592,24 @@ impl WorkerLane for ControlLane {
     }
 
     fn streaming_workspace(&self, surface: u64) -> Result<Option<u64>, LaneError> {
-        ready_in(&*self.worker()?, surface, None)
-            .map(|ready| ready.map(|(workspace, _)| workspace))
-            .map_err(lane_error)
+        let worker = self.worker()?;
+        let state = worker.layout.current_state();
+        let id = paneflow_layout::SurfaceId(surface);
+        let Some(shown) = state.surface(id) else {
+            return Ok(None);
+        };
+        let type_name = shown.type_name();
+        if worker.surfaces.is_process(type_name) || shown.definition.host.is_some() {
+            return Ok(None);
+        }
+        let workspace = state
+            .workspace_of_surface(id)
+            .map(|workspace| workspace.id.get());
+        match worker.surfaces.ready(surface, type_name) {
+            Ok(_) => Ok(workspace),
+            Err(error) if error.code == paneflow_host::protocol::ERR_SESSION_NOT_LIVE => Ok(None),
+            Err(error) => Err(lane_error(error)),
+        }
     }
 
     fn serve_stream(
