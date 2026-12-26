@@ -64,7 +64,8 @@ fn main() -> ExitCode {
         "ask-password" => ask_password(),
         "echo-enter" => echo_enter(),
         "pointer-reports" => pointer_reports(),
-        "surface-plugin" => surface_plugin::run(),
+        "surface-plugin" => surface_plugin::run(false),
+        "surface-plugin-drag" => surface_plugin::run(true),
         "record-input" => record_input(&args[1..]),
         #[cfg(unix)]
         "input-reports" => input_reports(),

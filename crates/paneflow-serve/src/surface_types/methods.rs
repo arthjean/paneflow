@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use paneflow_api::methods::NoParams;
 use paneflow_api::methods::surface::SplitDirection;
 use paneflow_api::methods::surface_type::{
@@ -60,6 +62,33 @@ pub(super) fn check(
     };
     paneflow_api::schema::validate(schema, &Value::Object(given.clone()))
         .map_err(|violation| ServeError::invalid_params(format!("{what}: {violation}")))
+}
+
+fn validate_inline_drag(items: Option<&Value>) -> Result<(), ServeError> {
+    const INLINE_LIMIT: usize = 64 * 1024;
+
+    let mut remaining = INLINE_LIMIT;
+    for item in items.and_then(Value::as_array).into_iter().flatten() {
+        let Some(data) = item.get("data") else {
+            continue;
+        };
+        let stream = data
+            .as_str()
+            .ok_or_else(|| ServeError::invalid_params("Drag data must be base64 text."))?;
+        let too_large = || ServeError {
+            code: paneflow_api::methods::surface_type::ERR_DRAG_REFUSED,
+            message: "A drag can include up to 64 KiB of inline data.".into(),
+            data: None,
+        };
+        if stream.len() > remaining.div_ceil(3) * 4 {
+            return Err(too_large());
+        }
+        let bytes = STANDARD
+            .decode(stream)
+            .map_err(|_| ServeError::invalid_params("Drag data must be valid base64."))?;
+        remaining = remaining.checked_sub(bytes.len()).ok_or_else(too_large)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn list(worker: &Arc<Worker>, _: Call<'_, NoParams>) -> Result<Value, ServeError> {
@@ -822,10 +851,19 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
             params.method, asked.shown.facts.type_name
         ))?;
     }
-    worker
+    let takes_drop = params.method == "drop" && !asked.shown.facts.drop.is_empty();
+    let offers_drag = params.method == "drag" && !asked.shown.facts.drag.is_empty();
+    if takes_drop {
+        validate_inline_drag(asked.args.get("items"))?;
+    }
+    let response = worker
         .surfaces
         .ready(params.surface_id, &asked.shown.facts.type_name)?
-        .call(params.method, asked.args, caller)
+        .call(params.method, asked.args, caller)?;
+    if offers_drag {
+        validate_inline_drag(response.get("items"))?;
+    }
+    Ok(response)
 }
 
 pub(crate) enum RemoteSurface {

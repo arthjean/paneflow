@@ -139,6 +139,8 @@ pub struct DragCell {
     pub row: u16,
 }
 
+pub const ERR_DRAG_REFUSED: i64 = -32064;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DragParams {

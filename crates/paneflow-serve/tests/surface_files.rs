@@ -998,11 +998,29 @@ fn a_browser_drag_offers_only_the_entry_under_the_cell_and_relays_its_tree() {
         json!({})
     );
 
-    for (row, kind, name) in [(2, "directory", "notes"), (3, "file", "readme.txt")] {
+    for (row, kind, name, mime, size) in [
+        (
+            2,
+            "directory",
+            "notes",
+            "inode/directory",
+            b"the folder marker".len(),
+        ),
+        (
+            3,
+            "file",
+            "readme.txt",
+            "text/plain",
+            b"the file marker".len(),
+        ),
+    ] {
         let drag = source.call("drag", json!({"at": {"row": row, "column": 4}}));
         let mut item = drag["items"][0].as_object().unwrap().clone();
         assert_eq!(item["kind"], kind);
         assert_eq!(item["name"], name);
+        assert_eq!(item["mime"], mime);
+        assert_eq!(item["size"], size);
+        assert!(!item.contains_key("data"));
         assert_eq!(Path::new(item["path"].as_str().unwrap()), source.at(name));
         let send_from = item.remove("ref").unwrap();
         item.remove("path");

@@ -1396,7 +1396,8 @@ fn api_error(envelope: &Value) -> ApiError {
         {
             ErrorCode::NotFound
         }
-        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED => ErrorCode::Refused,
+        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED
+        | paneflow_api::methods::surface_type::ERR_DRAG_REFUSED => ErrorCode::Refused,
         ERR_CHECKPOINT_TOO_LARGE | ERR_FRAME_TOO_LARGE => ErrorCode::TooLarge,
         ERR_DEADLINE => ErrorCode::Timeout,
         _ => ErrorCode::Internal,

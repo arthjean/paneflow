@@ -1528,6 +1528,73 @@ fn one_local_tab_draws_a_terminal_browser_and_viewer_from_another_host() {
 }
 
 #[test]
+fn a_plugin_passes_inline_drag_data_up_to_the_shared_budget() {
+    let command = format!(
+        "paneflow.plugin{{name='test', command={{{:?},'surface-plugin-drag'}}}}",
+        fixture()
+    );
+    let machine = Machine::scripted(&command, &[]);
+    let mut client = Client::of(&machine);
+    wait_for("the inline data plugin", || {
+        client.call("surface_type.list", json!({}))["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "inline_items")
+            .then_some(())
+    });
+    let (_, terminal) = client.open_workspace(machine.home.path());
+    let created = client.call("surface.create", json!({"variant":"inline_items.plain"}));
+    let surface = &created["surface_id"];
+    let part = base64_of(&vec![b'a'; 32 * 1024]);
+    let first = json!({"kind":"data","mime":"text/plain","size":32*1024,"data":part});
+    let second = json!({"kind":"text-fragment","mime":"text/plain","data":part});
+    let batch =
+        |method, items: Value| json!({"surface_id":surface,"method":method,"args":{"items":items}});
+    let dragged = client.call("surface.call", batch("drag", json!([first, second])));
+    assert_eq!(dragged["items"], json!([first, second]));
+    let dropped = client.call("surface.call", batch("drop", dragged["items"].clone()));
+    assert_eq!(dropped, dragged);
+
+    let unsupported = client.try_call(
+        "terminal.drop",
+        json!({"surface_id":terminal,"items":[first]}),
+    );
+    assert!(unsupported.get("error").is_some(), "{unsupported}");
+    for method in ["drag", "drop"] {
+        let overflow = client.try_call(
+            "surface.call",
+            batch(
+                method,
+                json!([
+                    first, second, {"kind":"data","data":"YQ=="}
+                ]),
+            ),
+        );
+        assert!(
+            overflow["error"].to_string().contains("64 KiB"),
+            "{method} returned {} instead of refusing the oversized drag: {}",
+            overflow["payload"]["items"].as_array().map_or(0, Vec::len),
+            overflow["error"]
+        );
+        assert_eq!(overflow["error"]["code"], "refused", "{method}");
+        let malformed = client.try_call(
+            "surface.call",
+            batch(
+                method,
+                json!([
+                    {"kind":"data","data":"invalid!"}
+                ]),
+            ),
+        );
+        assert!(
+            malformed["error"].to_string().contains("base64"),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
 fn a_plugin_uses_the_callers_scope_and_opens_its_data_stream() {
     let command = format!(
         "paneflow.plugin{{name='test', command={{{:?},'surface-plugin'}}}}",

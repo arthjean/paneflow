@@ -4,7 +4,7 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
-pub(super) fn run() -> Result<(), u8> {
+pub(super) fn run(drag_enabled: bool) -> Result<(), u8> {
     let mut blocks = BTreeMap::<String, u64>::new();
     let mut owners = BTreeMap::<String, String>::new();
     let mut delegated = BTreeMap::<String, DelegatedCall>::new();
@@ -16,25 +16,30 @@ pub(super) fn run() -> Result<(), u8> {
         let result = match frame["type"].as_str() {
             Some("hello") => {
                 endpoint = frame["data_endpoint"].as_str().ok_or(2_u8)?.to_string();
-                send(
-                    &mut output,
-                    json!({
-                        "type": "welcome", "api_revision": frame["api_revision"], "creators": [{
-                            "name": "opaque", "title": "Opaque Counter", "data_streams": true,
-                            "flavors": [{"name": "counter", "ui": []}],
-                            "api": {"methods": {"increment": {
-                                "description": "Increment the counter", "input_schema": {"type": "object"},
-                                "output_schema": {"type": "integer"}, "actions": []
-                            }, "reserve_bytes": {
-                                "description": "Reserve the counter data reference", "input_schema": {"type": "object"},
-                                "output_schema": {"type": "string"}, "actions": []
-                            }, "delegate": {
-                                "description": "Describe the block and open a data channel", "input_schema": {"type": "object"},
-                                "output_schema": {"type": "object"}, "actions": []
-                            }}}
-                        }]
-                    }),
-                )?;
+                let mut welcome = json!({
+                    "type": "welcome", "api_revision": frame["api_revision"], "creators": [{
+                        "name": "opaque", "title": "Opaque Counter", "data_streams": true,
+                        "flavors": [{"name": "counter", "ui": []}],
+                        "api": {"methods": {"increment": {
+                            "description": "Increment the counter", "input_schema": {"type": "object"},
+                            "output_schema": {"type": "integer"}, "actions": []
+                        }, "reserve_bytes": {
+                            "description": "Reserve the counter data reference", "input_schema": {"type": "object"},
+                            "output_schema": {"type": "string"}, "actions": []
+                        }, "delegate": {
+                            "description": "Describe the block and open a data channel", "input_schema": {"type": "object"},
+                            "output_schema": {"type": "object"}, "actions": []
+                        }}}
+                    }]
+                });
+                if drag_enabled {
+                    welcome["creators"].as_array_mut().ok_or(2_u8)?.push(json!({
+                        "name": "inline_items", "title": "Inline Items",
+                        "flavors": [{"name": "plain", "ui": [], "drag": true, "drop": ["data"]}],
+                        "api": {"methods": {"drag": {}, "drop": {}}}
+                    }));
+                }
+                send(&mut output, welcome)?;
                 continue;
             }
             Some("block.create") => {
@@ -97,6 +102,11 @@ pub(super) fn run() -> Result<(), u8> {
                     }),
                 )?;
                 continue;
+            }
+            Some("block.call")
+                if drag_enabled && matches!(frame["method"].as_str(), Some("drag" | "drop")) =>
+            {
+                json!({"items": frame["args"]["items"]})
             }
             Some("block.call") => {
                 let count = blocks.get_mut(block_id(&frame)?).ok_or(3_u8)?;
