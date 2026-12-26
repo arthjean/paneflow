@@ -51,7 +51,13 @@ pub(super) enum ApiCommand {
     )]
     Docs,
     #[command(about = "Read the agent guide shipped with this binary")]
-    Guide,
+    Guide {
+        #[arg(
+            long,
+            help = "Include instructions for naming the current workspace after the task"
+        )]
+        session_naming: bool,
+    },
 }
 
 const HELP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -557,16 +563,29 @@ pub(super) fn run(command: ApiCommand) -> Result<i32, CliError> {
             );
             Ok(EXIT_OK)
         }
-        ApiCommand::Guide => {
+        ApiCommand::Guide { session_naming } => {
             println!(
                 "# Paneflow agent guide\n\nPaneflow {} (API revision {}).\n\n{AGENT_GUIDE}",
                 env!("CARGO_PKG_VERSION"),
                 paneflow_api::history::API_REVISION,
             );
+            if session_naming {
+                println!("{SESSION_NAMING_GUIDE}");
+            }
             Ok(EXIT_OK)
         }
     }
 }
+
+const SESSION_NAMING_GUIDE: &str = r#"## Name the workspace
+
+When a user request identifies a task, give the current workspace a short name
+that describes the work. Use `paneflow resolve --kind workspace --json` from the
+pane and rename only that workspace with
+`paneflow session rename workspace:ID 'Task name'`. Skip the rename if you
+cannot identify the workspace, the request is a greeting, or the current
+name already describes the work. Respect a name the user asks you to use.
+"#;
 
 const AGENT_GUIDE: &str = r#"## Find the workspace, pane, and client
 

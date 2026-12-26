@@ -4,9 +4,18 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn integrations(home: &Path, args: &[&str]) -> Output {
+    integrations_in(home, home, args)
+}
+
+fn integrations_in(home: &Path, project: &Path, args: &[&str]) -> Output {
+    paneflow(home, project, "integrations", args)
+}
+
+fn paneflow(home: &Path, project: &Path, verb: &str, args: &[&str]) -> Output {
     let mut command = Command::new(crate::paneflow_executable());
     command
-        .arg("integrations")
+        .current_dir(project)
+        .arg(verb)
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -22,6 +31,153 @@ fn integrations(home: &Path, args: &[&str]) -> Output {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn the_agent_guide_names_the_workspace_only_with_the_requested_option() {
+    let isolated = tempfile::tempdir().unwrap();
+    let home = isolated.path();
+    let run = |args: &[&str]| {
+        let output = paneflow(home, home, "api", args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let normal = run(&["guide"]);
+    let enabled = run(&["guide", "--session-naming"]);
+    assert!(!normal.contains("## Name the workspace"));
+    let naming = enabled.split_once("## Name the workspace").unwrap().1;
+    assert!(naming.contains("paneflow resolve --kind workspace --json"));
+    assert!(naming.contains("paneflow session rename workspace:ID"));
+}
+
+#[test]
+fn project_integrations_share_the_skill_without_removing_modified_project_files() {
+    let isolated = tempfile::tempdir().unwrap();
+    let home = isolated.path();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let skill = project.join(".agents/skills/paneflow-conductor/SKILL.md");
+    let run = |args: &[&str]| {
+        let output = integrations_in(home, &project, args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let status = run(&["list", "--project", "--json"]);
+    assert!(
+        status["integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["slug"] == "codex" && row["state"] == "not installed" })
+    );
+    run(&["install", "codex", "--project", "--dry-run", "--json"]);
+    assert!(std::fs::read_dir(&project).unwrap().next().is_none());
+    assert!(!home.join(".paneflow-dev").exists());
+
+    run(&[
+        "install",
+        "codex",
+        "--project",
+        "--session-naming",
+        "--json",
+    ]);
+    let named = std::fs::read_to_string(&skill).unwrap();
+    assert!(named.contains("paneflow api guide --session-naming"));
+    run(&["install", "codex", "--project", "--json"]);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), named);
+    run(&["install", "vibe", "--project", "--json"]);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), named);
+    run(&["remove", "codex", "--project", "--json"]);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), named);
+    run(&["remove", "vibe", "--project", "--json"]);
+    assert!(!skill.exists());
+
+    run(&[
+        "install",
+        "codex",
+        "--project",
+        "--session-naming=false",
+        "--json",
+    ]);
+    let default = std::fs::read_to_string(&skill).unwrap();
+    assert!(!default.contains("--session-naming"));
+    std::fs::write(&skill, format!("{default}\nProject instructions\n")).unwrap();
+    let modified = std::fs::read_to_string(&skill).unwrap();
+    run(&["install", "codex", "--project", "--json"]);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), modified);
+    run(&["remove", "codex", "--project", "--json"]);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), modified);
+    assert!(!home.join(".codex").exists());
+    assert!(!home.join(".agents").exists());
+}
+
+#[test]
+fn a_project_skill_install_can_be_retried_after_the_profile_cannot_record_it() {
+    let isolated = tempfile::tempdir().unwrap();
+    let home = isolated.path();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let skill = project.join(".agents/skills/paneflow-conductor/SKILL.md");
+    let installed = integrations_in(home, &project, &["install", "codex", "--project"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let original = std::fs::read(&skill).unwrap();
+
+    let records = home.join(".paneflow-dev/integrations/projects");
+    let record = std::fs::read_dir(records)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    if let Some(committed) = saved.get("pending") {
+        std::fs::write(&record, serde_json::to_vec(committed).unwrap()).unwrap();
+    }
+    let mut backup = record.as_os_str().to_owned();
+    backup.push(".bak");
+    std::fs::create_dir(&backup).unwrap();
+    let args = ["install", "codex", "--project", "--session-naming"];
+    let failed = integrations_in(home, &project, &args);
+    assert!(!failed.status.success());
+    assert!(stderr(&failed).contains("backup"), "{}", stderr(&failed));
+    assert_eq!(std::fs::read(&skill).unwrap(), original);
+
+    std::fs::remove_dir(&backup).unwrap();
+    let retry = integrations_in(home, &project, &args);
+    assert!(retry.status.success(), "{}", stderr(&retry));
+    assert!(
+        std::fs::read_to_string(&skill)
+            .unwrap()
+            .contains("paneflow api guide --session-naming")
+    );
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&skill)
+            .unwrap();
+        let disable = ["install", "codex", "--project", "--session-naming=false"];
+        let interrupted = integrations_in(home, &project, &disable);
+        assert!(!interrupted.status.success());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(saved["pending"]["session_naming"], false);
+        drop(held);
+        let mut modified = std::fs::read(&skill).unwrap();
+        modified.extend_from_slice(b"\nProject notes written after the interrupted update.\n");
+        std::fs::write(&skill, &modified).unwrap();
+        let retry = integrations_in(home, &project, &disable);
+        assert!(retry.status.success(), "{}", stderr(&retry));
+        assert!(stderr(&retry).contains("contains changes"));
+        assert_eq!(std::fs::read(&skill).unwrap(), modified);
+    }
 }
 
 #[test]

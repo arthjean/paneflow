@@ -148,6 +148,7 @@ impl Invocation {
             Self::Integrations => {
                 let binaries = (first == Some("install")
                     && !integration_is_read_only(rest)
+                    && !rest.iter().any(|arg| arg == "--project")
                     && rest
                         .get(1)
                         .is_none_or(|slug| paneflow_agent_integrations::needs_hook_helpers(slug)))

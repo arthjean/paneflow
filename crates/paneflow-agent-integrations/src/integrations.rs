@@ -19,6 +19,8 @@ use crate::legacy_grok_hooks;
 use crate::legacy_mcp::{self, LegacyMcpFile, PurgeReport};
 use crate::{io, merge};
 
+mod project;
+
 const CODEX_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -178,6 +180,7 @@ struct ConfigPaths {
     antigravity_hooks: Option<PathBuf>,
     plan_limits: bool,
     agent_prompts: bool,
+    session_naming: Option<bool>,
 }
 
 impl ConfigPaths {
@@ -254,6 +257,7 @@ impl ConfigPaths {
             antigravity_hooks: None,
             plan_limits: true,
             agent_prompts: false,
+            session_naming: None,
         }
     }
 
@@ -474,7 +478,17 @@ pub fn install_integration(
     binaries: &IntegrationBinaries,
     force: bool,
 ) -> Result<IntegrationStatus, String> {
-    let paths = ConfigPaths::current().map_err(format_error)?;
+    install_integration_with_naming(slug, binaries, force, None)
+}
+
+fn install_integration_with_naming(
+    slug: &str,
+    binaries: &IntegrationBinaries,
+    force: bool,
+    session_naming: Option<bool>,
+) -> Result<IntegrationStatus, String> {
+    let mut paths = ConfigPaths::current().map_err(format_error)?;
+    paths.session_naming = session_naming;
     install_purging_at(
         &paths,
         slug,
@@ -696,7 +710,19 @@ fn install_skill_only(
 }
 
 fn versioned_conductor_skill() -> String {
+    conductor_skill_with_naming(false)
+}
+
+fn conductor_skill_with_naming(session_naming: bool) -> String {
     let body = CONDUCTOR_SKILL_SOURCE.replace("\r\n", "\n");
+    let body = if session_naming {
+        body.replace(
+            "`paneflow api guide`",
+            "`paneflow api guide --session-naming`",
+        )
+    } else {
+        body
+    };
     let version = format!(
         "metadata:\n  paneflow-version: \"{}\"\n---\n",
         env!("CARGO_PKG_VERSION")
@@ -730,8 +756,15 @@ fn install_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Result<Opt
     let Some(target) = paths.conductor_skill(runtime) else {
         return Ok(None);
     };
-    let skill = versioned_conductor_skill();
-    let result = match std::fs::read(&target) {
+    let existing = std::fs::read(&target);
+    let session_naming = paths.session_naming.unwrap_or_else(|| {
+        existing.as_ref().is_ok_and(|bytes| {
+            std::str::from_utf8(bytes)
+                .is_ok_and(|text| text.contains("`paneflow api guide --session-naming`"))
+        })
+    });
+    let skill = conductor_skill_with_naming(session_naming);
+    let result = match existing {
         Ok(existing) if existing == skill.as_bytes() => Ok(None),
         Ok(existing) if recorded_by_a_runtime_sharing(paths, &target, &existing) => {
             io::write_atomic(&target, skill.as_bytes()).map(|()| None)
@@ -788,6 +821,7 @@ fn remove_conductor_skill(paths: &ConfigPaths, runtime: &Runtime) -> Result<Opti
         Ok(_) if shared => None,
         Ok(existing)
             if existing == versioned_conductor_skill().as_bytes()
+                || existing == conductor_skill_with_naming(true).as_bytes()
                 || recorded_skill_fingerprint(paths, runtime.slug)
                     .is_some_and(|recorded| recorded == fingerprint(&existing)) =>
         {
@@ -888,16 +922,29 @@ struct CliOptions {
     force: bool,
     dry_run: bool,
     json: bool,
+    project: bool,
+    session_naming: Option<bool>,
 }
 
 impl CliOptions {
     fn parse(action: &str, flags: &[String]) -> Option<Self> {
         let mut options = Self::default();
         for flag in flags {
+            if let Some(naming) = match (action, flag.as_str()) {
+                ("install", "--session-naming" | "--session-naming=true") => Some(true),
+                ("install", "--session-naming=false") => Some(false),
+                _ => None,
+            } {
+                if options.session_naming.replace(naming).is_some() {
+                    return None;
+                }
+                continue;
+            }
             let present = match flag.as_str() {
                 FORCE_FLAG if action == "install" => &mut options.force,
                 "--dry-run" if action != "list" => &mut options.dry_run,
                 "--json" => &mut options.json,
+                "--project" => &mut options.project,
                 _ => return None,
             };
             if std::mem::replace(present, true) {
@@ -925,7 +972,14 @@ pub fn run_integrations_cli(args: &[String], binaries: Option<IntegrationBinarie
         }
         [list, flags @ ..] if list == "list" => {
             if let Some(options) = CliOptions::parse(list, flags) {
-                let statuses = list_integrations();
+                let statuses = if options.project {
+                    match project::list() {
+                        Ok(statuses) => statuses,
+                        Err(error) => return integration_cli_error(&format_error(error)),
+                    }
+                } else {
+                    list_integrations()
+                };
                 if options.json {
                     let rows: Vec<_> = statuses.iter().map(status_json).collect();
                     println!("{}", json!({ "integrations": rows }));
@@ -980,7 +1034,9 @@ fn change_integration(
     binaries: Option<IntegrationBinaries>,
 ) -> i32 {
     let installing = action == "install";
-    let status = if options.dry_run {
+    let status = if options.project {
+        project::change(action, slug, &options).map_err(format_error)
+    } else if options.dry_run {
         preview_integration(slug)
     } else if installing {
         let binaries = match binaries {
@@ -991,7 +1047,7 @@ fn change_integration(
                 return 1;
             }
         };
-        install_integration(slug, &binaries, options.force)
+        install_integration_with_naming(slug, &binaries, options.force, options.session_naming)
     } else {
         remove_integration(slug)
     };
@@ -1019,7 +1075,9 @@ fn change_integration(
             0
         }
         Ok(status) => {
-            let state = if installing {
+            let state = if options.project {
+                state_label(status.state)
+            } else if installing {
                 "installed"
             } else {
                 "not installed"
@@ -1033,11 +1091,13 @@ fn change_integration(
             }
             0
         }
-        Err(error) => {
-            eprintln!("paneflow integrations: {error}");
-            1
-        }
+        Err(error) => integration_cli_error(&error),
     }
+}
+
+fn integration_cli_error(error: &str) -> i32 {
+    eprintln!("paneflow integrations: {error}");
+    1
 }
 
 pub fn state_label(state: IntegrationState) -> &'static str {
@@ -1064,11 +1124,13 @@ fn print_integration_command_help(command: &str) -> bool {
     };
     println!("Usage: paneflow integrations {usage}\n\nOptions:");
     println!("  --json     Print the result as JSON");
+    println!("  --project  Use the skills in the current directory");
     if command != "list" {
         println!("  --dry-run  Show the requested operation and current installation state");
     }
     if command == "install" {
         println!("  --force    Take over entries owned by another Paneflow home");
+        println!("  --session-naming[=BOOL]  Let agents name their workspace after the task");
     }
     println!("  -h, --help  Print help");
     true
@@ -1776,6 +1838,7 @@ mod tests {
             antigravity_hooks: Some(root.join(".gemini").join("config").join("hooks.json")),
             plan_limits: true,
             agent_prompts: false,
+            session_naming: None,
         };
         (directory, paths, IntegrationBinaries { hook_binary })
     }
@@ -2660,6 +2723,32 @@ mod tests {
         assert!(removed.notes.is_empty(), "{:?}", removed.notes);
         assert!(!skill.exists());
         assert!(!paths.skill_record("claude-code").exists());
+    }
+
+    #[test]
+    fn account_skill_updates_keep_the_opt_in_until_it_is_explicitly_disabled() {
+        let (_directory, mut paths, binaries) = fixture();
+        let skill = conductor_skill_path(&paths);
+
+        install_claude(&paths, &binaries);
+        assert!(!std::fs::read_to_string(&skill)
+            .unwrap()
+            .contains("--session-naming"));
+
+        paths.session_naming = Some(true);
+        install_claude(&paths, &binaries);
+        let enabled = std::fs::read_to_string(&skill).unwrap();
+        assert!(enabled.contains("paneflow api guide --session-naming"));
+
+        paths.session_naming = None;
+        install_claude(&paths, &binaries);
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), enabled);
+
+        paths.session_naming = Some(false);
+        install_claude(&paths, &binaries);
+        assert!(!std::fs::read_to_string(&skill)
+            .unwrap()
+            .contains("--session-naming"));
     }
 
     #[test]
