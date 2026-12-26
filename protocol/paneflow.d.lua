@@ -2774,6 +2774,19 @@ paneflow.server.pairing.reject = function(params) end
 ---@return integer? code
 paneflow.server.pairing.remove = function(params) end
 
+---@class paneflow.server.pairing.set_relay.params
+---@field address? string An https:// address, or an http:// address on this machine. null removes the relay
+
+---@class paneflow.server.pairing.set_relay.result
+---@field pairing table
+
+---Save the relay in server.pairing.relay and contact it once. Allow 30 seconds for the call. An address that is not valid is refused and nothing is saved; a relay that cannot be reached is saved, and the status says why. Setting the same address again checks the relay again. Changing or removing the relay closes the pairing link and cuts the devices connected through it.
+---@param params paneflow.server.pairing.set_relay.params?
+---@return paneflow.server.pairing.set_relay.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.set_relay = function(params) end
+
 ---@class paneflow.server.status.params
 
 ---@class paneflow.server.status.result

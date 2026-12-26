@@ -46,6 +46,7 @@ paneflow-program-resume.workspace = true
 paneflow-script.workspace = true
 paneflow-serve.workspace = true
 paneflow-wire.workspace = true
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 regex = "1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -64,9 +65,11 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 paneflow-peer = { path = "../paneflow-peer" }
+paneflow-relay = { path = "../paneflow-relay" }
 portable-pty = "0.9.0"
 paneflow-git = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
@@ -76,6 +79,7 @@ paneflow-process.workspace = true
 win32job = "2.0.3"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_System_Threading",
 ] }
 

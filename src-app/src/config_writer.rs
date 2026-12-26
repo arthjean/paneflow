@@ -1,9 +1,9 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
-static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SETTING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static LAST_WRITTEN: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -19,10 +19,10 @@ pub fn next_setting_sequence() -> u64 {
     SETTING_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-fn config_write_guard() -> MutexGuard<'static, ()> {
-    CONFIG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+fn config_write_guard(path: &Path) -> Result<File, ()> {
+    paneflow_config::loader::lock_config_write(path).map_err(|error| {
+        log::warn!("config: failed to lock {}: {error}", path.display());
+    })
 }
 
 fn load_raw_config(path: &Path) -> Result<serde_json::Value, ()> {
@@ -81,7 +81,9 @@ pub fn save_config_values_checked<const N: usize>(values: [(&str, serde_json::Va
         log::warn!("config: cannot determine config path, not saving");
         return false;
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };
@@ -124,7 +126,9 @@ pub fn save_shortcut_checked(new_key: &str, action_name: &str) -> bool {
         log::warn!("config: cannot determine config path, not saving");
         return false;
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };
@@ -152,7 +156,9 @@ pub fn reset_shortcut(action_name: &str) -> bool {
     let Some(path) = paneflow_config::loader::config_path() else {
         return false;
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };
@@ -185,7 +191,9 @@ pub fn unassign_shortcut(action_name: &str, held_by_init_lua: &[String]) -> bool
     let Some(path) = paneflow_config::loader::config_path() else {
         return false;
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };
@@ -234,7 +242,9 @@ pub fn reset_shortcuts_checked() -> bool {
 }
 
 fn reset_shortcuts_at(path: &PathBuf) -> bool {
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(path) else {
         return false;
     };
@@ -525,7 +535,9 @@ fn save_ordered_at(
     sequence: u64,
     apply: impl FnOnce(&mut serde_json::Value),
 ) -> SettingWrite {
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(path) else {
+        return SettingWrite::Failed;
+    };
     let slot = format!("{}|{slot_key}", path.display());
     let mut last = LAST_WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
     if last.get(&slot).is_some_and(|written| *written >= sequence) {
@@ -547,7 +559,9 @@ pub fn save_agent_panel_field_checked(key: &str, value: serde_json::Value) -> bo
         log::warn!("config: cannot determine config path, not saving");
         return false;
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };
@@ -567,7 +581,9 @@ pub fn save_commands_checked(commands: Vec<paneflow_config::schema::CommandDefin
             return false;
         }
     };
-    let _guard = config_write_guard();
+    let Ok(_guard) = config_write_guard(&path) else {
+        return false;
+    };
     let Ok(mut json) = load_raw_config(&path) else {
         return false;
     };

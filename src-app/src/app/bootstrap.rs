@@ -360,7 +360,7 @@ impl PaneFlowApp {
             git_watcher,
             git_watch_counts,
             git_probed_at: std::collections::HashMap::new(),
-            devices: Default::default(),
+            devices: crate::settings::tabs::devices::Devices::new(cx),
             settings_section: None,
             settings_scroll: gpui::ScrollHandle::new(),
             settings_glide: crate::widgets::smooth_scroll::SmoothScroll::named("settings"),

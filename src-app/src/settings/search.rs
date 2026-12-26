@@ -232,6 +232,10 @@ const AGENTS_HEADERS: &[&str] = &[
     "Other launch presets",
     "Permissions",
 ];
+pub(crate) const RELAY: SettingCopy = SettingCopy {
+    title: "Relay address",
+    description: "The relay you host, which devices on other networks go through.",
+};
 pub(crate) const PAIR_DEVICE: SettingCopy = SettingCopy {
     title: "Pair a device",
     description: "Create a link and QR code valid for five minutes.",
@@ -259,7 +263,7 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
         SettingsSection::Worktrees => WORKTREES_COPIES,
         SettingsSection::Editor => EDITOR_COPIES,
         SettingsSection::Agents => AGENTS_COPIES,
-        SettingsSection::Devices => &[&PAIR_DEVICE, &PAIR_SERVER],
+        SettingsSection::Devices => &[&RELAY, &PAIR_DEVICE, &PAIR_SERVER],
         SettingsSection::Usage => USAGE_COPIES,
         SettingsSection::Workspaces | SettingsSection::Spaces | SettingsSection::Shortcuts => &[],
     }
@@ -272,7 +276,7 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
         SettingsSection::Terminal => TERMINAL_HEADERS,
         SettingsSection::Shells => &["Startup Command", "Shells"],
         SettingsSection::Agents => AGENTS_HEADERS,
-        SettingsSection::Devices => &["Paired devices"],
+        SettingsSection::Devices => &["Relay", "Pairing", "Paired devices"],
         SettingsSection::Usage => USAGE_HEADERS,
         SettingsSection::Workspaces => WORKSPACES_HEADERS,
         SettingsSection::Spaces => SPACES_HEADERS,

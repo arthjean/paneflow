@@ -439,7 +439,7 @@ fn saved(host: &Host) -> Result<(Server, String, Vec<String>), CliError> {
     .map_err(CliError::target)
 }
 
-fn is_local(server: &Server) -> bool {
+pub(super) fn is_local(server: &Server) -> bool {
     matches!((server.endpoint().local_path(), local_endpoint()), (Some(path), Ok(local)) if paneflow_home::same_endpoint(path, &local))
 }
 
@@ -574,6 +574,10 @@ impl Server {
     pub(super) fn hosts(&self) -> Result<HostList, CliError> {
         serde_json::from_value(self.call("hosts.list", json!({}))?)
             .map_err(|error| CliError::runtime(format!("invalid hosts.list response: {error}")))
+    }
+
+    pub(super) fn link(&self) -> &Link {
+        &self.link
     }
 
     pub(super) fn endpoint(&self) -> &paneflow_wire::Endpoint {

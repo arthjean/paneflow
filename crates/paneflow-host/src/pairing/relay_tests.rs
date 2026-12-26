@@ -217,7 +217,9 @@ fn field<'a>(link: &'a str, name: &str) -> &'a str {
 #[test]
 fn a_server_nobody_can_reach_pairs_a_device_through_the_relay_and_serves_it() {
     let (_relay, site) = relayed();
-    assert_eq!(site.status(), PairingStatus::default());
+    let before = site.status();
+    assert_eq!(before.state, PairingState::Off);
+    assert_eq!(before.relay.unwrap().state, RelayState::Idle);
     let laptop = tempfile::tempdir().unwrap();
     let link = site.open();
     assert!(link.starts_with("paneflow://pair?a=&k="), "{link}");
@@ -806,6 +808,169 @@ fn a_server_comes_back_by_itself_after_its_relay_does_and_a_stopped_one_does_not
         .err()
         .unwrap();
     assert_eq!(unanswered.code, ErrorCode::Timeout);
+}
+
+impl Site {
+    fn set_relay(&self, address: Option<&str>) -> Result<PairingStatus, ApiError> {
+        let target = (Arc::downgrade(&self.host), Arc::new(AtomicBool::new(false)));
+        self.service
+            .set_relay(self.home.path(), address, Some(target))
+    }
+
+    fn file(&self) -> String {
+        std::fs::read_to_string(paneflow_home::config_path_in(self.home.path())).unwrap()
+    }
+}
+
+#[test]
+fn a_relay_is_set_checked_and_removed_without_touching_the_other_settings() {
+    let mut relay = LocalRelay::new(false);
+    let site = Site::new();
+    let settings = "{\n  \"theme\": \"dark\",\n  \"editor\": \"zed\"\n}";
+    std::fs::write(paneflow_home::config_path_in(site.home.path()), settings).unwrap();
+    assert_eq!(site.status(), PairingStatus::default());
+    assert!(
+        site.service
+            .open(site.home.path(), None, None)
+            .unwrap_err()
+            .message
+            .starts_with("Set a relay first")
+    );
+
+    for (address, reason) in [
+        ("", "It looks like https://"),
+        ("relay.example.com", "It looks like https://"),
+        ("https://relay.example.com/path", "It looks like https://"),
+        ("http://relay.example.com/", "must start with https://"),
+        ("http://192.168.1.20:8080/", "must start with https://"),
+    ] {
+        let refusal = site.set_relay(Some(address)).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::BadRequest, "{address}");
+        assert!(refusal.message.contains(reason), "{address}: {refusal}");
+        assert_eq!(site.file(), settings, "{address}");
+    }
+
+    let seen = |status: PairingStatus| {
+        let relay = status.relay.unwrap();
+        (relay.state, relay.error.unwrap_or_default())
+    };
+    let (state, reason) = seen(site.set_relay(Some(&relay.address)).unwrap());
+    assert_eq!(state, RelayState::Failed);
+    assert!(reason.starts_with("Could not reach the relay"), "{reason}");
+    assert!(site.file().contains(&relay.address));
+
+    let config = Config::read(&relay.folder.path().join("relay.toml")).unwrap();
+    let mut list = AccessList::default();
+    list.allow(Identity::new([0; 32]), "somebody").unwrap();
+    list.write(config.servers()).unwrap();
+    relay.start();
+    let refused = site.set_relay(Some(&relay.address)).unwrap();
+    let server = refused.relay.as_ref().unwrap().server_id.clone().unwrap();
+    let (state, reason) = seen(refused);
+    assert_eq!(state, RelayState::NotAllowed);
+    assert!(reason.ends_with("does not allow this server."), "{reason}");
+
+    relay.stop();
+    list.allow(server.parse().unwrap(), "studio").unwrap();
+    list.write(config.servers()).unwrap();
+    relay.start();
+    let padded = format!(" {} ", relay.address);
+    let ready = site.set_relay(Some(&padded)).unwrap();
+    assert_eq!(ready.state, PairingState::Off);
+    assert_eq!(seen(ready), (RelayState::Ready, String::new()));
+    let link = site.open();
+    assert_eq!(seen(site.status()).0, RelayState::Connected);
+
+    let removed = site.set_relay(None).unwrap();
+    assert_eq!(removed, PairingStatus::default());
+    assert_eq!(site.file(), settings);
+    assert!(ask_to_pair(&link).is_err());
+}
+
+fn ask_to_pair(link: &str) -> Result<Pending, String> {
+    super::ask(link, "Laptop")
+}
+
+#[test]
+fn a_relay_that_refuses_the_server_is_asked_once_until_someone_asks_again() {
+    let stand_in = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", stand_in.local_addr().unwrap());
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in stand_in.incoming() {
+            let mut stream = stream.unwrap();
+            count.fetch_add(1, Ordering::AcqRel);
+            let _ = stream.read(&mut [0; 4096]);
+            let body = serde_json::to_string(&paneflow_relay_protocol::Answer {
+                refused: Some(paneflow_relay_protocol::Refusal::ServerNotAllowed),
+                renew_ms: 1000,
+                clock_ms: 0,
+                discovery_port: None,
+            })
+            .unwrap();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let site = Site::new();
+    site.configure(serde_json::json!({"listen": ["127.0.0.1:0"]}));
+    site.start(Paths::default()).unwrap();
+    let laptop = tempfile::tempdir().unwrap();
+    site.pair(&laptop, &Paths::default());
+    site.configure(serde_json::json!({"listen": ["127.0.0.1:0"], "relay": address}));
+    site.start(Paths::default()).unwrap();
+    let state = || site.status().relay.unwrap().state;
+    eventually("the refusal is shown", || state() == RelayState::NotAllowed);
+    let after_the_refusal = asked.load(Ordering::Acquire);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(asked.load(Ordering::Acquire), after_the_refusal);
+    site.set_relay(Some(&address)).unwrap();
+    assert!(asked.load(Ordering::Acquire) > after_the_refusal);
+    assert_eq!(state(), RelayState::NotAllowed);
+}
+
+#[test]
+fn a_device_reads_why_it_could_not_pair() {
+    let (mut relay, site) = relayed();
+    let laptop = tempfile::tempdir().unwrap();
+    let why = |pending: Pending| {
+        let error = pending.wait(laptop.path()).err().unwrap();
+        error.to_string()
+    };
+    let expire = || {
+        let listener = site.service.listener();
+        let front = Arc::clone(&listener.as_ref().unwrap().front);
+        drop(listener);
+        front.window().as_mut().unwrap().expires = Clock::default().after(Duration::ZERO);
+    };
+
+    for damaged in ["", "https://relay.example.com/", "paneflow://pair?a="] {
+        let reason = ask_to_pair(damaged).err().unwrap();
+        assert!(reason.contains("not a valid pairing link"), "{reason}");
+    }
+
+    let link = site.open();
+    let pending = ask_to_pair(&link).unwrap();
+    let id = pending.request.device_id.clone();
+    site.service.decide(&id, false).unwrap();
+    assert_eq!(why(pending), "The other computer declined this request.");
+
+    let link = site.open();
+    expire();
+    let reason = ask_to_pair(&link).err().unwrap();
+    assert!(reason.contains("has expired"), "{reason}");
+
+    let link = site.open();
+    relay.stop();
+    let reason = ask_to_pair(&link).err().unwrap();
+    assert!(
+        reason.starts_with("Could not reach the relay 127.0.0.1:"),
+        "{reason}"
+    );
 }
 
 struct Gate {

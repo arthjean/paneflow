@@ -2004,6 +2004,17 @@ a single card says so over a link row to Settings › Agents.
 The General page holds `Defaults` (the editor and on-quit selects as kit rows)
 and `Notifications` (the native notifications switch).
 
+The Devices page (`settings/tabs/devices.rs`), under Personal, has three
+sections. `Relay` is one `kit::stacked_row`: the title, a state line, the reason
+of a failure in `ink.danger`, then the 32 px mono address field over the row's
+width, `Save` (`Check again` once the field shows the saved address) and
+`Remove` in the Danger tone. When the relay does not list this server, a second
+row gives the `paneflow-relay allow` command in mono with `Copy command`.
+`Pairing` holds the link and its QR code, or the device that waits, with its
+code as a mono `kit::headline`, and the row that pastes a link from another
+server. Without a relay or a direct address, `Create link` is off and the row
+says to set a relay first. `Paired devices` lists who can reach this server.
+
 The Shells page (`settings/tabs/shells.rs`), under Terminal, opens on the page
 description. `Startup Command` holds the `New tabs open` select: Default, the
 shells, then `Custom Command…`, which adds a `Command` row with a mono input

@@ -26739,6 +26739,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -26760,6 +26764,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -26777,6 +26792,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"
@@ -26903,6 +26961,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -26924,6 +26986,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -26941,6 +27014,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"
@@ -27056,6 +27172,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -27077,6 +27197,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -27094,6 +27225,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"
@@ -27116,6 +27290,239 @@
       "scope_note": null,
       "stream": false,
       "summary": "Close the pairing link, so that no new device can ask. Paired devices stay paired."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "address": "https://relay.example.com/"
+          },
+          "result": {
+            "pairing": {
+              "relay": {
+                "address": "https://relay.example.com/",
+                "server_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000",
+                "state": "ready"
+              },
+              "state": "off"
+            }
+          }
+        },
+        {
+          "params": {
+            "address": null
+          },
+          "result": {
+            "pairing": {
+              "state": "off"
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "server.pairing.set_relay",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "description": "An https:// address, or an http:// address on this machine. null removes the relay",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SetRelayParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "PairedDevice": {
+            "properties": {
+              "connected": {
+                "description": "Whether the device has a connection open",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the device gave when it paired",
+                "type": "string"
+              },
+              "paired_at": {
+                "description": "When the device paired, as an RFC 3339 time in UTC. Left out for a device paired before the server kept it",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "description": "The six digits the person compares with those on the device",
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "requested_at": {
+                "default": "",
+                "description": "When the device asked, as an RFC 3339 time in UTC",
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code",
+              "requested_at"
+            ],
+            "type": "object"
+          },
+          "PairingState": {
+            "enum": [
+              "off",
+              "starting",
+              "on"
+            ],
+            "type": "string"
+          },
+          "PairingStatus": {
+            "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
+              "devices": {
+                "description": "The paired devices, oldest first",
+                "items": {
+                  "$ref": "#/$defs/PairedDevice"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why devices can't connect, or can't connect through the relay",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 time in UTC. Left out when no link is open",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device that waits for an answer"
+              },
+              "state": {
+                "$ref": "#/$defs/PairingState",
+                "description": "off when no device is paired and no link is open, starting while pairing comes online, on when devices can connect"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pairing": {
+            "$ref": "#/$defs/PairingStatus",
+            "description": "The complete pairing status after the call"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "title": "PairingClosed",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Save the relay in server.pairing.relay and contact it once. Allow 30 seconds for the call. An address that is not valid is refused and nothing is saved; a relay that cannot be reached is saved, and the status says why. Setting the same address again checks the relay again. Changing or removing the relay closes the pairing link and cuts the devices connected through it."
     },
     {
       "audience": "not_pane",
@@ -27216,6 +27623,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -27237,6 +27648,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -27254,6 +27676,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"
@@ -27424,6 +27889,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -27445,6 +27914,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -27462,6 +27942,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"
@@ -27739,6 +28262,10 @@
           },
           "PairingStatus": {
             "properties": {
+              "accepts_direct": {
+                "description": "Whether server.pairing.listen lets devices connect without the relay",
+                "type": "boolean"
+              },
               "devices": {
                 "description": "The paired devices, oldest first",
                 "items": {
@@ -27760,6 +28287,17 @@
                   "null"
                 ]
               },
+              "relay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RelayStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The relay that devices on other networks go through. Left out when none is set"
+              },
               "request": {
                 "anyOf": [
                   {
@@ -27777,6 +28315,49 @@
               }
             },
             "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "RelayState": {
+            "enum": [
+              "idle",
+              "connecting",
+              "ready",
+              "connected",
+              "retrying",
+              "not_allowed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "RelayStatus": {
+            "properties": {
+              "address": {
+                "description": "The address in server.pairing.relay, as written there",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why the relay can't be used",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server_id": {
+                "description": "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/RelayState",
+                "description": "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+              }
+            },
+            "required": [
+              "address",
               "state"
             ],
             "type": "object"

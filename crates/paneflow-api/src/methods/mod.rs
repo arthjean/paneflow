@@ -335,6 +335,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PairingConfirm>(),
         Descriptor::of::<host::PairingReject>(),
         Descriptor::of::<host::PairingClose>(),
+        Descriptor::of::<host::PairingSetRelay>(),
         Descriptor::of::<host::PairingRemove>(),
         Descriptor::of::<host::PairingList>(),
         Descriptor::of::<host::PairingOpen>(),

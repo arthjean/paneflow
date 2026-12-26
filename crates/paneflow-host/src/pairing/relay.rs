@@ -4,6 +4,7 @@ use super::quic::{self, Entrance, Paths, Standing, Stream};
 use super::{Hash, Message, STEP, Token};
 use iroh::endpoint::{Connection, Incoming};
 use iroh::{Endpoint, SecretKey};
+use paneflow_api::methods::host::RelayState;
 use paneflow_relay_protocol::{
     Answer, Declaration, Identity, MAX_DEVICES, PairingAccess, PairingSecret, Refusal,
     RelayAddress, seal,
@@ -45,6 +46,7 @@ pub(super) struct Wanted {
     pub(super) round: u64,
     pub(super) devices: BTreeSet<Identity>,
     pub(super) invite: Option<Invite>,
+    pub(super) checked_in: Option<u64>,
 }
 
 impl Wanted {
@@ -53,7 +55,16 @@ impl Wanted {
             round: 1,
             devices,
             invite: None,
+            checked_in: None,
         }
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.devices.is_empty() && self.invite.is_none()
+    }
+
+    fn asks_for_a_check(&self) -> bool {
+        self.checked_in == Some(self.round)
     }
 }
 
@@ -61,6 +72,9 @@ impl Wanted {
 pub(super) struct Seen {
     round: u64,
     pub(super) joined: bool,
+    pub(super) answered: bool,
+    pub(super) is_stopped: bool,
+    is_not_allowed: bool,
     pub(super) problem: Option<String>,
     pub(super) discovery: Option<u16>,
 }
@@ -115,6 +129,22 @@ impl Relay {
 
     pub(super) fn round(&self) -> u64 {
         self.front.wanted.borrow().round
+    }
+
+    pub(super) fn state(&self) -> RelayState {
+        let seen = self.seen.borrow();
+        let wanted = self.front.wanted.borrow();
+        let is_settling =
+            seen.round < wanted.round && (!wanted.is_idle() || wanted.asks_for_a_check());
+        match () {
+            () if is_settling => RelayState::Connecting,
+            () if seen.is_not_allowed => RelayState::NotAllowed,
+            () if seen.is_stopped => RelayState::Failed,
+            () if seen.problem.is_some() => RelayState::Retrying,
+            () if seen.joined => RelayState::Connected,
+            () if seen.answered => RelayState::Ready,
+            () => RelayState::Idle,
+        }
     }
 
     pub(super) fn waiter(&self) -> Waiter {
@@ -196,24 +226,41 @@ impl Link {
             };
             let mut seen = Seen {
                 round: want.round,
+                answered: report.borrow().answered,
                 ..Seen::default()
             };
             let pause = match settled {
-                Ok(None) => None,
+                Ok(None) => {
+                    if want.asks_for_a_check() {
+                        seen.answered = true;
+                    } else {
+                        seen.problem = report.borrow().problem.clone();
+                        seen.is_stopped = seen.problem.is_some();
+                        seen.is_not_allowed = report.borrow().is_not_allowed;
+                    }
+                    None
+                }
                 Ok(Some(answer)) => {
                     failures = 0;
                     seen.joined = true;
+                    seen.answered = true;
                     seen.discovery = answer.discovery_port;
                     Some(
                         Duration::from_millis(answer.renew_ms).clamp(SHORTEST_PAUSE, LONGEST_PAUSE),
                     )
                 }
-                Err(problem) => {
+                Err(trouble) => {
+                    let (Trouble::Passing(problem)
+                    | Trouble::NotAllowed(problem)
+                    | Trouble::Refused(problem)) = &trouble;
                     log::warn!("paneflow-host: pairing: {problem}");
-                    seen.problem = Some(problem);
+                    seen.answered = false;
+                    seen.is_not_allowed = matches!(trouble, Trouble::NotAllowed(_));
+                    seen.problem = Some(problem.clone());
+                    seen.is_stopped = !matches!(trouble, Trouble::Passing(_)) || want.is_idle();
                     let pause = SHORTEST_PAUSE * (1 << failures.min(6));
                     failures += 1;
-                    Some(pause.min(LONGEST_PAUSE))
+                    (!seen.is_stopped).then(|| pause.min(LONGEST_PAUSE))
                 }
             };
             let has_joined = seen.joined;
@@ -234,7 +281,7 @@ impl Link {
         }
     }
 
-    async fn settle(&mut self, want: &Wanted) -> Result<Option<Answer>, String> {
+    async fn settle(&mut self, want: &Wanted) -> Result<Option<Answer>, Trouble> {
         let invited = want.invite.as_ref().map(|invite| invite.token);
         if self.pairing.as_ref().map(|(token, _)| *token) != invited {
             self.pairing = None;
@@ -242,8 +289,11 @@ impl Link {
         if want.devices.is_empty() {
             self.api = None;
         }
-        if want.devices.is_empty() && invited.is_none() {
-            if std::mem::take(&mut self.is_declared) {
+        if want.is_idle() {
+            let is_declared = std::mem::take(&mut self.is_declared);
+            if want.asks_for_a_check() {
+                self.declare(want).await?;
+            } else if is_declared {
                 let _ = self.declare(want).await;
             }
             return Ok(None);
@@ -254,7 +304,7 @@ impl Link {
         Ok(Some(answer))
     }
 
-    async fn declare(&mut self, want: &Wanted) -> Result<Answer, String> {
+    async fn declare(&mut self, want: &Wanted) -> Result<Answer, Trouble> {
         let answer = self.post(want).await?;
         let answer = match answer.refused {
             Some(Refusal::ClockSkew | Refusal::Replayed) => {
@@ -267,15 +317,18 @@ impl Link {
         let relay = host(&self.address);
         match answer.refused {
             None => Ok(answer),
-            Some(Refusal::ServerNotAllowed) => {
-                Err(format!("The relay {relay} does not allow this server."))
-            }
-            Some(Refusal::WrongRelay) => Err(format!(
-                "The relay {relay} answers under another address. Check server.pairing.relay."
-            )),
-            Some(Refusal::ClockSkew | Refusal::Replayed | Refusal::Invalid) => {
-                Err(format!("The relay {relay} refused this server."))
-            }
+            Some(Refusal::ServerNotAllowed) => Err(Trouble::NotAllowed(format!(
+                "The relay {relay} does not allow this server."
+            ))),
+            Some(Refusal::WrongRelay) => Err(Trouble::Refused(format!(
+                "The relay {relay} answers under another address. Use the address written in its settings."
+            ))),
+            Some(Refusal::Invalid) => Err(Trouble::Refused(format!(
+                "The relay {relay} refused this server."
+            ))),
+            Some(Refusal::ClockSkew | Refusal::Replayed) => Err(Trouble::Passing(format!(
+                "The relay {relay} refused this server. Check the clocks of both machines."
+            ))),
         }
     }
 
@@ -294,7 +347,9 @@ impl Link {
             Ok::<_, serde_json::Error>(self.key.sign(message).to_bytes().to_vec())
         })
         .map_err(|_| "Could not sign for the relay.".to_owned())?;
-        let unreachable = |_| format!("Could not reach the relay {relay}.");
+        let unreachable = |_| {
+            format!("Could not reach the relay {relay}. Check its address, and that it is running.")
+        };
         let mut response = self
             .http
             .post(self.address.declaration())
@@ -309,7 +364,8 @@ impl Link {
                 break;
             }
         }
-        serde_json::from_slice(&body).map_err(|_| format!("{relay} is not a Paneflow relay."))
+        serde_json::from_slice(&body)
+            .map_err(|_| format!("The server at {relay} is not a Paneflow relay."))
     }
 
     async fn join(&mut self, want: &Wanted, answer: &Answer) -> Result<(), String> {
@@ -390,6 +446,18 @@ impl Link {
             (Some(only), None) => only.await,
             _ => std::future::pending().await,
         }
+    }
+}
+
+enum Trouble {
+    Passing(String),
+    NotAllowed(String),
+    Refused(String),
+}
+
+impl From<String> for Trouble {
+    fn from(problem: String) -> Self {
+        Self::Passing(problem)
     }
 }
 

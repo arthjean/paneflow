@@ -3102,6 +3102,18 @@ impl HostApi {
                 service.close();
                 return Ok(serde_json::json!({"pairing": service.status(host.home())}));
             }
+            if method == "server.pairing.set_relay" {
+                let asked: paneflow_api::methods::host::SetRelayParams =
+                    serde_json::from_value(params).map_err(|_| {
+                        ApiError::new(ErrorCode::BadRequest, "Expected a relay address or null.")
+                    })?;
+                let pairing = service.set_relay(
+                    host.home(),
+                    asked.address.as_deref(),
+                    Some((Arc::downgrade(&self.host), self.shutdown.clone())),
+                )?;
+                return Ok(serde_json::json!({"pairing": pairing}));
+            }
             if method != "server.pairing.open" {
                 if !matches!(
                     method,

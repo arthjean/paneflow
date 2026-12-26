@@ -457,7 +457,7 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    fn running(home: &Path, args: &[&str]) -> Self {
+    pub(crate) fn running(home: &Path, args: &[&str]) -> Self {
         Self::with_path(home, args, &std::env::var_os("PATH").unwrap())
     }
 
@@ -465,7 +465,7 @@ impl Terminal {
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows: 40,
-                cols: 200,
+                cols: 600,
                 ..Default::default()
             })
             .unwrap();
@@ -503,7 +503,7 @@ impl Terminal {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
     }
 

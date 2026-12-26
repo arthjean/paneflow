@@ -1960,7 +1960,7 @@ fn pairing_requires_local_configuration_and_reports_the_same_device_and_code() {
         denied["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("server.pairing.listen")
+            .starts_with("Set a relay first")
     );
     std::fs::write(
         home.path().join("paneflow.json"),
@@ -2049,11 +2049,14 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
     );
     let rejected = local.call("server.pairing.reject", id.clone()).unwrap();
     assert_eq!(rejected["payload"]["device_id"], id["device_id"]);
-    assert_eq!(rejected["payload"]["pairing"], json!({"state": "off"}));
+    assert_eq!(
+        rejected["payload"]["pairing"],
+        json!({"state": "off", "accepts_direct": true})
+    );
     assert!(pending.wait(laptop.path()).is_err());
     assert_eq!(
         local.call("server.status", json!({})).unwrap()["payload"]["pairing"],
-        json!({"state": "off"})
+        json!({"state": "off", "accepts_direct": true})
     );
     let link = open();
     let pending = device.begin(&link, "Laptop").unwrap();
@@ -2107,7 +2110,15 @@ fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
     );
     let status = remote.call("server.status", json!({})).unwrap();
     assert!(status["payload"]["pid"].is_number() && status["payload"].get("pairing").is_none());
-    for verb in ["open", "close", "confirm", "reject", "remove", "list"] {
+    for verb in [
+        "open",
+        "close",
+        "confirm",
+        "reject",
+        "remove",
+        "list",
+        "set_relay",
+    ] {
         let body = json!({"api_revision":paneflow_api::history::API_REVISION,"method":format!("server.pairing.{verb}"),"payload":id});
         assert_eq!(
             call_once(endpoint.clone(), &body, PATIENCE).unwrap().status,

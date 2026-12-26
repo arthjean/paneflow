@@ -67,17 +67,15 @@ pub(super) enum Unreached {
 impl From<Unreached> for io::Error {
     fn from(unreached: Unreached) -> Self {
         let (kind, message) = match unreached {
-            Unreached::Refused | Unreached::Expired => (
-                io::ErrorKind::PermissionDenied,
-                "The pairing link has expired or was already used.",
-            ),
-            Unreached::Offline | Unreached::Silent => (
-                io::ErrorKind::NotConnected,
-                "The server is off or cannot reach the network, or the pairing link has expired.",
-            ),
+            Unreached::Refused | Unreached::Expired => {
+                (io::ErrorKind::PermissionDenied, joining::EXPIRED)
+            }
+            Unreached::Offline | Unreached::Silent => {
+                (io::ErrorKind::NotConnected, joining::NO_ANSWER)
+            }
             Unreached::Relay => (io::ErrorKind::NotConnected, "Could not reach the relay."),
         };
-        Self::new(kind, message)
+        joining::told(kind, message)
     }
 }
 
@@ -138,7 +136,7 @@ pub(super) async fn reach(
 pub(super) struct Invitation {
     pub(super) addresses: String,
     pub(super) pin: Hash,
-    name: String,
+    pub(super) name: String,
     token: Token,
     relay: Option<(Hash, Route, PairingSecret)>,
 }
@@ -208,7 +206,18 @@ impl Invitation {
             paths,
             takes_calls: false,
         };
-        let (endpoint, connection) = quic::runtime()?.block_on(reach(&entrance, server))?;
+        let (endpoint, connection) = quic::runtime()?
+            .block_on(reach(&entrance, server))
+            .map_err(|unreached| match (unreached, route.relay()) {
+                (Unreached::Relay, Ok(relay)) => joining::told(
+                    io::ErrorKind::NotConnected,
+                    format!(
+                        "Could not reach the relay {}. It may be off, or this computer may be offline.",
+                        host(&relay)
+                    ),
+                ),
+                (unreached, _) => unreached.into(),
+            })?;
         Ok(Box::new(Stream::open(connection, STEP)?.through(endpoint)))
     }
 }
@@ -306,8 +315,17 @@ pub struct Pending {
 impl Pending {
     pub fn wait(mut self, home: &Path) -> io::Result<Entry> {
         self.stream.allow(LIFETIME + STEP * 3);
-        if !matches!(receive(&mut self.stream)?, Message::Confirmed) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        let refused = |reason: &str| Err(joining::told(io::ErrorKind::PermissionDenied, reason));
+        match receive(&mut self.stream) {
+            Ok(Message::Confirmed) => {}
+            Ok(Message::Expired) => return refused(joining::EXPIRED),
+            Ok(_) => return refused("The other computer declined this request."),
+            Err(_) => {
+                return Err(joining::told(
+                    io::ErrorKind::ConnectionAborted,
+                    "The connection to the other computer was lost before it answered.",
+                ));
+            }
         }
         let entry = Entry {
             home: home.into(),

@@ -244,7 +244,15 @@ fn two_servers_nobody_can_reach_pair_through_a_relay_and_open_a_terminal() {
         Tunnelled::Open(_) => 101,
     };
     assert_eq!(from_afar, 403);
-    for verb in ["open", "close", "confirm", "reject", "remove", "list"] {
+    for verb in [
+        "open",
+        "close",
+        "confirm",
+        "reject",
+        "remove",
+        "list",
+        "set_relay",
+    ] {
         let body = json!({
             "api_revision": paneflow_api::history::API_REVISION,
             "method": format!("server.pairing.{verb}"),

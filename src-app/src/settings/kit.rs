@@ -555,6 +555,18 @@ pub(crate) fn wide_row(
     row_capped(ink, lead, text, control, None)
 }
 
+pub(crate) fn stacked_row(ink: Ink, text: Text, control: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP))
+        .px(px(ROW_PADDING_X))
+        .py(px(ROW_PADDING_Y))
+        .child(text.render(ink).flex_none())
+        .child(control)
+}
+
 fn row_capped(
     ink: Ink,
     lead: Option<AnyElement>,

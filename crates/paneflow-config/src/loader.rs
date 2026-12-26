@@ -1,6 +1,8 @@
 use crate::schema::{validate_layout, PaneFlowConfig};
 use serde_json::{Map, Value};
-use std::io::Read;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::warn;
@@ -29,6 +31,34 @@ pub enum ConfigError {
 
 pub fn config_path() -> Option<PathBuf> {
     paneflow_home::config_path()
+}
+
+pub fn lock_config_write(path: &Path) -> io::Result<File> {
+    let target = paneflow_home::resolve_write_target(path)?;
+    let name = target.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a config file name is required",
+        )
+    })?;
+    let mut lock_name = OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".lock");
+    let lock_path = target.with_file_name(lock_name);
+    if let Some(parent) = lock_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 pub fn session_path() -> Option<PathBuf> {

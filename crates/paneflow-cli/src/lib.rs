@@ -34,6 +34,7 @@ mod headless;
 mod host_cmd;
 mod hosts_cmd;
 pub mod launch;
+mod pair_cmd;
 mod poll_profile;
 mod read_cmds;
 mod remote_install;
@@ -92,6 +93,7 @@ const VERBS: &[&str] = &[
     "client",
     "hosts",
     "resolve",
+    "pair",
     "resume",
     "serve",
     "server",
@@ -320,6 +322,13 @@ struct StopArgs {
 enum Commands {
     #[command(subcommand, about = "List, add, remove, or check saved servers")]
     Hosts(hosts_cmd::HostsCommand),
+    #[command(
+        about = "Pair a device with this server, or this computer with another server",
+        long_about = pair_cmd::ABOUT,
+        after_help = pair_cmd::EXAMPLES,
+        args_conflicts_with_subcommands = true
+    )]
+    Pair(pair_cmd::PairArgs),
     #[command(
         subcommand,
         about = "List, describe and call every Paneflow method on the process that owns it"
@@ -820,6 +829,7 @@ pub fn run() -> i32 {
                         | ServerCommand::Run(_)
                 )
                 | Commands::Serve(_)
+                | Commands::Pair(pair_cmd::PairArgs { link: Some(_), .. })
                 | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })
                 | Commands::Config(config_cmd::ConfigCommand::Check { .. })
         ) {
@@ -1133,6 +1143,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Config(command) => config_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
         Commands::Hosts(command) => hosts_cmd::run(command, client),
+        Commands::Pair(args) => pair_cmd::run(args, client),
         Commands::Client(command) => client_cmd::run(command),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),

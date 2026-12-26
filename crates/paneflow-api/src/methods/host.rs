@@ -133,6 +133,55 @@ pub struct PairingStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(description = "The paired devices, oldest first")]
     pub devices: Vec<PairedDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The relay that devices on other networks go through. Left out when none is set"
+    )]
+    pub relay: Option<RelayStatus>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Whether server.pairing.listen lets devices connect without the relay"
+    )]
+    pub accepts_direct: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayState {
+    #[default]
+    Idle,
+    Connecting,
+    Ready,
+    Connected,
+    Retrying,
+    NotAllowed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelayStatus {
+    #[schemars(description = "The address in server.pairing.relay, as written there")]
+    pub address: String,
+    #[schemars(
+        description = "idle when the server has had no reason to contact the relay, connecting, ready when the relay answered and no link is open and no device is paired, connected while devices can use it, retrying after a failure that may pass, not_allowed when the relay does not list this server, failed for any other reason. The server stops trying in the last two states until the relay is set again or a link is opened"
+    )]
+    pub state: RelayState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why the relay can't be used")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The identity that the relay must allow, for paneflow-relay allow. Left out until the server has used this address"
+    )]
+    pub server_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SetRelayParams {
+    #[schemars(
+        description = "An https:// address, or an http:// address on this machine. null removes the relay"
+    )]
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -212,6 +261,24 @@ method! {
         params: super::NoParams,
         result: PairingClosed,
         examples: [({} => {"pairing":{"state":"off"}})],
+    }
+}
+
+method! {
+    PairingSetRelay {
+        name: "server.pairing.set_relay",
+        summary: "Save the relay in server.pairing.relay and contact it once. Allow 30 seconds for the call. An address that is not valid is refused and nothing is saved; a relay that cannot be reached is saved, and the status says why. Setting the same address again checks the relay again. Changing or removing the relay closes the pairing link and cuts the devices connected through it.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        local: true,
+        params: SetRelayParams,
+        result: PairingClosed,
+        examples: [
+            ({"address":"https://relay.example.com/"} => {"pairing":{"state":"off","relay":{"address":"https://relay.example.com/","state":"ready","server_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"}}}),
+            ({"address":null} => {"pairing":{"state":"off"}})
+        ],
     }
 }
 
