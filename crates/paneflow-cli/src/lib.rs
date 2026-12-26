@@ -127,7 +127,7 @@ const VERBS: &[&str] = &[
 ];
 
 pub fn is_cli_verb(arg: Option<&str>) -> bool {
-    matches!(arg, Some(v) if v.starts_with("-S") || v == "__complete" || VERBS.contains(&v))
+    matches!(arg, Some(v) if v.starts_with("-S") || matches!(v, "--no-prompt" | "__complete") || VERBS.contains(&v))
 }
 
 const HELP_VERB: &str = "help";
@@ -241,6 +241,7 @@ pub fn global_help(version: &str, macos: bool, edition: Edition) -> String {
          \n\
          Options:\n\
          \x20 -S <SERVER>       Use a server URL or saved host label instead of PANEFLOW_SERVER\n\
+         \x20 --no-prompt       Fail if an SSH connection needs an answer\n\
          \x20 -h, --help         Print this help message\n\
          \x20 -v, --version      Print version\n\
          {update_option}\n\
@@ -268,6 +269,12 @@ struct Cli {
         help = "Use a server URL or saved host label instead of PANEFLOW_SERVER"
     )]
     server: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        help = "Fail if an SSH connection needs an answer"
+    )]
+    no_prompt: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -926,6 +933,7 @@ pub fn run() -> i32 {
         Commands::Complete { words } => return completion_cmd::complete(words),
         _ => {}
     }
+    server::set_no_prompt(cli.no_prompt);
 
     let distinct_connection_error = matches!(
         &command,

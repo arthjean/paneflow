@@ -12,7 +12,10 @@ pub fn enter() {
     let is_shim = tmux_shim::is_shim_invocation(argv.first().map(std::ffi::OsString::as_os_str));
     if !is_shim
         && matches!(
-            argv.get(1).and_then(|verb| verb.to_str()),
+            argv.iter()
+                .skip(1)
+                .find(|arg| arg.as_os_str() != "--no-prompt")
+                .and_then(|verb| verb.to_str()),
             Some("completion" | "__complete")
         )
     {
@@ -30,13 +33,23 @@ pub fn enter() {
     }
 }
 
+fn verb_after_server_options(args: &[String]) -> Option<&str> {
+    let mut args = args.iter().skip(1).map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--no-prompt" => {}
+            "-S" => {
+                args.next()?;
+            }
+            arg if arg.starts_with("-S") => {}
+            verb => return Some(verb),
+        }
+    }
+    None
+}
+
 pub fn open_home(args: &[String]) {
-    let verb_index = match args.get(1).map(String::as_str) {
-        Some("-S") => 3,
-        Some(first) if first.starts_with("-S") => 2,
-        _ => 1,
-    };
-    if args.get(verb_index).is_some_and(|verb| verb == "terminfo") {
+    if verb_after_server_options(args) == Some("terminfo") {
         return;
     }
     if let Some(home) = paneflow_home::paneflow_home()

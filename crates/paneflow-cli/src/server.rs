@@ -1,5 +1,6 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -518,25 +519,39 @@ pub(super) fn find_host(list: HostList, label: &str) -> Result<Host, CliError> {
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
 
-pub(super) fn asking_here() -> Questions {
-    Questions::to(super::terminal_questions::AtTheTerminal)
+static NO_PROMPT: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_no_prompt(no_prompt: bool) {
+    NO_PROMPT.store(no_prompt, Ordering::Relaxed);
 }
 
-fn dial(address: &str) -> Result<Server, String> {
+pub(super) fn asking_here() -> Questions {
+    Questions::to(super::terminal_questions::AtTheTerminal {
+        no_prompt: NO_PROMPT.load(Ordering::Relaxed),
+    })
+}
+
+fn dial(address: &str, questions: &Questions) -> Result<Server, String> {
     if paneflow_api::methods::hosts::network_plugin(address).is_some() && autostarts() {
         local(true).map_err(|error| error.message)?;
     }
-    let questions = asking_here();
-    let endpoint = paneflow_host::remote::address_endpoint(address, &questions)?;
+    let endpoint = paneflow_host::remote::address_endpoint(address, questions)?;
     let opened = open(endpoint).map_err(|error| error_text(&error));
     questions.settle();
     opened
 }
 
 pub(super) fn saved(host: &Host) -> Result<(Server, String, Vec<String>), CliError> {
+    saved_using(host, &asking_here())
+}
+
+fn saved_using(
+    host: &Host,
+    questions: &Questions,
+) -> Result<(Server, String, Vec<String>), CliError> {
     let home = paneflow_home::paneflow_home()
         .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
-    paneflow_host::remote::connect(host, &home, &asking_here(), |endpoint| {
+    paneflow_host::remote::connect(host, &home, questions, |endpoint| {
         if endpoint
             .destination()
             .is_some_and(|address| paneflow_api::methods::hosts::network_plugin(address).is_some())
@@ -572,7 +587,11 @@ pub(super) fn check(client: &Server, host: &Host) -> String {
     }
 }
 
-fn resolve_address(target: &str, connection_code: i32) -> Result<Server, CliError> {
+fn resolve_address(
+    target: &str,
+    connection_code: i32,
+    questions: &Questions,
+) -> Result<Server, CliError> {
     if let Some(path) = honored_server(
         Some(target),
         paneflow_home::reserved_host_endpoint().as_deref(),
@@ -582,7 +601,7 @@ fn resolve_address(target: &str, connection_code: i32) -> Result<Server, CliErro
             message: format!("{target}: {}", error_text(&error)),
         });
     }
-    dial(target).map_err(|error| CliError {
+    dial(target, questions).map_err(|error| CliError {
         code: connection_code,
         message: format!("{target}: {error}"),
     })
@@ -594,9 +613,12 @@ fn resolve(
     inherited: bool,
     connection_code: i32,
 ) -> Result<Server, CliError> {
+    let questions = asking_here();
+    let can_fall_back =
+        || inherited && !(NO_PROMPT.load(Ordering::Relaxed) && questions.went_unanswered());
     if target.contains("://") {
-        return match resolve_address(target, connection_code) {
-            Err(_) if inherited => local(start),
+        return match resolve_address(target, connection_code, &questions) {
+            Err(_) if can_fall_back() => local(start),
             result => result,
         };
     }
@@ -609,9 +631,9 @@ fn resolve(
         Err(_) if inherited => return Ok(client),
         Err(error) => return Err(error),
     };
-    match saved(&host) {
+    match saved_using(&host, &questions) {
         Ok((server, _, _)) => Ok(server),
-        Err(_) if inherited && !host.id.starts_with(PAIRED_PREFIX) => Ok(client),
+        Err(_) if can_fall_back() && !host.id.starts_with(PAIRED_PREFIX) => Ok(client),
         Err(error) => Err(CliError {
             code: connection_code,
             message: error.message,

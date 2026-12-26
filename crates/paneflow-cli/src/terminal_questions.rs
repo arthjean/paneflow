@@ -5,10 +5,25 @@ use paneflow_host::ssh::{Answer, Asker, CUT, Question, QuestionKind, Secret};
 const NOBODY_TO_ASK: &str = "ssh: this connection needs an answer and nobody is at a terminal to give it. Add the key to ssh-agent with ssh-add, trust the host key once with ssh, or run the command in a terminal.";
 const LONGEST_ANSWER: usize = 4096;
 
-pub(super) struct AtTheTerminal;
+pub(super) struct AtTheTerminal {
+    pub no_prompt: bool,
+}
 
 impl Asker for AtTheTerminal {
     fn ask(&self, question: &Question, _: &dyn Fn() -> bool) -> Answer {
+        if self.no_prompt {
+            let need = match question.kind {
+                QuestionKind::Confirm => {
+                    "host key confirmation. Verify the host key with ssh and try again."
+                }
+                QuestionKind::Secret => {
+                    "a credential. Load the key into ssh-agent or retry in a terminal."
+                }
+            };
+            return Answer::Unavailable(format!(
+                "ssh: SSH prompts are disabled by --no-prompt. This connection needs {need}"
+            ));
+        }
         if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable(NOBODY_TO_ASK.into());
         }

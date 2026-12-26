@@ -29,15 +29,21 @@ fn run(fixture: &Path, args: &[&str]) -> Output {
 fn terminfo_reads_without_initializing_the_paneflow_profile() {
     let fixture = tempfile::tempdir().unwrap();
     let profile = fixture.path().join("paneflow");
-    let output = run(fixture.path(), &["terminfo", "show"]);
-    assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).starts_with("xterm-paneflow|"));
-    assert!(!profile.exists());
+    for args in [
+        &["terminfo", "show"][..],
+        &["--no-prompt", "terminfo", "show"][..],
+    ] {
+        let output = run(fixture.path(), args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).starts_with("xterm-paneflow|"));
+        assert!(!profile.exists());
+    }
 
     for args in [
         &["-S", "ws://127.0.0.1:0", "terminfo", "show"][..],
         &["-Sws://127.0.0.1:0", "terminfo", "show"][..],
         &["-S=ws://127.0.0.1:0", "terminfo", "show"][..],
+        &["-S", "ws://127.0.0.1:0", "--no-prompt", "terminfo", "show"][..],
     ] {
         let output = run(fixture.path(), args);
         assert_eq!(output.status.code(), Some(3), "{output:?}");

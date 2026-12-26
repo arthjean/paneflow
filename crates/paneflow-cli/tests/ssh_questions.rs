@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,97 @@ fn with_a_lab(name: &str, body: impl FnOnce(&Lab)) {
         .status()
         .unwrap();
     assert!(ran.success());
+}
+
+fn with_input_open(mut command: Command) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("the CLI waited for input: {output:?}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn cli_no_prompt_keeps_authenticated_ssh_and_refuses_host_keys_and_passwords() {
+    let name = crate::child::name(
+        cli_no_prompt_keeps_authenticated_ssh_and_refuses_host_keys_and_passwords,
+    );
+    with_a_lab(name, |lab| {
+        let local = configured_home(json!({}));
+        let _server = ServerProcess::start(local.path());
+        let home = local.path();
+        let live = with_input_open(command(
+            home,
+            &[
+                "--no-prompt",
+                "-S",
+                "ssh://probe@lab:2222",
+                "api",
+                "call",
+                "server.version",
+            ],
+        ));
+        assert!(live.status.success(), "{live:?}");
+        let answer: serde_json::Value = serde_json::from_slice(&live.stdout).unwrap();
+        assert!(answer["api_revision"].is_u64(), "{answer}");
+
+        let saved = command(home, &["hosts", "add", "lab", "ssh://password@lab"])
+            .output()
+            .unwrap();
+        assert!(saved.status.success(), "{saved:?}");
+        for (args, inherited, need) in [
+            (
+                &["-S", "lab", "forward", "ls", "--no-prompt"][..],
+                None,
+                "a credential",
+            ),
+            (
+                &["-S", "ssh://everything@lab", "api", "list", "--no-prompt"][..],
+                None,
+                "host key confirmation",
+            ),
+            (
+                &["--no-prompt", "api", "call", "server.version"][..],
+                Some("lab"),
+                "a credential",
+            ),
+            (
+                &["--no-prompt", "api", "call", "server.version"][..],
+                Some("ssh://everything@lab"),
+                "host key confirmation",
+            ),
+        ] {
+            let mut probe = command(home, args);
+            if let Some(inherited) = inherited {
+                probe.env(paneflow_home::SERVER_ENV, inherited);
+            }
+            let refused = with_input_open(probe);
+            let error = String::from_utf8_lossy(&refused.stderr);
+            assert_eq!(refused.status.code(), Some(3), "{error}");
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            assert!(
+                error.contains("SSH prompts are disabled by --no-prompt"),
+                "{error}"
+            );
+            assert!(error.contains(need), "{error}");
+            assert!(!error.contains("Are you sure"), "{error}");
+        }
+        assert_eq!(lab.logins(), 5);
+        assert_eq!(lab.count("sent"), 0);
+    });
 }
 
 type Reply = Box<dyn FnMut(&Question) -> Answer + Send>;
