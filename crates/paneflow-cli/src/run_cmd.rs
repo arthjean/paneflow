@@ -23,18 +23,12 @@ pub(super) struct RunArgs {
     ratio: Option<u8>,
     #[arg(long, help = "Run on this saved host")]
     host: Option<String>,
-    #[arg(long, help = "Working directory of the program")]
-    cwd: Option<String>,
+    #[command(flatten)]
+    terminal: TerminalArgs,
     #[arg(long, help = "Label for the new surface")]
     label: Option<String>,
     #[arg(long, default_value_t = true, action = ArgAction::Set, help = "Focus the new surface")]
     focus: bool,
-    #[arg(long, value_name = "KEY=VALUE", help = "Set an environment variable")]
-    env: Vec<String>,
-    #[arg(long, help = "Run the command in an interactive shell")]
-    interactive: bool,
-    #[arg(long, help = "Shell to use, or none to execute the program directly")]
-    shell: Option<String>,
     #[arg(long, help = "Return the program's exit status once it completes")]
     wait: bool,
     #[arg(
@@ -44,12 +38,68 @@ pub(super) struct RunArgs {
         help = "Maximum time to wait, such as 30s or 5m"
     )]
     timeout: Option<Duration>,
-    #[arg(long, help = "Keep the surface open when the program exits")]
-    keep_open: bool,
     #[arg(long, help = "Print the surface and exit status as JSON")]
     json: bool,
     #[arg(required = true, trailing_var_arg = true, num_args = 1.., value_name = "COMMAND")]
     command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct TerminalArgs {
+    #[arg(long, help = "Working directory of the program")]
+    pub cwd: Option<String>,
+    #[arg(long, value_name = "KEY=VALUE", help = "Set an environment variable")]
+    env: Vec<String>,
+    #[arg(long, help = "Run the command in an interactive shell")]
+    interactive: bool,
+    #[arg(long, help = "Shell to use, or none to execute the program directly")]
+    shell: Option<String>,
+    #[arg(long, help = "Keep the surface open when the program exits")]
+    keep_open: bool,
+}
+
+impl TerminalArgs {
+    pub(super) fn overrides_defaults(&self) -> bool {
+        !self.env.is_empty() || self.interactive || self.shell.is_some() || self.keep_open
+    }
+
+    pub(super) fn options(&self, command: &[String], wait: bool) -> Result<Value, CliError> {
+        let mut options = json!({});
+        if !command.is_empty() {
+            options["command"] = json!(command);
+        }
+        if let Some(shell) = self
+            .shell
+            .as_deref()
+            .or((!self.interactive && !command.is_empty()).then_some("none"))
+        {
+            options["shell"] = json!(shell);
+        }
+        if self.interactive {
+            options["interactive"] = json!(true);
+        }
+        if let Some(cwd) = &self.cwd {
+            options["cwd"] = json!(cwd);
+        }
+        if wait || self.keep_open {
+            options["exit"] = json!({"on_completion": false});
+        }
+        if !self.env.is_empty() {
+            let mut env = Map::new();
+            for value in &self.env {
+                let (key, value) = value
+                    .split_once('=')
+                    .filter(|(key, _)| !key.is_empty())
+                    .ok_or_else(|| CliError {
+                        code: 2,
+                        message: "--env expects KEY=VALUE".into(),
+                    })?;
+                env.insert(key.into(), json!(value));
+            }
+            options["env"] = Value::Object(env);
+        }
+        Ok(options)
+    }
 }
 
 fn parse_timeout(raw: &str) -> Result<Duration, String> {
@@ -153,41 +203,6 @@ fn empty_workspace(client: &Server, title: &str) -> Result<Option<u64>, CliError
     Ok(Some(id))
 }
 
-fn options(args: &RunArgs) -> Result<Value, CliError> {
-    let mut options = json!({"command":args.command});
-    if let Some(shell) = args
-        .shell
-        .as_deref()
-        .or((!args.interactive).then_some("none"))
-    {
-        options["shell"] = json!(shell);
-    }
-    if args.interactive {
-        options["interactive"] = json!(true);
-    }
-    if let Some(cwd) = &args.cwd {
-        options["cwd"] = json!(cwd);
-    }
-    if args.wait || args.keep_open {
-        options["exit"] = json!({"on_completion":false});
-    }
-    if !args.env.is_empty() {
-        let mut env = Map::new();
-        for value in &args.env {
-            let (key, value) = value
-                .split_once('=')
-                .filter(|(key, _)| !key.is_empty())
-                .ok_or_else(|| CliError {
-                    code: 2,
-                    message: "--env expects KEY=VALUE".into(),
-                })?;
-            env.insert(key.into(), json!(value));
-        }
-        options["env"] = Value::Object(env);
-    }
-    Ok(options)
-}
-
 fn place(
     client: &Server,
     surface: u64,
@@ -257,7 +272,7 @@ fn wait(client: &Server, session: &str, timeout: Option<Duration>) -> Result<i32
 }
 
 pub(super) fn run(client: &Server, args: RunArgs) -> Result<i32, CliError> {
-    let options = options(&args)?;
+    let options = args.terminal.options(&args.command, args.wait)?;
     let anchor = if args.block.is_some() || args.scope.window.is_some() || args.split.is_some() {
         Some(args.scope.pick(
             client,
@@ -303,7 +318,7 @@ pub(super) fn run(client: &Server, args: RunArgs) -> Result<i32, CliError> {
             .as_deref()
             .ok_or_else(|| CliError::runtime("the program has no session"))?;
         let code = wait(client, session, args.timeout)?;
-        if !args.keep_open {
+        if !args.terminal.keep_open {
             let _ = call(client, "surface.close", json!({"surface_id":surface}));
         }
         Some(code)

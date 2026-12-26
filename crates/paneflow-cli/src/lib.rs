@@ -52,6 +52,7 @@ mod serve_cmd;
 mod server;
 mod server_logs;
 mod service_cmd;
+mod session_cmd;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_cmd;
@@ -115,7 +116,9 @@ const VERBS: &[&str] = &[
     "resume",
     "serve",
     "server",
+    "session",
     "sessions",
+    "window",
     "events",
     "agent",
     "list_panes",
@@ -460,10 +463,19 @@ enum Commands {
         human: bool,
         #[arg(
             long,
-            conflicts_with = "human",
+            conflicts_with_all = ["human", "quiet", "short"],
             help = "Print the listing as JSON, the default"
         )]
         json: bool,
+        #[arg(
+            long,
+            short,
+            conflicts_with = "human",
+            help = "Print only pane IDs, one per line"
+        )]
+        quiet: bool,
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", help = "Print the table with short IDs")]
+        short: Option<bool>,
         #[arg(
             long,
             value_parser = ["workspace", "all"],
@@ -569,17 +581,7 @@ enum Commands {
         json: bool,
     },
     #[command(about = "Create a new workspace")]
-    New {
-        #[arg(long, help = "Workspace title")]
-        name: Option<String>,
-        #[arg(long, help = "Working directory for the first pane (must exist)")]
-        cwd: Option<String>,
-        #[arg(
-            long,
-            help = "Space to create the workspace in, by name (any case) or id; defaults to the active space"
-        )]
-        space: Option<String>,
-    },
+    New(session_cmd::NewWorkspace),
     #[command(about = "Select a workspace")]
     Select {
         #[arg(
@@ -747,6 +749,10 @@ enum Commands {
         about = "List the clients of the server, inspect one, or ask one to run an action"
     )]
     Client(client_cmd::ClientCommand),
+    #[command(subcommand, about = "List and manage workspaces")]
+    Session(session_cmd::SessionCommand),
+    #[command(subcommand, about = "List and manage workspace tabs")]
+    Window(session_cmd::WindowCommand),
     #[command(
         subcommand,
         about = "Show why each program did or did not come back after a lost session, and check your resume rules"
@@ -930,6 +936,8 @@ pub fn run() -> i32 {
             | Commands::Swap(_)
             | Commands::Zoom(_)
             | Commands::Block(_)
+            | Commands::Session(_)
+            | Commands::Window(_)
     );
     let connection_error = |mut error: CliError| {
         if distinct_connection_error && error.code == EXIT_RUNTIME {
@@ -1161,12 +1169,16 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Ls {
             human,
             json: _,
+            quiet,
+            short,
             scope,
         } => read_cmds::ls(
             client,
             read_cmds::ListOptions {
-                format: if human {
-                    read_cmds::ListFormat::Table
+                format: if quiet {
+                    read_cmds::ListFormat::Ids(short.unwrap_or(false))
+                } else if human || short.is_some() {
+                    read_cmds::ListFormat::Table(short.unwrap_or(true))
                 } else {
                     read_cmds::ListFormat::Json
                 },
@@ -1221,9 +1233,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Ps { json } => read_cmds::ps(client, json),
         Commands::Ports { target, json } => read_cmds::ports(client, &target, json),
         Commands::Status { target, json } => read_cmds::status(client, &target, json),
-        Commands::New { name, cwd, space } => {
-            control_cmds::new_workspace(client, name.as_deref(), cwd.as_deref(), space.as_deref())
-        }
+        Commands::New(args) => session_cmd::create_workspace(client, args, true),
         Commands::Select { workspace } => control_cmds::select(client, &workspace),
         Commands::Resolve(args) => resolve_cmd::run(client, args),
         Commands::Surface(command) => surface_cmd::run(client, command),
@@ -1330,6 +1340,8 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Hosts(command) => hosts_cmd::run(command, client),
         Commands::Pair(args) => pair_cmd::run(args, client),
         Commands::Client(command) => client_cmd::run(command),
+        Commands::Session(command) => session_cmd::session(client, command),
+        Commands::Window(command) => session_cmd::window(client, command),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Completion { shell } => Ok(completion_cmd::emit(shell)),
         Commands::Complete { words } => Ok(completion_cmd::complete(&words)),

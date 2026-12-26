@@ -20,17 +20,30 @@ pub enum ClientCommand {
         #[arg(long, help = "Print the clients as JSON")]
         json: bool,
     },
+    #[command(name = "ls", about = "List connected app clients")]
+    Ls {
+        #[command(flatten)]
+        scope: super::session_cmd::WindowScope,
+        #[arg(long, help = "Include command-line and other clients")]
+        all: bool,
+        #[command(flatten)]
+        output: super::session_cmd::ListOutput,
+    },
     #[command(
         about = "Show one client and the actions it declared, as JSON",
         long_about = "Show one client and the actions it declared, as JSON.\n\nName the client with --client or PANEFLOW_CLIENT: its id, its label, or the last 4 to 32 hexadecimal digits of its id. Without a name the only connected app is shown.\n\nExamples:\n  paneflow client inspect\n  paneflow client inspect --client laptop"
     )]
     Inspect {
+        #[arg(value_name = "CLIENT", conflicts_with = "client")]
+        target: Option<String>,
         #[arg(
             long,
             value_name = "CLIENT",
             help = "The id of a client, its label, or the last 4 to 32 hexadecimal digits of its id; PANEFLOW_CLIENT by default"
         )]
         client: Option<String>,
+        #[arg(long, help = "Print JSON, the default")]
+        json: bool,
     },
     #[command(
         about = "Ask one client to run an action and print what it answers, as JSON",
@@ -56,9 +69,22 @@ pub enum ClientCommand {
 
 pub fn run(command: ClientCommand) -> Result<i32, CliError> {
     match command {
-        ClientCommand::List { workspace, json } => list(workspace.as_deref(), json)?,
-        ClientCommand::Inspect { client } => {
-            let client_id = chosen(client)?;
+        ClientCommand::List { workspace, json } => list(
+            workspace.as_deref(),
+            true,
+            super::session_cmd::ListOutput {
+                json,
+                quiet: false,
+                short: None,
+            },
+        )?,
+        ClientCommand::Ls { scope, all, output } => list(scope.session.as_deref(), all, output)?,
+        ClientCommand::Inspect {
+            target,
+            client,
+            json: _,
+        } => {
+            let client_id = chosen(target.or(client))?;
             let inspected = super::server::call("client.inspect", json!({"client_id": client_id}))?;
             super::print_json(&inspected)?;
         }
@@ -94,7 +120,11 @@ fn clients(params: Value) -> Result<Vec<Value>, CliError> {
     }
 }
 
-fn list(workspace: Option<&str>, as_json: bool) -> Result<(), CliError> {
+fn list(
+    workspace: Option<&str>,
+    all: bool,
+    output: super::session_cmd::ListOutput,
+) -> Result<(), CliError> {
     let workspace = workspace
         .map(|named| {
             super::selector::check(named)?;
@@ -102,20 +132,69 @@ fn list(workspace: Option<&str>, as_json: bool) -> Result<(), CliError> {
         })
         .transpose()?
         .and_then(|found| found.workspace_id);
-    let clients = clients(json!({"workspace_id": workspace}))?;
-    if as_json {
-        return super::print_json(&json!({"clients": clients}));
+    let catalog = clients(json!({"workspace_id": workspace}))?;
+    let listed: Vec<_> = catalog
+        .iter()
+        .filter(|client| {
+            all || (client["info"]["kind"] == "app" && client["connection_state"] == "connected")
+        })
+        .collect();
+    if output.json {
+        return super::print_json(&json!({"clients": listed}));
     }
-    if clients.is_empty() {
+    if listed.is_empty() && !output.quiet {
         println!("No client.");
     }
-    for client in &clients {
-        println!("{}", line(client));
+    let entire_catalog = if output.short() && workspace.is_some() && !listed.is_empty() {
+        Some(clients(json!({}))?)
+    } else {
+        None
+    };
+    let known = entire_catalog.as_deref().unwrap_or(&catalog);
+    for client in listed {
+        if output.quiet {
+            println!("{}", client_id(client, known, output.short()));
+        } else if output.short() {
+            let mut display = client.clone();
+            display["client_id"] = json!(client_id(client, known, true));
+            println!("{}", line(&display));
+        } else {
+            println!("{}", line(client));
+        }
     }
     Ok(())
 }
 
-fn line(client: &Value) -> String {
+fn client_id<'a>(client: &'a Value, clients: &[Value], short: bool) -> &'a str {
+    let id = client["client_id"].as_str().unwrap_or_default();
+    let Some(suffix) = short
+        .then(|| id.get(id.len().saturating_sub(8)..))
+        .flatten()
+    else {
+        return id;
+    };
+    if suffix.len() >= 4
+        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && clients
+            .iter()
+            .filter(|client| {
+                client["client_id"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with(suffix))
+                    || client["info"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.eq_ignore_ascii_case(suffix))
+            })
+            .count()
+            == 1
+    {
+        suffix
+    } else {
+        id
+    }
+}
+
+pub(super) fn line(client: &Value) -> String {
     let text = |value: &Value| {
         paneflow_program_resume::escape_for_display(value.as_str().unwrap_or_default())
     };

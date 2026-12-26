@@ -9,7 +9,8 @@ use super::{CliError, EXIT_OK};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListFormat {
     Json,
-    Table,
+    Table(bool),
+    Ids(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +22,16 @@ pub struct ListOptions {
 pub fn ls(client: &impl IpcTransport, options: ListOptions) -> Result<i32, CliError> {
     let result = listed_panes(client, options.reach)?;
     match options.format {
-        ListFormat::Table => println!("{}", surfaces_table(&result)),
+        ListFormat::Table(short) => println!("{}", surfaces_table(&result, short)),
+        ListFormat::Ids(short) => {
+            if let Some(surfaces) = result["surfaces"].as_array() {
+                for surface in surfaces {
+                    if let Some(id) = surface_name(surface, short) {
+                        println!("{id}");
+                    }
+                }
+            }
+        }
         ListFormat::Json => super::print_json(&result)?,
     }
     Ok(EXIT_OK)
@@ -219,7 +229,23 @@ fn active_workspace_listing(mut listed: Value) -> Value {
     listed
 }
 
-fn surfaces_table(result: &Value) -> String {
+fn surface_name(surface: &Value, short: bool) -> Option<String> {
+    if let Some(id) = surface["surface_id"]
+        .as_u64()
+        .filter(|_| surface["scope"] != "host")
+    {
+        return Some(if short {
+            id.to_string()
+        } else {
+            format!("surface:{id}")
+        });
+    }
+    surface["session"]
+        .as_str()
+        .map(|session| format!("session:{session}"))
+}
+
+fn surfaces_table(result: &Value, short: bool) -> String {
     let surfaces = result
         .get("surfaces")
         .and_then(Value::as_array)
@@ -233,10 +259,12 @@ fn surfaces_table(result: &Value) -> String {
     )];
     for s in surfaces {
         let outside = s["session"].as_str().filter(|_| s["scope"] == "host");
-        let id = match s["surface_id"].as_u64() {
-            Some(id) if outside.is_none() => id.to_string(),
-            _ => "-".to_string(),
-        };
+        let id = if outside.is_none() {
+            surface_name(s, short)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| "-".to_owned());
         let name = s.get("name").and_then(Value::as_str).unwrap_or("");
         let space = surface_space_label(s);
         let cmd = s.get("cmd").and_then(Value::as_str).unwrap_or("");

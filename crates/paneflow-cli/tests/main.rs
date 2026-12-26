@@ -17,6 +17,7 @@ mod cli_events;
 mod cli_headless;
 mod cli_integrations_skill;
 mod cli_mcp_tombstone;
+mod cli_navigation;
 mod cli_pair;
 mod cli_ports;
 mod cli_read_scope;

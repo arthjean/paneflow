@@ -1883,7 +1883,7 @@ pub(crate) fn assert_terminal_round_trip(link: &paneflow_wire::link::Link) {
     data.close(1000);
 }
 
-fn start_remote_server(home: &Path) -> ServerProcess {
+pub(crate) fn start_remote_server(home: &Path) -> ServerProcess {
     #[cfg(windows)]
     {
         static DESKTOP_JOB: std::sync::Once = std::sync::Once::new();
