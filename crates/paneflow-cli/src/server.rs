@@ -417,7 +417,10 @@ fn hello() -> LinkHello {
 }
 
 fn open(endpoint: impl Into<Endpoint>) -> Result<Server, LinkError> {
-    let (link, events) = Link::open_with_channel(endpoint, hello())?;
+    let (link, events) = match CONTROL_TIMEOUT.get() {
+        Some(timeout) => Link::open_with_channel_timeout(endpoint, hello(), *timeout),
+        None => Link::open_with_channel(endpoint, hello()),
+    }?;
     Ok(Server {
         link,
         events: Mutex::new(events),
@@ -432,8 +435,22 @@ fn honored_server(url: Option<&str>, reserved: Option<&Path>) -> Option<PathBuf>
 }
 
 const AUTOSTART_ENV: &str = "PANEFLOW_AUTOSTART";
+static AUTOSTART: OnceLock<bool> = OnceLock::new();
+static CONTROL_TIMEOUT: OnceLock<Duration> = OnceLock::new();
+
+pub(super) fn set_connection_options(autostart: Option<bool>, timeout: Option<Duration>) {
+    if let Some(autostart) = autostart {
+        let _ = AUTOSTART.set(autostart);
+    }
+    if let Some(timeout) = timeout {
+        let _ = CONTROL_TIMEOUT.set(timeout);
+    }
+}
 
 fn autostarts() -> bool {
+    if let Some(value) = AUTOSTART.get() {
+        return *value;
+    }
     match std::env::var(AUTOSTART_ENV).as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("" | "true") => true,
         Ok("false") => false,
@@ -463,8 +480,13 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
     if !autostarts() {
+        let disabled_by = if AUTOSTART.get() == Some(&false) {
+            "--autostart=false"
+        } else {
+            AUTOSTART_ENV
+        };
         return Err(CliError::runtime(format!(
-            "no server is running at {}, and {AUTOSTART_ENV} is false",
+            "no server is running at {}, and {disabled_by} disables autostart",
             endpoint.display()
         )));
     }
@@ -507,7 +529,7 @@ fn local_endpoint() -> Result<PathBuf, CliError> {
 fn local(start: bool) -> Result<Server, CliError> {
     let path = local_endpoint()?;
     match open(path.as_path()) {
-        Err(_) if start => start_local(&path),
+        Err(error) if start && error.code != TIMED_OUT => start_local(&path),
         result => result.map_err(|error| cli_error(&error)),
     }
 }
@@ -751,10 +773,11 @@ pub(super) fn running_server_or(missing: &str) -> Result<&'static Server, CliErr
     if let Some(Ok(server)) = SERVER.get() {
         return Ok(server);
     }
-    let server = connect(false).map_err(|error| {
-        if error
-            .message
-            .contains(paneflow_ipc_client::HELD_BY_ADMINISTRATOR)
+    let server = connect(AUTOSTART.get() == Some(&true)).map_err(|error| {
+        if error.code == EXIT_TIMEOUT
+            || error
+                .message
+                .contains(paneflow_ipc_client::HELD_BY_ADMINISTRATOR)
         {
             error
         } else {
@@ -789,6 +812,9 @@ pub(super) fn cli_error(error: &LinkError) -> CliError {
 }
 
 fn deadline_of(method: &str, params: &Value) -> Duration {
+    if let Some(timeout) = CONTROL_TIMEOUT.get() {
+        return *timeout;
+    }
     paneflow_api::methods::config::reply_deadline(method, params, CALL_DEADLINE).max(CALL_DEADLINE)
 }
 

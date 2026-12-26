@@ -435,8 +435,12 @@ enum Greeted {
     NoCommonRevision(String),
 }
 
-fn greet(endpoint: &Endpoint, hello: &Value) -> Result<Greeted, std::io::Error> {
-    Ok(match Control::open(endpoint, hello, OPEN_DEADLINE)? {
+fn greet(
+    endpoint: &Endpoint,
+    hello: &Value,
+    deadline: Duration,
+) -> Result<Greeted, std::io::Error> {
+    Ok(match Control::open(endpoint, hello, deadline)? {
         Opened::Welcome(control) => Greeted::Welcome(control),
         Opened::Refused(response) => {
             let message = format!(
@@ -477,7 +481,7 @@ impl Link {
         backoff: ReconnectBackoff,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
-        Self::connect(endpoint.into(), hello, handler, Some(backoff))
+        Self::connect(endpoint.into(), hello, handler, Some(backoff), None)
     }
 
     pub fn open_once(
@@ -485,7 +489,7 @@ impl Link {
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
-        Self::connect(endpoint.into(), hello, handler, None)
+        Self::connect(endpoint.into(), hello, handler, None, None)
     }
 
     fn connect(
@@ -493,6 +497,7 @@ impl Link {
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
         reconnect: Option<ReconnectBackoff>,
+        timeout: Option<Duration>,
     ) -> Result<Self, LinkError> {
         let (events, received) = channel();
         let link = Self {
@@ -508,7 +513,11 @@ impl Link {
                 successor: Mutex::new(None),
             }),
         };
-        let welcome = match greet(link.endpoint(), &link.inner.hello.message(None)) {
+        let welcome = match greet(
+            link.endpoint(),
+            &link.inner.hello.message(None),
+            timeout.unwrap_or(OPEN_DEADLINE),
+        ) {
             Ok(Greeted::Welcome(control)) => control,
             Ok(Greeted::NoCommonRevision(reason)) => {
                 handler(&link, LinkEvent::NoCommonRevision);
@@ -521,8 +530,17 @@ impl Link {
                 return Err(LinkError::transport(DEVICE_NOT_PAIRED, message));
             }
             Err(error) => {
+                let code = if timeout.is_some()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) {
+                    TIMED_OUT
+                } else {
+                    UNREACHABLE
+                };
                 return Err(LinkError::transport(
-                    UNREACHABLE,
+                    code,
                     format!("{}: {error}", link.endpoint()),
                 ));
             }
@@ -547,11 +565,33 @@ impl Link {
         endpoint: impl Into<Endpoint>,
         hello: LinkHello,
     ) -> Result<(Self, Receiver<LinkEvent>), LinkError> {
+        Self::channel_with_timeout(endpoint, hello, None)
+    }
+
+    pub fn open_with_channel_timeout(
+        endpoint: impl Into<Endpoint>,
+        hello: LinkHello,
+        timeout: Duration,
+    ) -> Result<(Self, Receiver<LinkEvent>), LinkError> {
+        Self::channel_with_timeout(endpoint, hello, Some(timeout))
+    }
+
+    fn channel_with_timeout(
+        endpoint: impl Into<Endpoint>,
+        hello: LinkHello,
+        timeout: Option<Duration>,
+    ) -> Result<(Self, Receiver<LinkEvent>), LinkError> {
         let (sender, receiver) = channel();
         let sender = Mutex::new(sender);
-        let link = Self::open(endpoint, hello, move |_, event| {
-            let _ = lock(&sender).send(event);
-        })?;
+        let link = Self::connect(
+            endpoint.into(),
+            hello,
+            move |_, event| {
+                let _ = lock(&sender).send(event);
+            },
+            None,
+            timeout,
+        )?;
         Ok((link, receiver))
     }
 
@@ -917,7 +957,7 @@ impl Link {
                 backoff.after(delay)
             };
             let hello = self.inner.hello.message(token.as_deref());
-            let greeted = greet(&self.inner.endpoint, &hello);
+            let greeted = greet(&self.inner.endpoint, &hello, OPEN_DEADLINE);
             if let Ok(Greeted::DeviceNotPaired(_)) = greeted {
                 self.close();
                 return;

@@ -37,8 +37,9 @@ fn verb_after_server_options(args: &[String]) -> Option<&str> {
     let mut args = args.iter().skip(1).map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
-            "--no-prompt" => {}
-            "-S" => {
+            "--no-prompt" | "--autostart" => {}
+            arg if arg.starts_with("--autostart=") || arg.starts_with("--timeout=") => {}
+            "-S" | "--timeout" => {
                 args.next()?;
             }
             arg if arg.starts_with("-S") => {}

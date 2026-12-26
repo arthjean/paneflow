@@ -132,7 +132,11 @@ const VERBS: &[&str] = &[
 ];
 
 pub fn is_cli_verb(arg: Option<&str>) -> bool {
-    matches!(arg, Some(v) if v.starts_with("-S") || matches!(v, "--no-prompt" | "__complete") || VERBS.contains(&v))
+    matches!(arg, Some(v) if v.starts_with("-S")
+        || matches!(v, "--no-prompt" | "--autostart" | "--timeout" | "__complete")
+        || v.starts_with("--autostart=")
+        || v.starts_with("--timeout=")
+        || VERBS.contains(&v))
 }
 
 const HELP_VERB: &str = "help";
@@ -280,8 +284,20 @@ struct Cli {
         help = "Fail if an SSH connection needs an answer"
     )]
     no_prompt: bool,
+    #[arg(long, global = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", help = "Start a missing local server, or use --autostart=false to leave it stopped")]
+    autostart: Option<bool>,
+    #[arg(long, value_name = "DURATION", value_parser = control_timeout, help = "Before the command, limit each control connection and non-streaming request")]
+    timeout: Option<std::time::Duration>,
     #[command(subcommand)]
     command: Option<Commands>,
+}
+
+fn control_timeout(value: &str) -> Result<std::time::Duration, String> {
+    let duration = do_cmd::parse_duration(value).map_err(|error| error.message)?;
+    if duration.is_zero() || std::time::Instant::now().checked_add(duration).is_none() {
+        return Err("the timeout must be a positive, representable duration".into());
+    }
+    Ok(duration)
 }
 
 #[derive(Subcommand, Debug)]
@@ -904,6 +920,7 @@ pub fn run() -> i32 {
         _ => {}
     }
     server::set_no_prompt(cli.no_prompt);
+    server::set_connection_options(cli.autostart, cli.timeout);
 
     let distinct_connection_error = matches!(
         &command,

@@ -460,3 +460,73 @@ fn a_command_starts_no_server_when_autostart_is_off() {
     assert!(started.status.success(), "{}", said(&started));
     assert!(runs(home));
 }
+
+#[test]
+fn the_autostart_flag_overrides_the_environment_for_a_missing_local_server() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _stopped = Stopped(home);
+    let refused = command(home, &["--autostart=false", "ls"])
+        .env("PANEFLOW_AUTOSTART", "true")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(said(&refused).contains("--autostart=false"));
+    assert!(!runs(home));
+
+    let started = command(home, &["server", "status", "--autostart"])
+        .env("PANEFLOW_AUTOSTART", "false")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let status: Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert!(status["pid"].is_u64(), "{status}");
+    assert!(runs(home));
+}
+
+#[test]
+fn the_timeout_flag_applies_to_the_handshake_and_a_waiting_request() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("ws://{}", listener.local_addr().unwrap());
+    let refused = run(home, &["--timeout", "200ms", "-S", &silent, "whoami"]);
+    assert!(!refused.status.success());
+    assert!(said(&refused).contains("(timeout)"), "{}", said(&refused));
+    assert!(!runs(home));
+
+    let ask = command(home, &["ask", "test question", "--timeout", "1s"])
+        .env("PANEFLOW_AUTOSTART", "false")
+        .output()
+        .unwrap();
+    assert_eq!(ask.status.code(), Some(1), "{}", said(&ask));
+    assert!(said(&ask).contains("server"), "{}", said(&ask));
+    assert!(!runs(home));
+
+    std::fs::write(
+        home.join("init.lua"),
+        "paneflow.action { name = 'slow_reply', title = 'Slow reply', run = function() paneflow.wait('workspace.created', nil, 12) return 'done' end }",
+    ).unwrap();
+    let server = crate::support::InProcessServer::start(home);
+    succeeded(home, &["config", "reload", "--json"]);
+    let tracked = succeeded(home, &["actions", "--json"]);
+    assert!(
+        printed(&tracked).contains("slow_reply"),
+        "{}",
+        printed(&tracked)
+    );
+    let waiting = run(
+        home,
+        &[
+            "--timeout=2s",
+            "api",
+            "call",
+            "action.invoke",
+            "--args",
+            r#"{"name":"slow_reply"}"#,
+        ],
+    );
+    assert_eq!(waiting.status.code(), Some(4), "{}", said(&waiting));
+    assert!(said(&waiting).contains("(timeout)"), "{}", said(&waiting));
+    server.stop();
+}
