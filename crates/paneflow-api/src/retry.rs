@@ -1,10 +1,12 @@
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::history::RETRY_KEYS_REVISION;
+use crate::history::{PENDING_LAUNCHES_REVISION, RETRY_KEYS_REVISION};
+use crate::methods::layout::LAUNCH_FAILED;
+use crate::methods::session::SESSION_CREATE;
 
 pub const FIELD: &str = "idempotency_key";
 pub const MAX_KEY_BYTES: usize = 128;
-pub(crate) const KEY_DESCRIPTION: &str = "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused";
+pub(crate) const KEY_DESCRIPTION: &str = "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused";
 pub const METHODS: &[&str] = &[
     "layout.apply",
     "surface.create",
@@ -28,8 +30,16 @@ const CREATING_OPS: &[&str] = &[
     "undo_close",
 ];
 
+pub fn keys_since(method: &str) -> u32 {
+    if method == SESSION_CREATE {
+        PENDING_LAUNCHES_REVISION
+    } else {
+        RETRY_KEYS_REVISION
+    }
+}
+
 fn takes_key(method: &str) -> bool {
-    METHODS.contains(&method)
+    method == SESSION_CREATE || METHODS.contains(&method)
 }
 
 pub fn creates(method: &str, params: &Value) -> bool {
@@ -85,7 +95,7 @@ pub(crate) fn asks_for_a_retry_key(method: &str, params: &Value) -> bool {
 }
 
 pub fn with_key(method: &str, revision: u32, mut params: Value, key: &str) -> Value {
-    if revision < RETRY_KEYS_REVISION
+    if revision < keys_since(method)
         || !creates(method, &params)
         || asks_for_a_retry_key(method, &params)
     {
@@ -101,7 +111,15 @@ pub fn with_key(method: &str, revision: u32, mut params: Value, key: &str) -> Va
 }
 
 pub fn failed_after_creating(error_data: Option<&Value>) -> bool {
-    error_data.is_some_and(|data| data["surface_ids"].is_array())
+    error_data.is_some_and(|data| data["surface_ids"].is_array() || names_a_failed_session(data))
+}
+
+pub fn failed_session(session: &str) -> Value {
+    json!({"reason": LAUNCH_FAILED, "session": session})
+}
+
+pub(crate) fn names_a_failed_session(error_data: &Value) -> bool {
+    error_data["reason"] == LAUNCH_FAILED && error_data["session"].is_string()
 }
 
 pub fn carries_a_secret(method: &str) -> bool {
@@ -125,6 +143,9 @@ mod tests {
             .collect();
         declared.sort_unstable();
         assert_eq!(declared, METHODS);
+        let hosted = crate::methods::host_catalog().unwrap();
+        let create = hosted.get(SESSION_CREATE).unwrap();
+        assert!(create.params_schema()["properties"][FIELD].is_object());
     }
 
     #[test]
@@ -210,7 +231,15 @@ mod tests {
             ),
             json!({"idempotency_key": "mine"})
         );
-        for (method, revision) in [("workspace.create", newest - 1), ("surface.focus", newest)] {
+        assert_eq!(
+            with_key("session.create", PENDING_LAUNCHES_REVISION, json!({}), "k"),
+            json!({"idempotency_key": "k"})
+        );
+        for (method, revision) in [
+            ("workspace.create", newest - 1),
+            ("surface.focus", newest),
+            ("session.create", PENDING_LAUNCHES_REVISION - 1),
+        ] {
             assert_eq!(with_key(method, revision, json!({}), "k"), json!({}));
         }
     }

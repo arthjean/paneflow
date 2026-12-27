@@ -2056,7 +2056,10 @@ impl LayoutAuthority {
         self.note_sandboxes();
         self.follow_moved_terminals();
         self.wake_the_worker();
-        if started.is_ok() && placed.is_ok() {
+        let runs = started
+            .as_ref()
+            .is_ok_and(|started| !started.pending_launch);
+        if runs && placed.is_ok() {
             self.continue_conversation(surface.get(), session);
             if self.surfaces.started_again(surface.get()) {
                 self.refresh_views(log_events);

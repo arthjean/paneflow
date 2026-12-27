@@ -1,6 +1,6 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::tests::{shell_request, wait_until};
 use super::*;
@@ -18,9 +18,27 @@ struct Served {
 
 impl Served {
     fn start() -> Self {
+        Self::start_with(HostTimings::default())
+    }
+
+    fn that_answers_before_a_launch_ends() -> Self {
+        Self::start_with(HostTimings {
+            launch_response_budget: Duration::ZERO,
+            ..HostTimings::default()
+        })
+    }
+
+    fn that_waits_for_every_launch() -> Self {
+        Self::start_with(HostTimings {
+            launch_response_budget: PATIENCE,
+            ..HostTimings::default()
+        })
+    }
+
+    fn start_with(timings: HostTimings) -> Self {
         let home = tempfile::tempdir().unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+        let host = SessionHost::open(home.path(), &endpoint, timings).unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
         Self {
             _home: home,
@@ -38,7 +56,11 @@ impl Served {
     }
 
     fn connection_kept_when_refused(&self) -> paneflow_wire::client::Control {
-        let hello = paneflow_wire::client::hello(1, 1, None);
+        self.connection_at(1, None)
+    }
+
+    fn connection_at(&self, revision: u32, token: Option<&str>) -> paneflow_wire::client::Control {
+        let hello = paneflow_wire::client::hello(revision, 1, token);
         let endpoint = self.server.as_ref().unwrap().endpoint();
         match paneflow_wire::client::Control::open(endpoint, &hello, PATIENCE).unwrap() {
             paneflow_wire::client::Opened::Welcome(control) => *control,
@@ -51,6 +73,23 @@ impl Served {
         move || {
             let _ = host.create(request);
         }
+    }
+
+    fn hold_every_launch(&self) -> Sender<()> {
+        let (release, released) = channel::<()>();
+        let released = Mutex::new(released);
+        self.host.set_barrier(Arc::new(move |now_at| {
+            if now_at == Barrier::ChildNotStarted {
+                let _ = released.lock().unwrap().recv();
+            }
+        }));
+        release
+    }
+
+    fn only_session(&self) -> SessionId {
+        let known = self.host.list(None);
+        assert_eq!(known.len(), 1, "{known:?}");
+        known[0].manifest.session.clone()
     }
 
     fn hold_at(&self, point: Barrier, launch: impl FnOnce() + Send + 'static) -> HeldLaunch {
@@ -330,4 +369,142 @@ fn a_program_left_by_the_previous_run_of_a_pane_is_not_outside_while_that_pane_r
     assert_eq!(placed["session"], session.as_str(), "{placed}");
     assert!(served.is_pending(&session));
     served.release(held, &session);
+}
+
+fn shell_to_create() -> Value {
+    serde_json::to_value(shell_request(80, 24)).unwrap()
+}
+
+fn assert_still_starting(answer: &Value) -> SessionId {
+    assert_eq!(answer["pending_launch"], true, "{answer}");
+    assert_eq!(answer["live"], false, "{answer}");
+    SessionId::parse(answer["session"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn a_create_that_outlasts_its_answer_names_the_session_to_follow_until_it_runs() {
+    let served = Served::that_answers_before_a_launch_ends();
+    let release = served.hold_every_launch();
+    let mut caller = served.outsider();
+    let answer = caller.call("session.create", shell_to_create()).unwrap();
+    let session = assert_still_starting(&answer);
+    assert_eq!(served.only_session(), session);
+    drop(release);
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+}
+
+#[test]
+fn a_restart_that_outlasts_its_answer_names_the_generation_that_starts() {
+    let served = Served::that_answers_before_a_launch_ends();
+    let mut caller = served.outsider();
+    let created = caller.call("session.create", shell_to_create()).unwrap();
+    let session = SessionId::parse(created["session"].as_str().unwrap()).unwrap();
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+    served.host.stop(&session, None).unwrap();
+
+    let release = served.hold_every_launch();
+    let restart = json!({"session": session});
+    let answer = caller.call("session.restart", restart.clone()).unwrap();
+    assert_eq!(assert_still_starting(&answer), session);
+    assert_eq!(answer["generation"], 2);
+    let again = caller.call("session.restart", restart).unwrap_err();
+    assert_eq!(again.code(), Some(crate::protocol::ERR_LAUNCH_PENDING));
+    drop(release);
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+    let running = served.host.inspect(&session).unwrap();
+    assert_eq!(running.manifest.generation.get(), 2);
+}
+
+#[test]
+fn a_launch_that_fails_after_its_answer_gives_its_reason_to_the_caller_that_follows_it() {
+    let served = Served::that_answers_before_a_launch_ends();
+    let release = served.hold_every_launch();
+    let mut caller = served.outsider();
+    let missing = json!({"shell": "paneflow-no-such-program", "cwd": std::env::temp_dir()});
+    let answer = caller.call("session.create", missing.clone()).unwrap();
+    let session = assert_still_starting(&answer);
+    drop(release);
+    let mut followed = Value::Null;
+    assert!(wait_until(PATIENCE, || {
+        followed = caller
+            .call("session.inspect", json!({"session": session}))
+            .unwrap();
+        followed["pending_launch"].is_null()
+    }));
+    assert_eq!(followed["lifecycle"]["state"], "failed", "{followed}");
+    let reason = followed["lifecycle"]["reason"].as_str().unwrap();
+    assert!(reason.contains("paneflow-no-such-program"), "{followed}");
+
+    let patient = Served::that_waits_for_every_launch();
+    let mut caller = patient.connection_at(paneflow_api::history::API_REVISION, None);
+    let refused = caller.call("session.create", missing).unwrap();
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("paneflow-no-such-program"), "{refused}");
+}
+
+#[test]
+fn a_create_whose_program_cannot_start_leaves_one_session_however_often_it_is_repeated() {
+    let served = Served::that_waits_for_every_launch();
+    let mut caller = served.connection_at(paneflow_api::history::API_REVISION, None);
+    let mut create = |key: &str| {
+        let missing = json!({
+            "shell": "paneflow-no-such-program",
+            "cwd": std::env::temp_dir(),
+            "idempotency_key": key,
+        });
+        caller.call("session.create", missing).unwrap()["error"].clone()
+    };
+    let refused = create("one terminal");
+    let session = served.only_session();
+    assert_eq!(create("one terminal"), refused);
+    assert_eq!(served.only_session(), session);
+    assert_eq!(
+        refused["data"],
+        json!({"reason": "launch_failed", "session": session}),
+        "{refused}"
+    );
+    assert_ne!(create("another terminal"), refused);
+    assert_eq!(served.host.list(None).len(), 2);
+}
+
+#[test]
+fn an_older_client_is_still_refused_a_slow_launch_and_told_which_session_to_follow() {
+    let served = Served::that_answers_before_a_launch_ends();
+    let release = served.hold_every_launch();
+    let before = paneflow_api::history::PENDING_LAUNCHES_REVISION - 1;
+    let mut older = served.connection_at(before, None);
+    let refused = older.call("session.create", shell_to_create()).unwrap();
+    let session = served.only_session();
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"reason": "launch_pending", "session": session})
+    );
+    drop(release);
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+}
+
+#[test]
+fn a_create_sent_again_after_a_cut_while_it_launches_gives_the_one_session() {
+    let served = Served::start();
+    let release = served.hold_every_launch();
+    let revision = paneflow_api::history::API_REVISION;
+    let mut request = shell_to_create();
+    request["idempotency_key"] = json!("one terminal");
+    let mut caller = served.connection_at(revision, None);
+    caller
+        .send_request("session.create", request.clone())
+        .unwrap();
+    assert!(wait_until(PATIENCE, || !served.host.list(None).is_empty()));
+    let token = caller.reconnect_token().to_string();
+    caller.into_socket().drop_without_close();
+
+    let mut again = served.connection_at(revision, Some(&token));
+    let repeat = again.send_request("session.create", request).unwrap();
+    drop(release);
+    let answer = again.response(&repeat).unwrap();
+    let session = served.only_session();
+    assert_eq!(answer["payload"]["session"], json!(session), "{answer}");
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+    assert_eq!(served.only_session(), session);
 }

@@ -3069,8 +3069,12 @@ impl SessionHost {
                 log::warn!(
                     "paneflow-host: session {session} did not start within {startup_wait:?}; the launch stays owned until it resolves"
                 );
+                let still_starting = self
+                    .inspect(&session)
+                    .ok()
+                    .filter(|known| known.launch_operation == Some(operation));
                 self.own_late_launch(session.clone(), operation, handle);
-                Err(HostError::LaunchPending(session))
+                still_starting.ok_or(HostError::SessionNotFound(session))
             }
         }
     }

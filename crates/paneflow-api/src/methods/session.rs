@@ -114,6 +114,11 @@ method! {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CreateParams {
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
+    #[schemars(
+        description = "The id of the new session, a UUID of your choice; the call is refused when a session already has it"
+    )]
     pub session: Option<String>,
     pub workspace: Option<String>,
     pub cwd: Option<String>,
@@ -279,7 +284,7 @@ method! {
 method! {
     SessionCreate {
         name: "session.create",
-        summary: "Start a terminal session in the host.",
+        summary: "Start a terminal session in the host. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`: the session stays listed, and a repeat with the same `idempotency_key` gives the same error.",
         owner: HOST,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -341,7 +346,7 @@ session_method!(
 session_method!(
     SessionRestart,
     "session.restart",
-    "Start an ended session again as its next generation.",
+    "Start an ended session again as its next generation. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`.",
     RestartParams,
     Audience::Anyone,
     {"manifest": {"session": "123e4567-e89b-42d3-a456-426614174000"}}
@@ -677,6 +682,8 @@ pub struct TrustFolderParams {
     pub folder: String,
 }
 
+pub const SESSION_CREATE: &str = "session.create";
+pub const SESSION_RESTART: &str = "session.restart";
 pub const SESSION_RECONNECT: &str = "session.reconnect";
 
 method! {

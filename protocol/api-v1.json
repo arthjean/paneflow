@@ -15356,7 +15356,7 @@
             ]
           },
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -16176,7 +16176,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -16432,7 +16432,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -19795,7 +19795,7 @@
             ]
           },
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -35603,7 +35603,7 @@
             ]
           },
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -35756,7 +35756,7 @@
             ]
           },
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"
@@ -38141,7 +38141,7 @@
             "type": "array"
           },
           "idempotency_key": {
-            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; a connection that speaks an API revision before this field is refused",
+            "description": "Makes the call safe to send again: a repeat with the same key creates nothing and returns the first answer. A random string of at most 128 bytes, the same for every repeat of one request; it holds for 10 minutes, for the client that sent it and until the server restarts, and each `paneflow api call` is a new client; a connection that speaks an API revision before this field is refused",
             "type": [
               "string",
               "null"

@@ -30,6 +30,7 @@ mod network_details;
 mod network_plugins;
 mod pairing;
 mod pairing_relay;
+mod pending_launches;
 mod plugin_lifecycle;
 mod pointer_input;
 mod ports;
@@ -59,7 +60,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = viewer_open::REVISION;
+pub const API_REVISION: u32 = pending_launches::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -74,6 +75,7 @@ pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
 pub const TERMINAL_FILES_REVISION: u32 = terminal_files::REVISION;
 pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
+pub const PENDING_LAUNCHES_REVISION: u32 = pending_launches::REVISION;
 pub const ANSWERED_PINGS_REVISION: u32 = answered_pings::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
@@ -103,6 +105,7 @@ pub struct ErrorMessage {
     pub data: Option<Value>,
 }
 
+pub type SuccessRefusal = fn(&str, &Value) -> Option<ErrorMessage>;
 pub type ErrorRewrite = fn(&str, ErrorMessage) -> ErrorMessage;
 pub type Rewrite = fn(&Layouts, &str, Value) -> Value;
 pub type EventRewrite = fn(&Layouts, EventMessage) -> Option<EventMessage>;
@@ -116,6 +119,7 @@ pub struct Revision {
     pub renamed_events: &'static [&'static str],
     pub requires: Requires,
     pub up: Rewrite,
+    pub down_success: SuccessRefusal,
     pub down_result: Rewrite,
     pub down_error_data: Rewrite,
     pub down_error: ErrorRewrite,
@@ -131,11 +135,39 @@ impl Revision {
             renamed_events: &[],
             requires: |_, _| false,
             up: unchanged,
+            down_success: |_, _| None,
             down_result: unchanged,
             down_error_data: unchanged,
             down_error: |_, error| error,
             down_event: |_, event| Some(event),
         }
+    }
+
+    fn older_answer(
+        &self,
+        layouts: &Layouts,
+        method: &str,
+        answer: Result<Value, Box<ErrorMessage>>,
+    ) -> Result<Value, Box<ErrorMessage>> {
+        match answer {
+            Ok(result) => match (self.down_success)(method, &result) {
+                Some(refusal) => Err(Box::new(refusal)),
+                None => Ok((self.down_result)(layouts, method, result)),
+            },
+            Err(error) => Err(Box::new(self.older_error(layouts, method, *error))),
+        }
+    }
+
+    fn older_error(
+        &self,
+        layouts: &Layouts,
+        method: &str,
+        mut error: ErrorMessage,
+    ) -> ErrorMessage {
+        error.data = error
+            .data
+            .map(|data| (self.down_error_data)(layouts, method, data));
+        (self.down_error)(method, error)
     }
 
     fn adds_event(&self, event: &EventMessage) -> bool {
@@ -311,6 +343,7 @@ impl History {
                 host_edits::revision(),
                 apple_diagnostics::revision(),
                 viewer_open::revision(),
+                pending_launches::revision(),
             ],
         }
     }
@@ -418,11 +451,20 @@ impl History {
         method: &str,
         error: ErrorMessage,
     ) -> ErrorMessage {
-        self.above(to).rev().fold(error, |mut error, revision| {
-            error.data = error
-                .data
-                .map(|data| (revision.down_error_data)(layouts, method, data));
-            (revision.down_error)(method, error)
+        self.above(to).rev().fold(error, |error, revision| {
+            revision.older_error(layouts, method, error)
+        })
+    }
+
+    pub fn down_answer(
+        &self,
+        layouts: &Layouts,
+        to: u32,
+        method: &str,
+        answer: Result<Value, Box<ErrorMessage>>,
+    ) -> Result<Value, Box<ErrorMessage>> {
+        self.above(to).rev().fold(answer, |answer, revision| {
+            revision.older_answer(layouts, method, answer)
         })
     }
 

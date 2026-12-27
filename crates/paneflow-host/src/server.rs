@@ -1216,7 +1216,14 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                 HostError::ShuttingDown => ERR_SHUTTING_DOWN,
                 HostError::OwnerBusy(_) => ERR_INTERNAL,
                 HostError::ProcessUnverified(_) => ERR_PROCESS_UNVERIFIED,
-                HostError::SpawnFailed { .. } => ERR_SPAWN_FAILED,
+                HostError::SpawnFailed { session, .. } => {
+                    return error_envelope(
+                        id,
+                        ERR_SPAWN_FAILED,
+                        error.to_string(),
+                        Some(paneflow_api::retry::failed_session(session.as_str())),
+                    );
+                }
                 HostError::Runtime(RuntimeError::NotLive) => ERR_SESSION_NOT_LIVE,
                 HostError::Runtime(RuntimeError::CheckpointTooLarge { .. }) => {
                     ERR_CHECKPOINT_TOO_LARGE

@@ -1995,8 +1995,10 @@ impl SandboxedPane<'_> {
             (inspect()["live"] == false).then_some(())
         });
         self.acts("session.restart", session.clone());
-        let after = inspect();
-        assert_eq!(after["live"], true, "{after}");
+        let after = wait_for("the restarted program", || {
+            let known = inspect();
+            (known["live"] == true).then_some(known)
+        });
         assert_eq!(
             after["generation"].as_u64(),
             before["generation"].as_u64().map(|earlier| earlier + 1)
@@ -2483,12 +2485,11 @@ fn a_sandboxed_pane_comes_back_in_a_folder_the_user_renamed_only_by_case() {
 
     let restarted = bench.try_as_window("session.restart", json!({"session": session}));
 
-    assert!(
-        restarted
-            .as_ref()
-            .is_ok_and(|summary| summary["live"] == true),
-        "{restarted:?}"
-    );
+    assert!(restarted.is_ok(), "{restarted:?}");
+    wait_for("the restarted program", || {
+        let known = bench.as_window("session.inspect", json!({"session": session}));
+        (known["live"] == true).then_some(())
+    });
 }
 
 fn git(dir: &Path, args: &[&str]) {

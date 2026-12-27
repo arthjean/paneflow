@@ -341,12 +341,9 @@ impl Pane {
     }
 
     fn restarts(&self) {
-        match self.restart() {
-            Err(HostError::LaunchPending(session)) => {
-                let deadline = Instant::now() + OUTCOME_DEADLINE;
-                assert!(self.host().launch_settles(&session, deadline));
-            }
-            started => drop(started.unwrap()),
+        if self.restart().unwrap().pending_launch {
+            let deadline = Instant::now() + OUTCOME_DEADLINE;
+            assert!(self.host().launch_settles(&self.session, deadline));
         }
     }
 
@@ -1210,7 +1207,7 @@ fn a_client_reads_whether_a_launch_that_failed_late_is_saved() {
     });
     let pending = pane.restart();
     assert!(
-        matches!(pending, Err(HostError::LaunchPending(_))),
+        pending.as_ref().is_ok_and(|started| started.pending_launch),
         "{pending:?}"
     );
     let release = wait_for("the write of the failure being held", || {

@@ -289,6 +289,16 @@ impl<'a> Bench<'a> {
             json!({"session": session}),
             PATIENCE,
         );
+        let deadline = Instant::now() + PATIENCE;
+        while self
+            .server()
+            .host()
+            .inspect(session)
+            .is_ok_and(|known| known.pending_launch)
+        {
+            assert!(Instant::now() < deadline, "the program never started");
+            std::thread::sleep(PAUSE);
+        }
     }
 
     fn generation(&self, session: &SessionId) -> u64 {

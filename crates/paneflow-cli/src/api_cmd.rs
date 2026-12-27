@@ -35,7 +35,7 @@ pub(super) enum ApiCommand {
     },
     #[command(
         about = "Call a method on the Paneflow server and print the JSON result",
-        long_about = "Call a method on the Paneflow server over its control connection and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`. A refused call prints its error code and message and exits non-zero."
+        long_about = "Call a method on the Paneflow server over its control connection and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`. A refused call prints its error code and message and exits non-zero.\n\nEach run is a new client of the server, so an `idempotency_key` does not protect a second run: check what exists before you repeat a creation."
     )]
     Call {
         #[arg(help = "Method name, such as surface.list")]

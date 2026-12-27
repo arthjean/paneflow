@@ -186,8 +186,10 @@ fn acts_on(machine: &Machine, target: &Target, act: impl Fn(&str, Value)) {
         (machine.inspect(&target.session)["live"] == false).then_some(())
     });
     act("session.restart", session);
-    let after = machine.inspect(&target.session);
-    assert_eq!(after["live"], true, "{after}");
+    let after = wait_for("the restarted program", || {
+        let known = machine.inspect(&target.session);
+        (known["live"] == true).then_some(known)
+    });
     assert_ne!(after["generation"], before["generation"]);
 
     act(

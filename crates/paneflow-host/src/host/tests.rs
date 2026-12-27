@@ -2542,9 +2542,10 @@ fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     answer_given.send(()).unwrap();
     release.join().unwrap();
     assert!(
-        matches!(&answered, Err(HostError::LaunchPending(session)) if *session == id),
-        "{:?}",
-        answered.as_ref().err()
+        answered
+            .as_ref()
+            .is_ok_and(|started| started.pending_launch && started.manifest.session == id),
+        "{answered:?}"
     );
     assert!(wait_until(TEST_DEADLINE, || {
         host.inspect(&id)
@@ -4305,9 +4306,10 @@ fn a_zero_response_budget_answers_a_slow_create_as_pending_and_the_launch_still_
         .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "500".into());
     let answered = host.create(request);
     assert!(
-        matches!(&answered, Err(HostError::LaunchPending(session)) if *session == id),
-        "{:?}",
-        answered.as_ref().err()
+        answered
+            .as_ref()
+            .is_ok_and(|started| started.pending_launch && started.manifest.session == id),
+        "{answered:?}"
     );
     assert!(wait_until(Duration::from_secs(10), || {
         host.inspect(&id)

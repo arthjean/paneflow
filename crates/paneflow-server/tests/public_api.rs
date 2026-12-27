@@ -341,6 +341,11 @@ fn llms_txt_renders_the_protocol_the_limits_every_method_and_every_event() {
     ] {
         assert!(guide.contains(expected), "{expected} missing");
     }
+    let keyed_creation = format!(
+        "and `session.create` from revision {}",
+        paneflow_api::history::PENDING_LAUNCHES_REVISION
+    );
+    assert!(guide.contains(&keyed_creation), "{keyed_creation} missing");
     for method in names(&help["methods"]) {
         assert!(
             guide.contains(&format!("### {method}\n")),

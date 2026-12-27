@@ -1284,30 +1284,27 @@ impl<S: Service> Api<S> {
         revision: u32,
         answer: Result<Value, ApiError>,
     ) -> Result<Value, ApiError> {
-        let history = self.hub.history();
-        match answer {
-            Ok(result) => Ok(history.down_result(layouts, revision, method, result)),
-            Err(error) => {
-                let code = error.code;
-                let older = history.down_error(
-                    layouts,
-                    revision,
-                    method,
-                    ErrorMessage {
-                        code: code.as_str().to_string(),
-                        message: error.message,
-                        status: error.status,
-                        data: error.data,
-                    },
-                );
-                Err(ApiError {
-                    code: ErrorCode::named(&older.code).unwrap_or(code),
-                    message: older.message,
-                    status: older.status,
-                    data: older.data,
-                })
-            }
-        }
+        let code = answer
+            .as_ref()
+            .err()
+            .map_or(ErrorCode::Internal, |error| error.code);
+        let answer = answer.map_err(|error| {
+            Box::new(ErrorMessage {
+                code: code.as_str().to_string(),
+                message: error.message,
+                status: error.status,
+                data: error.data,
+            })
+        });
+        self.hub
+            .history()
+            .down_answer(layouts, revision, method, answer)
+            .map_err(|older| ApiError {
+                code: ErrorCode::named(&older.code).unwrap_or(code),
+                message: older.message,
+                status: older.status,
+                data: older.data,
+            })
     }
 
     fn retire(

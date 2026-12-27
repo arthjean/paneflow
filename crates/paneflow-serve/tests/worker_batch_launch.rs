@@ -896,13 +896,18 @@ fn a_program_still_starting_when_the_host_answers_is_in_the_layout() {
         SurfaceId(SURFACE),
         &session,
         &mut || {
-            worker.core.host().create(shell_in(&stage, &session))?;
-            Err(HostError::LaunchPending(session.clone()))
+            let started = worker.core.host().create(shell_in(&stage, &session))?;
+            Ok(paneflow_host::host::SessionSummary {
+                pending_launch: true,
+                ..started
+            })
         },
         &|_| {},
     );
     assert!(
-        matches!(&pending, Err(HostError::LaunchPending(starting)) if *starting == session),
+        pending
+            .as_ref()
+            .is_ok_and(|starting| starting.pending_launch && starting.manifest.session == session),
         "{pending:?}"
     );
     let shown = layout(&mut stage.client());

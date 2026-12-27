@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
-use paneflow_api::history::{History, REMOTE_SURFACES_REVISION, RETRY_KEYS_REVISION};
+use paneflow_api::history::{History, REMOTE_SURFACES_REVISION};
 use paneflow_api::retry;
 use serde_json::{Value, json};
 
@@ -1209,7 +1209,7 @@ impl Link {
             && cut.is_disconnection()
             && let Some(lost) = sent.filter(|sent| {
                 request.key.is_some()
-                    && sent.revision >= RETRY_KEYS_REVISION
+                    && sent.revision >= retry::keys_since(request.method)
                     && self.inner.reconnect.is_some()
             })
             && self.reconnected_with_the_same_keys(lost, resend_by)

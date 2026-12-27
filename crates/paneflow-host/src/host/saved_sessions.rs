@@ -364,8 +364,8 @@ impl SessionHost {
                 far.leave();
             }
             match starting {
-                Ok(_) => manifest.generation.next(),
-                Err(HostError::LaunchPending(_)) => {
+                Ok(started) if !started.pending_launch => manifest.generation.next(),
+                Ok(_) | Err(HostError::LaunchPending(_)) => {
                     let generation = manifest.generation.next();
                     self.admit_late_restore(session, generation);
                     generation

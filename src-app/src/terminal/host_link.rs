@@ -983,6 +983,9 @@ fn resolve_unless(
             }
         }
     };
+    if live.pending_launch && !live.live {
+        return Ok(ResolveOutcome::Starting);
+    }
     if let Some(workspace) =
         workspace_to_assign(live.manifest.workspace.as_ref(), request.workspace.as_ref())
         && let Err(error) = client.set_workspace(&request.session, workspace)
@@ -2378,6 +2381,69 @@ mod tests {
             resume: None,
             surface: None,
         }
+    }
+
+    #[test]
+    fn a_pane_whose_program_outlasts_the_answer_waits_for_it_then_attaches() {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings {
+                launch_response_budget: std::time::Duration::ZERO,
+                ..paneflow_host::HostTimings::default()
+            },
+        )
+        .unwrap();
+        let server =
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
+        let target = HostEndpoint {
+            home: home.path().to_path_buf(),
+            endpoint,
+        };
+        let session = SessionId::new();
+        let gate = home.path().join("slow-program");
+        let until = |what: &str, reached: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + PATIENCE;
+            while !reached() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let live = || host.inspect(&session).is_ok_and(|known| known.live);
+        let held = |intent| {
+            let mut request = shell_request(intent, session.clone());
+            request.params.env.insert(
+                "PANEFLOW_TEST_CHILD_START_GATE".into(),
+                gate.display().to_string(),
+            );
+            let waits = matches!(
+                resolve_at(request, target.clone()),
+                Ok(ResolveOutcome::Starting)
+            );
+            until("the program is never held", &|| gate.exists());
+            std::fs::remove_file(&gate).unwrap();
+            until("the program never starts", &live);
+            waits
+        };
+        assert!(held(SessionIntent::Create), "a new pane waits");
+        host.stop(&session, None).unwrap();
+        let expected = Some(SessionGeneration::FIRST);
+        assert!(
+            held(SessionIntent::Restart { expected }),
+            "a restarted pane waits"
+        );
+        let request = shell_request(SessionIntent::Reattach, session.clone());
+        assert!(matches!(
+            resolve_at(request, target),
+            Ok(ResolveOutcome::Attached(..))
+        ));
+        assert_eq!(host.list(None).len(), 1);
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
     }
 
     #[test]
