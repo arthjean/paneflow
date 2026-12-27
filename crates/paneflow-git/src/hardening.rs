@@ -1589,7 +1589,10 @@ pub(crate) fn state_home() -> Option<PathBuf> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .or_else(|| paneflow_home::paneflow_home().filter(|at| !paneflow_home::is_default_home(at)))
+        .or_else(|| {
+            paneflow_home::paneflow_home()
+                .filter(|at| !paneflow_home::is_default_home(at) && !is_shared_by_a_test_run(at))
+        })
         .or_else(|| Some(crate::fixture::private_temp_root().join("home")))
 }
 
@@ -1605,6 +1608,11 @@ fn home() -> Option<PathBuf> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .or_else(paneflow_home::paneflow_home)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn is_shared_by_a_test_run(home: &Path) -> bool {
+    home == std::env::temp_dir().join("home")
 }
 
 #[cfg(any(test, feature = "test-support"))]

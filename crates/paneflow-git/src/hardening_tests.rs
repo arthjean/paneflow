@@ -27,6 +27,16 @@ mod led_into_a_pane;
 #[path = "shares_tests.rs"]
 mod shares;
 
+#[test]
+fn a_test_that_names_no_home_keeps_its_folder_claims_to_itself() {
+    let home = state_home().unwrap();
+    assert!(
+        home.starts_with(fixture::private_temp_root()),
+        "{} is shared with other tests",
+        home.display()
+    );
+}
+
 struct Bench {
     dir: tempfile::TempDir,
 }
