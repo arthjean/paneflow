@@ -64,9 +64,7 @@ impl Claimant<'_> {
                 session: session.into(),
                 folder_sid: folder_sid.map(str::to_owned),
                 earlier: EarlierPrograms::all_running_now(),
-                closed_panes: cfg!(target_os = "macos")
-                    .then(|| real_panes_in(home).ok())
-                    .flatten(),
+                closed_panes: cfg!(target_os = "macos").then(|| real_panes_in(home)),
             }),
             Self::GitAction => None,
         }
@@ -485,7 +483,7 @@ mod tests {
             let real = scratch.path().join(name);
             std::fs::create_dir_all(crate::panes_dir_in(&real)).unwrap();
             crate::links::link_directory(&real, &home).unwrap();
-            real_panes_in(&home).unwrap()
+            real_panes_in(&home)
         };
         let then = lead_to("before");
         let trace = Trace {

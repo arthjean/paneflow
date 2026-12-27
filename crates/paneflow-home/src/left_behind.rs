@@ -152,8 +152,8 @@ struct Listing {
     ended: Vec<u32>,
 }
 
-pub(crate) fn real_panes_in(home: &Path) -> io::Result<PathBuf> {
-    std::fs::canonicalize(crate::panes_dir_in(home))
+pub(crate) fn real_panes_in(home: &Path) -> PathBuf {
+    crate::links::real_path_even_if_missing(&crate::panes_dir_in(home))
 }
 
 pub(crate) fn programs_left_by(home: &Path, traces: &[&Trace]) -> io::Result<Vec<Option<Program>>> {
@@ -574,7 +574,7 @@ mod system {
     ) -> io::Result<Vec<Option<Program>>> {
         let home = std::fs::canonicalize(home)?;
         crate::create_private_dir_all(&crate::panes_dir_in(&home))?;
-        let panes = real_panes_in(&home)?;
+        let panes = real_panes_in(&home);
         let of_each_trace: Vec<_> = traces
             .iter()
             .map(|trace| {
@@ -1410,6 +1410,45 @@ mod tests {
             assert!(message.contains("tool (process 3)"), "{message}");
             assert!(message.contains("restart the computer"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_claim_taken_before_the_panes_folder_exists_names_the_one_made_later() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = scratch.path().join("disk").join("home");
+        std::fs::create_dir_all(&real).unwrap();
+        let linked = scratch.path().join("linked");
+        crate::links::link_directory(&real, &linked).unwrap();
+        let elsewhere = scratch.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let suspects = |claimed: &Path| {
+            let panes = &*real_panes_in(&linked).to_str().unwrap().to_owned().leak();
+            let pane = &*format!("{panes}/of-the-pane").leak();
+            let mac = SimulatedMac {
+                existing: vec![panes, pane],
+                sandboxed: vec![(3, vec![panes, pane])],
+                unsandboxed: vec![std::process::id()],
+            };
+            let folders = PaneFolders {
+                panes: Path::new(panes),
+                of_each_trace: &[PaneFolder {
+                    path: pane.into(),
+                    closed_panes: Some(claimed.into()),
+                }],
+            };
+            let looked = folders.look_among(&mac, vec![3], &mut HashSet::new());
+            looked.unwrap().programs[0].is_some()
+        };
+
+        let claimed = real_panes_in(&linked);
+        let panes = crate::panes_dir_in(&real);
+        std::fs::create_dir(&panes).unwrap();
+        assert_eq!(claimed, panes.canonicalize().unwrap());
+        assert!(!suspects(&claimed), "{claimed:?}");
+
+        std::fs::remove_dir(&panes).unwrap();
+        crate::links::link_directory(&elsewhere, &panes).unwrap();
+        assert!(suspects(&claimed), "{claimed:?}");
     }
 
     #[test]

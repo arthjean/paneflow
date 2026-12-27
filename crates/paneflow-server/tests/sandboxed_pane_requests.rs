@@ -40,7 +40,7 @@ const OUTSIDE_ITS_FOLDER: &str = "the folder this pane has to stay in";
 const TEAM: &str = "sandboxed-team";
 const BEATING_DIR: &str = "PANEFLOW_TEST_BEATING_DIR";
 #[cfg(windows)]
-const HIDDEN: &str = "cannot tell whether a program";
+const HIDDEN: &str = "cannot tell whether a running program";
 const LEFT_RUNNING: &str = "that is no longer open still runs";
 const BEAT: &str = "beat";
 const END_THE_BEAT: &str = "end-the-beat";

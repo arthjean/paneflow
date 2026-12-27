@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use paneflow_home::links::real_path_even_if_missing;
+
 use super::SandboxPlan;
 use super::workdir::worktree_holding;
 
@@ -19,20 +21,10 @@ pub(super) fn quoted(path: &Path) -> String {
     out
 }
 
-fn resolved(path: &Path) -> PathBuf {
-    path.ancestors()
-        .find_map(|existing| {
-            let real = std::fs::canonicalize(existing).ok()?;
-            let missing = path.strip_prefix(existing).ok()?;
-            Some(real.components().chain(missing.components()).collect())
-        })
-        .unwrap_or_else(|| path.to_path_buf())
-}
-
 fn named(path: &Path) -> Vec<PathBuf> {
     let mut forms = vec![path.to_path_buf()];
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        let beside = resolved(parent).join(name);
+        let beside = real_path_even_if_missing(parent).join(name);
         if beside != path {
             forms.push(beside);
         }
@@ -42,7 +34,7 @@ fn named(path: &Path) -> Vec<PathBuf> {
 
 fn named_or_reached(path: &Path) -> Vec<PathBuf> {
     let mut forms = named(path);
-    let reached = resolved(path);
+    let reached = real_path_even_if_missing(path);
     if !forms.contains(&reached) {
         forms.push(reached);
     }
@@ -266,15 +258,22 @@ mod tests {
         let linked_panes = paneflow_home::panes_dir_in(&home);
         link_directory(&middle_of_the_panes, &linked_panes).unwrap();
         let profile = profile(&plan_in(&first));
-        for fixed in [
-            first,
-            middle,
-            dotfiles,
-            middle_of_the_panes,
-            linked_panes,
-            disk,
-        ] {
-            let rule = format!("(deny file-write* (literal {}))", quoted(&fixed));
+        let real = if cfg!(windows) {
+            root.to_path_buf()
+        } else {
+            root.canonicalize().unwrap()
+        };
+        let reached = [
+            &first,
+            &middle,
+            &dotfiles,
+            &middle_of_the_panes,
+            &linked_panes,
+            &disk,
+        ]
+        .map(|path| real.join(path.strip_prefix(root).unwrap()));
+        for fixed in reached.iter().chain([&first]) {
+            let rule = format!("(deny file-write* (literal {}))", quoted(fixed));
             assert!(profile.contains(&rule), "{fixed:?}: {profile}");
         }
     }
