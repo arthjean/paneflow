@@ -137,12 +137,14 @@ If you need to sign a build on your own machine - typically when
 attaching `lldb` to a hardened-runtime binary - use the `.dev`
 entitlements:
 
-`bundle-macos.sh` requires both binaries, the crate license file, and a
-`--version` equal to the version the binaries report (`paneflow --version`
-prints `paneflow <workspace version>`):
+`bundle-macos.sh` requires both binaries, the built-in Tailscale provider
+(built with the Go version of `native/paneflow-net-tailscale/go.mod`), the
+crate license file, and a `--version` equal to the version the binaries report
+(`paneflow --version` prints `paneflow <workspace version>`):
 
 ```bash
 cargo build --release --target aarch64-apple-darwin -p paneflow-app -p paneflow-server
+bash scripts/build-net-tailscale.sh aarch64-apple-darwin target/aarch64-apple-darwin/release
 scripts/generate-crate-licenses.sh aarch64-apple-darwin target/licenses/CRATE_LICENSES.md
 VERSION="$(target/aarch64-apple-darwin/release/paneflow --version | cut -d' ' -f2)"
 bash scripts/bundle-macos.sh --version "$VERSION" --arch aarch64
