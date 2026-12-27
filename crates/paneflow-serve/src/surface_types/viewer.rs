@@ -1,5 +1,6 @@
 mod keeping;
 mod preview;
+mod space;
 mod unsaved;
 
 pub(super) use preview::binary;
@@ -9,8 +10,8 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use self::keeping::{Keeper, Keeping, Missing, Prepared, Sealed};
+use self::space::{Space, Stored};
 use self::unsaved::{Checks, Left, Note, Unsaved};
 use super::{
     LeftOut, RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceHandle, SurfaceStream,
@@ -53,7 +55,7 @@ const REFRESH: Duration = Duration::from_millis(400);
 pub(crate) struct Viewer {
     home: Option<PathBuf>,
     budget: Arc<Budget>,
-    stored: Arc<AtomicU64>,
+    stored: Arc<Stored>,
     unsaved: Option<Arc<Unsaved>>,
 }
 
@@ -371,37 +373,6 @@ enum ReceivedContent {
     Gone,
 }
 
-struct Space {
-    used: Arc<AtomicU64>,
-    size: u64,
-}
-
-impl Space {
-    fn take(used: &Arc<AtomicU64>, size: u64, replaced: u64) -> Result<Self, ServeError> {
-        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-            total
-                .checked_add(size)
-                .filter(|total| total.saturating_sub(replaced) <= MAX_STORED)
-        })
-        .map_err(|_| show_error("The viewers have no space left for another drop."))?;
-        Ok(Self {
-            used: Arc::clone(used),
-            size,
-        })
-    }
-
-    fn shorten(&mut self, size: u64) {
-        self.used.fetch_sub(self.size - size, Ordering::Relaxed);
-        self.size = size;
-    }
-}
-
-impl Drop for Space {
-    fn drop(&mut self) {
-        self.used.fetch_sub(self.size, Ordering::Relaxed);
-    }
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -428,17 +399,31 @@ struct View {
 
 impl View {
     fn space_to_give_back(&self) -> u64 {
-        let shown = self.upload.as_ref().map_or(0, |upload| upload.space.size);
         let arriving = self
             .pending
             .as_ref()
-            .map_or(0, |pending| pending.space.size);
-        shown + arriving
+            .map_or(0, |pending| pending.space.counted());
+        self.space_shown() + arriving
+    }
+
+    fn space_shown(&self) -> u64 {
+        self.upload
+            .as_ref()
+            .map_or(0, |upload| upload.space.counted())
     }
 
     fn cancel(&mut self, code: EndCode) {
-        if let Some(stream) = self.pending.take().and_then(|pending| pending.stream) {
-            stream.end(code);
+        if let Some(pending) = self.pending.take() {
+            if let Some(stream) = pending.stream {
+                stream.end(code);
+            }
+            pending.space.leave();
+        }
+    }
+
+    fn let_the_upload_go(&self) {
+        if let Some(upload) = &self.upload {
+            upload.space.leave();
         }
     }
 
@@ -451,6 +436,7 @@ impl View {
         self.saved.received_folder_size = None;
         self.saved.received_missing = Missing::default();
         self.missing = Arc::default();
+        self.let_the_upload_go();
         self.upload = upload;
         self.notice = None;
         self.changed();
@@ -482,18 +468,18 @@ struct Running {
     handle: SurfaceHandle,
     home: Option<PathBuf>,
     budget: Arc<Budget>,
-    stored: Arc<AtomicU64>,
+    stored: Arc<Stored>,
     surface: u64,
     unsaved: Option<Arc<Unsaved>>,
     replaces_received: AtomicBool,
-    prepared: Mutex<Option<(Option<Arc<Received>>, Prepared)>>,
+    prepared: Mutex<Option<(Option<Weak<Received>>, Prepared)>>,
 }
 
 fn running(
     starting: Starting,
     home: Option<PathBuf>,
     budget: Arc<Budget>,
-    stored: Arc<AtomicU64>,
+    stored: Arc<Stored>,
     unsaved: Option<Arc<Unsaved>>,
 ) -> Result<Arc<Running>, ServeError> {
     let surface = starting.surface;
@@ -671,7 +657,7 @@ fn read_received(
     folder: &Folder,
     home: Option<&Path>,
     budget: &Arc<Budget>,
-    stored: &Arc<AtomicU64>,
+    stored: &Arc<Stored>,
 ) -> Result<Received, ServeError> {
     let gone = saved.received_missing.clone();
     if gone.is_everything() {
@@ -748,7 +734,7 @@ fn receive_content(
     let folder = arriving != Arriving::File;
     paneflow_home::create_private_dir_all(home).map_err(show_error)?;
     let destination = Destination::find(home, true, 1).map_err(show_error)?;
-    let size = space.size;
+    let size = space.size();
     destination
         .check(size, ROOM_LEFT_FREE, false)
         .map_err(show_error)?;
@@ -850,8 +836,9 @@ impl RunningSurface for Running {
             return;
         }
         let bytes = Arc::new(stream.bytes);
-        let (item, space) = {
+        let (item, space, replaced) = {
             let mut view = lock(&self.view);
+            let replaced = view.space_shown();
             let Some(pending) = view.pending.as_mut().filter(|pending| {
                 pending.reference == stream.reference
                     && pending.client == stream.client_id
@@ -862,14 +849,19 @@ impl RunningSurface for Running {
                 return;
             };
             pending.stream = Some(Arc::clone(&bytes));
-            (pending.item.clone(), Arc::clone(&pending.space))
+            (pending.item.clone(), Arc::clone(&pending.space), replaced)
         };
         let arriving = if item.is_a_folder() {
             Arriving::Folder
         } else {
             Arriving::File
         };
-        let uploaded = self.receive(&bytes, space, arriving);
+        let uploaded =
+            if space.wait_until_what_leaves_is_gone(replaced, &|| bytes.ended().is_none()) {
+                self.receive(&bytes, space, arriving)
+            } else {
+                Err(show_error("The drop was stopped before it started."))
+            };
         let mut view = lock(&self.view);
         if !view
             .pending
@@ -955,7 +947,7 @@ impl RunningSurface for Running {
             upload.is_some() && !missing.is_everything(),
             Ordering::Release,
         );
-        let Some(upload) = upload else {
+        let Some(upload) = upload.and_then(|upload| upload.upgrade()) else {
             return;
         };
         upload.committed(prepared);
@@ -987,6 +979,7 @@ impl RunningSurface for Running {
         if let Some(upload) = &view.upload {
             upload.stay(false);
         }
+        view.let_the_upload_go();
         if let Some(unsaved) = &self.unsaved {
             if view.waiting.is_some() {
                 unsaved.discard(self.surface);
@@ -1083,7 +1076,7 @@ impl Running {
             return Err(show_error("The viewer snapshot is too large.").into());
         }
         folder.new_file(OsStr::new(STATE), &data)?;
-        *lock(&self.prepared) = Some((upload, prepared));
+        *lock(&self.prepared) = Some((upload.as_ref().map(Arc::downgrade), prepared));
         Ok(true)
     }
 
@@ -1452,7 +1445,7 @@ mod tests {
     #[test]
     fn a_drop_that_failed_gives_its_space_back_once() {
         let home = tempfile::tempdir().unwrap();
-        let stored = Arc::new(AtomicU64::new(0));
+        let stored = Arc::default();
         let _others = Space::take(&stored, MAX_STORED - 10, 0).unwrap();
         let space = Arc::new(Space::take(&stored, 10, 0).unwrap());
         let view = View {
@@ -1483,6 +1476,7 @@ mod tests {
         assert!(Space::take(&stored, 11, view.space_to_give_back()).is_err());
         assert!(Space::take(&stored, 10, view.space_to_give_back()).is_ok());
         drop(view);
-        assert_eq!(stored.load(Ordering::Relaxed), MAX_STORED - 10);
+        assert!(Space::take(&stored, 11, 0).is_err());
+        assert!(Space::take(&stored, 10, 0).is_ok());
     }
 }

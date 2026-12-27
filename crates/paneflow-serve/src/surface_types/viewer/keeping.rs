@@ -645,10 +645,18 @@ mod tests {
 
     use paneflow_config::schema::SurfaceDefinition;
 
-    use super::super::{Arriving, Item, Running, Space, Unsaved, receive_content, running};
+    use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, EndCode, StreamLink, StreamMemory};
+    use serde_json::{Value, json};
+
+    use super::super::{
+        Arriving, Item, MAX_STORED, Running, Space, Stored, Unsaved, receive_content, running,
+    };
     use super::*;
+    use crate::registry::ServeError;
     use crate::surface_states::{StateKey, StatePart, SurfaceStates, Unnamed};
-    use crate::surface_types::{RunningSurface as _, Starting, SurfaceHandle};
+    use crate::surface_types::{
+        RunningSurface as _, Starting, SurfaceCaller, SurfaceHandle, SurfaceStream,
+    };
 
     const KEY: StateKey = (1, StatePart::Contents);
     const RETRY: Duration = Duration::from_secs(30);
@@ -759,6 +767,15 @@ mod tests {
     }
 
     fn started(home: &Path, saved: Option<Folder>, takes_back: bool) -> Arc<Running> {
+        started_beside(home, saved, takes_back, Arc::default())
+    }
+
+    fn started_beside(
+        home: &Path,
+        saved: Option<Folder>,
+        takes_back: bool,
+        stored: Arc<Stored>,
+    ) -> Arc<Running> {
         let unsaved = takes_back.then(|| {
             let (unsaved, interrupted) = Unsaved::open(home);
             paneflow_files::sweep(interrupted, &Arc::default());
@@ -775,7 +792,7 @@ mod tests {
             },
             Some(home.to_owned()),
             Arc::default(),
-            Arc::default(),
+            stored,
             unsaved,
         )
         .unwrap()
@@ -1474,5 +1491,162 @@ mod tests {
         let mut long = Missing::default();
         long.add(&"x".repeat(MOST_TEXT + 1));
         assert!(long.paths.is_empty() && !long.is_empty());
+    }
+
+    const LARGE: u64 = 100_000_000;
+
+    fn call(viewer: &Running, method: &str, item: Value) -> Result<Value, ServeError> {
+        let Value::Object(args) = json!({"items": [item]}) else {
+            unreachable!()
+        };
+        let caller = SurfaceCaller {
+            client_id: Some("viewer-tests".into()),
+            principal: paneflow_api::Principal::External,
+            connection: crate::layout_authority::ConnectionId::INTERNAL,
+            ticket_issuer: None,
+        };
+        viewer.call_with_caller(method, args, Some(caller))
+    }
+
+    fn stream_ended_at_once(viewer: &Running, asked: &Value) {
+        let (link, bytes) = StreamLink::open(RETRY, &StreamMemory::new(1 << 20));
+        link.end(EndCode::Aborted);
+        viewer.stream(SurfaceStream {
+            bytes,
+            subprotocol: BYTES_SUBPROTOCOL.into(),
+            reference: asked["send"][0]["ref"].as_str().unwrap().into(),
+            client_id: "viewer-tests".into(),
+            nonce: 0,
+        });
+    }
+
+    fn what_leaves_is_gone(viewer: &Running) -> bool {
+        let space = Arc::clone(&lock(&viewer.view).pending.as_ref().unwrap().space);
+        space.wait_until_what_leaves_is_gone(0, &|| false)
+    }
+
+    struct FullServer {
+        bench: Bench,
+        other: Arc<Running>,
+        _elsewhere: Space,
+    }
+
+    impl FullServer {
+        fn open() -> Self {
+            let bench = Bench::open();
+            let stored = &bench.viewer.stored;
+            let other = started_beside(
+                &bench.home.path().join("other-drops"),
+                None,
+                false,
+                Arc::clone(stored),
+            );
+            let elsewhere = Space::take(stored, MAX_STORED - LARGE, 0).unwrap();
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"large content").unwrap();
+            let content = ReceivedContent::File {
+                file: Mutex::new(file),
+                temporary: None,
+            };
+            let space = Arc::new(Space::take(stored, LARGE, 0).unwrap());
+            let item = Item {
+                name: Some("large".into()),
+                ..Item::default()
+            };
+            bench.viewer.replace(
+                &mut lock(&bench.viewer.view),
+                vec![item],
+                0,
+                Some(Received::of(content, space, 13)),
+            );
+            Self {
+                bench,
+                other,
+                _elsewhere: elsewhere,
+            }
+        }
+
+        fn drop_elsewhere(&self, size: u64) -> Result<Value, ServeError> {
+            call(&self.other, "drop", json!({"name": "next", "size": size}))
+        }
+
+        fn has_received_elsewhere(&self) -> bool {
+            self.bench.home.path().join("other-drops/journal").exists()
+        }
+
+        fn receives_elsewhere(&self) {
+            let asked = self.drop_elsewhere(LARGE).unwrap();
+            assert!(what_leaves_is_gone(&self.other));
+            stream_ended_at_once(&self.other, &asked);
+            assert!(self.has_received_elsewhere());
+        }
+    }
+
+    fn a_drop_fits_while_a_save_reads_what(let_go: fn(&Running, &Path)) -> FullServer {
+        let full = FullServer::open();
+        let (viewer, other) = (&full.bench.viewer, &full.other);
+        let large = lock(&viewer.view).upload.clone().unwrap();
+        full.drop_elsewhere(1).unwrap_err();
+        std::thread::scope(|scope| {
+            let reading = lock(&large.keeping);
+            let holders = Arc::strong_count(&large);
+            let save = scope.spawn(|| full.bench.save(Instant::now()));
+            while Arc::strong_count(&large) == holders {
+                std::thread::yield_now();
+            }
+            let_go(viewer, full.bench.home.path());
+
+            let asked = full.drop_elsewhere(LARGE);
+            let one_more = Space::take(&viewer.stored, 1, 0).map(drop);
+            let is_gone = asked.is_ok() && what_leaves_is_gone(other);
+            if let Ok(asked) = &asked {
+                stream_ended_at_once(other, asked);
+            }
+            drop(reading);
+            save.join().unwrap().unwrap();
+            asked.unwrap();
+            one_more.expect_err("the server is full again");
+            assert!(!is_gone, "a save still reads the content");
+            assert!(!full.has_received_elsewhere(), "the limit is exceeded");
+        });
+        full
+    }
+
+    #[test]
+    fn a_drop_fits_while_a_save_reads_what_another_drop_replaced() {
+        let full = a_drop_fits_while_a_save_reads_what(|viewer, _| {
+            call(viewer, "drop", json!({"kind": "data", "data": ""})).unwrap();
+        });
+        full.receives_elsewhere();
+    }
+
+    #[test]
+    fn a_drop_fits_while_a_save_reads_what_an_opened_file_replaced() {
+        let full = a_drop_fits_while_a_save_reads_what(|viewer, path| {
+            call(viewer, "open", json!({"path": path})).unwrap();
+        });
+        full.receives_elsewhere();
+    }
+
+    #[test]
+    fn a_drop_fits_while_a_save_reads_what_a_closed_viewer_showed() {
+        let mut full = a_drop_fits_while_a_save_reads_what(|viewer, _| viewer.removed());
+        full.bench.stop();
+        full.receives_elsewhere();
+    }
+
+    #[test]
+    fn a_save_that_is_not_recorded_yet_does_not_hold_the_content_that_was_replaced() {
+        let full = FullServer::open();
+        let viewer = &full.bench.viewer;
+        let saved = full.bench.save_named(Instant::now(), |_| {
+            call(viewer, "drop", json!({"kind": "data", "data": ""})).unwrap();
+            full.drop_elsewhere(LARGE).unwrap();
+            assert!(what_leaves_is_gone(&full.other));
+            Ok(())
+        });
+        assert_eq!(saved, Ok(true));
+        assert_eq!(full.bench.save(Instant::now()), Ok(true));
+        assert_eq!(shown(&full.bench.restored()), [""; 0]);
     }
 }

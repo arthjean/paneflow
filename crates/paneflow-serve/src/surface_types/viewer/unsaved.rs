@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +12,8 @@ use paneflow_home::held::Folder;
 use serde::{Deserialize, Serialize};
 
 use super::keeping::Missing;
-use super::{Item, MAX_DROP, MAX_STORED, Received, ReceivedContent, Space, lock};
+use super::space::{Space, Stored};
+use super::{Item, MAX_DROP, MAX_STORED, Received, ReceivedContent, lock};
 
 const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const LARGEST_NOTE: u64 = 64 * 1024 * 1024;
@@ -340,7 +341,7 @@ impl Unsaved {
         lock(&self.lost).remove(&surface)
     }
 
-    pub(super) fn left(&self, surface: u64, stored: &Arc<AtomicU64>) -> Left {
+    pub(super) fn left(&self, surface: u64, stored: &Arc<Stored>) -> Left {
         let waiting = |what: &str, error: &dyn std::fmt::Display| {
             log::warn!("paneflow-serve: what surface {surface} received is not opened: {error}");
             Left::Waiting(format!(
