@@ -4,8 +4,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Remedy, missing_rights_in, same_in_every_shell};
-use crate::administrator_files::{changed_only_by_the_system, open_only_to_the_system};
+use super::{MissingRights, Remedy, missing_rights_in, same_in_every_shell};
+use crate::administrator_files::{
+    changed_only_by_the_system, folder_on_a_server_drive, open_only_to_the_system,
+};
+use paneflow_process::rights::{kept_by_this_process, only_as_an_ordinary_program};
 
 const SHELLS: [&str; 3] = ["cmd.exe", "powershell.exe", "pwsh.exe"];
 
@@ -26,11 +29,17 @@ fn rights_of(path: &Path) -> String {
     String::from_utf8_lossy(&listed.stdout).into_owned()
 }
 
+fn missing_for_the_user(home: &Path, file: &Path) -> MissingRights {
+    only_as_an_ordinary_program(|| missing_rights_in(home, file))
+        .unwrap()
+        .unwrap_or_else(|| panic!("this account may use a file with {}", rights_of(file)))
+}
+
 fn refused_in(home: &Path) -> Remedy {
     let file = home.join("state.db");
     std::fs::write(&file, b"kept").unwrap();
     changed_only_by_the_system(&file).kept();
-    missing_rights_in(home, &file).unwrap().remedy
+    missing_for_the_user(home, &file).remedy
 }
 
 fn names_beside(parent: &Path) -> Vec<PathBuf> {
@@ -57,7 +66,8 @@ fn runs_the_same_in_every_shell(name: &str) -> bool {
         let folder = tempfile::tempdir().unwrap();
         let parent = folder.path().join("parent");
         let home = parent.join(name);
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        let _restored = folder_on_a_server_drive(&home);
         let parent_before = rights_of(&parent);
         let home_before = rights_of(&home);
         let beside = names_beside(&parent);
@@ -143,7 +153,7 @@ fn a_home_written_with_a_trailing_separator_gets_a_command_that_works() {
     for shell in SHELLS {
         let folder = tempfile::tempdir().unwrap();
         let home = folder.path().join("home");
-        std::fs::create_dir(&home).unwrap();
+        let _restored = folder_on_a_server_drive(&home);
         let before = rights_of(&home);
         let Remedy::Command(line) = refused_in(&PathBuf::from(format!("{}\\", home.display())))
         else {
@@ -170,7 +180,9 @@ fn a_home_behind_a_junction_is_named_by_the_folder_that_changes() {
 fn linked(made: std::io::Result<()>) -> bool {
     match made {
         Ok(()) => true,
-        Err(error) if error.raw_os_error() == Some(1314) => {
+        Err(error)
+            if error.raw_os_error() == Some(1314) && kept_by_this_process().unwrap().is_none() =>
+        {
             eprintln!("skipped: this account cannot make a symbolic link: {error}");
             false
         }
@@ -190,7 +202,7 @@ fn a_file_exchanged_for_a_link_leaves_the_other_file_alone() {
         let file = home.join("window.lock");
         std::fs::write(&file, b"").unwrap();
         open_only_to_the_system(&file).kept();
-        let Remedy::Command(line) = missing_rights_in(&home, &file).unwrap().remedy else {
+        let Remedy::Command(line) = missing_for_the_user(&home, &file).remedy else {
             panic!("no command")
         };
         std::fs::remove_file(&file).unwrap();
@@ -234,14 +246,18 @@ fn a_file_that_cannot_be_read_opens_after_its_command() {
         let file = home.path().join("window.lock");
         std::fs::write(&file, b"").unwrap();
         open_only_to_the_system(&file).kept();
-        let missing = missing_rights_in(home.path(), &file).unwrap();
+        let missing = missing_for_the_user(home.path(), &file);
         assert!(missing.reason.contains("open"), "{}", missing.reason);
         let Remedy::Command(line) = missing.remedy else {
             panic!("no command")
         };
         run_in(shell, &line, home.path());
-        crate::open_lock_file(&file).unwrap();
-        crate::make_writable(&file).unwrap();
+        only_as_an_ordinary_program(|| {
+            crate::open_lock_file(&file)?;
+            crate::make_writable(&file)
+        })
+        .unwrap()
+        .unwrap();
     }
 }
 

@@ -1389,13 +1389,13 @@ pub(crate) fn answer(
     deadline: Duration,
 ) -> Result<String, String> {
     let what = what_git_was_asked(args);
+    let asked_in = command.get_current_dir().map(Path::to_path_buf);
     let out =
         crate::command::run(command, deadline, STDOUT_CAP).map_err(|error| error.of(&what))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
             "{what} failed: {}",
-            stderr.trim().lines().last().unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&out.stderr, asked_in.as_deref())
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())

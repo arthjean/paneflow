@@ -97,6 +97,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_window_lock_made_by_an_administrator_still_allows_one_window() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_window_lock_made_by_an_administrator_still_allows_one_window,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let home = tempfile::tempdir().expect("home");
         let lock = paneflow_home::window_lock_path_in(home.path());
         drop(claim(&lock));

@@ -334,6 +334,16 @@ impl Run {
             PathBuf,
         )>,
     ) -> Result<Arc<dyn RunningSurface>, ServeError> {
+        #[cfg(windows)]
+        if config.ssh_agent
+            && let Flavor::Listen {
+                target: Target::Endpoint(target),
+                ..
+            } = &config.flavor
+            && let Some(refusal) = target.refusal()
+        {
+            return Err(invalid(format!("Cannot open this tunnel: {refusal}.")));
+        }
         let listener = match &config.flavor {
             Flavor::Listen { bind, .. } => {
                 Some(Listener::bind(bind).map_err(|error| bind_error(bind, error))?)

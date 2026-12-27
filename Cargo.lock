@@ -5713,6 +5713,7 @@ dependencies = [
  "dirs",
  "log",
  "paneflow-home",
+ "paneflow-process",
  "regex",
  "serde",
  "serde_json",
@@ -5978,6 +5979,7 @@ dependencies = [
  "log",
  "notify",
  "paneflow-home",
+ "paneflow-process",
  "serde",
  "serde_json",
  "tempfile",
@@ -6054,6 +6056,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "libc",
+ "paneflow-process",
  "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.59.0",

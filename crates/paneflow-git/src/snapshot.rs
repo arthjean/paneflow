@@ -277,6 +277,7 @@ pub(crate) fn remaining(deadline: Instant) -> Result<Duration, String> {
 
 pub(crate) fn stdout_of(command: Command, deadline: Instant, cap: u64) -> Result<Vec<u8>, String> {
     let label = describe(&command);
+    let asked_in = command.get_current_dir().map(Path::to_path_buf);
     let output = crate::command::run(command, remaining(deadline)?, cap)
         .map_err(|error| error.of(&label))?;
     if output.status.success() {
@@ -284,11 +285,7 @@ pub(crate) fn stdout_of(command: Command, deadline: Instant, cap: u64) -> Result
     } else {
         Err(format!(
             "{label} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&output.stderr, asked_in.as_deref())
         ))
     }
 }

@@ -56,6 +56,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_marker_made_by_an_administrator_is_replaced() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_marker_made_by_an_administrator_is_replaced,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let folder = tempfile::tempdir().unwrap();
         let marker = folder.path().join(MARKER_FILENAME);
         assert_eq!(record_launch(&marker, "0.14.2"), None);

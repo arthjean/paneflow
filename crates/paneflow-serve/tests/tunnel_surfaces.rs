@@ -538,6 +538,43 @@ fn a_unix_listener_publishes_owner_only_permissions_and_removes_its_socket() {
     echo.join().unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn opening_a_tunnel_leaves_the_only_connection_of_its_pipe_to_the_first_client() {
+    use interprocess::local_socket::prelude::*;
+
+    let mut bench = Bench::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let pipe = paneflow_home::host_endpoint_path(elsewhere.path());
+    let listener = paneflow_host::server::bind_owner_only(&pipe, "one-shot").unwrap();
+    let service = thread::spawn(move || {
+        let mut client =
+            paneflow_wire::Duplex::accepted(listener.accept().unwrap(), Vec::new()).unwrap();
+        drop(listener);
+        let mut request = [0; 7];
+        let asked = client
+            .recv_half()
+            .recv(&mut request, Instant::now() + WAIT)
+            .unwrap_or_default();
+        client.send_half().send_all(b"answer", WAIT).ok();
+        String::from_utf8_lossy(&request[..asked]).into_owned()
+    });
+
+    bench.tunnel("tunnel.dial", json!({"path":pipe}));
+    let surface = bench.tunnel("tunnel.listen", json!({"client_target":pipe}));
+    let address = bench.info(&surface)["address"].as_str().unwrap().to_owned();
+    let mut client = TcpStream::connect(address).unwrap();
+    client.set_read_timeout(Some(WAIT)).unwrap();
+    client.write_all(b"request").unwrap();
+    let mut reply = [0; 6];
+    let answered = client.read_exact(&mut reply);
+
+    let asked = service.join().unwrap();
+    assert_eq!(asked, "request", "{answered:?}");
+    answered.unwrap();
+    assert_eq!(&reply, b"answer");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_dial_tunnel_routes_its_owner_to_the_requested_unix_socket() {

@@ -372,6 +372,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_registry_made_by_an_administrator_still_records_claims() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_registry_made_by_an_administrator_still_records_claims,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let home = tempfile::tempdir().unwrap();
         drop(claim(home.path(), Claimant::GitAction, "repo").unwrap());
         let registry = home.path().join(CLAIMS_DIR_NAME).join(REGISTRY_FILE_NAME);

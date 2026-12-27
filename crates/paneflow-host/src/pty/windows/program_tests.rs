@@ -79,7 +79,9 @@ fn screen_shown_by(spec: SpawnSpec) -> Vec<String> {
     .unwrap();
     let deadline = Instant::now() + LIMIT;
     let text = loop {
-        let text = runtime.text().unwrap();
+        let text = runtime.text().unwrap_or_else(|error| {
+            panic!("the program ended before its screen was read: {error:?}")
+        });
         if text.contains("[end]") {
             break text;
         }
@@ -128,7 +130,7 @@ fn a_folder_on_the_path_named_like_a_program_never_hides_the_program() {
     let path = std::env::join_paths(first.into_iter().chain(std::env::split_paths(&path)));
     let mut spec = crate::runtime::tests::echo_shell_spec(80, 24);
     spec.shell = "cmd".into();
-    spec.args = ["/d", "/c", "echo started[end]"].map(str::to_owned).into();
+    spec.args = ["/d", "/k", "echo started[end]"].map(str::to_owned).into();
     let path = path.unwrap().into_string().unwrap();
     spec.env.insert("PATH".into(), path);
 

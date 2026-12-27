@@ -323,6 +323,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_copy_whose_lock_an_administrator_made_is_retired() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_copy_whose_lock_an_administrator_made_is_retired,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         let host = package(root);

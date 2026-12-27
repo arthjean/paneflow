@@ -75,6 +75,7 @@ paneflow-git = { workspace = true, features = ["test-support"] }
 interprocess.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+paneflow-process = { workspace = true, features = ["test-support"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

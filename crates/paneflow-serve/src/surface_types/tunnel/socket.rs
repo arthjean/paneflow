@@ -14,6 +14,8 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(windows)]
 use std::time::Instant;
 
+#[cfg(windows)]
+const REFUSAL_WAIT: Duration = Duration::from_millis(100);
 const DIAL_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug)]
@@ -115,8 +117,22 @@ impl Address {
             #[cfg(unix)]
             Self::Local(path) => UnixStream::connect(path).map(Socket::Unix),
             #[cfg(windows)]
-            Self::Local(path) => Duplex::connect(path, DIAL_WAIT).map(Socket::pipe),
+            Self::Local(path) => Self::pipe(path, DIAL_WAIT).map(Socket::pipe),
         }
+    }
+
+    #[cfg(windows)]
+    fn pipe(path: &Path, wait: Duration) -> io::Result<Duplex> {
+        Duplex::connect(path, wait)
+            .map_err(|error| paneflow_ipc_client::reaching_another_program(path, error))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn refusal(&self) -> Option<io::Error> {
+        let Self::Local(path) = self else { return None };
+        Self::pipe(path, REFUSAL_WAIT)
+            .err()
+            .filter(|error| error.kind() == io::ErrorKind::PermissionDenied)
     }
 }
 

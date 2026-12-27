@@ -610,16 +610,6 @@ mod tests {
         );
     }
 
-    fn give(folder: &Path, changes: &[&str]) {
-        let user = current_user_sid().unwrap();
-        let given = std::process::Command::new("icacls.exe")
-            .arg(folder)
-            .args(changes.iter().map(|change| change.replace("USER", &user)))
-            .output()
-            .unwrap();
-        assert!(given.status.success(), "{given:?}");
-    }
-
     #[test]
     fn a_folder_its_user_may_only_modify_opens_to_the_sandbox_whatever_it_holds() {
         if paneflow_process::rights::ran_with_ordinary_rights(
@@ -632,13 +622,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("app");
         let (inside, closed) = (folder.join("inside"), folder.join("closed"));
-        std::fs::create_dir_all(&inside).unwrap();
-        std::fs::create_dir(&closed).unwrap();
-        std::fs::write(closed.join("file"), "").unwrap();
-        for folder in [&folder, &closed] {
-            give(folder, &["/inheritance:r", "/grant", "*USER:(OI)(CI)M"]);
+        let user = current_user_sid().unwrap();
+        std::fs::create_dir_all(&closed).unwrap();
+        for limited in [&closed, &folder] {
+            super::super::objects::describe(limited, &format!("D:PAI(A;OICI;0x1301bf;;;{user})"));
         }
-        assert!(open_folder(&folder, WRITE_OWNER).is_err());
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(closed.join("file"), "").unwrap();
+        for limited in [&folder, &inside, &closed] {
+            assert!(
+                open_folder(limited, WRITE_OWNER).is_err(),
+                "{user} may do more than modify {}: {:?}",
+                limited.display(),
+                super::super::objects::rights_at(limited)
+            );
+        }
         let sid = &paneflow_home::folder_sandbox_sid(b"folder");
         let lowered = Some(PANE_INTEGRITY);
         assert_eq!(grant_access_at(&folder, sid, lowered), Ok(true));

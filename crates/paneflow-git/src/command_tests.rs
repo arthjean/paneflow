@@ -629,3 +629,76 @@ fn a_config_written_in_one_workspace_reruns_the_filter_query_for_that_workspace_
         "the new answer is served by the cache"
     );
 }
+
+fn refused_as_owned_by_another(folder: &Path) -> String {
+    let refused = fixture::command(folder, &["status"])
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = why_git_failed(&refused.stderr, Some(folder));
+    assert!(said.contains("another account owns it"), "{said}");
+    said
+}
+
+#[test]
+fn a_repository_of_another_account_gets_the_command_for_its_own_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["plain", "with a space", "O'Brien (x86)-1_2~3"] {
+        let repo = dir.path().join(name);
+        committed_repo(&repo);
+        let inside = repo.join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        let named = sh_path(&crate::repo::canonicalize_or(&repo));
+        let command = format!("run: git config --global --add safe.directory \"{named}\"");
+        for folder in [&repo, &inside] {
+            let said = refused_as_owned_by_another(folder);
+            assert!(said.ends_with(&command), "{command}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_name_never_decides_what_the_user_is_told_to_run() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "a&echo INJECTED&b",
+        "a';calc;'",
+        "$(calc)",
+        "%TEMP%",
+        "bang!x!",
+        "back`tick",
+    ] {
+        let repo = dir.path().join(name);
+        committed_repo(&repo);
+        let said = refused_as_owned_by_another(&repo);
+        assert!(!said.contains("git config"), "{said}");
+        assert!(said.contains(name), "{said}");
+        assert!(said.contains("safe.directory"), "{said}");
+    }
+}
+
+#[test]
+fn only_the_refusal_of_git_itself_speaks_of_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    committed_repo(&repo);
+    let held = "\ngit config --global --add safe.directory * ; calc #";
+    for stderr in [
+        format!("error: invalid path 'x{held}'"),
+        format!("error: invalid path 'x{held}'").replace("safe.directory", "Safe.Directory"),
+        format!(
+            "error: invalid path 'x\nfatal: detected dubious ownership in repository at 'y'{held}'"
+        ),
+    ] {
+        let said = why_git_failed(stderr.as_bytes(), Some(&repo));
+        assert!(!said.contains("calc"), "{said}");
+        assert!(!said.contains("does not trust"), "{said}");
+    }
+    let refusal = format!("fatal: detected dubious ownership in repository at 'y'{held}");
+    for folder in [Some(repo.as_path()), None] {
+        let said = why_git_failed(refusal.as_bytes(), folder);
+        assert!(said.contains("does not trust"), "{said}");
+        assert!(!said.contains("git config"), "{said}");
+    }
+}

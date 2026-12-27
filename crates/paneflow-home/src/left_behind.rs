@@ -76,6 +76,19 @@ impl EarlierPrograms {
     }
 
     #[cfg(windows)]
+    pub fn ran_before_the_computer_restarted(&self) -> bool {
+        let running = system::running_programs();
+        !self.is_unknown()
+            && !running.is_empty()
+            && !running.into_iter().any(|program| self.include(program))
+    }
+
+    #[cfg(windows)]
+    fn is_unknown(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(windows)]
     fn include(&self, program: Lifetime) -> bool {
         self.0.contains(&program)
     }
@@ -194,7 +207,7 @@ fn examine_every_process<P: Processes>(processes: &mut P) -> io::Result<Vec<Rc<P
     Err(too_busy())
 }
 
-pub(crate) use system::this_boot;
+pub use system::this_boot;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
@@ -213,7 +226,7 @@ mod system {
         Ok(vec![None; traces.len()])
     }
 
-    pub(crate) fn this_boot() -> Option<String> {
+    pub fn this_boot() -> Option<String> {
         None
     }
 }
@@ -345,7 +358,7 @@ mod system {
         Ok(Listing { programs, ended })
     }
 
-    pub(crate) fn this_boot() -> Option<String> {
+    pub fn this_boot() -> Option<String> {
         let mut text = [0_u8; 64];
         let mut length = text.len();
         let read = unsafe {
@@ -382,10 +395,15 @@ mod system {
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, PSID, SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY,
-        TokenRestrictedSids,
+        ACL, EqualSid, GetAce, GetKernelObjectSecurity, GetSecurityDescriptorSacl,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+        LABEL_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE,
+        TOKEN_GROUPS, TOKEN_QUERY, TokenRestrictedSids,
     };
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+    use windows_sys::Win32::System::SystemServices::{
+        SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+    };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
@@ -394,6 +412,7 @@ mod system {
 
     const EXAMINED: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
     const LONGEST_PATH: usize = 1 << 15;
+    const PROCESS_TELEMETRY_ID: i32 = 64;
 
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -403,6 +422,13 @@ mod system {
             attributes: u32,
             flags: u32,
             next: *mut HANDLE,
+        ) -> NTSTATUS;
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: i32,
+            told: *mut core::ffi::c_void,
+            size: u32,
+            needed: *mut u32,
         ) -> NTSTATUS;
     }
 
@@ -464,7 +490,8 @@ mod system {
 
     enum Process {
         Restricted(RestrictingSids),
-        Hidden,
+        Hidden { level: Option<u32> },
+        HiddenEvenFromItsOwner,
         OfSomeoneElse,
         Ended,
     }
@@ -490,11 +517,99 @@ mod system {
         (opened != 0).then(|| unsafe { OwnedHandle::from_raw_handle(token) })
     }
 
+    fn integrity_level_of(object: HANDLE) -> Option<u32> {
+        let mut needed = 0_u32;
+        let read = |buffer: *mut core::ffi::c_void, size: u32, needed: &mut u32| unsafe {
+            GetKernelObjectSecurity(object, LABEL_SECURITY_INFORMATION, buffer, size, needed)
+        };
+        read(std::ptr::null_mut(), 0, &mut needed);
+        let mut descriptor = vec![0_u64; (needed as usize).div_ceil(8).max(1)];
+        let size = (descriptor.len() * 8) as u32;
+        if read(descriptor.as_mut_ptr().cast(), size, &mut needed) == 0 {
+            return None;
+        }
+        let (mut present, mut defaulted) = (0, 0);
+        let mut labels: *mut ACL = std::ptr::null_mut();
+        let has_labels = unsafe {
+            GetSecurityDescriptorSacl(
+                descriptor.as_mut_ptr().cast(),
+                &mut present,
+                &mut labels,
+                &mut defaulted,
+            )
+        } != 0;
+        if !has_labels || present == 0 || labels.is_null() {
+            return None;
+        }
+        let mut entry = std::ptr::null_mut();
+        if unsafe { GetAce(labels, 0, &mut entry) } == 0 {
+            return None;
+        }
+        let label = entry.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+        unsafe {
+            if u32::from((*label).Header.AceType) != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+                return None;
+            }
+            let sid: PSID = (&raw mut (*label).SidStart).cast();
+            let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+            Some(*GetSidSubAuthority(sid, u32::from(last)))
+        }
+    }
+
+    fn lowest_level_above_every_pane() -> u32 {
+        const SYSTEM: u32 = SECURITY_MANDATORY_SYSTEM_RID as u32;
+        match integrity_level_of(unsafe { GetCurrentProcess() }) {
+            Some(own) if own < SYSTEM => SYSTEM,
+            _ => u32::MAX,
+        }
+    }
+
+    fn account_of(process: HANDLE) -> Option<Vec<u8>> {
+        const ACCOUNT_OFFSET_AT: usize = 72;
+        const SUB_AUTHORITIES_AT: usize = 8;
+        let mut told = vec![0_u8; 4096];
+        loop {
+            let mut needed = 0_u32;
+            let status = unsafe {
+                NtQueryInformationProcess(
+                    process,
+                    PROCESS_TELEMETRY_ID,
+                    told.as_mut_ptr().cast(),
+                    told.len() as u32,
+                    &mut needed,
+                )
+            };
+            if status == 0 {
+                break;
+            }
+            if needed as usize <= told.len() {
+                return None;
+            }
+            told.resize(needed as usize, 0);
+        }
+        let offset = told.get(ACCOUNT_OFFSET_AT..ACCOUNT_OFFSET_AT + 4)?;
+        let sid = told.get(u32::from_ne_bytes(offset.try_into().ok()?) as usize..)?;
+        let length = SUB_AUTHORITIES_AT + 4 * usize::from(*sid.get(1)?);
+        (*sid.first()? == 1)
+            .then(|| sid.get(..length))?
+            .map(<[u8]>::to_vec)
+    }
+
     fn examine(process: &OwnedHandle) -> Process {
         let examined = match open_token(process, TOKEN_QUERY) {
-            Some(token) => RestrictingSids::of(&token).map_or(Process::Hidden, Process::Restricted),
-            None if open_token(process, READ_CONTROL).is_none() => Process::OfSomeoneElse,
-            None => Process::Hidden,
+            Some(token) => RestrictingSids::of(&token)
+                .map_or(Process::Hidden { level: None }, Process::Restricted),
+            None => match open_token(process, READ_CONTROL) {
+                Some(token) => Process::Hidden {
+                    level: integrity_level_of(token.as_raw_handle()),
+                },
+                None => match account_of(process.as_raw_handle())
+                    .zip(account_of(unsafe { GetCurrentProcess() }))
+                {
+                    Some((account, own)) if account != own => Process::OfSomeoneElse,
+                    _ => Process::HiddenEvenFromItsOwner,
+                },
+            },
         };
         if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
             return Process::Ended;
@@ -545,15 +660,21 @@ mod system {
     struct Search<'a> {
         sought: Vec<Sought<'a>>,
         programs: Vec<Option<Program>>,
+        above_every_pane: u32,
     }
 
     struct Hidden {
         program: Program,
         started_at: Option<u64>,
+        level: Option<u32>,
+        shows_its_owner: bool,
     }
 
     impl Hidden {
         fn may_belong_to(&self, sought: &Sought) -> bool {
+            if !self.shows_its_owner && sought.earlier.is_unknown() {
+                return false;
+            }
             self.started_at.is_none_or(|started_at| {
                 !sought.earlier.include(Lifetime {
                     pid: self.program.pid,
@@ -565,6 +686,12 @@ mod system {
 
     impl Search<'_> {
         fn notice_hidden(&mut self, hidden: &Hidden) {
+            if hidden
+                .level
+                .is_some_and(|level| level >= self.above_every_pane)
+            {
+                return;
+            }
             for (program, sought) in self.programs.iter_mut().zip(&self.sought) {
                 if program.is_none() && hidden.may_belong_to(sought) {
                     *program = Some(hidden.program.clone());
@@ -620,9 +747,17 @@ mod system {
                         }
                     }
                 }
-                Process::Hidden => self.notice_hidden(&Hidden {
+                Process::Hidden { level } => self.notice_hidden(&Hidden {
                     program: program(true),
                     started_at: start_of(process),
+                    level,
+                    shows_its_owner: true,
+                }),
+                Process::HiddenEvenFromItsOwner => self.notice_hidden(&Hidden {
+                    program: program(true),
+                    started_at: start_of(process),
+                    level: None,
+                    shows_its_owner: false,
                 }),
                 Process::OfSomeoneElse | Process::Ended => {}
             }
@@ -654,6 +789,8 @@ mod system {
                         hidden: true,
                     },
                     started_at: listed.started_at,
+                    level: integrity_level_of(opened.as_raw_handle()),
+                    shows_its_owner: true,
                 });
             }
         }
@@ -662,6 +799,13 @@ mod system {
 
     pub(super) fn programs_left_by(
         _home: &Path,
+        traces: &[&Trace],
+    ) -> io::Result<Vec<Option<Program>>> {
+        programs_below(lowest_level_above_every_pane(), traces)
+    }
+
+    pub(super) fn programs_below(
+        above_every_pane: u32,
         traces: &[&Trace],
     ) -> io::Result<Vec<Option<Program>>> {
         let sought = traces
@@ -676,6 +820,7 @@ mod system {
         let mut search = Search {
             sought,
             programs: vec![None; traces.len()],
+            above_every_pane,
         };
         let mut known = Vec::new();
         for _ in 0..MOST_LISTINGS {
@@ -694,7 +839,7 @@ mod system {
         Err(too_busy())
     }
 
-    pub(crate) fn this_boot() -> Option<String> {
+    pub fn this_boot() -> Option<String> {
         let count = unsafe { BOOT_COUNT.read_volatile() };
         (count != 0).then(|| count.to_string())
     }
@@ -1162,6 +1307,86 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn hide_the_token_of(program: &std::process::Child) {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
+        use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+        let readable_rights_only: Vec<u16> = "D:P(A;;RC;;;WD)".encode_utf16().chain([0]).collect();
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        let hidden = unsafe {
+            OpenProcessToken(
+                program.as_raw_handle(),
+                READ_CONTROL | WRITE_DAC,
+                &mut token,
+            ) != 0
+                && ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    readable_rights_only.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                ) != 0
+                && SetKernelObjectSecurity(token, DACL_SECURITY_INFORMATION, descriptor) != 0
+        };
+        assert!(hidden, "{}", io::Error::last_os_error());
+        drop(unsafe { OwnedHandle::from_raw_handle(token) });
+        unsafe { LocalFree(descriptor) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_program_counts_unless_it_runs_above_every_pane() {
+        const LOW: u32 = 0x1000;
+        const ABOVE_EVERY_LEVEL: u32 = u32::MAX;
+        let mut trace = Trace {
+            session: "s-hidden".into(),
+            folder_sid: None,
+            earlier: EarlierPrograms::all_running_now(),
+        };
+        let mut program = std::process::Command::new("ping.exe")
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first_answers = [0; 64];
+        std::io::Read::read_exact(program.stdout.as_mut().unwrap(), &mut first_answers).unwrap();
+        hide_the_token_of(&program);
+        let found_below = |level: Option<u32>, trace: &Trace| {
+            let mut left = match level {
+                Some(level) => system::programs_below(level, &[trace]),
+                None => programs_left_by(Path::new("unused"), &[trace]),
+            }
+            .unwrap();
+            left.pop().unwrap()
+        };
+        let as_the_server_looks = found_below(None, &trace);
+        let below_every_level = found_below(Some(ABOVE_EVERY_LEVEL), &trace);
+        let above_the_panes = found_below(Some(LOW), &trace);
+        trace.earlier = EarlierPrograms::all_running_now();
+        let as_an_earlier_one = found_below(None, &trace);
+        let ended_early = program.try_wait().unwrap();
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(ended_early, None, "the hidden program ended by itself");
+
+        let hidden = Some(Program {
+            pid: program.id(),
+            name: "PING.EXE".into(),
+            hidden: true,
+        });
+        assert_eq!(as_the_server_looks, hidden);
+        assert_eq!(below_every_level, hidden);
+        assert_eq!(above_the_panes, None);
+        assert_eq!(as_an_earlier_one, None);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_program_that_ends_as_soon_as_it_started_the_next_one_never_hides_it() {
         use std::time::{Duration, Instant};
@@ -1186,7 +1411,12 @@ mod tests {
         let mut checks = Vec::new();
         let mut programs = std::collections::BTreeSet::new();
         while checks.len() < 100 || programs.len() < 2 {
-            assert!(Instant::now() < deadline, "the relay never passed on");
+            assert!(
+                Instant::now() < deadline,
+                "the relay never passed on: {programs:?} in {} checks, the last {:?}",
+                checks.len(),
+                checks.last()
+            );
             let check = left();
             if let Ok([Some(program), _]) = check.as_deref()
                 && !program.hidden
@@ -1197,8 +1427,15 @@ mod tests {
         }
 
         std::fs::remove_file(&goes_on).unwrap();
-        while !matches!(left().as_deref(), Ok([None, None])) {
-            assert!(Instant::now() < deadline, "the relay never ends");
+        loop {
+            let still_there = left();
+            if matches!(still_there.as_deref(), Ok([None, None])) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the relay never ends: {still_there:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         for (at, check) in checks.into_iter().enumerate() {

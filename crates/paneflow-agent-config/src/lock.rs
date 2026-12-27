@@ -56,6 +56,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_lock_file_made_by_an_administrator_still_locks() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_lock_file_made_by_an_administrator_still_locks,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent-config.lock");
         std::fs::write(&path, b"").unwrap();

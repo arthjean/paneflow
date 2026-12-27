@@ -254,6 +254,13 @@ fn old_glass_interface_style_resolves_to_an_independent_glass_switch() {
 #[cfg(windows)]
 #[test]
 fn a_config_lock_made_by_an_administrator_still_locks() {
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        a_config_lock_made_by_an_administrator_still_locks,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("paneflow.json");
     drop(lock_config_write(&path).unwrap());

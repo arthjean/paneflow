@@ -120,10 +120,17 @@ impl Agents {
                                 .name("paneflow-agent-connection".into())
                                 .spawn(move || {
                                     let Some(path) = target() else { return };
-                                    if let Ok(remote) = Duplex::connect(&path, WAIT)
-                                        && using.add(remote.peer())
-                                    {
-                                        relay(connection, remote);
+                                    match Duplex::connect(&path, WAIT) {
+                                        Ok(remote) if using.add(remote.peer()) => {
+                                            relay(connection, remote);
+                                        }
+                                        Ok(_) => {}
+                                        Err(error) => log::warn!(
+                                            "paneflow-agent: a pane cannot use the SSH agent: {}",
+                                            paneflow_ipc_client::reaching_another_program(
+                                                &path, error
+                                            )
+                                        ),
                                     }
                                 });
                         }

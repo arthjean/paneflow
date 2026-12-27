@@ -221,11 +221,7 @@ fn run_hash_object(
     if !output.status.success() || truncated {
         return Err(format!(
             "git hash-object failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&output.stderr, None)
         ));
     }
     let oids: Vec<String> = String::from_utf8_lossy(&output.stdout)

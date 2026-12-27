@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
@@ -128,6 +129,7 @@ pub(crate) fn run_listing(
     stdout_cap: u64,
 ) -> Result<Listing, String> {
     let label = describe(&command);
+    let asked_in = command.get_current_dir().map(Path::to_path_buf);
     let (output, truncated) =
         crate::command::run_keeping_stdout_head(command, remaining(deadline)?, stdout_cap)
             .map_err(|error| error.of(&label))?;
@@ -140,11 +142,7 @@ pub(crate) fn run_listing(
     } else {
         Err(format!(
             "{label} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&output.stderr, asked_in.as_deref())
         ))
     }
 }

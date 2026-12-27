@@ -1,8 +1,8 @@
 use std::fmt;
 use std::io;
 #[cfg(windows)]
-use std::path::{Component, Prefix};
-use std::path::{Path, PathBuf};
+use std::path::Prefix;
+use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 
 #[cfg(unix)]
 pub fn make_writable(_path: &Path) -> io::Result<()> {
@@ -186,18 +186,27 @@ fn without_links(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn same_in_every_shell(path: &Path) -> Option<String> {
-    let mut components = path.components();
+fn drive_of(components: &mut std::path::Components) -> Option<String> {
     let Some(Component::Prefix(prefix)) = components.next() else {
         return None;
     };
     let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
         return None;
     };
+    Some(format!("{}:", char::from(drive)))
+}
+
+#[cfg(unix)]
+fn drive_of(_components: &mut std::path::Components) -> Option<String> {
+    Some(String::new())
+}
+
+pub fn same_in_every_shell(path: &Path) -> Option<String> {
+    let mut components = path.components();
+    let mut written = drive_of(&mut components)?;
     if components.next() != Some(Component::RootDir) {
         return None;
     }
-    let mut written = format!("{}:", char::from(drive));
     let folders_start = written.len();
     for component in components {
         let Component::Normal(name) = component else {
@@ -207,13 +216,12 @@ fn same_in_every_shell(path: &Path) -> Option<String> {
         if name.ends_with([' ', '.']) || !name.chars().all(is_plain_in_every_shell) {
             return None;
         }
-        written.push('\\');
+        written.push(MAIN_SEPARATOR);
         written.push_str(name);
     }
     (written.len() > folders_start).then_some(written)
 }
 
-#[cfg(windows)]
 fn is_plain_in_every_shell(letter: char) -> bool {
     letter.is_ascii_alphanumeric()
         || matches!(letter, ' ' | '.' | '_' | '-' | '~' | '(' | ')' | '\'')

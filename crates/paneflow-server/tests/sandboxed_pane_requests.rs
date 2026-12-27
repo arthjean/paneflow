@@ -388,7 +388,10 @@ mod disguise {
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
     use std::ptr::null_mut;
 
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
     use windows_sys::Win32::Security::{
         ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl, InitializeSecurityDescriptor,
         SECURITY_DESCRIPTOR, SetKernelObjectSecurity, SetSecurityDescriptorDacl, TOKEN_ALL_ACCESS,
@@ -417,6 +420,27 @@ mod disguise {
         assert!(hidden, "{}", std::io::Error::last_os_error());
     }
 
+    fn close_to_its_owner(object: HANDLE) {
+        let nothing_for_the_owner: Vec<u16> =
+            "D:P(A;;0x0;;;OW)".encode_utf16().chain([0]).collect();
+        let mut descriptor = null_mut();
+        let closed = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                nothing_for_the_owner.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ) != 0
+                && SetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, descriptor) != 0
+        };
+        assert!(closed, "{}", std::io::Error::last_os_error());
+        unsafe { LocalFree(descriptor) };
+    }
+
+    pub(super) fn close_the_token_to_its_owner() {
+        close_to_its_owner(own_token().as_raw_handle());
+    }
+
     pub(super) fn hide_this_process() {
         let_nobody_open(unsafe { GetCurrentProcess() });
     }
@@ -442,6 +466,16 @@ fn beat_from_a_hidden_process() {
 fn beat_with_a_hidden_token() {
     if std::env::var_os(BEATING_DIR).is_some() {
         disguise::hide_the_token_of_this_process();
+        beat_until_told_to_end();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "helper subprocess"]
+fn beat_with_a_token_closed_to_its_owner() {
+    if std::env::var_os(BEATING_DIR).is_some() {
+        disguise::close_the_token_to_its_owner();
         beat_until_told_to_end();
     }
 }
@@ -1532,6 +1566,13 @@ fn a_hidden_process_of_a_sandboxed_pane_keeps_the_folder_closed() {
 #[test]
 fn a_hidden_token_of_a_sandboxed_pane_keeps_the_folder_closed() {
     let helper = child::name(beat_with_a_hidden_token);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_token_closed_to_its_owner_keeps_the_folder_of_its_sandboxed_pane_closed() {
+    let helper = child::name(beat_with_a_token_closed_to_its_owner);
     the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
 }
 

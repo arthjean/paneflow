@@ -39,6 +39,58 @@ const NO_LAZY_FETCH: &str = "GIT_NO_LAZY_FETCH";
 
 pub(crate) const ANSWER_IN_ENGLISH: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 
+const REFUSES_THE_OWNER: &str = "fatal: detected dubious ownership in repository at '";
+
+const TRUST_SETTING: &str = "safe.directory";
+
+pub(crate) fn why_git_failed(stderr: &[u8], asked_in: Option<&Path>) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    if let Some(refused) = stderr.strip_prefix(REFUSES_THE_OWNER) {
+        return how_to_trust(refused, asked_in);
+    }
+    stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.to_ascii_lowercase().contains(TRUST_SETTING))
+        .unwrap_or("non-zero exit")
+        .to_string()
+}
+
+fn how_to_trust(refused: &str, asked_in: Option<&Path>) -> String {
+    let owner = if cfg!(windows) {
+        "another account owns it, as when a terminal opened with Run as administrator created it"
+    } else {
+        "another account owns it"
+    };
+    let repository = asked_in.and_then(repository_around);
+    let command = repository
+        .as_deref()
+        .and_then(paneflow_home::same_in_every_shell)
+        .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
+        .filter(|path| {
+            let named = refused.strip_prefix(path.as_str());
+            named.is_some_and(|rest| rest.starts_with("'\n"))
+        })
+        .map(|path| format!("run: git config --global --add {TRUST_SETTING} \"{path}\""));
+    let remedy = command.unwrap_or_else(|| {
+        let folder = repository.as_deref().or(asked_in).map_or_else(
+            || "its folder".to_owned(),
+            |folder| crate::work_tree::readable(&folder.display().to_string()),
+        );
+        format!("add {folder} to the {TRUST_SETTING} entries of your global Git configuration file")
+    });
+    format!("git does not trust this repository, because {owner}. To use it, {remedy}")
+}
+
+fn repository_around(folder: &Path) -> Option<PathBuf> {
+    let folder = crate::repo::canonicalize_or(folder);
+    folder
+        .ancestors()
+        .find(|folder| crate::pointers::look(&folder.join(".git"), Path::symlink_metadata).is_ok())
+        .map(Path::to_path_buf)
+}
+
 const UNREADABLE_FOLDER: &[u8] = b"warning: could not open directory '";
 
 const SYSTEM_ERRORS: &[&str] = &[

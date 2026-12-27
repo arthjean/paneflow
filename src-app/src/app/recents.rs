@@ -188,6 +188,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn recents_made_by_an_administrator_are_replaced() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            recents_made_by_an_administrator_are_replaced,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("recents.json");
         write_to_disk(&path, &[]);

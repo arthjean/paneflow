@@ -1100,6 +1100,13 @@ fn the_database_is_readable_by_its_owner_only() {
 fn a_layout_an_administrator_saved_opens_in_a_home_of_this_user() {
     use crate::administrator_files::made_by_an_administrator;
 
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        a_layout_an_administrator_saved_opens_in_a_home_of_this_user,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     seeded(home.path());
     let mut running = open(home.path());

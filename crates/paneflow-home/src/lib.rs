@@ -31,7 +31,9 @@ pub use endpoint::{
 #[cfg(unix)]
 pub use endpoint::{RUNTIME_DIR_ENV, runtime_dir};
 
-pub use left_behind::{EarlierPrograms, LeftBehind, Program, program_of_a_sandboxed_folder};
+pub use left_behind::{
+    EarlierPrograms, LeftBehind, Program, program_of_a_sandboxed_folder, this_boot,
+};
 pub use pane::{
     PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SID_PREFIX,
     folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
@@ -46,7 +48,9 @@ pub use read::{
     open_regular_for_reading, read_regular_capped, read_regular_string_capped, secure_home_dir,
     too_large,
 };
-pub use rights::{MissingRights, Remedy, explained, make_writable, missing_rights};
+pub use rights::{
+    MissingRights, Remedy, explained, make_writable, missing_rights, same_in_every_shell,
+};
 pub use sandboxed::{
     keep_sandboxed_folder, record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in,
     sandboxed_folders_path_in, trust_sandboxed_folder,

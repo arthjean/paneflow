@@ -536,8 +536,9 @@ mod a_home_an_administrator_made {
     use super::*;
     use crate::administrator_files::{
         Restored, folder_on_a_server_drive, inherited_from_an_administrators_folder,
-        made_by_an_administrator, open_only_to_the_system,
+        made_by_an_administrator_for_an_ordinary_server, open_only_to_the_system,
     };
+    use paneflow_process::rights::ran_with_ordinary_rights;
     use std::path::PathBuf;
 
     struct Home {
@@ -577,7 +578,7 @@ mod a_home_an_administrator_made {
             if !file.exists() {
                 std::fs::write(&file, b"").unwrap();
             }
-            made_by_an_administrator(&file).kept();
+            made_by_an_administrator_for_an_ordinary_server(&file).kept();
             file
         }
 
@@ -641,7 +642,7 @@ mod a_home_an_administrator_made {
         let version = std::fs::read_dir(installed).unwrap().next().unwrap();
         let target = std::fs::read_dir(version.unwrap().path()).unwrap().next();
         for file in std::fs::read_dir(target.unwrap().unwrap().path()).unwrap() {
-            made_by_an_administrator(&file.unwrap().path()).kept();
+            made_by_an_administrator_for_an_ordinary_server(&file.unwrap().path()).kept();
         }
 
         succeeded(&path, &["host", "start"]);
@@ -659,18 +660,12 @@ mod a_home_an_administrator_made {
         let mut server = Command::new(
             Path::new(crate::paneflow_executable()).with_file_name("paneflow-server.exe"),
         );
-        let answer = server
-            .arg("--home")
-            .arg(home.path())
-            .arg("serve")
-            .output()
-            .unwrap();
-        assert_eq!(answer.status.code(), Some(1), "{answer:?}");
-        assert!(
-            said(&answer).contains(&refused.display().to_string()),
-            "{}",
-            said(&answer)
-        );
+        server.arg("--home").arg(home.path()).arg("serve");
+        let answer = paneflow_process::run_with_timeout(server, PATIENCE, 1 << 20)
+            .expect("the server refuses to start");
+        let said = String::from_utf8_lossy(&answer.stderr);
+        assert_eq!(answer.status.code(), Some(1), "{said}");
+        assert!(said.contains(&refused.display().to_string()), "{said}");
     }
 
     fn refused_for(home: &Path, file: &Path) -> String {
@@ -683,6 +678,11 @@ mod a_home_an_administrator_made {
 
     #[test]
     fn starts_once_the_command_given_with_the_refused_layout_ran() {
+        if ran_with_ordinary_rights(starts_once_the_command_given_with_the_refused_layout_ran)
+            .unwrap()
+        {
+            return;
+        }
         let home = Home::on_a_server_drive();
         let path = home.path();
         let _stopped = Stopped(&path);
@@ -716,6 +716,13 @@ mod a_home_an_administrator_made {
 
     #[test]
     fn gives_words_and_no_command_for_a_home_whose_name_a_shell_would_read() {
+        if ran_with_ordinary_rights(
+            gives_words_and_no_command_for_a_home_whose_name_a_shell_would_read,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let home = Home::named("a$(1+1)b");
         let path = home.path();
         let _stopped = Stopped(&path);
@@ -730,6 +737,9 @@ mod a_home_an_administrator_made {
 
     #[test]
     fn names_the_program_that_holds_a_refused_layout_open() {
+        if ran_with_ordinary_rights(names_the_program_that_holds_a_refused_layout_open).unwrap() {
+            return;
+        }
         let home = Home::on_a_server_drive();
         let path = home.path();
         let _stopped = Stopped(&path);
@@ -753,6 +763,9 @@ mod a_home_an_administrator_made {
 
     #[test]
     fn keeps_the_reason_of_a_refusal_when_its_log_is_closed() {
+        if ran_with_ordinary_rights(keeps_the_reason_of_a_refusal_when_its_log_is_closed).unwrap() {
+            return;
+        }
         let home = Home::on_a_server_drive();
         let path = home.path();
         let _stopped = Stopped(&path);

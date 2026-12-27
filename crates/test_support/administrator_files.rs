@@ -18,9 +18,16 @@ fn icacls(path: &Path, changes: &[String]) {
 }
 
 fn only(path: &Path, granted: &[String]) {
+    icacls(path, &["/reset".into()]);
     icacls(
         path,
         &[&["/inheritance:r".into(), "/grant".into()], granted].concat(),
+    );
+    let listed = Command::new("icacls.exe").arg(path).output().unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(
+        listed.matches(":(").count() <= granted.len(),
+        "rights left from before: {listed}"
     );
 }
 
@@ -62,7 +69,32 @@ pub fn folder_changed_only_by_the_system(folder: &Path) -> Restored {
     close_folder(folder, &[SYSTEM])
 }
 
+fn refused_to_this_program(file: &Path) -> Restored {
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file);
+    let is_refused =
+        matches!(&opened, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied);
+    assert!(
+        is_refused,
+        "{} must be refused to the test itself, or the test proves nothing: {opened:?}",
+        file.display()
+    );
+    Restored(file.to_path_buf())
+}
+
 pub fn made_by_an_administrator(file: &Path) -> Restored {
+    changed_only_by_an_administrator(file);
+    refused_to_this_program(file)
+}
+
+pub fn made_by_an_administrator_for_an_ordinary_server(file: &Path) -> Restored {
+    changed_only_by_an_administrator(file);
+    Restored(file.to_path_buf())
+}
+
+fn changed_only_by_an_administrator(file: &Path) {
     only(
         file,
         &[
@@ -71,7 +103,6 @@ pub fn made_by_an_administrator(file: &Path) -> Restored {
             format!("{USERS}:RX"),
         ],
     );
-    Restored(file.to_path_buf())
 }
 
 pub fn inherited_from_an_administrators_folder(folder: &Path, file: &Path) -> Restored {
@@ -82,10 +113,10 @@ pub fn inherited_from_an_administrators_folder(folder: &Path, file: &Path) -> Re
 
 pub fn open_only_to_the_system(file: &Path) -> Restored {
     only(file, &[format!("{SYSTEM}:F")]);
-    Restored(file.to_path_buf())
+    refused_to_this_program(file)
 }
 
 pub fn changed_only_by_the_system(file: &Path) -> Restored {
     only(file, &[format!("{SYSTEM}:F"), format!("{USERS}:RX")]);
-    Restored(file.to_path_buf())
+    refused_to_this_program(file)
 }

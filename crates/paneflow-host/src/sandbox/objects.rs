@@ -1095,4 +1095,11 @@ impl Rights {
         self.access = Some(access);
         self
     }
+
+    pub(super) fn in_any_order(mut self) -> Self {
+        if let Some(access) = &mut self.access {
+            access.sort_by(|one, other| one.0.cmp(&other.0));
+        }
+        self
+    }
 }

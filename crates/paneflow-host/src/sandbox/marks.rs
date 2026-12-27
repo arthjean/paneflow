@@ -33,6 +33,8 @@ struct Mark {
     files: Vec<FileId>,
     #[serde(default)]
     earlier_programs: String,
+    #[serde(default)]
+    boot: Option<String>,
 }
 
 fn marks_dir(home: &Path) -> PathBuf {
@@ -115,11 +117,15 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
     };
     let sandbox = windows::sandbox_of(workdir.sid())?;
     let earlier = match read_mark(&mark_path(home, workdir.sid())) {
+        Ok(earlier) if earlier.is_from_before_a_restart() => {
+            let earlier = earlier.with_programs_running_now();
+            write_mark(home, &earlier)?;
+            earlier
+        }
         Ok(earlier) => earlier,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Mark {
-            earlier_programs: paneflow_home::EarlierPrograms::all_running_now().to_string(),
-            ..Mark::default()
-        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Mark::default().with_programs_running_now()
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -141,6 +147,7 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
         is_walked: false,
         files: earlier.files,
         earlier_programs: earlier.earlier_programs,
+        boot: earlier.boot,
     };
     mark.add_files(folder.volume.everything_in(folder.id));
     write_mark(home, &mark)?;
@@ -157,6 +164,32 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
 }
 
 impl Mark {
+    fn with_programs_running_now(self) -> Self {
+        Self {
+            earlier_programs: paneflow_home::EarlierPrograms::all_running_now().to_string(),
+            boot: paneflow_home::this_boot(),
+            ..self
+        }
+    }
+
+    fn programs(&self) -> paneflow_home::EarlierPrograms {
+        paneflow_home::EarlierPrograms::parse(&self.earlier_programs)
+    }
+
+    fn is_from_before_a_restart(&self) -> bool {
+        match (&self.boot, paneflow_home::this_boot()) {
+            (Some(then), Some(now)) => *then != now,
+            _ => self.programs().ran_before_the_computer_restarted(),
+        }
+    }
+
+    fn program_left(&self, home: &Path) -> std::io::Result<Option<paneflow_home::Program>> {
+        if self.is_from_before_a_restart() {
+            return Ok(None);
+        }
+        paneflow_home::program_of_a_sandboxed_folder(home, &self.sid, &self.programs())
+    }
+
     fn add_files(&mut self, files: Vec<FileId>) {
         self.files.extend(files);
         self.files.sort_unstable();
@@ -195,10 +228,7 @@ fn close_to_the_sandbox(home: &Path, mark: &mut Mark) -> Result<(), String> {
     if Presence::exists_in(&mark.sid).map_err(|error| error.to_string())? {
         return Err("another Paneflow server has a sandboxed pane there".into());
     }
-    let earlier = paneflow_home::EarlierPrograms::parse(&mark.earlier_programs);
-    if let Some(program) = paneflow_home::program_of_a_sandboxed_folder(home, &mark.sid, &earlier)
-        .map_err(|error| error.to_string())?
-    {
+    if let Some(program) = mark.program_left(home).map_err(|error| error.to_string())? {
         return Err(format!(
             "{} (process {}) still runs there in a sandbox",
             program.name, program.pid
@@ -398,6 +428,13 @@ mod tests {
             }
         }
 
+        fn rights_without_marks(&self) -> RightsByPath {
+            let rights = self.rights().into_iter();
+            rights
+                .map(|(path, rights)| (path, rights.without_inheritance_marks()))
+                .collect()
+        }
+
         fn program_that_may_be_left(&self) -> std::io::Result<Option<paneflow_home::Program>> {
             let sid = reopen(&self.at("app")).unwrap().sid().to_string();
             let none_known = paneflow_home::EarlierPrograms::parse("");
@@ -447,6 +484,24 @@ mod tests {
             std::fs::write(folder.join("deep/file"), "moved").unwrap();
             move_once_nothing_reads_it(&folder, &bench.at(place));
         }
+    }
+
+    type RightsByPath = Vec<(PathBuf, Rights)>;
+
+    fn differences(kept: &RightsByPath, expected: &RightsByPath) -> RightsByPath {
+        let without = |all: &RightsByPath, others: &RightsByPath| {
+            let mut only = all.clone();
+            only.retain(|one| !others.contains(one));
+            only
+        };
+        [without(kept, expected), without(expected, kept)].concat()
+    }
+
+    fn in_any_order(rights: &RightsByPath) -> RightsByPath {
+        let rights = rights.iter().cloned();
+        rights
+            .map(|(path, rights)| (path, rights.in_any_order()))
+            .collect()
     }
 
     fn gives_files_nothing(set_up: &[(&str, &str)]) -> bool {
@@ -551,16 +606,24 @@ mod tests {
                 rewrite_the_rights_in(bench, !case.contains("(D;"));
             }
             bench.close("home");
-            let [kept, expected] = [&bench, &never_opened].map(|bench| {
-                let rights = bench.rights().into_iter();
-                rights
-                    .map(|(path, rights)| match marks_inheritance {
-                        true => (path, rights),
-                        false => (path, rights.without_inheritance_marks()),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            assert_eq!(kept, expected, "{case}");
+            if marks_inheritance {
+                assert_eq!(bench.rights(), never_opened.rights(), "{case}");
+                continue;
+            }
+            let marked = Bench::furnished(true);
+            for (name, text) in set_up {
+                marked.describe(name, text);
+            }
+            work_in(&marked);
+            rewrite_the_rights_in(&marked, !case.contains("(D;"));
+            let [kept, never_opened, marked] =
+                [&bench, &never_opened, &marked].map(Bench::rights_without_marks);
+            let expected_order = differences(&kept, &marked);
+            let expected_entries = differences(&in_any_order(&kept), &in_any_order(&never_opened));
+            assert!(
+                expected_order.is_empty() && expected_entries.is_empty(),
+                "{case}: kept then marked {expected_order:?}, kept then never opened {expected_entries:?}"
+            );
         }
     }
 
@@ -585,6 +648,107 @@ mod tests {
         assert_eq!(rights_at(&bench.at("outside/linked")), main);
         assert_eq!(rights_at(&bench.at("outside/deep/note")), deep);
         assert_eq!(rights_at(&bench.at("outside/deep/made.exe")).level(), None);
+    }
+
+    fn close_the_token_to_its_owner(program: &std::process::Child) {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
+        use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+        let nothing_for_the_owner: Vec<u16> =
+            "D:P(A;;0x0;;;OW)".encode_utf16().chain([0]).collect();
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        let closed = unsafe {
+            OpenProcessToken(
+                program.as_raw_handle(),
+                READ_CONTROL | WRITE_DAC,
+                &mut token,
+            ) != 0
+                && ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    nothing_for_the_owner.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                ) != 0
+                && SetKernelObjectSecurity(token, DACL_SECURITY_INFORMATION, descriptor) != 0
+        };
+        assert!(closed, "{}", std::io::Error::last_os_error());
+        drop(unsafe { OwnedHandle::from_raw_handle(token) });
+        unsafe { LocalFree(descriptor) };
+    }
+
+    #[test]
+    fn a_hidden_program_keeps_a_folder_open_only_until_the_computer_restarts() {
+        use std::io::Read as _;
+
+        let bench = Bench::new();
+        let read = || read_mark(&bench.mark_of("app")).unwrap();
+        let marked_before_a_restart_that_kept_the_system = || Mark {
+            boot: Some("another".into()),
+            ..read()
+        };
+        let marked_without_a_boot = || Mark {
+            boot: None,
+            earlier_programs: "4:1".into(),
+            ..read()
+        };
+        let before_a_restart: [&dyn Fn() -> Mark; 2] = [
+            &marked_before_a_restart_that_kept_the_system,
+            &marked_without_a_boot,
+        ];
+        drop(bench.open("home", "app"));
+        let mut program = std::process::Command::new("ping.exe")
+            .args(["-n", "300", "127.0.0.1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = [0; 64];
+        program
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut first)
+            .unwrap();
+        close_the_token_to_its_owner(&program);
+
+        let kept_by = read().program_left(&bench.at("home"));
+        close_folders(&bench.at("home"));
+        let stays_open = bench.is_marked("home");
+        let after_restarts = before_a_restart.map(|mark| {
+            write_mark(&bench.at("home"), &mark()).unwrap();
+            drop(bench.open("home", "app"));
+            let opened_again = read();
+            write_mark(&bench.at("home"), &mark()).unwrap();
+            close_folders(&bench.at("home"));
+            let stays_open = bench.is_marked("home");
+            drop(bench.open("home", "app"));
+            (opened_again, stays_open)
+        });
+        let ended_early = program.try_wait().unwrap();
+        program.kill().unwrap();
+        program.wait().unwrap();
+
+        assert_eq!(ended_early, None, "the hidden program ended by itself");
+        let kept_by = kept_by
+            .unwrap()
+            .map(|program| (program.pid, program.hidden));
+        assert_eq!(kept_by, Some((program.id(), true)));
+        assert!(stays_open);
+        let known = format!(",{:x}:", std::process::id());
+        for (opened_again, stays_open) in after_restarts {
+            assert_eq!(opened_again.boot, paneflow_home::this_boot());
+            assert!(
+                opened_again.earlier_programs.contains(&known),
+                "{opened_again:?}"
+            );
+            assert!(!stays_open);
+        }
     }
 
     #[test]
@@ -730,13 +894,21 @@ mod tests {
 
     #[test]
     fn a_folder_an_earlier_version_left_open_is_closed() {
-        if paneflow_process::rights::ran_with_ordinary_rights(
-            a_folder_an_earlier_version_left_open_is_closed,
+        close_a_folder_an_earlier_version_left_open();
+    }
+
+    #[test]
+    fn a_folder_an_earlier_version_left_open_is_closed_without_administrator_rights() {
+        if !paneflow_process::rights::ran_with_ordinary_rights(
+            a_folder_an_earlier_version_left_open_is_closed_without_administrator_rights,
         )
         .unwrap()
         {
-            return;
+            close_a_folder_an_earlier_version_left_open();
         }
+    }
+
+    fn close_a_folder_an_earlier_version_left_open() {
         let bench = Bench::new();
         paneflow_home::record_sandboxed_folder(&bench.at("home"), &bench.at("app")).unwrap();
         let sid = reopen(&bench.at("app")).unwrap().sid().to_string();

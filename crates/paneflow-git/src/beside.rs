@@ -815,11 +815,7 @@ impl PrivateRepository {
         Err(format!(
             "git {} failed: {}",
             args[0],
-            String::from_utf8_lossy(&stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&stderr, None)
         ))
     }
 

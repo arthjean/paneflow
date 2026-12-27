@@ -170,6 +170,15 @@ pub fn as_an_ordinary_program_first<T, E>(mut work: impl FnMut() -> Result<T, E>
     work()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn only_as_an_ordinary_program<T>(work: impl FnOnce() -> T) -> io::Result<T> {
+    let _rights = match kept_by_this_process()? {
+        Some(_) => Some(OrdinaryRights::take()?),
+        None => None,
+    };
+    Ok(work())
+}
+
 struct OrdinaryRights(std::marker::PhantomData<*const ()>);
 
 impl OrdinaryRights {

@@ -305,11 +305,7 @@ impl Oracle<'_> {
         } else {
             Err(format!(
                 "{label} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-                    .trim()
-                    .lines()
-                    .last()
-                    .unwrap_or("non-zero exit")
+                crate::command::why_git_failed(&output.stderr, None)
             ))
         }
     }

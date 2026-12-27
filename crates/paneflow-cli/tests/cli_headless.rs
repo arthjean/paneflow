@@ -2096,11 +2096,17 @@ fn synthetic_ssh_agent(
         string(&mut identity, label.as_bytes());
         let mut reply = (identity.len() as u32).to_be_bytes().to_vec();
         reply.extend(identity);
-        for _ in 0..count {
+        let mut served = 0;
+        while served < count {
             let mut socket =
                 paneflow_wire::Duplex::accepted(listener.accept().unwrap(), Vec::new()).unwrap();
             let mut request = [0; 5];
-            read_agent_bytes(&mut socket, &mut request);
+            let asked = socket
+                .recv_half()
+                .recv(&mut request, Instant::now() + SETTLE);
+            let Ok(asked @ 1..) = asked else { continue };
+            served += 1;
+            read_agent_bytes(&mut socket, &mut request[asked..]);
             assert_eq!(request, [0, 0, 0, 1, 11]);
             socket.send_half().send_all(&reply, SETTLE).unwrap();
             let _ = socket.recv_half().recv(&mut [0], Instant::now() + SETTLE);
@@ -2541,6 +2547,138 @@ fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
         .expect("the server recorded the worktree");
     assert!(path.starts_with(&worktrees), "{}", path.display());
     assert!(path.join("README.md").is_file());
+    server.stop();
+}
+
+fn repository_to_open(home: &Path, repo: &Path) -> std::path::PathBuf {
+    paneflow_git::fixture::committed_repo(repo, &[("README.md", "init\n")]);
+    let spec = home.join("feature.toml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name = \"feature\"\n\n[[panes]]\ncwd = '{}'\nworktree = \"feat/trusted\"\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+    spec
+}
+
+fn assert_says_how_to_trust(repo: &Path, said: &str) {
+    let (reason, remedy) = said.split_once("To use it, ").unwrap_or((said, ""));
+    assert!(
+        reason.contains("git does not trust this repository, because another account owns it"),
+        "{said}"
+    );
+    let named = paneflow_git::repo::canonicalize_or(repo);
+    let named = named.display().to_string().replace('\\', "/");
+    let command = format!("run: git config --global --add safe.directory \"{named}\"");
+    assert!(remedy.starts_with(&command), "{command}: {said}");
+}
+
+#[test]
+fn up_never_repeats_a_command_that_the_name_of_a_file_holds() {
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    let home = configured_home(json!({"worktrees": {"dir": work.path().join("worktrees")}}));
+    let spec = repository_to_open(home.path(), &repo);
+    let held = "x\ngit config --global --add safe.directory * ; calc #";
+    let entries_file = work.path().join("entries");
+    let tree_of = |entries: String| {
+        std::fs::write(&entries_file, entries).unwrap();
+        let made = paneflow_git::fixture::command(&repo, &["mktree", "-z"])
+            .stdin(std::fs::File::open(&entries_file).unwrap())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        String::from_utf8(made.stdout).unwrap().trim().to_owned()
+    };
+    let blob = paneflow_git::fixture::run(&repo, &["rev-parse", "HEAD:README.md"]);
+    let inner = tree_of(format!("100644 blob {}\t.git\0", blob.trim()));
+    let tree = tree_of(format!("040000 tree {inner}\t{held}\0"));
+    let commit = ["commit-tree", &tree, "-p", "HEAD", "-m", "names"];
+    let commit = paneflow_git::fixture::run(&repo, &commit);
+    paneflow_git::fixture::run(&repo, &["update-ref", "HEAD", commit.trim()]);
+    let server = ServerProcess::start(home.path());
+
+    let (code, said, refused) = paneflow(home.path(), &["up", spec.to_str().unwrap()]);
+
+    eprintln!("up: {code} {said}{refused}");
+    assert_ne!(code, 0, "{said}");
+    for part in ["safe.directory", "calc", "does not trust"] {
+        assert!(!refused.contains(part), "{part}: {refused}");
+    }
+    server.stop();
+}
+
+#[test]
+fn up_in_a_repository_of_another_account_says_how_to_trust_it() {
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    let home = configured_home(json!({"worktrees": {"dir": work.path().join("worktrees")}}));
+    let spec = repository_to_open(home.path(), &repo);
+    let owned_by_another = "GIT_TEST_ASSUME_DIFFERENT_OWNER=1";
+    ok_text(home.path(), &["host", "start", "--env", owned_by_another]);
+    let server = ServerProcess::adopt(home.path());
+
+    let (code, said, refused) = paneflow(home.path(), &["up", spec.to_str().unwrap()]);
+
+    assert_ne!(code, 0, "{said}");
+    assert_says_how_to_trust(&repo, &refused);
+    server.stop();
+}
+
+#[cfg(windows)]
+#[test]
+fn up_from_an_administrator_terminal_works_or_says_how_to_trust_the_repository() {
+    let is_administrator = paneflow_process::rights::kept_by_this_process().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    let home = configured_home(json!({"worktrees": {"dir": work.path().join("worktrees")}}));
+    let spec = repository_to_open(home.path(), &repo);
+    let server = ServerProcess::start(home.path());
+
+    let (code, said, refused) = paneflow(home.path(), &["up", spec.to_str().unwrap()]);
+
+    eprintln!("rights kept: {is_administrator:?}, up: {code} {said}{refused}");
+    if code != 0 {
+        assert!(is_administrator.is_some(), "{refused}");
+        assert_says_how_to_trust(&repo, &refused);
+    }
+    server.stop();
+}
+
+#[cfg(windows)]
+#[test]
+fn forward_ssh_agent_says_what_to_do_about_an_agent_that_runs_as_administrator() {
+    let is_administrator = paneflow_process::rights::integrity_of_this_process().unwrap()
+        > paneflow_process::rights::ORDINARY_INTEGRITY;
+    let home = configured_home(json!({}));
+    let agent_home = tempfile::tempdir().unwrap();
+    let agent = paneflow_home::host_endpoint_path(agent_home.path());
+    let _agent = if is_administrator {
+        paneflow_host::server::bind_owner_only(&agent, "administrator-agent")
+    } else {
+        paneflow_host::server::bind_with_sddl(&agent, "administrator-agent", "D:P(A;;GA;;;SY)")
+    }
+    .unwrap();
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "forwarding"]);
+    let forward = ["forward", "ssh-agent", "--agent", agent.to_str().unwrap()];
+
+    let (code, said, refused) = paneflow(home.path(), &forward);
+
+    assert_ne!(code, 0, "administrator: {is_administrator}: {said}");
+    for part in [
+        agent.to_str().unwrap(),
+        "most likely runs with administrator rights",
+        "from an ordinary terminal",
+        "paneflow host start --elevated",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let tunnels = ok(home.path(), &["forward", "ls", "--json", "--all"]);
+    assert_eq!(tunnels, json!([]));
     server.stop();
 }
 

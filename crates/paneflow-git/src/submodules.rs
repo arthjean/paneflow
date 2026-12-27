@@ -106,11 +106,7 @@ fn query_config(
         Some(1) => Ok(Vec::new()),
         _ => Err(format!(
             "git config failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("non-zero exit")
+            crate::command::why_git_failed(&output.stderr, Some(snapshot.cwd()))
         )),
     }
 }

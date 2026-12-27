@@ -128,6 +128,12 @@ fn pin_forgetting_language_server_permissions_empties_the_trust_file(cx: &mut Te
 }
 
 #[cfg(windows)]
+fn ran_as_the_user_in_a_home_named<R>(folder: &str, pin: impl FnOnce() -> R + Copy) -> bool {
+    paneflow_process::rights::ran_with_ordinary_rights(pin).expect("the pin runs as the user")
+        || super::ran_in_a_home_named(folder, pin)
+}
+
+#[cfg(windows)]
 fn refuse_the_config(path: &Path) -> [crate::administrator_files::Restored; 2] {
     use crate::administrator_files::{
         changed_only_by_the_system, folder_changed_only_by_the_system,
@@ -157,7 +163,8 @@ fn offered(rig: &mut Rig<'_>) -> Vec<crate::ToastAction> {
 fn pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_command(
     cx: &mut TestAppContext,
 ) {
-    if super::ran_in_its_own_home(
+    if ran_as_the_user_in_a_home_named(
+        "",
         pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_command,
     ) {
         return;
@@ -197,7 +204,7 @@ fn pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_comman
 #[cfg(windows)]
 #[gpui::test]
 fn pin_a_refused_setting_in_a_home_a_shell_would_read_offers_no_command(cx: &mut TestAppContext) {
-    if super::ran_in_a_home_named(
+    if ran_as_the_user_in_a_home_named(
         "a$(1+1)b",
         pin_a_refused_setting_in_a_home_a_shell_would_read_offers_no_command,
     ) {
@@ -219,7 +226,8 @@ fn pin_a_refused_setting_in_a_home_a_shell_would_read_offers_no_command(cx: &mut
 #[cfg(windows)]
 #[gpui::test]
 fn pin_a_refused_theme_reset_names_the_file_once_until_a_save_succeeds(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(
+    if ran_as_the_user_in_a_home_named(
+        "",
         pin_a_refused_theme_reset_names_the_file_once_until_a_save_succeeds,
     ) {
         return;

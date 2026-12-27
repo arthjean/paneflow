@@ -314,7 +314,11 @@ fn an_endpoint_claimed_during_startup_survives_and_the_caller_sees_the_new_log_t
         "race",
         bootstrap::HostLifetime::EndsWithCaller,
         || {
-            held = Some(paneflow_host::server::bind_owner_only(&endpoint, "other").unwrap());
+            let another_program = std::thread::scope(|scope| {
+                let bind = || paneflow_host::server::bind_owner_only(&endpoint, "other");
+                scope.spawn(bind).join().unwrap()
+            });
+            held = Some(another_program.unwrap());
             Ok(host_executable())
         },
     )

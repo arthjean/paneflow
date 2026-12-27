@@ -64,6 +64,19 @@ pub trait IpcTransport {
 
 pub const HELD_BY_ADMINISTRATOR: &str = "permission denied; the server most likely runs with administrator rights, so only a program that has them can connect. Run this from a terminal opened with Run as administrator";
 
+pub fn reaching_another_program(path: &Path, error: io::Error) -> io::Error {
+    if error.to_string() != HELD_BY_ADMINISTRATOR {
+        return error;
+    }
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "permission denied; the program that listens on {} most likely runs with administrator rights, and this Paneflow server does not. Start that program from an ordinary terminal, or stop the server and run `paneflow host start --elevated` from a terminal opened with Run as administrator",
+            path.display()
+        ),
+    )
+}
+
 pub fn connect_with_timeout(socket: &Path, timeout: Duration) -> io::Result<Stream> {
     let options = ConnectOptions::new()
         .name(socket.to_fs_name::<GenericFilePath>()?)
