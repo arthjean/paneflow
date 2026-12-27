@@ -2578,6 +2578,14 @@ fn assert_says_how_to_trust(repo: &Path, said: &str) {
 
 #[test]
 fn up_never_repeats_a_command_that_the_name_of_a_file_holds() {
+    #[cfg(windows)]
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        up_never_repeats_a_command_that_the_name_of_a_file_holds,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");
     let home = configured_home(json!({"worktrees": {"dir": work.path().join("worktrees")}}));

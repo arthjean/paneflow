@@ -433,6 +433,7 @@ mod system {
     };
     use std::collections::HashSet;
     use std::io;
+    use std::ops::RangeInclusive;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
     use std::path::Path;
     use std::rc::Rc;
@@ -452,7 +453,8 @@ mod system {
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::SystemServices::{
-        SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+        SECURITY_LOCAL_SYSTEM_RID, SECURITY_MANDATORY_SYSTEM_RID, SECURITY_MAX_BASE_RID,
+        SECURITY_MIN_BASE_RID, SECURITY_NETWORK_SERVICE_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessTimes, OpenProcess,
@@ -645,6 +647,27 @@ mod system {
             .map(<[u8]>::to_vec)
     }
 
+    fn is_kept_for_windows(account: &[u8]) -> bool {
+        const NT_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
+        const NOT_A_PERSON: [RangeInclusive<u32>; 2] = [
+            SECURITY_LOCAL_SYSTEM_RID as u32..=SECURITY_NETWORK_SERVICE_RID as u32,
+            SECURITY_MIN_BASE_RID as u32..=SECURITY_MAX_BASE_RID as u32,
+        ];
+        let kind = account
+            .get(8..12)
+            .and_then(|first| first.try_into().ok())
+            .map(u32::from_le_bytes);
+        account.get(2..8) == Some(&NT_AUTHORITY)
+            && kind.is_some_and(|kind| NOT_A_PERSON.iter().any(|kinds| kinds.contains(&kind)))
+    }
+
+    pub(super) fn can_be_of_a_pane(account: Option<&[u8]>, own: Option<&[u8]>) -> bool {
+        match (account, own) {
+            (Some(account), Some(own)) => account == own || !is_kept_for_windows(account),
+            _ => true,
+        }
+    }
+
     fn examine(process: &OwnedHandle) -> Process {
         let examined = match open_token(process, TOKEN_QUERY) {
             Some(token) => RestrictingSids::of(&token)
@@ -665,6 +688,15 @@ mod system {
             return Process::Ended;
         }
         examined
+    }
+
+    fn account_of_listed(pid: u32) -> Option<Vec<u8>> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        account_of(process.as_raw_handle())
     }
 
     fn has_ended(process: &OwnedHandle) -> bool {
@@ -723,10 +755,12 @@ mod system {
         sought: Vec<Sought<'a>>,
         programs: Vec<Option<Program>>,
         above_every_pane: u32,
+        own_account: Option<Vec<u8>>,
     }
 
     struct Hidden {
         program: Program,
+        account: Option<Vec<u8>>,
         started_at: Option<u64>,
         level: Option<u32>,
         shows_its_owner: bool,
@@ -752,6 +786,9 @@ mod system {
                 .level
                 .is_some_and(|level| level >= self.above_every_pane)
             {
+                return;
+            }
+            if !can_be_of_a_pane(hidden.account.as_deref(), self.own_account.as_deref()) {
                 return;
             }
             for (program, sought) in self.programs.iter_mut().zip(&self.sought) {
@@ -906,12 +943,14 @@ mod system {
                 }
                 Process::Hidden { level } => self.notice_hidden(&Hidden {
                     program: program(true),
+                    account: account_of(process.as_raw_handle()),
                     started_at: start_of(process),
                     level,
                     shows_its_owner: true,
                 }),
                 Process::HiddenEvenFromItsOwner => self.notice_hidden(&Hidden {
                     program: program(true),
+                    account: None,
                     started_at: start_of(process),
                     level: None,
                     shows_its_owner: false,
@@ -934,6 +973,7 @@ mod system {
                 name: listed.name,
                 hidden: true,
             },
+            account: account_of_listed(listed.pid),
             started_at: listed.started_at,
             level: integrity_level_of(process.as_raw_handle()),
             shows_its_owner: true,
@@ -982,6 +1022,7 @@ mod system {
             sought,
             programs: vec![None; traces.len()],
             above_every_pane,
+            own_account: account_of(unsafe { GetCurrentProcess() }),
         };
         let mut known = Vec::new();
         for _ in 0..MOST_LISTINGS {
@@ -1499,6 +1540,35 @@ mod tests {
         assert!(hidden, "{}", io::Error::last_os_error());
         drop(unsafe { OwnedHandle::from_raw_handle(token) });
         unsafe { LocalFree(descriptor) };
+    }
+
+    #[cfg(windows)]
+    fn account(numbers: &[u32]) -> Vec<u8> {
+        [1, numbers.len() as u8, 0, 0, 0, 0, 0, 5]
+            .into_iter()
+            .chain(numbers.iter().flat_map(|number| number.to_le_bytes()))
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_program_of_an_account_kept_for_windows_never_counts() {
+        let own = account(&[21, 1, 2, 3, 1001]);
+        let font_driver = account(&[96, 0, 1]);
+        let local_service = account(&[19]);
+        let counts =
+            |account: Option<&[u8]>, own: Option<&[u8]>| system::can_be_of_a_pane(account, own);
+
+        assert!(!counts(Some(&font_driver), Some(&own)));
+        assert!(!counts(Some(&account(&[90, 0, 1])), Some(&own)));
+        assert!(!counts(Some(&local_service), Some(&own)));
+
+        assert!(counts(Some(&own), Some(&own)));
+        assert!(counts(None, Some(&own)));
+        assert!(counts(Some(&font_driver), None));
+        assert!(counts(Some(&account(&[21, 1, 2, 3, 1002])), Some(&own)));
+        assert!(counts(Some(&account(&[12, 1, 2, 3, 4])), Some(&own)));
+        assert!(counts(Some(&local_service), Some(&local_service)));
     }
 
     #[cfg(windows)]
