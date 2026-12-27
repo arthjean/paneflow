@@ -131,6 +131,7 @@ calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 portable-pty = { path = "vendor/portable-pty" }
 cosmic-text = { path = "vendor/cosmic-text" }
+zbus = { path = "vendor/zbus" }
 
 [patch."https://github.com/zed-industries/zed"]
 gpui_wgpu = { path = "vendor/gpui_wgpu" }

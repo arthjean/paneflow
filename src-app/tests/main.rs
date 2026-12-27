@@ -36,6 +36,8 @@ mod server_adoption;
 #[path = "../../crates/paneflow-cli/tests/worker_executable_lock.rs"]
 mod worker_executable_lock;
 
+#[cfg(target_os = "linux")]
+mod dbus_newer_messages;
 mod dependency_source_policy;
 mod vendored_wgsl_shaders;
 mod worker_layout;
