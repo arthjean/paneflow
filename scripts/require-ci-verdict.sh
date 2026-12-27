@@ -40,6 +40,15 @@ job_name() {
   return 1
 }
 
+being_replaced() {
+  local completed="$1" url="$2" run
+  [[ "$url" =~ /actions/runs/([0-9]+)/ ]] || return 1
+  run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${BASH_REMATCH[1]}" --jq '[.status, .run_started_at] | @tsv')" || return 1
+  local status started
+  IFS=$'\t' read -r status started <<< "${run//$'\r'/}"
+  [ "$status" != completed ] && [[ "$completed" < "$started" ]]
+}
+
 names=()
 for id in "${REQUIRED_JOBS[@]}"; do
   if ! name="$(job_name "$id")"; then
@@ -64,8 +73,12 @@ while :; do
         continue
       fi
       latest="$(sort -t $'\t' -k4,4 <<< "$rows" | tail -n 1)"
-      IFS=$'\t' read -r _ _ conclusion _ url <<< "$latest"
+      IFS=$'\t' read -r _ _ conclusion completed url <<< "$latest"
       if [ "$conclusion" != success ]; then
+        if being_replaced "$completed" "$url"; then
+          echo "$name was ${conclusion:-without a conclusion} in an earlier attempt of a run that is running again: $url"
+          continue
+        fi
         echo "::error::Required job $name was ${conclusion:-without a conclusion} on $SHA: $url. Run: $RESUME, then re-run this release"
         exit 1
       fi

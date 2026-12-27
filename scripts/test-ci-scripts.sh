@@ -2033,6 +2033,104 @@ crate_licenses_cases() {
     "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu --relay
 }
 
+test_slice() {
+  local dir="$1" slice="$2" name
+  shift 2
+  mkdir -p "$dir/windows-tests-results-$slice"
+  {
+    printf '<testsuites name="nextest-run" tests="%s" failures="0" errors="0" time="1.5">' "$(($# + 1))"
+    printf '<testsuite name="@setup-script:temporary-folder" tests="1" failures="0" errors="0"><testcase name="temporary-folder"/></testsuite>'
+    printf '<testsuite name="crate::integration" tests="%s" failures="0" errors="0">' "$#"
+    for name in "$@"; do
+      printf '<testcase name="%s" classname="crate::integration" time="0.5"/>' "$name"
+    done
+    printf '</testsuite></testsuites>'
+  } > "$dir/windows-tests-results-$slice/junit.xml"
+}
+
+test_slices_cases() {
+  local merge="$ROOT/scripts/merge-test-slices.sh"
+  local dir="$WORK/test-slices"
+  mkdir -p "$dir/whole/windows-tests-list"
+  jq -n '{"rust-suites": {"crate::integration": {testcases: {
+    first: {ignored: false, "filter-match": {status: "matches"}},
+    second: {ignored: false, "filter-match": {status: "matches"}},
+    third: {ignored: false, "filter-match": {status: "matches"}},
+    left_out: {ignored: true, "filter-match": {status: "mismatch", reason: "ignored"}}
+  }}}}' > "$dir/whole/windows-tests-list/tests.json"
+  cp -R "$dir/whole" "$dir/short"
+  cp -R "$dir/whole" "$dir/twice"
+  cp -R "$dir/whole" "$dir/silent"
+  test_slice "$dir/whole" 1 first third
+  test_slice "$dir/whole" 2 second
+  test_slice "$dir/short" 1 first third
+  test_slice "$dir/twice" 1 first third
+  test_slice "$dir/twice" 2 first second
+  test_slice "$dir/unlisted" 1 first
+
+  expect "slices that play the whole list pass" 0 "every one of the 3 listed tests ran in exactly one of 2 slices" \
+    "$merge" "$dir/whole" "$dir/whole-merged"
+  expect "the merged report counts the tests of every slice" 0 "nextest report: 5 tests, 0 failed" \
+    "$ROOT/scripts/ci-test-report.sh" "$dir/whole-merged/junit.xml"
+  expect "the merged report holds one suite for each test binary" 0 "^1$" \
+    grep -o -c '<testsuite name="crate::integration"' "$dir/whole-merged/junit.xml"
+  expect "a slice without a report names the tests nobody played" 1 "1 test\(s\) of the list ran in no slice:%0Acrate::integration second" \
+    "$merge" "$dir/short" "$dir/short-merged"
+  expect "the results of the other slices stay published" 0 "" \
+    grep -Fq 'name="third"' "$dir/short-merged/junit.xml"
+  expect "the full test list is published when a slice is lost" 0 "" \
+    grep -Fq '"second"' "$dir/short-merged/tests.json"
+  expect "a test played by two slices fails" 1 "1 test\(s\) ran in more than one slice:%0Acrate::integration first" \
+    "$merge" "$dir/twice" "$dir/twice-merged"
+  expect "a list without any report fails" 1 "no slice left a report" \
+    "$merge" "$dir/silent" "$dir/silent-merged"
+  expect "reports without a list fail" 1 "left no list of tests" \
+    "$merge" "$dir/unlisted" "$dir/unlisted-merged"
+}
+
+ci_verdict_checks() {
+  local windows="$1" id name
+  for id in check_style run_tests_linux linux_aarch64_check macos_check windows_check security_audit; do
+    name="$(awk -v id="  $id:" '{ sub(/\r$/, "") } $0 == id { found = 1 } found && /^    name: / { sub(/^    name: /, ""); print; exit }' "$ROOT/.github/workflows/run_tests.yml")"
+    jq -n --arg name "$name" --arg conclusion "$([ "$id" = windows_check ] && echo "$windows" || echo success)" \
+      '{name: $name, status: "completed", conclusion: $conclusion, completed_at: "2026-12-08T13:00:00Z",
+        html_url: "https://github.com/owner/paneflow/actions/runs/78/job/5"}'
+  done | jq -s '{check_runs: .}'
+}
+
+ci_verdict_cases() {
+  local bin="$WORK/ci-verdict-bin" checks="$WORK/ci-verdict-checks.json" run="$WORK/ci-verdict-run.json"
+  mkdir -p "$bin"
+  cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+document="$FAKE_CHECKS"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --jq) filter="$2"; shift ;;
+    */actions/runs/*) document="$FAKE_RUN" ;;
+  esac
+  shift
+done
+[ -f "$document" ] || { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
+jq -r "$filter" "$document"
+EOF
+  chmod +x "$bin/gh"
+  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow FAKE_CHECKS="$checks" FAKE_RUN="$run"
+    CI_VERDICT_TIMEOUT_SECONDS=0 "$ROOT/scripts/require-ci-verdict.sh" "$FAKE_COMMIT" main)
+  local failed="Required job Windows x86_64 libghostty check was failure"
+
+  ci_verdict_checks success > "$checks"
+  expect "a commit with every required job green passes" 0 "every required run_tests job is success" "${call[@]}"
+  ci_verdict_checks failure > "$checks"
+  expect "a failed job fails when its run cannot be read" 1 "$failed" "${call[@]}"
+  printf '{"status":"completed","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
+  expect "a failure that the next attempt left in place fails" 1 "$failed" "${call[@]}"
+  printf '{"status":"in_progress","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
+  expect "a failure of the attempt still running fails at once" 1 "$failed" "${call[@]}"
+  printf '{"status":"in_progress","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
+  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for run_tests on $FAKE_COMMIT: 5 of 6 required jobs done" "${call[@]}"
+}
+
 check_workflows_cases
 action_pin_cases
 source_hygiene_cases
@@ -2054,6 +2152,8 @@ rust_cache_prune_cases
 cache_budget_cases
 powershell_retry_cases
 crate_licenses_cases
+test_slices_cases
+ci_verdict_cases
 
 if [ "$failures" -ne 0 ]; then
   echo "::error::$failures of $cases CI script case(s) failed"

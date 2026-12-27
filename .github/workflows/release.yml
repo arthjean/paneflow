@@ -95,6 +95,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     permissions:
+      actions: read
       checks: read
       contents: read
     steps:
