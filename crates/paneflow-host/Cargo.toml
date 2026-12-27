@@ -8,6 +8,9 @@ description = "GPU-free local host that owns Paneflow terminal sessions, their c
 publish = false
 autotests = false
 
+[features]
+test-support = []
+
 [lib]
 path = "src/lib.rs"
 

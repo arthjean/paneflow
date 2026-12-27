@@ -30,6 +30,8 @@ mod image_file;
 mod image_ledger;
 mod image_names;
 mod image_relay;
+#[cfg(any(test, feature = "test-support"))]
+pub mod input_gate;
 pub mod input_mode;
 mod input_parts;
 mod kept_output;

@@ -3866,6 +3866,15 @@ impl SessionHost {
         Self::live_runtime(&sessions, session, None)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_input_for_test(
+        &self,
+        session: &SessionId,
+    ) -> Result<crate::input_gate::HeldInput, HostError> {
+        let runtime = Self::live_runtime(&self.lock_sessions(), session, None)?;
+        Ok(runtime.hold_input_for_test())
+    }
+
     fn live_runtime(
         sessions: &BTreeMap<SessionId, SessionRecord>,
         session: &SessionId,

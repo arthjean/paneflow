@@ -3,7 +3,9 @@ use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel,
+};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -36,7 +38,7 @@ const PTY_INBOX_BYTES: usize = 2 * 1024 * 1024;
 const DRAIN_SLICE_BYTES: usize = 64 * 1024;
 const WSLENV: &str = "WSLENV";
 const CONTROL_QUEUE_SLOTS: usize = 64;
-const INPUT_QUEUE_SLOTS: usize = 64;
+const MAX_QUEUED_INPUTS: usize = 32 * 1024;
 pub const MAX_INPUT_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 const QUEUE_RETRY: Duration = Duration::from_millis(5);
 const DESCENDANT_RECONCILE_MIN: Duration = Duration::from_millis(100);
@@ -418,6 +420,9 @@ struct Shared {
     unverified: Mutex<Option<String>>,
     descendants_unresolved: AtomicUsize,
     input_queued_bytes: AtomicUsize,
+    queued_inputs: AtomicUsize,
+    #[cfg(any(test, feature = "test-support"))]
+    input_gate: Arc<crate::input_gate::InputGate>,
     stop_requested: AtomicBool,
     retired: AtomicBool,
     output_changed_at_ms: AtomicU64,
@@ -443,6 +448,9 @@ impl Shared {
             unverified: Mutex::new(None),
             descendants_unresolved: AtomicUsize::new(0),
             input_queued_bytes: AtomicUsize::new(0),
+            queued_inputs: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            input_gate: Arc::default(),
             stop_requested: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             output_changed_at_ms: AtomicU64::new(0),
@@ -488,6 +496,11 @@ impl Shared {
         self.foreground_terminal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn input_left_the_queue(&self, bytes: usize) {
+        self.input_queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
+        self.queued_inputs.fetch_sub(1, Ordering::AcqRel);
     }
 
     #[cfg(unix)]
@@ -968,6 +981,11 @@ impl SessionRuntime {
         self.queue_input(bytes, origin)?.wait()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_input_for_test(&self) -> crate::input_gate::HeldInput {
+        self.shared.input_gate.hold()
+    }
+
     pub(crate) fn queue_input(
         &self,
         bytes: Vec<u8>,
@@ -1169,7 +1187,7 @@ struct Session {
     finishing: Option<Finishing>,
     appearance: Option<SessionAppearance>,
     pending_ground: Vec<GroundOp>,
-    writer: Option<SyncSender<Vec<u8>>>,
+    writer: Option<Sender<Vec<u8>>>,
     drawn: Option<Arc<drawn::Line>>,
     test_input_delay: Option<Duration>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
@@ -1853,7 +1871,7 @@ fn wire_pty(
     tx: SyncSender<Message>,
     shared: Arc<Shared>,
     far: Option<&Arc<crate::far::Far>>,
-) -> Result<SyncSender<Vec<u8>>, String> {
+) -> Result<Sender<Vec<u8>>, String> {
     let reader = if let Some(far) = far {
         let runtime = tx.clone();
         crate::far::FarPty(Arc::clone(far)).reader(Some(Box::new(move |snapshot| {
@@ -1877,7 +1895,7 @@ fn wire_pty(
         .name("paneflow-host-pty-reader".into())
         .spawn(move || read_pty(reader, tx, reader_shared))
         .map_err(|e| format!("failed to start the PTY reader: {e}"))?;
-    let (input_tx, input_rx) = sync_channel::<Vec<u8>>(INPUT_QUEUE_SLOTS);
+    let (input_tx, input_rx) = channel::<Vec<u8>>();
     std::thread::Builder::new()
         .name("paneflow-host-pty-writer".into())
         .spawn(move || write_pty_queue(writer, input_rx, accounting, far))
@@ -1917,19 +1935,17 @@ fn write_pty_queue(
         } else {
             crate::pty::program_input(&bytes)
         };
+        #[cfg(any(test, feature = "test-support"))]
+        shared.input_gate.pass();
         let written = writer.write_all(&input).and_then(|()| writer.flush());
-        shared
-            .input_queued_bytes
-            .fetch_sub(bytes.len(), Ordering::AcqRel);
+        shared.input_left_the_queue(bytes.len());
         if let Err(error) = written {
             log::debug!("paneflow-host: PTY write failed, closing the input queue: {error}");
             break;
         }
     }
     while let Ok(bytes) = rx.try_recv() {
-        shared
-            .input_queued_bytes
-            .fetch_sub(bytes.len(), Ordering::AcqRel);
+        shared.input_left_the_queue(bytes.len());
     }
 }
 
@@ -3388,11 +3404,10 @@ fn refuse(command: Command, error: RuntimeError) {
 }
 
 fn write_pty(
-    writer: &mut Option<SyncSender<Vec<u8>>>,
+    writer: &mut Option<Sender<Vec<u8>>>,
     shared: &Shared,
     bytes: Vec<u8>,
 ) -> std::io::Result<usize> {
-    use std::sync::mpsc::TrySendError;
     let Some(sender) = writer.as_ref() else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::BrokenPipe,
@@ -3409,25 +3424,23 @@ fn write_pty(
             ),
         ));
     }
-    shared.input_queued_bytes.fetch_add(len, Ordering::AcqRel);
-    match sender.try_send(bytes) {
-        Ok(()) => Ok(len),
-        Err(TrySendError::Full(_)) => {
-            shared.input_queued_bytes.fetch_sub(len, Ordering::AcqRel);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "the child is not reading its input; the input queue is full",
-            ))
-        }
-        Err(TrySendError::Disconnected(_)) => {
-            shared.input_queued_bytes.fetch_sub(len, Ordering::AcqRel);
-            *writer = None;
-            Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "the PTY writer is closed",
-            ))
-        }
+    if shared.queued_inputs.load(Ordering::Acquire) >= MAX_QUEUED_INPUTS {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "the child is not reading its input; the input queue is full",
+        ));
     }
+    shared.input_queued_bytes.fetch_add(len, Ordering::AcqRel);
+    shared.queued_inputs.fetch_add(1, Ordering::AcqRel);
+    if sender.send(bytes).is_err() {
+        shared.input_left_the_queue(len);
+        *writer = None;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "the PTY writer is closed",
+        ));
+    }
+    Ok(len)
 }
 
 fn checkpoint(
@@ -3989,6 +4002,76 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keys_typed_while_the_program_is_slow_to_read_all_reach_it_in_order() {
+        const KEYS: usize = 1000;
+        let shared = Shared::new(MAX_OUTPUT_TAIL_BYTES);
+        let held = shared.input_gate.hold();
+        let (tx, rx) = channel();
+        let program = Written::default();
+        let (written, accounting) = (Box::new(program.clone()), Arc::clone(&shared));
+        let writing = std::thread::spawn(move || write_pty_queue(written, rx, accounting, false));
+        let mut writer = Some(tx);
+        let typed: Vec<u8> = (b'a'..=b'z').cycle().take(KEYS).collect();
+        for key in &typed {
+            write_pty(&mut writer, &shared, vec![*key]).expect("the key is accepted");
+        }
+        assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), KEYS);
+        drop(held);
+        drop(writer);
+        writing.join().expect("the writer ends");
+        assert_eq!(*program.0.lock().unwrap(), typed);
+        assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(shared.queued_inputs.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn input_beyond_the_limits_of_the_queue_is_refused_and_leaves_no_trace() {
+        let shared = Shared::new(MAX_OUTPUT_TAIL_BYTES);
+        let (tx, rx) = channel();
+        let mut writer = Some(tx);
+        for _ in 0..MAX_QUEUED_INPUTS {
+            write_pty(&mut writer, &shared, vec![b'a']).expect("the key is accepted");
+        }
+        let refused = write_pty(&mut writer, &shared, vec![b'z']).expect_err("one key too many");
+        assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+        let queued = shared.input_queued_bytes.load(Ordering::Acquire);
+        assert_eq!(queued, MAX_QUEUED_INPUTS);
+        assert_eq!(rx.try_iter().count(), MAX_QUEUED_INPUTS);
+        shared.queued_inputs.store(0, Ordering::Release);
+
+        let room = MAX_INPUT_QUEUE_BYTES - queued;
+        let refused = write_pty(&mut writer, &shared, vec![b'z'; room + 1]);
+        assert_eq!(
+            refused.expect_err("one byte too many").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        write_pty(&mut writer, &shared, vec![b'a'; room]).expect("the paste fits");
+        assert_eq!(rx.try_iter().count(), 1);
+
+        shared.input_queued_bytes.store(0, Ordering::Release);
+        shared.queued_inputs.store(0, Ordering::Release);
+        drop(rx);
+        let closed = write_pty(&mut writer, &shared, vec![b'z']).expect_err("no writer is left");
+        assert_eq!(closed.kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(shared.queued_inputs.load(Ordering::Acquire), 0);
+    }
+
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
     fn a_child_that_stops_reading_its_input_never_starves_the_control_path() {
         let runtime = SessionRuntime::spawn(
             echo_shell_spec(80, 24),
@@ -4008,7 +4091,7 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let chunk = vec![b' '; READ_CHUNK_BYTES];
         let mut slowest = Duration::ZERO;
-        for _ in 0..(INPUT_QUEUE_SLOTS * 3) {
+        for _ in 0..(3 * MAX_INPUT_QUEUE_BYTES / READ_CHUNK_BYTES) {
             let started = Instant::now();
             match runtime.input(chunk.clone()) {
                 Ok(_) => {}
@@ -4397,7 +4480,7 @@ pub(crate) mod tests {
 
     struct Replies {
         sent: Receiver<Vec<u8>>,
-        _console_input: Option<SyncSender<Vec<u8>>>,
+        _console_input: Option<Sender<Vec<u8>>>,
     }
 
     impl std::ops::Deref for Replies {
@@ -4433,7 +4516,7 @@ pub(crate) mod tests {
             observer,
         )
         .expect("session starts");
-        let (writer, sent) = sync_channel(64);
+        let (writer, sent) = channel();
         let replies = Replies {
             sent,
             _console_input: session.writer.replace(writer),

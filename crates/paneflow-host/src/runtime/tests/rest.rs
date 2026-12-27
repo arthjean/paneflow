@@ -10,7 +10,7 @@ pub(super) struct Sleeper {
     _messages: Receiver<Message>,
     pub(super) replies: Receiver<Vec<u8>>,
     unread: Arc<Shared>,
-    _program_input: Option<SyncSender<Vec<u8>>>,
+    _program_input: Option<Sender<Vec<u8>>>,
 }
 
 impl std::ops::Deref for Sleeper {
@@ -62,7 +62,7 @@ fn sleeper_as(room: &Arc<SleepRoom>, change: impl FnOnce(&mut SpawnSpec)) -> Sle
     .expect("session starts");
     session.shared = Shared::new(MAX_OUTPUT_TAIL_BYTES);
     session.rest.use_room(Arc::clone(room), PATIENCE);
-    let (writer, replies) = sync_channel(64);
+    let (writer, replies) = channel();
     let program_input = session.writer.replace(writer);
     Sleeper {
         session,
