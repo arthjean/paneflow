@@ -882,7 +882,8 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
         held_repo,
         &["worktree", "add", "--detach", &path_s, &snapshot.head],
         ADD_DEADLINE,
-    )?;
+    )
+    .map_err(|error| said_when_made(held_path, error))?;
     let finish = || -> Result<(), String> {
         name_its_git_directory(&hold)?;
         keep_sparse_checkout(&hold, held_repo, held_path);
@@ -1803,7 +1804,8 @@ fn add_detached_worktree(
         held_repo,
         &["worktree", "add", "--detach", &path_s, sha],
         ADD_DEADLINE,
-    )?;
+    )
+    .map_err(|error| said_when_made(held_path, error))?;
     if let Err(e) = own_a_new_checkout(hold, repo_root, label) {
         let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
@@ -1840,7 +1842,13 @@ fn switch(checkout: &Path, target: &str, args: &[&str]) -> Result<(), String> {
     refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(target))?;
     let holds = hold_for_a_switch(checkout, target)?;
     let args = [&["switch", "--quiet"], args].concat();
-    run_git(holds[0].work_tree(), &args, ADD_DEADLINE).map(|_| ())
+    let checkout = holds[0].work_tree();
+    let before = checked_out_in(checkout);
+    let switched = run_git(checkout, &args, ADD_DEADLINE);
+    switched.map(|_| ()).map_err(|error| {
+        let told = said_when_switched(checkout, before);
+        told.map_or_else(|| error.clone(), |told| format!("{error}. {told}"))
+    })
 }
 
 pub fn switch_branch(
@@ -1852,8 +1860,21 @@ pub fn switch_branch(
     refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(branch))?;
     let holds = hold_for_a_switch(checkout, branch)?;
     let mut command = git(GitProfile::UserAction, ["switch", "--quiet", "--", branch]);
-    command.current_dir(holds[0].work_tree());
-    crate::command::run(command, deadline, output_cap).map_err(|error| error.to_string())
+    let checkout = holds[0].work_tree();
+    command.current_dir(checkout);
+    let before = checked_out_in(checkout);
+    let mut output =
+        crate::command::run(command, deadline, output_cap).map_err(|error| error.to_string())?;
+    if !output.status.success()
+        && let Some(told) = said_when_switched(checkout, before)
+    {
+        let ended = output.stderr.trim_ascii_end().len();
+        output.stderr.truncate(ended);
+        output
+            .stderr
+            .extend_from_slice(format!(". {told}\n").as_bytes());
+    }
+    Ok(output)
 }
 
 pub fn create_branch_here(
@@ -1864,7 +1885,37 @@ pub fn create_branch_here(
     validate_new_branch_name(repo_root, branch)?;
     let holds = hold_for_a_switch(worktree_path, "HEAD")?;
     let args = ["switch", "--quiet", "-c", branch];
-    run_git(holds[0].work_tree(), &args, ADD_DEADLINE).map(|_| ())
+    let checkout = holds[0].work_tree();
+    let before = checked_out_in(checkout);
+    let switched = run_git(checkout, &args, ADD_DEADLINE);
+    switched.map(|_| ()).map_err(|error| {
+        let told = said_when_switched(checkout, before);
+        told.map_or_else(|| error.clone(), |told| format!("{error}. {told}"))
+    })
+}
+
+fn said_when_made(worktree: &Path, error: String) -> String {
+    if !worktree.join(".git").is_file() {
+        return error;
+    }
+    format!(
+        "{error}. The worktree itself is made, and stays at {}. Only what runs after it failed",
+        worktree.display()
+    )
+}
+
+fn checked_out_in(checkout: &Path) -> Option<String> {
+    let git_dir = repo_git_dir(checkout)?;
+    pointers::read(&git_dir.join("HEAD")).ok()?
+}
+
+fn said_when_switched(checkout: &Path, before: Option<String>) -> Option<String> {
+    let now = checked_out_in(checkout).filter(|now| before.is_some_and(|before| before != *now))?;
+    let now = now.trim();
+    let now = now.strip_prefix("ref: refs/heads/").unwrap_or(now);
+    Some(format!(
+        "The switch itself is done: the folder is now on {now}. Only what runs after it failed"
+    ))
 }
 
 pub fn add_worktree(
@@ -1917,7 +1968,7 @@ pub(crate) fn add_held_worktree(
     if create_branch && let Some(base) = base {
         args.push(base);
     }
-    run_git(held_repo, &args, ADD_DEADLINE)?;
+    run_git(held_repo, &args, ADD_DEADLINE).map_err(|error| said_when_made(held_path, error))?;
     if let Err(e) = own_a_new_checkout(hold, repo_root, branch) {
         let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);

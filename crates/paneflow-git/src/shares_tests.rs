@@ -9,6 +9,9 @@ use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 #[path = "links_through_a_pane_tests.rs"]
 mod links_through_a_pane;
 
+#[path = "led_to_a_share_tests.rs"]
+mod led_to_a_share;
+
 #[path = "users_settings_tests.rs"]
 mod users_settings;
 

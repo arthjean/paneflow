@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use paneflow_process::{Launch, NoNetworkShares};
 
-use crate::hardening::{SettingsKept, Withheld};
+use crate::hardening::{Held, SettingsKept};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitProfile {
@@ -221,6 +221,12 @@ pub fn fetching_missing_objects(mut command: Command) -> Command {
     command
 }
 
+pub(crate) fn may_fetch(command: &Command) -> bool {
+    !command
+        .get_envs()
+        .any(|(key, value)| key == NO_LAZY_FETCH && value.is_some())
+}
+
 pub(crate) fn withhold_lazy_fetch(command: &mut Command) {
     command.env(NO_LAZY_FETCH, "1");
 }
@@ -275,6 +281,15 @@ pub fn record_spawn(command: &Command) {
     crate::counters::record_spawn(is_probe(command), subcommand);
 }
 
+pub(crate) fn args_of_the_subcommand(command: &Command) -> Vec<String> {
+    let args: Vec<&OsStr> = command.get_args().collect();
+    let after = subcommand_index(&args).map_or(args.len(), |at| at + 1);
+    args[after..]
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 pub(crate) fn subcommand_and_operation(command: &Command) -> [Option<String>; 2] {
     let args: Vec<&OsStr> = command.get_args().collect();
     let at = subcommand_index(&args);
@@ -299,14 +314,14 @@ fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_p
 
 fn withhold_commands_named_by_the_repository(
     command: &mut Command,
-) -> Result<(Option<Withheld>, SettingsKept), paneflow_process::ProcError> {
-    let (withheld, kept) = crate::hardening::withhold_repository_commands(command)?;
-    if withheld.is_none() {
+) -> Result<Held, paneflow_process::ProcError> {
+    let held = crate::hardening::withhold_repository_commands(command)?;
+    if held.withheld.is_none() {
         neutralize_repository_filters(command)?;
     }
     #[cfg(test)]
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeGit);
-    Ok((withheld, kept))
+    Ok(held)
 }
 
 pub fn keep_panes_out_of_the_settings_of(command: &mut Command) -> Result<SettingsKept, String> {
@@ -325,6 +340,8 @@ pub fn launch_where_a_pane_may_write(
     let kept = judged.keep_panes_out_of_the_settings_of(&mut command)?;
     let launch = if judged.is_reached() {
         without_network_shares(command)?
+    } else if judged.keeps_off_shares()? {
+        Launch::without_network_shares(command)
     } else {
         command.into()
     };
@@ -412,16 +429,19 @@ fn refuse_when_out_of_time() -> Result<(), paneflow_process::ProcError> {
     }
 }
 
-fn launch(
-    command: Command,
-    withheld: Option<&Withheld>,
-) -> Result<Launch, paneflow_process::ProcError> {
+fn launch(command: Command, held: Option<&Held>) -> Result<Launch, paneflow_process::ProcError> {
     refuse_when_out_of_time()?;
+    if held.is_some_and(Held::is_only_off_shares) {
+        return Ok(Launch::without_network_shares(command));
+    }
+    let withheld = held.and_then(|held| held.withheld.as_ref());
     if withheld.is_some() || NoNetworkShares::already_on_this_thread() {
         without_network_shares(command).map_err(|reason| {
             paneflow_process::ProcError::Refused(format!(
                 "{}, and {reason}",
-                withheld.map_or(crate::hardening::SANDBOX_REACHES_IT, Withheld::because)
+                withheld.map_or(crate::hardening::SANDBOX_REACHES_IT, |withheld| {
+                    withheld.because()
+                })
             ))
         })
     } else {
@@ -430,12 +450,10 @@ fn launch(
 }
 
 fn finished(
-    withheld: Option<Withheld>,
+    held: Held,
     mut output: paneflow_process::BoundedOutput,
 ) -> paneflow_process::BoundedOutput {
-    if let Some(withheld) = withheld {
-        withheld.finish(&mut output);
-    }
+    held.finish(&mut output);
     output
 }
 
@@ -515,6 +533,11 @@ fn query_filter_drivers(
     if let Some(dir) = cwd {
         query.current_dir(dir);
     }
+    let _refused = if NoNetworkShares::already_on_this_thread() {
+        None
+    } else {
+        crate::shares::refused_for_a_read(&query).map_err(paneflow_process::ProcError::Refused)?
+    };
     record_spawn(&query);
     let query = launch(query, None)?;
     let output =
@@ -743,11 +766,11 @@ pub fn run(
     stdout_cap: u64,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
+    let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
-    let command = launch(command, withheld.as_ref())?;
+    let command = launch(command, Some(&held))?;
     paneflow_process::run_with_timeout_keeping_stderr_tail(command, deadline, stdout_cap)
-        .map(|output| finished(withheld, output))
+        .map(|output| finished(held, output))
 }
 
 pub fn run_keeping_stdout_head(
@@ -756,11 +779,11 @@ pub fn run_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
+    let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
-    let command = launch(command, withheld.as_ref())?;
+    let command = launch(command, Some(&held))?;
     paneflow_process::run_with_timeout_keeping_stdout_head(command, deadline, stdout_cap)
-        .map(|(output, truncated)| (finished(withheld, output), truncated))
+        .map(|(output, truncated)| (finished(held, output), truncated))
 }
 
 pub fn run_feeding_stdin_keeping_stdout_head(
@@ -770,13 +793,13 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
+    let held = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
-    let command = launch(command, withheld.as_ref())?;
+    let command = launch(command, Some(&held))?;
     paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
         command, stdin, deadline, stdout_cap,
     )
-    .map(|(output, truncated)| (finished(withheld, output), truncated))
+    .map(|(output, truncated)| (finished(held, output), truncated))
 }
 
 pub fn no_hooks_path() -> &'static Path {

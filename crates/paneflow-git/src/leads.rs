@@ -14,6 +14,9 @@ use crate::program_text::{self, ProgramText, UNKNOWN};
 use crate::snapshot::PrivateFolder;
 use crate::work_tree::Way;
 
+#[path = "data_leads.rs"]
+pub(crate) mod data;
+
 const FILE_CAP: u64 = 16 * 1024 * 1024;
 
 const MOST_FILES: usize = 256;
@@ -128,6 +131,7 @@ fn role_of(entry: &Entry) -> Option<Role> {
 #[derive(Debug)]
 pub(crate) enum Lead {
     Into(PathBuf),
+    TooManyFolders(PathBuf),
     Named(String),
 }
 
@@ -139,6 +143,14 @@ impl std::fmt::Display for Lead {
                 write!(
                     out,
                     "{place} (close that pane, then trust its folder in Settings, Worktrees)"
+                )
+            }
+            Self::TooManyFolders(place) => {
+                let place = crate::work_tree::readable(&crate::work_tree::shown(place));
+                write!(
+                    out,
+                    "{place}, which holds too many folders to check (close that pane, then trust \
+                     its folder in Settings, Worktrees)"
                 )
             }
             Self::Named(key) => write!(
@@ -194,6 +206,7 @@ pub(crate) struct Search<'a> {
     held: HashMap<String, bool>,
     followed: HashMap<PathBuf, Option<PathBuf>>,
     copies: Option<Arc<PrivateFolder>>,
+    share: Option<PathBuf>,
     fetches_objects: bool,
     recurses: bool,
     has_submodules: bool,
@@ -218,6 +231,7 @@ impl<'a> Search<'a> {
             held: HashMap::new(),
             followed: HashMap::new(),
             copies: None,
+            share: None,
             fetches_objects: false,
             recurses: false,
             has_submodules: false,
@@ -226,10 +240,16 @@ impl<'a> Search<'a> {
 
     pub(crate) fn starts_from(&mut self, followed: &[(PathBuf, PathBuf)]) {
         for (path, real) in followed {
-            if !is_on_a_share(path) {
-                let real = (!is_on_a_share(real)).then(|| real.clone());
-                self.followed.insert(path.clone(), real);
+            if is_on_a_share(path) {
+                self.meets_a_share(path);
+                continue;
             }
+            let is_local = !is_on_a_share(real);
+            if !is_local {
+                self.meets_a_share(path);
+            }
+            self.followed
+                .insert(path.clone(), is_local.then(|| real.clone()));
         }
     }
 
@@ -248,6 +268,7 @@ impl<'a> Search<'a> {
             held: HashMap::new(),
             followed: self.followed.clone(),
             copies: None,
+            share: self.share.clone(),
             fetches_objects: self.fetches_objects,
             recurses: self.recurses,
             has_submodules: self.has_submodules,
@@ -802,6 +823,9 @@ impl<'a> Search<'a> {
         if is_the_null_device(path) {
             return Ok(None);
         }
+        if is_on_a_share(path) {
+            self.meets_a_share(path);
+        }
         let on_this_computer = drive_shared_by_this_computer(path);
         let path = on_this_computer.as_deref().unwrap_or(path);
         if is_on_a_share(path) {
@@ -851,6 +875,9 @@ impl<'a> Search<'a> {
             return Err(Lead::Into(path.to_path_buf()));
         }
         let real = (!is_on_a_share(&way.real)).then_some(way.real);
+        if real.is_none() {
+            self.meets_a_share(path);
+        }
         self.followed.insert(path.to_path_buf(), real.clone());
         Ok(real)
     }

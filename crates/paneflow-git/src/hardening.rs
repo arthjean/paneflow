@@ -12,8 +12,10 @@ use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
+use crate::leads::data::{Data, LeftOutOf};
 pub use crate::leads::says_a_filter_was_withheld;
 use crate::leads::{Search, UsersFiles, UsersSettings};
+use crate::left_out::LeftOut;
 use crate::pointers::{
     is_absent, is_on_a_share, is_the_null_device, is_there, place_named_in, place_of,
     refuse_if_a_pane_could_hide, refuse_shares_git_would_read, refused_unless_on_a_share,
@@ -33,6 +35,28 @@ const FILE_QUERY_STDOUT_CAP: u64 = 256 * 1024 * 1024;
 pub(crate) const SANDBOX_REACHES_IT: &str = "a sandboxed pane can write this repository";
 
 const WRITE_SUBMODULES: &[&str] = &["checkout", "read-tree", "reset", "restore", "switch"];
+
+const NEVER_ENTER_THE_WORK_TREE: &[&str] = &[
+    "branch",
+    "check-ref-format",
+    "clone",
+    "commit-tree",
+    "config",
+    "for-each-ref",
+    "init",
+    "ls-tree",
+    "merge-base",
+    "mktree",
+    "pr",
+    "rev-list",
+    "rev-parse",
+    "show-ref",
+    "symbolic-ref",
+    "update-ref",
+    "var",
+    "worktree",
+    "write-tree",
+];
 
 const CHECK_IGNORE: &str = "check-ignore";
 
@@ -278,6 +302,15 @@ impl<'a> Around<'a> {
         question.envs(crate::command::ANSWER_IN_ENGLISH.iter().copied());
     }
 
+    fn rules_kept_on_a_share(&self, root: &Path) -> Option<Vec<u8>> {
+        let ask = ["config", "--type=path", "--get", "core.excludesFile"];
+        let mut ask = git(GitProfile::Probe, ask);
+        self.give_to(&mut ask);
+        let places = crate::shares::UsersPlaces::by(|name| self.variable(name));
+        let [default, _] = &places.rules;
+        crate::left_out::rules_kept_on_a_share(default.as_deref(), ask, root)
+    }
+
     fn settings_of_the_user(&self) -> UsersFiles {
         let places = crate::shares::UsersPlaces::by(|name| self.variable(name));
         let has_no_system = self.variable("GIT_CONFIG_NOSYSTEM").is_some_and(|value| {
@@ -304,6 +337,21 @@ impl<'a> Around<'a> {
             rules: places.rules.into_iter().flatten().collect(),
         }
     }
+}
+
+fn share_it_comes_from(program: &Path, path: &OsStr) -> Option<PathBuf> {
+    if program.is_absolute() {
+        return is_on_a_share(program).then(|| program.to_path_buf());
+    }
+    let (shared, local): (Vec<PathBuf>, Vec<PathBuf>) =
+        std::env::split_paths(path).partition(|folder| is_on_a_share(folder));
+    let shared = shared.into_iter().next()?;
+    let _refused = refused_unless_on_a_share(Path::new(""));
+    let is_local = local.iter().any(|folder| {
+        let program = folder.join(program).with_extension("exe");
+        program.is_file()
+    });
+    (!is_local).then_some(shared)
 }
 
 fn default_variable(name: &str) -> Option<OsString> {
@@ -391,7 +439,12 @@ impl Repository {
         })
     }
 
-    fn judged_among(&self, folders: &[PathBuf], command: Option<&Command>) -> Judged {
+    fn judged_among(
+        &self,
+        folders: &[PathBuf],
+        command: Option<&Command>,
+        purpose: Purpose,
+    ) -> Judged {
         if folders.is_empty() {
             return Judged::default();
         }
@@ -420,7 +473,13 @@ impl Repository {
             let [subcommand, _] = crate::command::subcommand_and_operation(command);
             subcommand.as_deref() == Some("worktree")
         });
-        let holds_here = |condition: &str| self.is_included_when(condition, &around);
+        let is_local = match &reach {
+            Reach::Itself => true,
+            Reach::Outside { followed, .. } => followed
+                .iter()
+                .all(|(path, real)| !is_on_a_share(path) && !is_on_a_share(real)),
+        };
+        let holds_here = |condition: &str| self.is_included_when(condition, &around, is_local);
         let holds = |condition: &str| makes_a_git_directory || holds_here(condition);
         let variable = |name: &str| {
             let value = around.variable(name)?;
@@ -454,20 +513,96 @@ impl Repository {
             && search.updates_submodules()
         {
             because = own
-                .in_the_submodules_of(&git_dirs, work_tree)
+                .in_the_submodules_of(&git_dirs, work_tree.clone())
                 .err()
                 .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}"));
         }
+        let shares = if because.is_some() {
+            Shares::Kept
+        } else {
+            let data = (&*git_dirs, work_tree.as_deref());
+            self.shares_beside_a_pane(&mut search, data, &around, purpose)
+        };
         Judged {
             reached: because.map(|because| Reached {
                 because,
                 users: users.clone(),
             }),
             users,
+            shares,
         }
     }
 
-    fn is_included_when(&self, condition: &str, around: &Around<'_>) -> bool {
+    fn shares_beside_a_pane(
+        &self,
+        search: &mut Search<'_>,
+        (git_dirs, work_tree): (&[PathBuf], Option<&Path>),
+        around: &Around<'_>,
+        purpose: Purpose,
+    ) -> Shares {
+        if !cfg!(windows) || purpose == Purpose::OnlyToKnowWhoReachesIt {
+            return Shares::Kept;
+        }
+        let path = around.variable("PATH").unwrap_or_default();
+        let program = match around.command {
+            Some(command) => PathBuf::from(command.get_program()),
+            None => PathBuf::from("git"),
+        };
+        if let Some(folder) = share_it_comes_from(&program, &path) {
+            search.meets_a_share(&folder);
+        }
+        let [subcommand, _] = around
+            .command
+            .map_or([None, None], crate::command::subcommand_and_operation);
+        let subcommand = subcommand.as_deref().unwrap_or_default();
+        let data = Data {
+            git_dirs,
+            work_tree,
+            lists_worktrees: subcommand == "worktree",
+        };
+        search.finds_the_shares_near(&data);
+        if purpose == Purpose::ToRead && search.share_it_needs().is_none() {
+            return Shares::Withheld { lead: None };
+        }
+        let args = around
+            .command
+            .map(crate::command::args_of_the_subcommand)
+            .unwrap_or_default();
+        let needs_a_share = search.share_it_needs().is_some();
+        let left_out_of = |root: &Path| {
+            let git_dir = git_dirs
+                .iter()
+                .find(|git_dir| git_dir.join("HEAD").is_file());
+            let git_dir = git_dir.or(git_dirs.first());
+            let rules = needs_a_share.then(|| around.rules_kept_on_a_share(root));
+            let copies = crate::snapshot::PrivateFolder::for_settings();
+            let copy = rules.flatten().zip(copies.as_ref().ok());
+            let left_out = LeftOut {
+                root,
+                git_dir: git_dir.map_or(root, PathBuf::as_path),
+                prepare: &|question| around.give_to(question),
+                rules_of_the_user: copy.and_then(|(rules, copies)| copies.keep(&rules).ok()),
+            };
+            left_out.folders(subcommand, &args)
+        };
+        let enters = !NEVER_ENTER_THE_WORK_TREE.contains(&subcommand);
+        let left_out_of: Option<LeftOutOf<'_>> = enters.then_some(&left_out_of);
+        let Some(lead) = search.in_the_data(&data, left_out_of) else {
+            return Shares::Kept;
+        };
+        match search.share_it_needs() {
+            None => Shares::Withheld {
+                lead: Some(lead.to_string()),
+            },
+            Some(share) => Shares::Needed(format!(
+                "Git also needs {}, which is on a network share, and a sandboxed pane could choose \
+                 another share for it through {lead}",
+                crate::work_tree::readable(&crate::work_tree::shown(share))
+            )),
+        }
+    }
+
+    fn is_included_when(&self, condition: &str, around: &Around<'_>, is_local: bool) -> bool {
         const IN_A_REPOSITORY: &str = "gitdir:**";
         let ask = || -> Result<Vec<u8>, String> {
             let folder = crate::snapshot::PrivateFolder::for_settings()?;
@@ -495,6 +630,11 @@ impl Repository {
                 question.env("GIT_DIR", git_dir);
             }
             crate::command::record_spawn(&question);
+            let question = if is_local {
+                Launch::without_network_shares(question)
+            } else {
+                question.into()
+            };
             paneflow_process::run_with_timeout(
                 question,
                 CONFIG_QUERY_DEADLINE,
@@ -787,15 +927,51 @@ pub struct SettingsKept {
     _copies: Option<Arc<crate::snapshot::PrivateFolder>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    OnlyToKnowWhoReachesIt,
+    ToRead,
+    ToAct,
+}
+
+impl Purpose {
+    fn of(command: &Command) -> Self {
+        if is_probe(command) && !crate::command::may_fetch(command) {
+            Self::ToRead
+        } else {
+            Self::ToAct
+        }
+    }
+}
+
+#[derive(Default)]
+enum Shares {
+    #[default]
+    Kept,
+    Withheld {
+        lead: Option<String>,
+    },
+    Needed(String),
+}
+
 #[derive(Default)]
 pub(crate) struct Judged {
     reached: Option<Reached>,
     users: UsersSettings,
+    shares: Shares,
 }
 
 impl Judged {
     pub(crate) fn is_reached(&self) -> bool {
         self.reached.is_some()
+    }
+
+    pub(crate) fn keeps_off_shares(&self) -> Result<bool, String> {
+        match &self.shares {
+            Shares::Kept => Ok(false),
+            Shares::Withheld { .. } => Ok(true),
+            Shares::Needed(why_not) => Err(why_not.clone()),
+        }
     }
 
     pub(crate) fn keep_panes_out_of_the_settings_of(
@@ -813,27 +989,39 @@ impl Judged {
 }
 
 pub fn is_restricted(cwd: &Path, folders: &[PathBuf]) -> bool {
-    Repository::at(cwd).judged_among(folders, None).is_reached()
+    Repository::at(cwd)
+        .judged_among(folders, None, Purpose::OnlyToKnowWhoReachesIt)
+        .is_reached()
 }
 
 pub(crate) fn a_sandbox_reaches(folder: &Path) -> bool {
     reached_from_a_sandbox(&Repository::at(folder)).is_some()
 }
 
+pub(crate) fn reads_without_shares(folder: &Path) -> Result<bool, String> {
+    let judged = judged(&Repository::at(folder), None, Purpose::ToRead);
+    Ok(judged.is_reached() || judged.keeps_off_shares()?)
+}
+
+pub(crate) fn asks_without_shares(question: &Command) -> Result<bool, String> {
+    let repository = Repository::named_by(question);
+    judged(&repository, Some(question), Purpose::ToRead).keeps_off_shares()
+}
+
 fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
-    judged(repository, None).reached
+    judged(repository, None, Purpose::OnlyToKnowWhoReachesIt).reached
 }
 
 pub(crate) fn judged_for(command: &Command, folder: &Path) -> Judged {
-    judged(&Repository::at(folder), Some(command))
+    judged(&Repository::at(folder), Some(command), Purpose::ToAct)
 }
 
-fn judged(repository: &Repository, command: Option<&Command>) -> Judged {
+fn judged(repository: &Repository, command: Option<&Command>, purpose: Purpose) -> Judged {
     let Some(home) = home() else {
         return Judged::default();
     };
     match paneflow_home::sandboxed_folders_in(&home) {
-        Ok(folders) => repository.judged_among(&folders, command),
+        Ok(folders) => repository.judged_among(&folders, command, purpose),
         Err(error) => {
             log::warn!("git: {error}");
             let because = format!("Paneflow has to assume that {SANDBOX_REACHES_IT} ({error})");
@@ -842,7 +1030,7 @@ fn judged(repository: &Repository, command: Option<&Command>) -> Judged {
                     because,
                     users: UsersSettings::default(),
                 }),
-                users: UsersSettings::default(),
+                ..Judged::default()
             }
         }
     }
@@ -867,19 +1055,58 @@ impl Withheld {
     }
 }
 
-pub(crate) fn withhold_repository_commands(
-    command: &mut Command,
-) -> Result<(Option<Withheld>, SettingsKept), ProcError> {
+pub(crate) struct Held {
+    pub withheld: Option<Withheld>,
+    without_shares: Option<(Option<String>, crate::shares::SharesRefused)>,
+    _kept: SettingsKept,
+}
+
+impl Held {
+    pub(crate) fn is_only_off_shares(&self) -> bool {
+        self.without_shares.is_some()
+    }
+
+    pub(crate) fn finish(self, output: &mut paneflow_process::BoundedOutput) {
+        if let Some((Some(lead), _)) = &self.without_shares
+            && !output.status.success()
+        {
+            let ended = output.stderr.trim_ascii_end().len();
+            output.stderr.truncate(ended);
+            let reason = format!(
+                " (Paneflow kept Git off network shares, because {SANDBOX_REACHES_IT} through \
+                 {lead})\n"
+            );
+            output.stderr.extend_from_slice(reason.as_bytes());
+        }
+        if let Some(withheld) = self.withheld {
+            withheld.finish(output);
+        }
+    }
+}
+
+pub(crate) fn withhold_repository_commands(command: &mut Command) -> Result<Held, ProcError> {
     let repository = Repository::named_by(command);
-    let judged = judged(&repository, Some(command));
+    let judged = judged(&repository, Some(command), Purpose::of(command));
     let kept = judged
         .keep_panes_out_of_the_settings_of(command)
         .map_err(ProcError::Refused)?;
+    let without_shares = match judged.shares {
+        Shares::Kept => None,
+        Shares::Needed(why_not) => return Err(ProcError::Refused(why_not)),
+        Shares::Withheld { lead } => {
+            let refused = crate::shares::refused_here().map_err(ProcError::Refused)?;
+            Some((lead, refused))
+        }
+    };
     let withheld = judged
         .reached
         .map(|reached| withheld_from(command, &repository, reached))
         .transpose()?;
-    Ok((withheld, kept))
+    Ok(Held {
+        withheld,
+        without_shares,
+        _kept: kept,
+    })
 }
 
 fn withheld_from(
@@ -1304,7 +1531,7 @@ pub(crate) struct KnownRepository {
 
 pub(crate) fn known_repository(folder: &Path) -> Result<KnownRepository, String> {
     let repository = Repository::at(folder);
-    let users = judged(&repository, None).users;
+    let users = judged(&repository, None, Purpose::OnlyToKnowWhoReachesIt).users;
     if let Some(failure) = users.failure {
         return Err(failure);
     }

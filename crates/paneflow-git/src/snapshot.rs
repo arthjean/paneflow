@@ -536,6 +536,10 @@ impl PrivateFolder {
         Ok(kept)
     }
 
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub(crate) fn keep(&self, contents: &[u8]) -> Result<PathBuf, String> {
         let number = self.kept.fetch_add(1, Ordering::Relaxed);
         let file = self.folder.join(number.to_string());

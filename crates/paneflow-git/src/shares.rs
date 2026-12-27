@@ -14,6 +14,10 @@ const QUESTION_DEADLINE: Duration = crate::command::time_allowed(Duration::from_
 
 const SETTINGS_CAP: u64 = 4 * 1024 * 1024;
 
+const LISTING_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(60));
+
+const LISTING_CAP: u64 = 256 * 1024 * 1024;
+
 const NAMES_ANOTHER_FILE: &[&[u8]] = &[b"include", b"excludesfile", b"attributesfile"];
 
 pub struct SharesRefused {
@@ -31,12 +35,17 @@ pub fn refuse_indirect_shares(path: &Path) -> Result<Option<SharesRefused>, Stri
 pub fn refused_where_a_pane_writes(folder: &Path) -> Result<Option<SharesRefused>, String> {
     if cfg!(windows)
         && (NoNetworkShares::already_on_this_thread()
-            || crate::hardening::a_sandbox_reaches(folder))
+            || crate::hardening::reads_without_shares(folder)?)
     {
         refused_here().map(Some)
     } else {
         Ok(None)
     }
+}
+
+pub(crate) fn refused_for_a_read(question: &Command) -> Result<Option<SharesRefused>, String> {
+    let is_refused = cfg!(windows) && crate::hardening::asks_without_shares(question)?;
+    is_refused.then(refused_here).transpose()
 }
 
 pub(crate) fn refused_here() -> Result<SharesRefused, String> {
@@ -223,6 +232,28 @@ pub(crate) fn answer_to(question: Command) -> Result<BoundedOutput, ProcError> {
     crate::command::record_spawn(&question);
     let question = Launch::without_network_shares(question);
     paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
+}
+
+pub(crate) fn answer_with_shares(question: Command) -> Result<BoundedOutput, ProcError> {
+    crate::command::record_spawn(&question);
+    paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
+}
+
+pub(crate) fn answer_without_shares(
+    question: Command,
+    stdin: Vec<u8>,
+) -> Option<(Vec<u8>, Option<i32>)> {
+    crate::command::record_spawn(&question);
+    let question = Launch::without_network_shares(question);
+    let (answer, is_cut) = paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
+        question,
+        stdin,
+        LISTING_DEADLINE,
+        LISTING_CAP,
+    )
+    .inspect_err(|error| log::warn!("git: ignored folders are not known: {error}"))
+    .ok()?;
+    (!is_cut).then(|| (answer.stdout, answer.status.code()))
 }
 
 fn refuse_if_kept_there(file: &Path) -> Result<(), String> {
