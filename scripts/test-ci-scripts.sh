@@ -2033,6 +2033,54 @@ crate_licenses_cases() {
     "$repo/scripts/require-crate-licenses.sh" x86_64-unknown-linux-gnu --relay
 }
 
+vendored_repo() {
+  local dir="$WORK/vendored/$1" patch="$2" name="${3:-copied}"
+  mkdir -p "$dir/vendor/copy"
+  printf '[package]\nname = "%s"\nversion = "1.2.3"\n' "$name" > "$dir/vendor/copy/Cargo.toml"
+  printf '[workspace]\n%s\n' "$patch" > "$dir/Cargo.toml"
+  touch "$dir/Cargo.lock" "$dir/deny-vendored.toml"
+  printf '%s' "$dir"
+}
+
+vendored_advisories_cases() {
+  local bin="$WORK/vendored-bin"
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\ncat "$3"\nexit "${FAKE_DENY_STATUS:-0}"\n' > "$bin/cargo"
+  chmod +x "$bin/cargo"
+  local check=(env PATH="$bin:$PATH" "$ROOT/scripts/check-vendored-advisories.sh")
+  local entry='copied = { path = "vendor/copy" }' dir index
+  local audited='^copied = "=1\.2\.3"$' refused='vendor/copy: no advisory check knows where copied 1\.2\.3 comes from'
+
+  dir="$(vendored_repo crates-io "[patch.crates-io]
+$entry")"
+  expect "a crate vendored from crates.io is audited at its published version" 0 "$audited" "${check[@]}" "$dir"
+  expect "an advisory against a vendored crate fails" 1 "" env FAKE_DENY_STATUS=1 "${check[@]}" "$dir"
+  dir="$(vendored_repo both "[patch.crates-io]
+$entry
+[patch.\"https://github.com/zed-industries/zed\"]
+$entry")"
+  expect "a copy that replaces both crates.io and a Git source is audited" 0 "$audited" "${check[@]}" "$dir"
+  for index in https://github.com/rust-lang/crates.io-index{,/,.git,.git/} https://GitHub.com/rust-lang/crates.io-index; do
+    dir="$(vendored_repo index "[patch.\"$index\"]
+$entry")"
+    expect "a crate vendored under $index is audited" 0 "$audited" "${check[@]}" "$dir"
+  done
+  dir="$(vendored_repo git "[patch.\"https://github.com/zed-industries/zed\"]
+gpui_linux = { path = \"vendor/copy\" }" gpui_linux)"
+  expect "a known copy from Git is listed as not audited" 0 "vendor/copy: NOT audited, gpui_linux 1\.2\.3 is copied from Git" "${check[@]}" "$dir"
+  dir="$(vendored_repo known-url "[patch.\"https://github.com/zed-industries/zed\"]
+$entry")"
+  expect "an unknown crate under a known Git repository fails" 1 "$refused" "${check[@]}" "$dir"
+  dir="$(vendored_repo unknown-git "[patch.\"https://example.com/upstream\"]
+$entry")"
+  expect "a crate vendored from an unknown Git repository fails" 1 "$refused" "${check[@]}" "$dir"
+  dir="$(vendored_repo undeclared "")"
+  expect "a vendored crate without a declared origin fails" 1 "$refused" "${check[@]}" "$dir"
+  dir="$(vendored_repo registry "[patch.elsewhere]
+$entry")"
+  expect "a crate vendored from another registry fails" 1 "$refused" "${check[@]}" "$dir"
+}
+
 test_slice() {
   local dir="$1" slice="$2" name
   shift 2
@@ -2179,6 +2227,7 @@ rust_cache_prune_cases
 cache_budget_cases
 powershell_retry_cases
 crate_licenses_cases
+vendored_advisories_cases
 test_slices_cases
 required_jobs_cases
 bwrap_sandbox_cases

@@ -80,6 +80,7 @@ jobs:
               - '**/Cargo.toml'
               - 'Cargo.lock'
               - 'deny.toml'
+              - 'deny-vendored.toml'
               - '.github/workflows/run_tests.yml'
             release_packaging:
               - '.github/workflows/release.yml'
@@ -282,6 +283,9 @@ jobs:
 
       - name: cargo deny check advisories licenses sources
         run: cargo deny --frozen check --disable-fetch advisories licenses sources
+
+      - name: Check the advisories of the vendored crates
+        run: scripts/ci-retry-network.sh scripts/check-vendored-advisories.sh
 
       - name: Generate the crate licenses of every shipping target
         env:

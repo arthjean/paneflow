@@ -37,7 +37,7 @@ Install nextest with `cargo install cargo-nextest --locked` if needed. If
 |---|---|
 | Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.4) |
 | Dependencies change | `cargo deny check advisories licenses sources` |
-| `vendor/` changes | `cargo fmt --all --check` |
+| `vendor/` changes | `cargo fmt --all --check` and `bash scripts/check-vendored-advisories.sh`, which audits the copies that `deny.toml` cannot see, with its exceptions in `deny-vendored.toml` |
 | CI scripts change | `bash scripts/test-ci-scripts.sh` on Linux or macOS. On Windows it takes minutes: leave it to CI |
 | Build inputs or CI path filters change | `bash scripts/check-ci-filter-coverage.sh` |
 | `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (set `GH_TOKEN` for online audits) |

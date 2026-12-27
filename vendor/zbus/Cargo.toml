@@ -14,10 +14,10 @@
 # - src/lib.rs no longer includes the README, which is left out with the
 #   published tests, benches, examples and dev-dependencies.
 # cargo-deny matches an advisory only to a crate that comes from a registry, so
-# it no longer checks this copy: read https://rustsec.org/packages/zbus.html
-# when you touch it. Drop this copy once accesskit_unix, ashpd, oo7 and
-# notify-rust are all on zbus 6.9.0 or later
-# (https://github.com/AccessKit/accesskit/issues/881).
+# scripts/check-vendored-advisories.sh checks the published 5.19.0 instead, and
+# deny-vendored.toml ignores the advisory above. Drop this copy and that
+# exception once accesskit_unix, ashpd, oo7 and notify-rust are all on zbus
+# 6.9.0 or later (https://github.com/AccessKit/accesskit/issues/881).
 
 [package]
 edition = "2024"
