@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{self, Read};
+use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use paneflow_host::drawn::{Screen, ScreenEvent, ScreenSize, Waited};
 use paneflow_host::host::SessionAppearance;
@@ -14,6 +14,7 @@ use paneflow_plugin::protocol::{
     TerminalEvent, TerminalOpen, TerminalSize, Theme,
 };
 use paneflow_wire::bytes::EndCode as ClientEnd;
+use paneflow_wire::inbox::{Inbox, InboxLimits};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -22,8 +23,10 @@ use crate::surface_types::SurfaceStream;
 use super::{control::Connection, plugin_text};
 
 const AT_ONCE: usize = 128;
-const MAX_HANDSHAKE: usize = 512;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(400);
+const HANDSHAKE: InboxLimits = InboxLimits {
+    line_bytes: 512,
+    patience: Duration::from_millis(400),
+};
 const POLL: Duration = Duration::from_millis(40);
 
 struct Offer {
@@ -49,34 +52,14 @@ impl Book {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn accept(&self, mut stream: TcpStream) -> io::Result<()> {
-        stream.set_nonblocking(false)?;
-        let started = Instant::now();
-        let mut line = Vec::new();
-        loop {
-            let left = HANDSHAKE_TIMEOUT
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            stream.set_read_timeout(Some(left))?;
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            if byte == *b"\n" {
-                break;
-            }
-            if line.len() >= MAX_HANDSHAKE {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            line.push(byte[0]);
-        }
-        let key: StreamKey = serde_json::from_slice(&line)?;
+    fn open(&self, line: &[u8], stream: TcpStream) -> io::Result<()> {
+        let key: StreamKey = serde_json::from_slice(line)?;
         let mut pending = self.pending();
         let id = key.header.stream_id;
         if pending.offers.get(&id).is_some_and(|offer| {
             offer.key.header.block_id == key.header.block_id && offer.key.token == key.token
         }) && let Some(offer) = pending.offers.remove(&id)
         {
-            stream.set_read_timeout(None)?;
             let _ = offer.deliver.try_send(Channel::from_local_stream(stream)?);
         }
         Ok(())
@@ -91,8 +74,8 @@ pub(super) struct Data {
 impl Data {
     pub fn listen() -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
+        let mut inbox = Inbox::new(listener, HANDSHAKE)?;
         let book = Arc::new(Book {
             next: AtomicU64::new(1),
             pending: Mutex::default(),
@@ -105,15 +88,14 @@ impl Data {
                     if book.pending().closed {
                         break;
                     }
-                    match listener.accept() {
-                        Ok((socket, _)) => {
-                            let _ = book.accept(socket);
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            drop(book);
-                            std::thread::sleep(POLL);
-                        }
-                        Err(_) => break,
+                    let Ok(opened) = inbox.turn() else { break };
+                    if opened.is_empty() {
+                        drop(book);
+                        std::thread::sleep(inbox.pause());
+                        continue;
+                    }
+                    for (line, stream) in opened {
+                        let _ = book.open(&line, stream);
                     }
                 }
             })?;
@@ -477,5 +459,21 @@ mod tests {
         data.stop();
         assert!(pending.channel.recv_timeout(DATA_TIMEOUT).is_err());
         assert!(data.offer("after shutdown").is_err());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_plugin_connects_its_channel_while_other_connections_stay_silent() {
+        let data = Data::listen().unwrap();
+        let opening = data.offer("drawn").unwrap();
+        let silent: Vec<_> = (0..100)
+            .map(|_| TcpStream::connect(data.address()).unwrap())
+            .collect();
+        let mut client = Channel::connect(data.address(), &opening.key).unwrap();
+        client.bytes(b"a drawing").unwrap();
+        let mut channel = opening.channel.recv_timeout(DATA_TIMEOUT).unwrap();
+        let packet = channel.recv().unwrap();
+        assert!(matches!(packet, Some(Packet::Bytes(bytes)) if bytes == b"a drawing"));
+        drop(silent);
     }
 }

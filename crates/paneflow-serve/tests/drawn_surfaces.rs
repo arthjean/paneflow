@@ -476,6 +476,23 @@ fn a_drawing_that_fails_or_falls_over_says_so_and_a_key_starts_it_again() {
 }
 
 #[test]
+fn a_drawing_that_failed_is_shown_again_once_its_type_is_replaced() {
+    let bench = Bench::open();
+    let (link, _events) = bench.client();
+    let shown = bench.show(&link, "roster");
+    let session = &shown.session;
+    for failing_key in ["!", "ctrl-p"] {
+        shows(&link, session, "> Ada");
+        press(&link, session, failing_key);
+        shows(&link, session, "Press a key to start again.");
+        bench.withdraw();
+        shows(&link, session, "The roster crashed.");
+        bench.offer_again();
+    }
+    shows(&link, session, "> Ada");
+}
+
+#[test]
 fn a_stuck_drawing_holds_nothing_else_and_draws_the_last_size_and_colors_once_free() {
     let bench = Bench::open();
     let (link, _events) = bench.client();

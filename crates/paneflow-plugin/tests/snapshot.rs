@@ -9,7 +9,7 @@ use serde_json::json;
 #[test]
 fn the_plugin_protocol_snapshot_matches_the_codec_and_messages() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/plugin-v1.json");
-    let documentation = json!({
+    let mut documentation = json!({
         "revision": {"min": API_MIN, "max": API_MAX, "data": DATA_REVISION, "delegation": DELEGATION_REVISION},
         "control": {"encoding": "utf-8 json per newline", "maximum_payload_bytes": MAX_FRAME},
         "snapshot_errors": {
@@ -23,6 +23,7 @@ fn the_plugin_protocol_snapshot_matches_the_codec_and_messages() {
         },
         "schema": schemars::schema_for!(Protocol),
     });
+    documentation.sort_all_objects();
     let rendered = serde_json::to_string_pretty(&documentation).unwrap() + "\n";
     if std::env::var("PANEFLOW_PLUGIN_SNAPSHOT").as_deref() == Ok("write") {
         std::fs::write(&path, &rendered).unwrap();

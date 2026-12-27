@@ -7,6 +7,7 @@ pub mod departure;
 mod endpoint;
 pub mod error;
 pub mod http;
+pub mod inbox;
 pub mod link;
 mod memory;
 pub mod mux;

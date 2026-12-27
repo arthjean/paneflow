@@ -116,7 +116,7 @@ impl Vm {
         let table = lua.create_table().map_err(display)?;
         let declared = surfaces.clone();
         let register = lua
-            .create_function(move |_, spec: Table| {
+            .create_function(move |_, (_, spec): (Table, Table)| {
                 let name: String = spec.raw_get("name")?;
                 if name.is_empty()
                     || name.contains('.')
@@ -130,8 +130,20 @@ impl Vm {
                 Ok(true)
             })
             .map_err(display)?;
-        table.set("surface_type", register).map_err(display)?;
+        let surface_type = crate::plugins::callable(&lua, register).map_err(display)?;
         let server_call = Rc::new(RefCell::new(None));
+        let current = Rc::clone(&server_call);
+        let deadline = Rc::clone(&soft);
+        let list = lua
+            .create_function(move |lua, args: Value| {
+                match describe_surface(&current, &deadline, "surface_type.list", args) {
+                    Ok(result) => Ok(MultiValue::from_iter([crate::json::to_lua(lua, &result)?])),
+                    Err(error) => crate::api::failure(lua, &error),
+                }
+            })
+            .map_err(display)?;
+        surface_type.set("list", list).map_err(display)?;
+        table.set("surface_type", surface_type).map_err(display)?;
         let current = Rc::clone(&server_call);
         let deadline = Rc::clone(&soft);
         let call = lua

@@ -294,9 +294,13 @@ impl ScreenHandle {
 
     pub fn interrupt(&self) {
         self.line.change(|state| {
-            if !state.is_over_for(self.run, self.drawing) {
+            if state.closed || state.run != self.run || state.drawing != self.drawing {
+                return;
+            }
+            if state.phase == Phase::Running {
                 state.drawing += 1;
             }
+            state.restart_asked = true;
         });
     }
 }
@@ -314,6 +318,7 @@ impl Screen {
         let mut state = self.line.state();
         if !state.is_over(self.run) {
             state.drawing += 1;
+            state.restart_asked = false;
         }
         Self {
             line: Arc::clone(&self.line),
@@ -902,6 +907,36 @@ mod tests {
             .unwrap();
         bench.shows("typed by a program");
         bench.returned.recv_timeout(DEADLINE).unwrap();
+    }
+
+    #[test]
+    fn interrupting_a_drawing_starts_its_program_again_even_after_it_failed() {
+        for interrupted_first in [false, true] {
+            let (handles, handle) = channel();
+            let (go, gone) = channel::<()>();
+            let (handles, gone) = (Mutex::new(handles), Mutex::new(gone));
+            let attempts = AtomicUsize::new(0);
+            let bench = Bench::start(patient(), move |screen| {
+                if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+                    screen.write(b"drawn again").unwrap();
+                    return Ok(());
+                }
+                handles.lock().unwrap().send(screen.handle()).unwrap();
+                gone.lock().unwrap().recv().unwrap();
+                Err("a mistake in the module".into())
+            });
+            let drawing = handle.recv_timeout(DEADLINE).unwrap();
+            if interrupted_first {
+                drawing.interrupt();
+                go.send(()).unwrap();
+            } else {
+                go.send(()).unwrap();
+                bench.shows("Press a key to start again.");
+                drawing.interrupt();
+            }
+            bench.shows("drawn again");
+            bench.returned.recv_timeout(DEADLINE).unwrap();
+        }
     }
 
     #[test]

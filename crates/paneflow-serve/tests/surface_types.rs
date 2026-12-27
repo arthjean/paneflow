@@ -941,13 +941,13 @@ fn the_list_describes_the_terminal_and_the_document_with_their_schemas() {
 }
 
 #[test]
-fn terminal_launch_options_are_discoverable_by_the_previous_api_revision() {
+fn terminal_launch_options_are_discoverable_by_the_api_revision_before_them() {
     let bench = Bench::open();
     let mut current = bench.client();
     let mut previous = Client::connect_revision(
         &bench.endpoint(),
         "before-terminal-launch-options",
-        paneflow_api::history::API_REVISION - 1,
+        paneflow_api::history::TERMINAL_LAUNCH_OPTIONS_REVISION - 1,
     )
     .unwrap();
     let options = |client: &mut Client| {

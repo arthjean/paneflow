@@ -371,7 +371,7 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-fn callable(lua: &Lua, call: Function) -> mlua::Result<Table> {
+pub(crate) fn callable(lua: &Lua, call: Function) -> mlua::Result<Table> {
     let metatable = lua.create_table()?;
     metatable.set("__call", call)?;
     let table = lua.create_table()?;

@@ -3685,7 +3685,7 @@ paneflow.surface.status = function(params) end
 ---@field host_id? string
 ---@field types table[]
 
----List the types of surface the server can create, with their variants, options, methods, events and interfaces.
+---List the types of surface the server can create, with their variants, options, methods, events and interfaces. A Lua plugin module cannot read this list: there it returns nil, a message and a code.
 ---@param params paneflow.surface_type.list.params?
 ---@return paneflow.surface_type.list.result? result
 ---@return string? message

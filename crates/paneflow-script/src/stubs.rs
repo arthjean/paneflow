@@ -46,10 +46,16 @@ const SAID_TO_DIRECT_CLIENTS_AND_IN_LUA: &[(&str, &str)] = &[
     ("or a surface.list alias", "or surface_id alone"),
 ];
 
-const ONLY_IN_LUA: &[(&str, &str)] = &[(
-    "surface.list",
-    "Each surface_id is the number the layout gives it. In init.lua and in client scripts, sessions the layout does not hold are left out; agent.snapshot still lists them. paneflow do keeps them, without a surface_id, and can call session.list.",
-)];
+const ONLY_IN_LUA: &[(&str, &str)] = &[
+    (
+        "surface_type.list",
+        "A Lua plugin module cannot read this list: there it returns nil, a message and a code.",
+    ),
+    (
+        "surface.list",
+        "Each surface_id is the number the layout gives it. In init.lua and in client scripts, sessions the layout does not hold are left out; agent.snapshot still lists them. paneflow do keeps them, without a surface_id, and can call session.list.",
+    ),
+];
 
 fn in_lua(text: &str) -> String {
     SAID_TO_DIRECT_CLIENTS_AND_IN_LUA

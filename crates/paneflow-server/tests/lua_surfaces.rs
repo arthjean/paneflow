@@ -812,6 +812,54 @@ fn a_lua_module_can_only_describe_its_own_surface_during_a_call() {
 }
 
 #[test]
+fn a_lua_module_that_asks_for_the_surface_types_is_refused_and_keeps_working() {
+    let (home, _) = setup(
+        r#"
+        local list = paneflow.surface_type.list
+        local value, reason, code = paneflow.surface_type.list()
+        local loading = { given = value ~= nil, reason = reason, code = code }
+        paneflow.surface_type {
+            name = 'curious',
+            draw = function(self, frame) frame:print(1, 1, 'still drawn') end,
+            methods = { types = function()
+                local value, reason, code = list({})
+                return { loading = loading, given = value ~= nil, reason = reason, code = code }
+            end },
+        }
+    "#,
+    );
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    until("the curious plugin", || {
+        let plugin = list_plugin(&mut client);
+        assert!(plugin["last_error"].is_null(), "{plugin}");
+        plugin["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "curious.plain");
+    let session_id = session(&mut client, surface);
+    shown(&mut client, &session_id, "still drawn");
+    let answer = call(
+        &mut client,
+        "surface.call",
+        json!({"surface_id": surface, "method": "types"}),
+    );
+    assert_eq!(
+        answer,
+        json!({
+            "loading": {
+                "given": false, "code": -32000,
+                "reason": "no authenticated surface call is active",
+            },
+            "given": false, "code": -32601,
+            "reason": "only surface.describe of this block is available during the call",
+        })
+    );
+    client.close();
+    stop_server(server);
+}
+
+#[test]
 fn a_lua_surface_invokes_only_configured_actions_until_its_caller_or_view_closes() {
     let (home, _) = setup(
         r#"
@@ -2225,6 +2273,36 @@ fn a_lua_surface_draws_takes_input_reloads_and_retains_its_state() {
     let mut client = connect(home.path());
     let restored = session(&mut client, surface);
     shown(&mut client, &restored, "> Linus edited");
+    client.close();
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_surface_whose_drawing_failed_is_drawn_again_by_the_corrected_module() {
+    const BROKEN: &str = "paneflow.surface_type { name = 'mended', draw = function(self, frame) error('a mistake') end }";
+    let (home, module) = setup(BROKEN);
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    until("the Lua plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "mended.plain");
+    let session_id = session(&mut client, surface);
+    for round in 0..5 {
+        shown(&mut client, &session_id, "a mistake");
+        let mended = format!("mended {round}");
+        std::fs::write(
+            &module,
+            BROKEN.replace(
+                "error('a mistake')",
+                &format!("frame:print(1, 1, '{mended}')"),
+            ),
+        )
+        .unwrap();
+        shown(&mut client, &session_id, &mended);
+        std::fs::write(&module, BROKEN).unwrap();
+    }
     client.close();
     stop_server(server);
 }

@@ -180,7 +180,7 @@ fn send_and_send_key_choose_the_named_pane_without_implicitly_submitting() {
     }
 
     let mut hello = paneflow_wire::link::LinkHello::new("cli", "old test client", "1");
-    let old = paneflow_api::history::API_REVISION - 1;
+    let old = paneflow_api::history::KEY_ACTIONS_REVISION - 1;
     hello.history = paneflow_api::history::History::new(old, old, Vec::new()).unwrap();
     let endpoint = server.endpoint();
     let (link, _events) =
@@ -199,6 +199,12 @@ fn send_and_send_key_choose_the_named_pane_without_implicitly_submitting() {
         )
         .unwrap();
     assert_eq!(link.revision(), Some(old));
+    let released = link.call(
+        "surface.send_keystroke",
+        json!({"session":session,"keystroke":"p","action":"release"}),
+        Duration::from_secs(10),
+    );
+    assert!(released.is_err(), "{released:?}");
     assert_eq!(pressed["sent"], true);
     result(
         home,
