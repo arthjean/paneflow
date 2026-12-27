@@ -78,7 +78,9 @@ impl OwnerLock {
                     std::thread::sleep(LOCK_RETRY);
                 }
                 Err(TryLockError::WouldBlock) => return Err(OwnerLockError::Held(path)),
-                Err(TryLockError::Error(error)) => return Err(OwnerLockError::Io(error)),
+                Err(TryLockError::Error(error)) => {
+                    return Err(OwnerLockError::Io(naming("lock", &path, &error)));
+                }
             }
         }
     }
@@ -183,7 +185,9 @@ impl<'a> BootstrapLock<'a> {
                 Err(TryLockError::WouldBlock) => {
                     return Err(BootstrapError::BootstrapBusy(path));
                 }
-                Err(TryLockError::Error(error)) => return Err(BootstrapError::Lock(error)),
+                Err(TryLockError::Error(error)) => {
+                    return Err(BootstrapError::Lock(naming("lock", &path, &error)));
+                }
             }
         }
     }
@@ -191,16 +195,16 @@ impl<'a> BootstrapLock<'a> {
 
 fn open_lock_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|error| naming("create", parent, &error))?;
     }
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    paneflow_home::open_lock_file(path).map_err(|error| naming("open", path, &error))
+}
+
+fn naming(action: &str, path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("cannot {action} {}: {error}", path.display()),
+    )
 }
 
 #[derive(Debug)]
@@ -448,7 +452,7 @@ pub enum BootstrapError {
     Service(String),
     #[error("the host bootstrap lock {0} stayed busy; another controller is still starting a host")]
     BootstrapBusy(PathBuf),
-    #[error("cannot take the host bootstrap lock: {0}")]
+    #[error("cannot take a lock of the state home: {0}")]
     Lock(io::Error),
     #[error("the controller executable {0} has no parent directory")]
     NoControllerDirectory(PathBuf),

@@ -151,8 +151,10 @@ pub(crate) fn assemble(
     owner_lock_wait: Duration,
 ) -> Result<RunningWorker, WorkerError> {
     let home = host.home();
-    std::fs::create_dir_all(paneflow_home::serve_dir_in(home))
-        .map_err(|error| WorkerError::Storage(error.to_string()))?;
+    let folder = paneflow_home::serve_dir_in(home);
+    std::fs::create_dir_all(&folder).map_err(|error| {
+        WorkerError::Storage(format!("cannot create {}: {error}", folder.display()))
+    })?;
     let owner = OwnerLock::acquire_at(
         &paneflow_home::serve_owner_lock_path_in(home),
         owner_lock_wait,

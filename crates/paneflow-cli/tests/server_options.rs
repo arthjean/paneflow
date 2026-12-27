@@ -530,3 +530,127 @@ fn the_timeout_flag_applies_to_the_handshake_and_a_waiting_request() {
     assert!(said(&waiting).contains("(timeout)"), "{}", said(&waiting));
     server.stop();
 }
+
+#[cfg(windows)]
+mod a_home_an_administrator_made {
+    use super::*;
+    use std::path::PathBuf;
+
+    const ADMINISTRATORS: &str = "*S-1-5-32-544";
+    const SYSTEM: &str = "*S-1-5-18";
+    const CREATOR: &str = "*S-1-3-0";
+    const USERS: &str = "*S-1-5-32-545";
+
+    fn icacls(path: &Path, changes: &[String]) {
+        let changed = Command::new("icacls.exe")
+            .arg(path)
+            .args(changes)
+            .output()
+            .unwrap();
+        assert!(changed.status.success(), "{changed:?}");
+    }
+
+    struct Home {
+        folder: tempfile::TempDir,
+    }
+
+    impl Home {
+        fn on_a_server_drive() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let home = Self { folder };
+            let folders = [
+                home.path(),
+                paneflow_home::host_dir_in(&home.path()),
+                paneflow_home::server_dir_in(&home.path()),
+            ];
+            for made in folders {
+                std::fs::create_dir(&made).unwrap();
+                icacls(
+                    &made,
+                    &[
+                        "/inheritance:r".into(),
+                        "/grant".into(),
+                        format!("{ADMINISTRATORS}:(OI)(CI)F"),
+                        format!("{SYSTEM}:(OI)(CI)F"),
+                        format!("{CREATOR}:(OI)(CI)(IO)F"),
+                        format!("{USERS}:(OI)(CI)RX"),
+                        format!("{USERS}:(CI)(AD,WD)"),
+                    ],
+                );
+            }
+            home
+        }
+
+        fn path(&self) -> PathBuf {
+            self.folder.path().join("home")
+        }
+
+        fn made_by_another(&self, name: &str, granted: &[String]) -> PathBuf {
+            let file = self.path().join(name);
+            std::fs::write(&file, b"").unwrap();
+            let access = ["/inheritance:r".into(), "/grant".into()];
+            icacls(&file, &[&access, granted].concat());
+            file
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = Command::new("icacls.exe")
+                .arg(self.path())
+                .args(["/reset", "/T", "/C", "/Q"])
+                .output();
+        }
+    }
+
+    #[test]
+    fn opens_for_a_server_without_administrator_rights() {
+        let home = Home::on_a_server_drive();
+        for lock in [
+            "host/owner.lock",
+            "host/bootstrap.lock",
+            "server/publish.lock",
+        ] {
+            home.made_by_another(
+                lock,
+                &[
+                    format!("{ADMINISTRATORS}:F"),
+                    format!("{SYSTEM}:F"),
+                    format!("{USERS}:RX"),
+                ],
+            );
+        }
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        succeeded(&path, &["host", "start"]);
+        assert!(runs(&path));
+        let mut client = client(&path);
+        client
+            .call("session.create", shell_running(&path, "exit"))
+            .unwrap();
+        let again = run(&path, &["host", "start", "--json"]);
+        let again: Value = serde_json::from_slice(&again.stdout).unwrap();
+        assert_eq!(again["started"], false, "{again}");
+    }
+
+    #[test]
+    fn names_the_file_that_stays_refused() {
+        let home = Home::on_a_server_drive();
+        let refused = home.made_by_another("host\\owner.lock", &[format!("{SYSTEM}:F")]);
+        let mut server = Command::new(
+            Path::new(crate::paneflow_executable()).with_file_name("paneflow-server.exe"),
+        );
+        let answer = server
+            .arg("--home")
+            .arg(home.path())
+            .arg("serve")
+            .output()
+            .unwrap();
+        assert_eq!(answer.status.code(), Some(1), "{answer:?}");
+        assert!(
+            said(&answer).contains(&refused.display().to_string()),
+            "{}",
+            said(&answer)
+        );
+    }
+}

@@ -71,13 +71,7 @@ fn verify(path: &Path, expected: &str) -> Result<(), String> {
 
 fn publication_lock(root: &Path) -> Result<fs::File, String> {
     let path = root.join("publish.lock");
-    let file = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(at(&path))?;
+    let file = paneflow_home::open_lock_file(&path).map_err(at(&path))?;
     file.lock().map_err(at(&path))?;
     Ok(file)
 }

@@ -517,13 +517,14 @@ impl SessionHost {
         endpoint: &Path,
         timings: HostTimings,
     ) -> Result<Arc<Self>, HostError> {
-        std::fs::create_dir_all(paneflow_home::host_sessions_dir_in(home))
-            .map_err(|e| HostError::Storage(format!("cannot create the host directory: {e}")))?;
-        std::fs::create_dir_all(paneflow_home::host_session_data_root_in(home)).map_err(|e| {
-            HostError::Storage(format!(
-                "cannot create the host session data directory: {e}"
-            ))
-        })?;
+        for folder in [
+            paneflow_home::host_sessions_dir_in(home),
+            paneflow_home::host_session_data_root_in(home),
+        ] {
+            std::fs::create_dir_all(&folder).map_err(|error| {
+                HostError::Storage(format!("cannot create {}: {error}", folder.display()))
+            })?;
+        }
         let owner =
             OwnerLock::acquire(home, timings.owner_lock_wait).map_err(|error| match error {
                 OwnerLockError::Held(_) => HostError::OwnerBusy(error.to_string()),
@@ -1031,13 +1032,14 @@ impl SessionHost {
 
     fn write_instance_record(&self) -> Result<(), HostError> {
         let path = paneflow_home::host_instance_record_path_in(&self.home);
+        let shown = path.display().to_string();
         let json = crate::bootstrap::instance_record_json(&self.identity, self.identity.pid)
             .map_err(|e| HostError::Storage(e.to_string()))?;
         self.persistence
             .run_exclusive(self.timings.critical_write_deadline, move || {
                 write_atomically(&path, &json).map_err(|e| e.to_string())
             })?
-            .map_err(|e| HostError::Storage(format!("cannot write the instance record: {e}")))
+            .map_err(|e| HostError::Storage(format!("cannot write {shown}: {e}")))
     }
 
     pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {

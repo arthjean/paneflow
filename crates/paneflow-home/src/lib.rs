@@ -34,8 +34,9 @@ pub use places::{
     is_the_same_folder, strip_verbatim_prefix,
 };
 pub use read::{
-    create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,
-    read_regular_capped, read_regular_string_capped, secure_home_dir, too_large,
+    create_private_dir_all, not_regular_file, open_for_reading, open_lock_file,
+    open_regular_for_reading, read_regular_capped, read_regular_string_capped, secure_home_dir,
+    too_large,
 };
 pub use sandboxed::{
     keep_sandboxed_folder, record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in,
