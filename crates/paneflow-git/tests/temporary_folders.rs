@@ -28,6 +28,7 @@ fn give_a_run_its_folder(temporary: &Path) -> PathBuf {
             .unwrap_or_else(|| panic!("no {name} in {variables}"))
     };
     assert_eq!(named("TMP="), named("TEMP="));
+    assert!(named("PANEFLOW_HOME=").starts_with(named("TMP=")));
     named("TMP=")
 }
 
@@ -68,5 +69,11 @@ fn tests_under_nextest_leave_their_files_in_the_folder_of_their_run() {
         Some(RUNS.as_ref()),
         "{} outlives the run",
         made.path().display()
+    );
+    let home = paneflow_home::paneflow_home().unwrap();
+    assert!(
+        home.starts_with(run),
+        "{} is not the run's own home",
+        home.display()
     );
 }

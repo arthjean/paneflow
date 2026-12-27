@@ -18,4 +18,5 @@ foreach ($folder in Get-ChildItem -LiteralPath $runs -Directory) {
 $run = (Get-Process -Id $PID).Parent
 $temporary = Join-Path $runs "$($run.Id)-$($run.StartTime.Ticks)"
 $null = New-Item -ItemType Directory -Force -Path $temporary
-Add-Content -LiteralPath $env:NEXTEST_ENV -Value "TMP=$temporary", "TEMP=$temporary"
+$stateHome = Join-Path $temporary 'home'
+Add-Content -LiteralPath $env:NEXTEST_ENV -Value "TMP=$temporary", "TEMP=$temporary", "PANEFLOW_HOME=$stateHome"
