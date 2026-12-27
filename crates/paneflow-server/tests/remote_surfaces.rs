@@ -87,12 +87,17 @@ fn wait_within<T>(what: &str, patience: Duration, mut ready: impl FnMut() -> Opt
     }
 }
 
-fn name_the_far_address(from: &mut TcpStream, to: &mut TcpStream, names: (&str, &str)) {
-    let mut request = Vec::new();
+fn read_head(from: &mut TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
     let mut byte = [0_u8; 1];
-    while !request.ends_with(b"\r\n\r\n") && matches!(from.read(&mut byte), Ok(1)) {
-        request.push(byte[0]);
+    while !head.ends_with(b"\r\n\r\n") && matches!(from.read(&mut byte), Ok(1)) {
+        head.push(byte[0]);
     }
+    head
+}
+
+fn name_the_far_address(from: &mut TcpStream, to: &mut TcpStream, names: (&str, &str)) {
+    let request = read_head(from);
     let request = String::from_utf8_lossy(&request).replace(names.0, names.1);
     let _ = to.write_all(request.as_bytes());
 }
@@ -148,6 +153,24 @@ fn claim_an_older_server(from: &mut TcpStream, to: &mut TcpStream, newest: u32) 
     let _ = to.write_all(&frame);
 }
 
+fn relay(
+    mut near: TcpStream,
+    mut far: TcpStream,
+    names: (String, String),
+    newest: Option<u32>,
+    heard: Option<Heard>,
+) {
+    let (back, to_near) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+    std::thread::spawn(move || {
+        name_the_far_address(&mut near, &mut far, (&names.0, &names.1));
+        if let Some(newest) = newest {
+            claim_an_older_server(&mut near, &mut far, newest);
+        }
+        copy(near, far, None);
+    });
+    std::thread::spawn(move || copy(back, to_near, heard));
+}
+
 fn overheard(address: String) -> (String, Heard) {
     let (address, heard, _) = relayed(address, None);
     (address, heard)
@@ -172,30 +195,101 @@ fn relayed_while(
     let answers = Arc::clone(&heard);
     let named = shown.clone();
     std::thread::spawn(move || {
-        for mut near in listener.incoming().flatten() {
+        for near in listener.incoming().flatten() {
             let mut active = kept.lock().unwrap();
             if offline.load(Ordering::Acquire) {
                 continue;
             }
-            let Ok(mut far) = TcpStream::connect(&address) else {
+            let Ok(far) = TcpStream::connect(&address) else {
                 continue;
             };
-            let (back, to_far) = (far.try_clone().unwrap(), near.try_clone().unwrap());
             active.push(near.try_clone().unwrap());
             drop(active);
-            let answers = Arc::clone(&answers);
             let names = (named.clone(), address.clone());
-            std::thread::spawn(move || {
-                name_the_far_address(&mut near, &mut far, (&names.0, &names.1));
-                if let Some(newest) = newest {
-                    claim_an_older_server(&mut near, &mut far, newest);
-                }
-                copy(near, far, None);
-            });
-            std::thread::spawn(move || copy(back, to_far, Some(answers)));
+            relay(near, far, names, newest, Some(Arc::clone(&answers)));
         }
     });
     (shown, heard, open)
+}
+
+fn asks_for_a_stream(near: &TcpStream) -> bool {
+    const START: &[u8] = b"GET /api/data";
+    let mut start = [0_u8; START.len()];
+    loop {
+        match near.peek(&mut start) {
+            Ok(read) if (1..START.len()).contains(&read) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(read) => return start[..read] == *START,
+            Err(_) => return false,
+        }
+    }
+}
+
+fn busy_for_the_second_stream(address: String) -> (String, Cut, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let named = shown.clone();
+    let (streams, refused) = (Cut::default(), Arc::new(AtomicBool::new(false)));
+    let (kept, answered) = (Arc::clone(&streams), Arc::clone(&refused));
+    std::thread::spawn(move || {
+        let mut seen = 0;
+        for mut near in listener.incoming().flatten() {
+            if asks_for_a_stream(&near) {
+                seen += 1;
+                if seen == 2 {
+                    read_head(&mut near);
+                    let busy = b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n";
+                    near.write_all(busy).unwrap();
+                    answered.store(true, Ordering::Release);
+                    continue;
+                }
+                kept.lock().unwrap().push(near.try_clone().unwrap());
+            }
+            let Ok(far) = TcpStream::connect(&address) else {
+                continue;
+            };
+            relay(near, far, (named.clone(), address.clone()), None, None);
+        }
+    });
+    (shown, streams, refused)
+}
+
+fn cutting_every_resumed_stream(address: String) -> (String, Cut, Arc<Mutex<Vec<Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shown = listener.local_addr().unwrap().to_string();
+    let named = shown.clone();
+    let (streams, asked_at) = (Cut::default(), Arc::<Mutex<Vec<Instant>>>::default());
+    let (kept, asked) = (Arc::clone(&streams), Arc::clone(&asked_at));
+    std::thread::spawn(move || {
+        for near in listener.incoming().flatten() {
+            let Ok(far) = TcpStream::connect(&address) else {
+                continue;
+            };
+            let heard = Heard::default();
+            if asks_for_a_stream(&near) {
+                let mut asked = asked.lock().unwrap();
+                asked.push(Instant::now());
+                let stream = near.try_clone().unwrap();
+                if asked.len() == 1 {
+                    kept.lock().unwrap().push(stream);
+                } else {
+                    let heard = Arc::clone(&heard);
+                    std::thread::spawn(move || {
+                        wait_for("the answer to a resumed stream", || {
+                            let heard = heard.lock().unwrap();
+                            let head = heard.windows(4).position(|end| end == b"\r\n\r\n")?;
+                            (heard.len() > head + 4).then_some(())
+                        });
+                        let _ = stream.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+            let names = (named.clone(), address.clone());
+            relay(near, far, names, None, Some(heard));
+        }
+    });
+    (shown, streams, asked_at)
 }
 
 fn tickets_in(heard: &[u8]) -> Vec<String> {
@@ -1288,6 +1382,259 @@ fn check_far_screen_after_restart(cut_first: bool) {
             result => panic!("unexpected end of the near terminal stream: {result:?}"),
         },
     );
+}
+
+#[test]
+fn a_far_shell_that_starts_slowly_after_a_restart_keeps_its_near_terminal() {
+    let (near, mut far) = (Machine::start(&[]), Machine::listening());
+    let far_address = far.address();
+    let listen = format!("tcp://{far_address}");
+    let gate = far.home.path().join("slow-shell");
+    let (address, heard, _) = relayed(far_address, None);
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    client.open_workspace(near.home.path());
+    let created = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for("the far shell to be held", || {
+                gate.exists().then(|| std::fs::remove_file(&gate).unwrap())
+            });
+        });
+        client.call(
+            "surface.create",
+            json!({"variant": "terminal.shell", "host": host, "options": {
+                "cwd": far.home.path(),
+                "env": {"PANEFLOW_TEST_SPAWN_GATE": gate},
+            }}),
+        )
+    });
+    let remote = far.sessions()[0]["session"].clone();
+    let mut stream = client.follow(&created["session"]);
+    shows(&mut stream, ">");
+
+    Client::of(&far).call("server.stop", json!({}));
+    let child = far.server.child.take().unwrap();
+    assert!(stop_child(far.home.path(), child));
+    heard.lock().unwrap().clear();
+    far.server = serve(
+        far.home.path(),
+        &server_executable(),
+        &["--restore", "--allow-anonymous", "--extra-listen", &listen],
+    );
+    wait_for("the far shell to be held again", || {
+        gate.exists().then_some(())
+    });
+    wait_for(
+        "the near server to ask for the shell that still starts",
+        || {
+            String::from_utf8_lossy(&heard.lock().unwrap())
+                .contains("has no terminal data to offer")
+                .then_some(())
+        },
+    );
+    client.type_in(&created["session"], "echo typed-while-it-starts");
+    shows(&mut stream, "input_lost");
+    std::fs::remove_file(&gate).unwrap();
+    wait_for("the near terminal to show its far shell again", || {
+        assert!(
+            is_live(&near, &created["session"]),
+            "the near terminal gave up: {}",
+            client.typed_in(&created)
+        );
+        is_live(&far, &remote).then(|| client.type_in(&created["session"], "echo typed-again"));
+        client
+            .typed_in(&created)
+            .contains("typed-again")
+            .then_some(())
+    });
+    assert!(is_live(&far, &remote));
+    assert!(!client.typed_in(&created).contains("typed-while-it-starts"));
+}
+
+#[test]
+fn a_password_typed_for_a_stopped_far_program_never_reaches_the_shell_that_follows() {
+    let (near, mut far) = (Machine::start(&[]), Machine::listening());
+    let far_address = far.address();
+    let listen = format!("tcp://{far_address}");
+    let (address, _, _) = relayed(far_address, None);
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &address, far.home.path());
+    let remote = far.sessions()[0]["session"].clone();
+    client.type_in(
+        &created["session"],
+        if cfg!(windows) {
+            "cmd /c \"set /p secret=Pass^word:\""
+        } else {
+            "printf 'Pass%s:' word; read secret"
+        },
+    );
+    shows(&mut client.follow(&created["session"]), "Password:");
+
+    Client::of(&far).call("server.stop", json!({}));
+    let child = far.server.child.take().unwrap();
+    assert!(stop_child(far.home.path(), child));
+    client.type_in(&created["session"], "hunter2");
+    far.server = serve(
+        far.home.path(),
+        &server_executable(),
+        &["--restore", "--allow-anonymous", "--extra-listen", &listen],
+    );
+    wait_for("the near terminal to reach the shell that follows", || {
+        is_live(&far, &remote).then(|| client.type_in(&created["session"], "echo a-new-line"));
+        client
+            .typed_in(&created)
+            .contains("a-new-line")
+            .then_some(())
+    });
+    let mut far_client = Client::of(&far);
+    for shown in [
+        client.typed_in(&created),
+        far_client.typed_in(&json!({"session": remote})),
+    ] {
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
+}
+
+#[test]
+fn everything_that_waited_behind_a_lost_paste_is_lost_with_it_and_told_once() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &address, far.home.path());
+    let mut stream = client.follow(&created["session"]);
+    shows(&mut stream, ">");
+    {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+    let part = base64_of(&[b' '; 32 * 1024]);
+    for _ in 0..56 {
+        client.call(
+            "session.input",
+            json!({"session": created["session"], "data": part}),
+        );
+    }
+    client.type_in(&created["session"], "echo behind-the-paste");
+    shows(&mut stream, "input_lost");
+    offline.store(false, Ordering::Release);
+    wait_for("the far shell to take keys again", || {
+        client.type_in(&created["session"], "echo typed-later");
+        client
+            .typed_in(&created)
+            .contains("typed-later")
+            .then_some(())
+    });
+    assert!(!client.typed_in(&created).contains("behind-the-paste"));
+    let mut told_again = false;
+    let mut scanner = InbandScanner::new(stream.nonce());
+    while let StreamRead::Bytes(bytes) = stream.read(Duration::from_secs(1)) {
+        told_again |= scanner.feed(&bytes).iter().any(
+            |piece| matches!(piece, Piece::Message(message) if message["type"] == "input_lost"),
+        );
+    }
+    assert!(!told_again);
+}
+
+#[test]
+fn keys_typed_during_a_cut_reach_the_same_far_program_once_and_in_order() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, open) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let created = client.call(
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": host, "options": {"cwd": far.home.path()}}),
+    );
+    shows(&mut client.follow(&created["session"]), ">");
+    {
+        let mut active = open.lock().unwrap();
+        offline.store(true, Ordering::Release);
+        for connection in active.drain(..) {
+            let _ = connection.shutdown(Shutdown::Both);
+        }
+    }
+    wait_for("the near server to notice the cut", || {
+        client
+            .surfaces(workspace)
+            .iter()
+            .any(|shown| shown["availability"]["reason"] == "remote_connection_lost")
+            .then_some(())
+    });
+    for part in ["echo first-", "second-", "third"] {
+        let data = base64_of(part.as_bytes());
+        client.call(
+            "session.input",
+            json!({"session": created["session"], "data": data}),
+        );
+    }
+    offline.store(false, Ordering::Release);
+    client.type_in(&created["session"], "");
+    let shown = wait_for("the keys typed during the cut", || {
+        let shown = client.typed_in(&created);
+        (shown.matches("first-second-third").count() >= 2).then_some(shown)
+    });
+    assert_eq!(shown.matches("first-second-third").count(), 2, "{shown}");
+}
+
+#[test]
+fn a_busy_answer_to_a_reconnecting_stream_leaves_the_far_shell_running() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let (address, streams, refused) = busy_for_the_second_stream(far.address());
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &address, far.home.path());
+    let remote = far.sessions()[0]["session"].clone();
+    client.type_in(&created["session"], "echo before-the-cut");
+    shows(&mut client.follow(&created["session"]), "before-the-cut");
+
+    for stream in streams.lock().unwrap().drain(..) {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    wait_for("the busy answer", || {
+        refused.load(Ordering::Acquire).then_some(())
+    });
+    client.type_in(&created["session"], "echo after-the-busy-answer");
+    wait_for("the near terminal to follow its far shell again", || {
+        assert!(
+            is_live(&near, &created["session"]),
+            "the near terminal gave up: {}",
+            client.typed_in(&created)
+        );
+        client
+            .typed_in(&created)
+            .contains("after-the-busy-answer")
+            .then_some(())
+    });
+    assert!(is_live(&far, &remote));
+}
+
+#[test]
+fn a_stream_that_is_cut_as_soon_as_it_resumes_is_asked_for_later_each_time() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let (address, streams, asked_at) = cutting_every_resumed_stream(far.address());
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &address, far.home.path());
+    client.type_in(&created["session"], "echo before-the-cut");
+    shows(&mut client.follow(&created["session"]), "before-the-cut");
+
+    for stream in streams.lock().unwrap().drain(..) {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    let asked = wait_for("the near server to ask four more times", || {
+        let asked = asked_at.lock().unwrap();
+        (asked.len() >= 5).then(|| asked.clone())
+    });
+    let waited = asked[4] - asked[1];
+    assert!(
+        waited >= Duration::from_millis(250 + 500 + 1000),
+        "asked four times in {waited:?}"
+    );
+    assert!(is_live(&near, &created["session"]));
 }
 
 fn far_workspaces(machine: &Machine) -> usize {

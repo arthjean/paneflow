@@ -362,6 +362,7 @@ pub(crate) enum Barrier {
     ProgramAdmitted,
     StopCommit,
     ShutdownSnapshot,
+    StreamOffer,
     ManifestPersist,
     HookPublish,
     RowPublish,
@@ -737,7 +738,7 @@ impl SessionHost {
     }
 
     #[cfg(test)]
-    fn barrier(&self, point: Barrier) {
+    pub(crate) fn barrier(&self, point: Barrier) {
         let hook = self
             .barrier
             .lock()

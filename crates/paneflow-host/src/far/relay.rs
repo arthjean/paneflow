@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::{CALL_TIMEOUT, CLOSE_TIMEOUT, Far, REMOTE_SURFACES_REVISION, Relaying, Task, lock};
+use super::{
+    CALL_TIMEOUT, CLOSE_TIMEOUT, Far, Loss, REMOTE_SURFACES_REVISION, Relaying, Task, Typed, lock,
+};
 use crate::host::{CellSize, SessionAppearance};
 
 const TYPED_AT_ONCE: usize = 32 * 1024;
@@ -21,6 +23,12 @@ pub(super) fn start(far: &Arc<Far>) -> std::io::Result<()> {
             drop(relaying);
         })
         .map(drop)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Awaited,
+    Bounded,
 }
 
 struct Relay {
@@ -78,7 +86,7 @@ impl Relay {
             }
             if let Some(task) = outbox.tasks.pop_front() {
                 if let Task::Input(typed) = &task {
-                    outbox.typed -= typed.len();
+                    outbox.typed -= typed.bytes.len();
                     self.far.changed.notify_all();
                 }
                 return Some(task);
@@ -101,8 +109,16 @@ impl Relay {
                     self.look = Some(appearance);
                     self.paint();
                 }
-                Task::Clear => self.tell("session.clear_history", json!({})),
-                Task::Reset => self.tell("session.reset", json!({})),
+                Task::Clear { program } => {
+                    self.call(
+                        None,
+                        "session.clear_history",
+                        json!({"generation": program}),
+                    );
+                }
+                Task::Reset { program } => {
+                    self.call(None, "session.reset", json!({"generation": program}));
+                }
                 Task::End { close_remote: true } => break,
                 Task::End {
                     close_remote: false,
@@ -131,10 +147,26 @@ impl Relay {
         Some(until.saturating_duration_since(now)).filter(|left| !left.is_zero())
     }
 
-    fn call(&self, client: Option<&str>, method: &str, mut payload: Value) -> bool {
+    fn call(&self, client: Option<&str>, method: &str, payload: Value) -> bool {
+        self.call_by(
+            Instant::now() + CALL_TIMEOUT,
+            Start::Awaited,
+            client,
+            method,
+            payload,
+        )
+    }
+
+    fn call_by(
+        &self,
+        mut give_up_at: Instant,
+        start: Start,
+        client: Option<&str>,
+        method: &str,
+        mut payload: Value,
+    ) -> bool {
         let machine = &self.far.machine;
         payload["session"] = json!(self.far.remote.session);
-        let give_up_at = Instant::now() + CALL_TIMEOUT;
         loop {
             let Some(left) = self.time_left(give_up_at) else {
                 log::warn!("paneflow-host: {} gives up {method}", machine.label);
@@ -149,6 +181,17 @@ impl Relay {
                 Err(error) if error.is_capacity_refusal() && machine.is_connected() => {
                     std::thread::sleep(BUSY_RETRY);
                 }
+                Err(error)
+                    if crate::client::legacy_code(&error)
+                        == crate::protocol::ERR_LAUNCH_PENDING
+                        && lock(&self.far.outbox).exit.is_none() =>
+                {
+                    if start == Start::Awaited {
+                        give_up_at = Instant::now() + CALL_TIMEOUT;
+                        self.lose_late_input();
+                    }
+                    std::thread::sleep(BUSY_RETRY);
+                }
                 Err(error) => {
                     log::debug!("paneflow-host: {} on {}: {error}", method, machine.label);
                     return false;
@@ -157,14 +200,65 @@ impl Relay {
         }
     }
 
-    fn tell(&self, method: &str, payload: Value) {
-        self.call(None, method, payload);
+    fn type_in(&self, typed: &Typed) {
+        for part in typed.bytes.chunks(TYPED_AT_ONCE) {
+            let waits_from = if self.far.machine.is_connected() {
+                Instant::now()
+            } else {
+                typed.at
+            };
+            let data = base64::engine::general_purpose::STANDARD.encode(part);
+            let delivered = typed.program == self.far.program()
+                && self.call_by(
+                    waits_from + CALL_TIMEOUT,
+                    Start::Bounded,
+                    None,
+                    "session.input",
+                    json!({"generation": typed.program, "data": data}),
+                );
+            if !delivered {
+                self.lose_input_of(typed.program, typed.by_the_user);
+                return;
+            }
+        }
     }
 
-    fn type_in(&self, typed: &[u8]) {
-        for part in typed.chunks(TYPED_AT_ONCE) {
-            let data = base64::engine::general_purpose::STANDARD.encode(part);
-            self.tell("session.input", json!({"data": data}));
+    fn lose_late_input(&self) {
+        let late = lock(&self.far.outbox)
+            .tasks
+            .iter()
+            .find_map(|task| match task {
+                Task::Input(typed) => Some((typed.program, typed.at)),
+                _ => None,
+            })
+            .filter(|(_, at)| at.elapsed() >= CALL_TIMEOUT);
+        if let Some((program, _)) = late {
+            self.lose_input_of(program, false);
+        }
+    }
+
+    fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
+        let mut outbox = lock(&self.far.outbox);
+        let mut dropped = 0;
+        outbox.tasks.retain(|task| match task {
+            Task::Input(typed) if typed.program == program => {
+                dropped += typed.bytes.len();
+                by_the_user |= typed.by_the_user;
+                false
+            }
+            _ => true,
+        });
+        outbox.typed -= dropped;
+        let shown = by_the_user && !outbox.ending && outbox.exit.is_none();
+        outbox.lost = Some(Loss {
+            program,
+            found_at: Instant::now(),
+            told: by_the_user,
+        });
+        drop(outbox);
+        self.far.changed.notify_all();
+        if shown {
+            self.far.tell_lost_input();
         }
     }
 

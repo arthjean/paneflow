@@ -7,6 +7,7 @@ use paneflow_api::client_key::{ClientKey, KeyAction};
 use super::SessionInner;
 
 pub(super) const TYPING_PAUSE: Duration = Duration::from_secs(1);
+pub(super) const NO_LOSS_COUNT_YET: u64 = u64::MAX;
 
 #[derive(Default)]
 pub(super) struct TypingGap {

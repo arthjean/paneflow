@@ -312,16 +312,23 @@ fn seal(
 }
 
 impl Session {
-    pub(super) fn replace_remote_screen(&mut self, snapshot: &[u8]) -> bool {
-        if self.far.is_none() || self.completed || self.stop.is_some() {
+    pub(super) fn replace_remote_screen(&mut self, screen: &crate::far::Screen) -> bool {
+        let Some(far) = self
+            .far
+            .clone()
+            .filter(|_| !self.completed && self.stop.is_none())
+        else {
             return false;
-        }
+        };
         let restored = window_size(self.cols, self.rows, self.cell)
             .map_err(|error| error.to_string())
             .and_then(|size| {
-                self.rest
-                    .setup
-                    .remote_terminal(snapshot, size, self.cell, self.appearance.as_ref())
+                self.rest.setup.remote_terminal(
+                    &screen.snapshot,
+                    size,
+                    self.cell,
+                    self.appearance.as_ref(),
+                )
             });
         let terminal = match restored {
             Ok(terminal) => terminal,
@@ -339,6 +346,7 @@ impl Session {
         self.images = ImageRelay::default();
         self.unsent_replies.clear();
         self.terminal = Some(terminal);
+        far.shows_program(screen.program);
         self.shared.stream.invalidate_screen();
         true
     }

@@ -8,9 +8,9 @@ const WITNESS: &[u8] = b"WITNESS";
 pub(super) struct Sleeper {
     session: Session,
     _messages: Receiver<Message>,
-    pub(super) replies: Receiver<Vec<u8>>,
+    pub(super) replies: SentInput,
     unread: Arc<Shared>,
-    _program_input: Option<Sender<Vec<u8>>>,
+    _program_input: Option<Sender<PtyInput>>,
 }
 
 impl std::ops::Deref for Sleeper {
@@ -67,7 +67,7 @@ fn sleeper_as(room: &Arc<SleepRoom>, change: impl FnOnce(&mut SpawnSpec)) -> Sle
     Sleeper {
         session,
         _messages: messages,
-        replies,
+        replies: SentInput(replies),
         unread,
         _program_input: program_input,
     }

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,10 @@ use serde_json::{Map, Value, json};
 use crate::agent::AgentEvent;
 use crate::data_stream::{StreamMessage, TERMINAL_SUBPROTOCOL, read_snapshot};
 use crate::host::{CellSize, CreatedSession, HostError, SessionAppearance, SessionHost};
-use crate::protocol::{ERR_CONFLICT, ERR_HOST_UNREACHABLE, ERR_INTERNAL, ERR_INVALID_PARAMS};
+use crate::protocol::{
+    ERR_BUSY, ERR_CONFLICT, ERR_HOST_UNREACHABLE, ERR_INTERNAL, ERR_INVALID_PARAMS,
+    ERR_LAUNCH_PENDING, ERR_SHUTTING_DOWN,
+};
 use crate::ssh::Questions;
 use crate::worker_lane::ERR_NOT_FOUND;
 
@@ -55,6 +58,15 @@ pub(crate) fn told(reason: &str) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn may_answer_later(error: &LinkError) -> bool {
+    error.is_capacity_refusal()
+        || error.is_caller_undecided()
+        || matches!(
+            crate::client::legacy_code(error),
+            ERR_BUSY | ERR_LAUNCH_PENDING | ERR_SHUTTING_DOWN
+        )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -701,11 +713,32 @@ impl Machine {
         }
     }
 
+    fn call_while_it_starts(&self, method: &str, payload: Value) -> Result<Value, FarError> {
+        self.link
+            .call(method, payload, CALL_TIMEOUT)
+            .map_err(|error| {
+                if may_answer_later(&error) {
+                    FarError::unreachable(format!("{}: {}", self.label, error.message))
+                } else {
+                    FarError::answered(&self.label, error)
+                }
+            })
+    }
+
+    fn running_program(&self, session: &str) -> Result<u64, FarError> {
+        const METHOD: &str = "session.inspect";
+        let known = self.call_while_it_starts(METHOD, json!({"session": session}))?;
+        known["generation"].as_u64().ok_or_else(|| {
+            FarError::unreachable(format!(
+                "{} did not say which program its terminal runs",
+                self.label
+            ))
+        })
+    }
+
     fn follow(&self, session: &str) -> Result<DataStream, FarError> {
-        let issued = self.call(
-            "data.connect",
-            json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL}),
-        )?;
+        let asked = json!({"session": session, "subprotocol": TERMINAL_SUBPROTOCOL});
+        let issued = self.call_while_it_starts("data.connect", asked)?;
         let ticket = issued["ticket"]
             .as_str()
             .and_then(Ticket::decode)
@@ -724,12 +757,19 @@ impl Machine {
         })
     }
 
-    fn open_screen(&self, session: &str) -> Result<(Opened, Vec<u8>), FarError> {
+    fn open_screen(&self, session: &str) -> Result<(Opened, Screen), FarError> {
+        let program = self.running_program(session)?;
         let mut stream = self.follow(session)?;
         let (snapshot, pending) =
             read_snapshot(&mut stream, CALL_TIMEOUT, &|| !self.is_connected())
                 .map_err(|error| FarError::unreachable(format!("{}: {error}", self.label)))?;
-        Ok((Opened { stream, pending }, snapshot))
+        if self.running_program(session)? != program {
+            return Err(FarError::unreachable(format!(
+                "{} started another program while its screen was read",
+                self.label
+            )));
+        }
+        Ok((Opened { stream, pending }, Screen { program, snapshot }))
     }
 
     fn end(&self, remote: &Remote, retry: bool) -> bool {
@@ -874,19 +914,40 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Task {
-    Input(Vec<u8>),
+    Input(Typed),
     Size(u16, u16, CellSize),
     Owner(Option<String>),
     Appearance(SessionAppearance),
-    Clear,
-    Reset,
+    Clear { program: u64 },
+    Reset { program: u64 },
     End { close_remote: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Typed {
+    pub(crate) program: u64,
+    pub(crate) at: Instant,
+    pub(crate) by_the_user: bool,
+    pub(crate) bytes: Vec<u8>,
+}
+
+pub(crate) struct Screen {
+    pub(crate) program: u64,
+    pub(crate) snapshot: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Loss {
+    program: u64,
+    found_at: Instant,
+    told: bool,
 }
 
 #[derive(Debug, Default)]
 struct Outbox {
     tasks: VecDeque<Task>,
     typed: usize,
+    lost: Option<Loss>,
     ending: bool,
     exit: Option<u32>,
 }
@@ -900,6 +961,8 @@ pub struct Far {
     machine: Arc<Machine>,
     remote: Remote,
     snapshot: Vec<u8>,
+    program: AtomicU64,
+    lost_inputs: AtomicU64,
     opened: Mutex<Option<Opened>>,
     outbox: Mutex<Outbox>,
     changed: Condvar,
@@ -980,7 +1043,7 @@ impl Far {
         remote: Remote,
         stop_if_unreadable: bool,
     ) -> Result<FarTerminal, FarError> {
-        let (opened, snapshot) = match machine.open_screen(&remote.session) {
+        let (opened, screen) = match machine.open_screen(&remote.session) {
             Ok(opened) => opened,
             Err(error) => {
                 if stop_if_unreadable {
@@ -992,7 +1055,9 @@ impl Far {
         let types_its_command = machine.revision >= DETACHED_SURFACES_REVISION;
         let terminal = Arc::new(Self {
             remote,
-            snapshot,
+            snapshot: screen.snapshot,
+            program: AtomicU64::new(screen.program),
+            lost_inputs: AtomicU64::new(0),
             opened: Mutex::new(Some(opened)),
             outbox: Mutex::default(),
             changed: Condvar::new(),
@@ -1057,6 +1122,7 @@ impl Far {
     ) -> Result<Value, FarError> {
         self.surface_with_files()?;
         params["session"] = json!(self.remote.session);
+        params["generation"] = json!(self.program());
         self.machine.call(method, params).map(heard::data)
     }
 
@@ -1153,6 +1219,28 @@ impl Far {
         &self.snapshot
     }
 
+    pub(crate) fn program(&self) -> u64 {
+        self.program.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn shows_program(&self, program: u64) {
+        self.program.store(program, Ordering::Release);
+    }
+
+    pub(crate) fn lost_inputs(&self) -> u64 {
+        self.lost_inputs.load(Ordering::Acquire)
+    }
+
+    fn tell_lost_input(&self) {
+        let number = self.lost_inputs.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some((host, session)) = self.shown_by.get()
+            && let Some(host) = host.upgrade()
+            && let Ok(Ok(stream)) = host.output_stream(session, None)
+        {
+            stream.append_inband(&crate::data_stream::input_lost_message(number));
+        }
+    }
+
     pub(crate) fn shown_by(&self, host: Weak<SessionHost>, session: SessionId) {
         let _ = self.shown_by.set((host, session));
     }
@@ -1242,11 +1330,15 @@ impl Far {
     }
 
     pub(crate) fn clear(&self) {
-        self.ask(Task::Clear);
+        self.ask(Task::Clear {
+            program: self.program(),
+        });
     }
 
     pub(crate) fn reset(&self) {
-        self.ask(Task::Reset);
+        self.ask(Task::Reset {
+            program: self.program(),
+        });
     }
 
     pub(crate) fn end(&self) {

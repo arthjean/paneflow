@@ -586,6 +586,29 @@ fn refuse_after_call(
     }
 }
 
+fn start_from_lost_inputs(inner: &SessionInner, count: u64) {
+    let known = inner.host_losses_known.load(Ordering::Acquire);
+    if known == NO_LOSS_COUNT_YET {
+        inner.host_losses_known.store(count, Ordering::Release);
+    } else {
+        hear_of_lost_input(inner, count);
+    }
+}
+
+fn hear_of_lost_input(inner: &SessionInner, number: u64) {
+    let known = inner.host_losses_known.swap(number, Ordering::AcqRel);
+    if known != NO_LOSS_COUNT_YET && number <= known {
+        return;
+    }
+    lock_typing_gap(inner).open(Instant::now(), false);
+    refuse_input(
+        inner,
+        "remote",
+        "the remote terminal did not confirm earlier input",
+        TYPING_LOST.unconfirmed,
+    );
+}
+
 fn input_delivered(inner: &SessionInner) {
     if lock_typing_gap(inner).is_open() {
         return;
@@ -2388,7 +2411,12 @@ pub(super) fn run_attached_runtime(
             Ok(Some(RuntimeMessage::ProgramFacts {
                 facts,
                 asked_for_at,
-            })) => show_program_facts(&inner, facts, asked_for_at),
+            })) => {
+                if let Some(lost) = facts.lost_inputs {
+                    start_from_lost_inputs(&inner, lost);
+                }
+                show_program_facts(&inner, facts, asked_for_at);
+            }
             Ok(Some(RuntimeMessage::HostStream(message))) => {
                 apply_host_stream_message(&inner, &mut terminal, &mut publish_gate, &message);
             }
@@ -2550,6 +2578,10 @@ fn apply_host_stream_message(
         | data_stream::StreamMessage::Missed(_)
         | data_stream::StreamMessage::Facts(_)
         | data_stream::StreamMessage::Unknown => return,
+        data_stream::StreamMessage::InputLost { number } => {
+            hear_of_lost_input(inner, *number);
+            return;
+        }
     };
     if let Err(error) = applied {
         log::warn!(
@@ -5030,6 +5062,41 @@ paneflow.bind('y','broken')
                 vec![TYPING_LOST.not_sent.to_owned(); expected]
             );
         }
+    }
+
+    #[test]
+    fn input_a_remote_terminal_lost_is_shown_once_even_when_the_stream_was_opened_again() {
+        let _accounting = checkpoint_accounting_lock();
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let inner = state.ghostty_session().inner.clone();
+        let mut events = state.take_backend_events();
+        let mut terminal = ghostty::DisplayTerminal::new(
+            ghostty::WindowSize::new(80, 24, 8, 16).expect("a size"),
+            0,
+            ghostty::TerminalAppearance::default(),
+        )
+        .expect("a mirror");
+        let mut gate = PublishGate::new();
+        let mut told = |state: &mut crate::terminal::pty_session::TerminalState| {
+            take_events(state, &mut events);
+            std::mem::take(&mut state.pending_host_notices)
+        };
+
+        start_from_lost_inputs(&inner, 3);
+        assert!(
+            told(&mut state).is_empty(),
+            "a loss from before this window"
+        );
+        let lost = data_stream::StreamMessage::InputLost { number: 4 };
+        apply_host_stream_message(&inner, &mut terminal, &mut gate, &lost);
+        assert_eq!(told(&mut state), [TYPING_LOST.unconfirmed]);
+        assert!(lock_typing_gap(&inner).is_open());
+        start_from_lost_inputs(&inner, 4);
+        assert!(told(&mut state).is_empty(), "the same loss, told again");
+        lock_losses_shown(&inner).clear();
+        start_from_lost_inputs(&inner, 5);
+        assert_eq!(told(&mut state), [TYPING_LOST.unconfirmed]);
     }
 
     #[test]
@@ -9066,6 +9133,7 @@ paneflow.bind('y','broken')
                 title: Some("set".into()),
                 cwd: Some("/set".into()),
                 progress: progress(40, Duration::ZERO),
+                lost_inputs: None,
             }),
             ShownFacts::of("set", "/set", Some(40))
         );

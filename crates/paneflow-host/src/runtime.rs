@@ -276,7 +276,7 @@ enum Command {
 
 enum Message {
     OutputReady,
-    ReplaceRemoteScreen(Vec<u8>, SyncSender<bool>),
+    ReplaceRemoteScreen(crate::far::Screen, SyncSender<bool>),
     Eof,
     ChildExited(Result<ExitOutcome, String>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1187,7 +1187,7 @@ struct Session {
     finishing: Option<Finishing>,
     appearance: Option<SessionAppearance>,
     pending_ground: Vec<GroundOp>,
-    writer: Option<Sender<Vec<u8>>>,
+    writer: Option<Sender<PtyInput>>,
     drawn: Option<Arc<drawn::Line>>,
     test_input_delay: Option<Duration>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
@@ -1325,8 +1325,8 @@ fn serve_loop(session: &mut Session, rx: &Receiver<Message>) {
         };
         match received {
             Ok(Message::OutputReady) => output_pending = session.drain_inbox(),
-            Ok(Message::ReplaceRemoteScreen(snapshot, reply)) => {
-                let restored = session.replace_remote_screen(&snapshot);
+            Ok(Message::ReplaceRemoteScreen(screen, reply)) => {
+                let restored = session.replace_remote_screen(&screen);
                 output_pending &= !restored;
                 let _ = reply.send(restored);
             }
@@ -1563,8 +1563,9 @@ fn start_child(
     if let Some(delay) = test_delay(&spec.env, "PANEFLOW_TEST_SPAWN_DELAY_MS") {
         std::thread::sleep(delay);
     }
+    hold_at_test_gate(&spec.env, "PANEFLOW_TEST_SPAWN_GATE");
     observer(RuntimeNotice::ChildStarting);
-    hold_test_child_start(&spec.env);
+    hold_at_test_gate(&spec.env, "PANEFLOW_TEST_CHILD_START_GATE");
     let child = pair
         .slave
         .spawn_command(command)
@@ -1871,13 +1872,13 @@ fn wire_pty(
     tx: SyncSender<Message>,
     shared: Arc<Shared>,
     far: Option<&Arc<crate::far::Far>>,
-) -> Result<Sender<Vec<u8>>, String> {
+) -> Result<Sender<PtyInput>, String> {
     let reader = if let Some(far) = far {
         let runtime = tx.clone();
-        crate::far::FarPty(Arc::clone(far)).reader(Some(Box::new(move |snapshot| {
+        crate::far::FarPty(Arc::clone(far)).reader(Some(Box::new(move |screen| {
             let (reply, restored) = sync_channel(1);
             runtime
-                .send(Message::ReplaceRemoteScreen(snapshot, reply))
+                .send(Message::ReplaceRemoteScreen(screen, reply))
                 .is_ok()
                 && restored.recv().unwrap_or(false)
         })))
@@ -1885,20 +1886,24 @@ fn wire_pty(
         master.try_clone_reader()
     }
     .map_err(|e| format!("failed to clone the PTY reader: {e}"))?;
-    let writer = master
-        .take_writer()
-        .map_err(|e| format!("failed to take the PTY writer: {e}"))?;
-    let far = far.is_some();
+    let mut written_to = match far {
+        Some(far) => WrittenTo::Far(Arc::clone(far)),
+        None => WrittenTo::Pty(
+            master
+                .take_writer()
+                .map_err(|e| format!("failed to take the PTY writer: {e}"))?,
+        ),
+    };
     let reader_shared = Arc::clone(&shared);
     let accounting = shared;
     std::thread::Builder::new()
         .name("paneflow-host-pty-reader".into())
         .spawn(move || read_pty(reader, tx, reader_shared))
         .map_err(|e| format!("failed to start the PTY reader: {e}"))?;
-    let (input_tx, input_rx) = channel::<Vec<u8>>();
+    let (input_tx, input_rx) = channel::<PtyInput>();
     std::thread::Builder::new()
         .name("paneflow-host-pty-writer".into())
-        .spawn(move || write_pty_queue(writer, input_rx, accounting, far))
+        .spawn(move || write_pty_queue(&mut written_to, &input_rx, &accounting))
         .map_err(|e| format!("failed to start the PTY writer: {e}"))?;
     Ok(input_tx)
 }
@@ -1923,29 +1928,47 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: SyncSender<Message>, shared: A
     let _ = tx.send(Message::Eof);
 }
 
-fn write_pty_queue(
-    mut writer: Box<dyn Write + Send>,
-    rx: Receiver<Vec<u8>>,
-    shared: Arc<Shared>,
-    far: bool,
-) {
-    while let Ok(bytes) = rx.recv() {
-        let input = if far {
-            std::borrow::Cow::Borrowed(bytes.as_slice())
-        } else {
-            crate::pty::program_input(&bytes)
-        };
+struct PtyInput {
+    bytes: Vec<u8>,
+    far_program: Option<u64>,
+    at: Instant,
+}
+
+enum WrittenTo {
+    Pty(Box<dyn Write + Send>),
+    Far(Arc<crate::far::Far>),
+}
+
+impl WrittenTo {
+    fn write(&mut self, input: PtyInput) -> std::io::Result<()> {
+        match self {
+            Self::Pty(writer) => writer
+                .write_all(&crate::pty::program_input(&input.bytes))
+                .and_then(|()| writer.flush()),
+            Self::Far(far) => far.type_in(crate::far::Typed {
+                program: input.far_program.unwrap_or_else(|| far.program()),
+                at: input.at,
+                by_the_user: is_user_input(&input.bytes),
+                bytes: input.bytes,
+            }),
+        }
+    }
+}
+
+fn write_pty_queue(to: &mut WrittenTo, rx: &Receiver<PtyInput>, shared: &Shared) {
+    while let Ok(input) = rx.recv() {
+        let count = input.bytes.len();
         #[cfg(any(test, feature = "test-support"))]
         shared.input_gate.pass();
-        let written = writer.write_all(&input).and_then(|()| writer.flush());
-        shared.input_left_the_queue(bytes.len());
+        let written = to.write(input);
+        shared.input_left_the_queue(count);
         if let Err(error) = written {
             log::debug!("paneflow-host: PTY write failed, closing the input queue: {error}");
             break;
         }
     }
-    while let Ok(bytes) = rx.try_recv() {
-        shared.input_left_the_queue(bytes.len());
+    while let Ok(input) = rx.try_recv() {
+        shared.input_left_the_queue(input.bytes.len());
     }
 }
 
@@ -2336,7 +2359,9 @@ impl Session {
         }
         if let Some(line) = &self.drawn {
             line.reply(replies);
-        } else if let Err(error) = write_pty(&mut self.writer, &self.shared, replies) {
+        } else if let Err(error) =
+            write_pty(&mut self.writer, &self.shared, self.far.as_deref(), replies)
+        {
             log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
         }
     }
@@ -2805,7 +2830,7 @@ impl Session {
         }
         let count = match &self.drawn {
             Some(line) => line.input(bytes, origin == InputOrigin::Typed),
-            None => write_pty(&mut self.writer, &self.shared, bytes),
+            None => write_pty(&mut self.writer, &self.shared, self.far.as_deref(), bytes),
         }
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::WouldBlock => RuntimeError::InputFull(error.to_string()),
@@ -3404,8 +3429,9 @@ fn refuse(command: Command, error: RuntimeError) {
 }
 
 fn write_pty(
-    writer: &mut Option<Sender<Vec<u8>>>,
+    writer: &mut Option<Sender<PtyInput>>,
     shared: &Shared,
+    far: Option<&crate::far::Far>,
     bytes: Vec<u8>,
 ) -> std::io::Result<usize> {
     let Some(sender) = writer.as_ref() else {
@@ -3432,7 +3458,12 @@ fn write_pty(
     }
     shared.input_queued_bytes.fetch_add(len, Ordering::AcqRel);
     shared.queued_inputs.fetch_add(1, Ordering::AcqRel);
-    if sender.send(bytes).is_err() {
+    let input = PtyInput {
+        bytes,
+        far_program: far.map(crate::far::Far::program),
+        at: Instant::now(),
+    };
+    if sender.send(input).is_err() {
         shared.input_left_the_queue(len);
         *writer = None;
         return Err(std::io::Error::new(
@@ -3567,11 +3598,8 @@ fn test_delay(_env: &BTreeMap<String, String>, _name: &str) -> Option<Duration> 
 }
 
 #[cfg(debug_assertions)]
-fn hold_test_child_start(env: &BTreeMap<String, String>) {
-    let Some(gate) = env
-        .get("PANEFLOW_TEST_CHILD_START_GATE")
-        .map(std::path::Path::new)
-    else {
+fn hold_at_test_gate(env: &BTreeMap<String, String>, name: &str) {
+    let Some(gate) = env.get(name).map(std::path::Path::new) else {
         return;
     };
     let give_up = Instant::now() + Duration::from_secs(120);
@@ -3582,7 +3610,7 @@ fn hold_test_child_start(env: &BTreeMap<String, String>) {
 }
 
 #[cfg(not(debug_assertions))]
-fn hold_test_child_start(_env: &BTreeMap<String, String>) {}
+fn hold_at_test_gate(_env: &BTreeMap<String, String>, _name: &str) {}
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -4008,12 +4036,14 @@ pub(crate) mod tests {
         let held = shared.input_gate.hold();
         let (tx, rx) = channel();
         let program = Written::default();
-        let (written, accounting) = (Box::new(program.clone()), Arc::clone(&shared));
-        let writing = std::thread::spawn(move || write_pty_queue(written, rx, accounting, false));
+        let (written, accounting) = (program.clone(), Arc::clone(&shared));
+        let writing = std::thread::spawn(move || {
+            write_pty_queue(&mut WrittenTo::Pty(Box::new(written)), &rx, &accounting);
+        });
         let mut writer = Some(tx);
         let typed: Vec<u8> = (b'a'..=b'z').cycle().take(KEYS).collect();
         for key in &typed {
-            write_pty(&mut writer, &shared, vec![*key]).expect("the key is accepted");
+            write_pty(&mut writer, &shared, None, vec![*key]).expect("the key is accepted");
         }
         assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), KEYS);
         drop(held);
@@ -4030,9 +4060,10 @@ pub(crate) mod tests {
         let (tx, rx) = channel();
         let mut writer = Some(tx);
         for _ in 0..MAX_QUEUED_INPUTS {
-            write_pty(&mut writer, &shared, vec![b'a']).expect("the key is accepted");
+            write_pty(&mut writer, &shared, None, vec![b'a']).expect("the key is accepted");
         }
-        let refused = write_pty(&mut writer, &shared, vec![b'z']).expect_err("one key too many");
+        let refused =
+            write_pty(&mut writer, &shared, None, vec![b'z']).expect_err("one key too many");
         assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
         let queued = shared.input_queued_bytes.load(Ordering::Acquire);
         assert_eq!(queued, MAX_QUEUED_INPUTS);
@@ -4040,18 +4071,19 @@ pub(crate) mod tests {
         shared.queued_inputs.store(0, Ordering::Release);
 
         let room = MAX_INPUT_QUEUE_BYTES - queued;
-        let refused = write_pty(&mut writer, &shared, vec![b'z'; room + 1]);
+        let refused = write_pty(&mut writer, &shared, None, vec![b'z'; room + 1]);
         assert_eq!(
             refused.expect_err("one byte too many").kind(),
             std::io::ErrorKind::WouldBlock
         );
-        write_pty(&mut writer, &shared, vec![b'a'; room]).expect("the paste fits");
+        write_pty(&mut writer, &shared, None, vec![b'a'; room]).expect("the paste fits");
         assert_eq!(rx.try_iter().count(), 1);
 
         shared.input_queued_bytes.store(0, Ordering::Release);
         shared.queued_inputs.store(0, Ordering::Release);
         drop(rx);
-        let closed = write_pty(&mut writer, &shared, vec![b'z']).expect_err("no writer is left");
+        let closed =
+            write_pty(&mut writer, &shared, None, vec![b'z']).expect_err("no writer is left");
         assert_eq!(closed.kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), 0);
         assert_eq!(shared.queued_inputs.load(Ordering::Acquire), 0);
@@ -4478,13 +4510,25 @@ pub(crate) mod tests {
         assert!(!identity.is_provably_live());
     }
 
+    pub(super) struct SentInput(pub(super) Receiver<PtyInput>);
+
+    impl SentInput {
+        pub(super) fn try_iter(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+            self.0.try_iter().map(|input| input.bytes)
+        }
+
+        pub(super) fn try_recv(&self) -> Result<Vec<u8>, std::sync::mpsc::TryRecvError> {
+            self.0.try_recv().map(|input| input.bytes)
+        }
+    }
+
     struct Replies {
-        sent: Receiver<Vec<u8>>,
-        _console_input: Option<Sender<Vec<u8>>>,
+        sent: SentInput,
+        _console_input: Option<Sender<PtyInput>>,
     }
 
     impl std::ops::Deref for Replies {
-        type Target = Receiver<Vec<u8>>;
+        type Target = SentInput;
 
         fn deref(&self) -> &Self::Target {
             &self.sent
@@ -4518,7 +4562,7 @@ pub(crate) mod tests {
         .expect("session starts");
         let (writer, sent) = channel();
         let replies = Replies {
-            sent,
+            sent: SentInput(sent),
             _console_input: session.writer.replace(writer),
         };
         (session, messages, replies)

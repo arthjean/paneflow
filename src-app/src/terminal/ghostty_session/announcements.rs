@@ -671,6 +671,9 @@ mod tests {
         let link = window_link_through(cuttable_endpoint(&announcer.server, &cut));
         let (view, notified, cx) = announcer.window_over(link.clone(), cx);
         focus(&view, cx);
+        view.update(cx, |view, _| {
+            view.terminal.focused_since = Instant::now().checked_sub(PATIENCE);
+        });
         let missed = |name: &str, copy: &str, user: Option<&str>, cx: &mut VisualTestContext| {
             cut.store(true, Ordering::Release);
             link.drop_connection_for_test();

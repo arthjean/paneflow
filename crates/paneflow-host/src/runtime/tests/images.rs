@@ -408,7 +408,7 @@ fn answers(terminal: &mut ghostty::DisplayTerminal) -> String {
     answers.collect()
 }
 
-fn answered(replies: &Receiver<Vec<u8>>) -> String {
+fn answered(replies: &SentInput) -> String {
     let replies: Vec<u8> = replies.try_iter().flatten().collect();
     String::from_utf8(replies).unwrap()
 }

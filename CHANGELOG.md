@@ -94,6 +94,7 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 ### Fixed
 
 - **A shell no longer stays behind when the server ends without warning.** On Windows, a shell still starting when the server was killed or crashed stayed, hidden, with its `OpenConsole.exe`. It now ends with the server.
+- **A remote shell comes back when its server restarts.** If your server reconnected while the remote one was still starting the shell again, or was busy, it gave up and stopped the shell for good. It now keeps trying. Anything you typed for the program that ended never reaches the new shell, and the terminal tells you it was lost.
 - **A terminal that ends while its launch is cancelled no longer blocks `paneflow server stop`.** The server kept saying it could not confirm that the session had stopped.
 - **On Windows, text printed after an image lands below it.** Paneflow now ships ConPTY 1.25, the Windows console host, and running terminals move to it when the server restarts. A program that reads keys also gets the answer when it asks whether the terminal shows images.
 - **Deleting a folder Paneflow has just stopped watching no longer hangs on Windows.** If a file changed there at the moment the watch ended, the deletion and the watch could wait for each other forever.

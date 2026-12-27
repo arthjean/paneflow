@@ -838,7 +838,6 @@ const EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT: &[&str] = &[
     "client_call_requested",
     "client_connection_changed",
     "client_disconnected",
-    "client_left",
     "client_script_events_dropped",
     "client_script_stopped",
 ];
@@ -849,9 +848,7 @@ const EVENTS_THAT_ANSWER_A_MOUSE_GESTURE: &[&str] = &[
 ];
 
 const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
-    "events.follow/surface.availability_changed",
     "events.follow/surface.emitted",
-    "surface.availability_changed/surface.availability_changed",
     "surface.emitted/surface.emitted",
 ];
 
@@ -889,6 +886,12 @@ fn report_a_resume_reorder_workspaces_and_overflow_an_event(
     let log = json!({"method": "events.follow", "params": {}});
     call(&mut control, "client.follow", log);
     let mut heard = Vec::new();
+    let Opened::Welcome(leaving) = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap()
+    else {
+        panic!("the server refused another client of the newest revision");
+    };
+    leaving.close();
+    event_until(&mut control, &mut heard, "client_left");
     let [_, last] = ["first", "last"].map(|name| {
         let new = json!({"name": name, "cwd": project});
         call(&mut control, "workspace.create", new);
@@ -1012,10 +1015,15 @@ fn declare_plugins_and_enable_the_tailnet_node() -> Vec<Value> {
     )
     .unwrap();
     call(&mut control, "config.reload", json!({}));
+    let mut heard = Vec::new();
+    event_until(&mut control, &mut heard, "surface_types_changed");
+    call(&mut control, "surface.create", json!({"variant": "blank"}));
+    std::fs::write(home.path().join("init.lua"), "").unwrap();
+    call(&mut control, "config.reload", json!({}));
     assert!(open_from(home.path(), "fixture://sign-in").is_err());
     call(&mut control, "server.tailscale.enable", json!({}));
-    let mut heard: Vec<Value> = Vec::new();
     for kind in [
+        "surface.availability_changed",
         "plugins_changed",
         "surface_types_changed",
         "network_plugins_changed",

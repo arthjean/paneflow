@@ -2339,10 +2339,14 @@ impl HostApi {
                 (SessionGeneration::FIRST, None, true)
             }
             Err(error) => {
-                return Err(ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("surface {session} has no terminal data to offer: {error}"),
-                ));
+                let message = format!("surface {session} has no terminal data to offer: {error}");
+                let passing = if self.host.is_shutting_down() {
+                    Some(crate::HostError::ShuttingDown)
+                } else {
+                    Some(error).filter(|error| matches!(error, crate::HostError::LaunchPending(_)))
+                };
+                return Err(ApiError::new(ErrorCode::NotFound, message)
+                    .with_data(passing.and_then(|error| host_failure(error).data)));
             }
         };
         if asked.workspace_id.is_some() && asked.workspace_id != workspace {
@@ -4501,6 +4505,43 @@ mod tests {
         ));
         let after = client.call("server.status", serde_json::json!({})).unwrap();
         assert!(after.get("error").is_none(), "{after}");
+        drop(client);
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_stream_asked_during_a_stop_is_told_that_the_server_stops() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = crate::endpoint::host_endpoint_path(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let server = crate::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let created = host
+            .create(crate::CreateSession {
+                shell: Some(shell.to_string()),
+                cwd: Some(home.path().display().to_string()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap();
+        let hello = paneflow_wire::client::hello(server_surfaces::REVISION, 1, None);
+        let wait = Duration::from_secs(30);
+        let opened = paneflow_wire::client::Control::open(endpoint.as_path(), &hello, wait);
+        let Ok(paneflow_wire::client::Opened::Welcome(mut client)) = opened else {
+            panic!("the server did not welcome the client");
+        };
+        host.shut_down(true, false).unwrap();
+        let answer = client
+            .call(
+                "data.connect",
+                serde_json::json!({"session": created.manifest.session}),
+            )
+            .unwrap();
+        assert_eq!(answer["error"]["code"], "not_found", "{answer}");
+        assert_eq!(
+            answer["error"]["data"]["reason"], "shutting_down",
+            "{answer}"
+        );
         drop(client);
         server.stop().unwrap();
     }
