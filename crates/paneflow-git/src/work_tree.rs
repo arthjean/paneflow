@@ -3,12 +3,15 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use paneflow_home::{ClaimError, Claimant, FolderClaim, FolderPlace, claim_folders};
+use paneflow_home::{ClaimError, Claimant, FolderClaim, FolderPlace, claim_folders_placed_by};
+use paneflow_process::NoNetworkShares;
 
 use crate::hardening::{
     Located, SANDBOX_REACHES_IT, accepted_in, is_restricted, listed_folders, located_in, state_home,
 };
-use crate::pointers::{is_absent, place_of, refused_unless_on_a_share};
+use crate::pointers::{
+    is_absent, is_on_a_share, place_of, refused_on_this_thread, refused_unless_on_a_share,
+};
 
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -158,6 +161,7 @@ pub(crate) struct Way {
     pub real: PathBuf,
     pub hidden: Option<Hidden>,
     passed: Vec<PathBuf>,
+    ends_on_a_planted_share: bool,
 }
 
 impl Way {
@@ -169,11 +173,11 @@ impl Way {
             end,
             hidden,
         } = followed(&named);
-        let is_planted = links
+        let ends_on_a_planted_share = links
             .last()
             .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, &end));
         passed.push(crate::repo::normalize_lexically(&end));
-        let real = if is_planted || hidden.is_some() {
+        let real = if ends_on_a_planted_share || hidden.is_some() {
             end
         } else {
             real_path_to(&end)
@@ -183,7 +187,24 @@ impl Way {
             real: crate::repo::strip_verbatim_prefix(real),
             hidden,
             passed,
+            ends_on_a_planted_share,
         }
+    }
+
+    pub(crate) fn places(&self) -> Vec<FolderPlace> {
+        let _refused = self.refused_if_it_ends_on_a_planted_share();
+        self.links
+            .iter()
+            .chain(&self.passed)
+            .chain([&self.real])
+            .map(|place| place_of(place))
+            .collect()
+    }
+
+    fn refused_if_it_ends_on_a_planted_share(&self) -> Option<NoNetworkShares> {
+        self.ends_on_a_planted_share
+            .then(refused_on_this_thread)
+            .flatten()
     }
 
     pub(crate) fn crosses(&self, folders: &[PathBuf]) -> bool {
@@ -191,12 +212,7 @@ impl Way {
     }
 
     fn crossed<'a>(&self, folders: &'a [PathBuf]) -> Option<&'a PathBuf> {
-        let places: Vec<FolderPlace> = self
-            .links
-            .iter()
-            .chain([&self.real])
-            .map(|place| place_of(place))
-            .collect();
+        let places = self.places();
         folders.iter().find(|folder| {
             let folder = place_of(folder);
             places.iter().any(|place| folder.holds(place))
@@ -211,6 +227,7 @@ impl Way {
         if folders.is_empty() || self.is_spelled_where_it_is() {
             return None;
         }
+        let _refused = self.refused_if_it_ends_on_a_planted_share();
         let real = place_of(&self.real);
         folders.iter().find_map(|folder| {
             let place = place_of(folder);
@@ -251,7 +268,10 @@ impl Found {
     fn new_worktree(&self) -> Vec<PathBuf> {
         self.work_tree
             .iter()
-            .flat_map(|way| way.links.iter().chain([&way.real]))
+            .flat_map(|way| {
+                let real = (!way.ends_on_a_planted_share).then_some(&way.real);
+                way.links.iter().chain(real)
+            })
             .cloned()
             .collect()
     }
@@ -275,7 +295,7 @@ impl Found {
 
 fn refuse_a_restricted_share(repo: &Path) -> Result<(), String> {
     let is_a_restricted_share = cfg!(windows)
-        && crate::pointers::is_on_a_share(repo)
+        && is_on_a_share(repo)
         && listed_folders().is_ok_and(|folders| is_restricted(repo, &folders));
     if is_a_restricted_share {
         accepted_in(repo)?;
@@ -311,10 +331,10 @@ fn hold_folders(
         #[cfg(test)]
         crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheClaim);
         let left = deadline.saturating_duration_since(Instant::now());
-        let claim = |folders: &[PathBuf], patience| {
-            claim_folders(&home, Claimant::GitAction, folders, patience)
-        };
         let whole = found.folders_to_claim();
+        let claim = |folders: &[PathBuf], patience| {
+            claim_folders_placed_by(place_of, &home, Claimant::GitAction, folders, patience)
+        };
         let (claimed, beside_a_pane) = match purpose {
             Purpose::ToChangeIt(_) => (claim(&whole, left), false),
             Purpose::ToAddAWorktree => match claim(&whole, Duration::ZERO) {
@@ -428,6 +448,7 @@ fn followed(path: &Path) -> Followed {
     let mut hidden = None;
     let mut way = without_substituted_drives(path.to_path_buf());
     while links.len() < MOST_LINKS {
+        passed.extend(folders_left_before_a_link_in(&way));
         let found = {
             let _refused = refused_unless_on_a_share(&way);
             first_readable_link_in(&way)
@@ -462,6 +483,29 @@ fn followed(path: &Path) -> Followed {
         end: way,
         hidden,
     }
+}
+
+#[cfg(windows)]
+fn folders_left_before_a_link_in(_: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn folders_left_before_a_link_in(path: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    let mut at = PathBuf::new();
+    for component in path.components() {
+        if component == std::path::Component::ParentDir {
+            left.push(at.clone());
+            at.pop();
+            continue;
+        }
+        at.push(component);
+        if at.is_symlink() {
+            break;
+        }
+    }
+    left
 }
 
 #[cfg(not(windows))]
@@ -604,8 +648,8 @@ fn walk(
 pub(crate) fn claim_to_write_in(located: &Located) -> Result<FolderClaim, String> {
     let home = state_home().ok_or("the Paneflow home cannot be found")?;
     let folders: Vec<PathBuf> = git_directories_of(located).collect();
-    let claim =
-        claim_folders(&home, Claimant::GitAction, &folders, PATIENCE).map_err(not_claimed)?;
+    let claim = claim_folders_placed_by(place_of, &home, Claimant::GitAction, &folders, PATIENCE)
+        .map_err(not_claimed)?;
     refuse_links_in_the_directories_of(located)?;
     Ok(claim)
 }

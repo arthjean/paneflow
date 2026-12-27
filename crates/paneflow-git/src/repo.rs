@@ -62,6 +62,12 @@ pub fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
+pub(crate) fn common_dir_named_in(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let content = pointers::read(&git_dir.join("commondir")).ok()??;
+    let named = content.trim();
+    (!named.is_empty()).then(|| git_dir.join(named))
+}
+
 pub fn resolve_main_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let commondir_file = git_dir.join("commondir");
     let main_git_dir = match pointers::read(&commondir_file).ok()? {

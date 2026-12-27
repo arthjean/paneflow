@@ -6,6 +6,9 @@ use super::*;
 use crate::fixture::WatchedShare;
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 
+#[path = "links_through_a_pane_tests.rs"]
+mod links_through_a_pane;
+
 #[path = "users_settings_tests.rs"]
 mod users_settings;
 

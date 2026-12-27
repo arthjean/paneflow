@@ -16,7 +16,7 @@ use crate::pointers::{
     refuse_shares_git_would_read, refused_unless_on_a_share, without_line_end,
 };
 use crate::private_config::{Layout, PrivateConfig, Setting};
-use crate::work_tree::Hidden;
+use crate::work_tree::{Hidden, Way};
 
 const CONFIG_QUERY_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
@@ -241,9 +241,9 @@ impl Repository {
         let named = std::iter::once(&self.cwd).chain(&self.git_dir);
         let on_a_share = cfg!(windows)
             .then(|| {
-                named.into_iter().find(|path| {
-                    is_on_a_share(path) || is_on_a_share(&crate::work_tree::Way::to(path).real)
-                })
+                named
+                    .into_iter()
+                    .find(|path| is_on_a_share(path) || is_on_a_share(&Way::to(path).real))
             })
             .flatten();
         on_a_share.map_or(Ok(()), |path| {
@@ -294,37 +294,40 @@ impl Repository {
         if folders.is_empty() {
             return false;
         }
-        let mut read_by_git = vec![self.cwd.clone()];
+        let folders: Vec<FolderPlace> = folders.iter().map(|folder| place_of(folder)).collect();
+        let is_reached = |path: &PathBuf| {
+            let way = Way::to(path);
+            way.hidden.is_some()
+                || way
+                    .places()
+                    .iter()
+                    .any(|place| folders.iter().any(|folder| folder.holds(place)))
+        };
+        if is_reached(&self.cwd) {
+            return true;
+        }
+        let mut read_by_git = Vec::new();
         let mut work_tree = self.work_tree.clone();
         match &self.git_dir {
-            Some(git_dir) => read_by_git.extend(with_common_dir(git_dir)),
+            Some(git_dir) => read_by_git.extend(with_common_dir(git_dir.clone())),
             None => {
                 let roots = self.discovered_roots();
                 for root in &roots {
                     read_by_git.push(root.clone());
-                    if let Some(git_dir) = crate::worktree::repo_git_dir(root) {
-                        read_by_git.extend(with_common_dir(&git_dir));
+                    read_by_git.extend(with_common_dir(root.join(".git")));
+                    if let Some(named) = crate::worktree::named_in_the_git_file_of(root) {
+                        read_by_git.extend(with_common_dir(root.join(named)));
                     }
                 }
                 work_tree = work_tree.or_else(|| roots.into_iter().next());
             }
         }
         read_by_git.extend(work_tree.clone());
-        let work_tree = work_tree.map(|dir| place_of(&real_path(&dir)));
-        let real_place_of = |path: &PathBuf| place_of(&real_path(path));
-        let as_named = place_of(&self.cwd);
-        let read_by_git: Vec<FolderPlace> = read_by_git
-            .iter()
-            .map(real_place_of)
-            .chain([as_named])
-            .collect();
-        folders.iter().any(|folder| {
-            let folder = place_of(folder);
-            read_by_git.iter().any(|path| folder.holds(path))
-                || work_tree
-                    .as_ref()
-                    .is_some_and(|work_tree| work_tree.holds(&folder))
-        })
+        read_by_git.iter().any(is_reached)
+            || work_tree.is_some_and(|work_tree| {
+                let work_tree = place_of(&real_path(&work_tree));
+                folders.iter().any(|folder| work_tree.holds(folder))
+            })
     }
 
     fn at(folder: &Path) -> Self {
@@ -401,7 +404,7 @@ impl Located {
         } else {
             if root
                 .as_ref()
-                .is_some_and(|root| !paneflow_home::folder_holds(root, &git_dir))
+                .is_some_and(|root| !place_of(root).holds(&place_of(&git_dir)))
             {
                 named_back = NamedBack::OnlyByItsConfiguration;
             }
@@ -418,7 +421,7 @@ impl Located {
     pub(crate) fn root_apart_from_its_git_directory(&self) -> Option<&Path> {
         self.root
             .as_deref()
-            .filter(|root| !paneflow_home::folder_holds(root, &self.common_dir))
+            .filter(|root| !place_of(root).holds(&place_of(&self.common_dir)))
     }
 
     fn folder_git_starts_in(&self) -> Option<PathBuf> {
@@ -525,8 +528,9 @@ fn named_directory(command: &Command, key: &str, option: &str, cwd: &Path) -> Op
     from_env.or_else(from_args).map(|dir| cwd.join(dir))
 }
 
-fn with_common_dir(git_dir: &Path) -> impl Iterator<Item = PathBuf> {
-    std::iter::once(git_dir.to_path_buf()).chain(crate::repo::resolve_main_git_dir(git_dir))
+fn with_common_dir(git_dir: PathBuf) -> impl Iterator<Item = PathBuf> {
+    let common_dir = crate::repo::common_dir_named_in(&git_dir);
+    std::iter::once(git_dir).chain(common_dir)
 }
 
 fn real_path(path: &Path) -> PathBuf {

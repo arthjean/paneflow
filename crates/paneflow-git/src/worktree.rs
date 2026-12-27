@@ -2209,13 +2209,14 @@ pub struct Record {
 }
 
 pub fn worktree_git_dir(worktree_path: &Path) -> Option<PathBuf> {
-    let dot_git = worktree_path.join(".git");
-    let contents = pointers::read(&dot_git).ok()??;
-    let target = contents.lines().next()?.strip_prefix("gitdir:")?.trim();
-    if target.is_empty() {
-        return None;
-    }
-    place_named_in(&dot_git, worktree_path, target).ok()
+    let named = named_in_the_git_file_of(worktree_path)?;
+    place_named_in(&worktree_path.join(".git"), worktree_path, named).ok()
+}
+
+pub(crate) fn named_in_the_git_file_of(worktree_path: &Path) -> Option<String> {
+    let contents = pointers::read(&worktree_path.join(".git")).ok()??;
+    let named = contents.lines().next()?.strip_prefix("gitdir:")?.trim();
+    (!named.is_empty()).then(|| named.to_string())
 }
 
 pub(crate) fn is_the_git_dir_of(git_dir: &Path, worktree_path: &Path) -> bool {

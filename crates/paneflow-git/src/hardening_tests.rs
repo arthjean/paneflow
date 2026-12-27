@@ -2180,3 +2180,110 @@ fn a_git_directory_kept_apart_is_refused_with_a_way_out() {
     );
     worktree::switch_checkout(&repo, "other", None).unwrap();
 }
+
+#[test]
+fn a_repository_reached_through_links_outside_every_pane_is_not_restricted() {
+    let bench = Bench::new();
+    let pane = bench.at("pane");
+    std::fs::create_dir(&pane).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    let repo = bench.repo("repo");
+    link(&repo, &bench.at("one"));
+    link(&bench.at("one"), &bench.at("two"));
+    link(bench.dir.path(), &bench.at("above"));
+    let checkout = bench.at("checkout");
+    fixture::run(
+        &repo,
+        &["worktree", "add", "-q", checkout.to_str().unwrap()],
+    );
+    for folder in [
+        repo,
+        bench.at("two"),
+        bench.at("above").join("two"),
+        checkout,
+    ] {
+        assert!(!a_sandbox_reaches(&folder), "{}", folder.display());
+    }
+}
+
+#[test]
+fn a_link_into_a_pane_restricts_the_repository_wherever_the_pane_leads_it() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let pane = bench.at("pane");
+    std::fs::create_dir(&pane).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    let inner = pane.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let alias = bench.at("alias");
+    link(&inner, &alias);
+    std::fs::remove_dir(&inner).unwrap();
+    assert!(a_sandbox_reaches(&alias), "the pane removed the folder");
+    std::fs::create_dir(pane.join("other")).unwrap();
+    link(&pane.join("other"), &inner);
+    std::fs::remove_dir(pane.join("other")).unwrap();
+    link(&inner, &pane.join("other"));
+    assert!(a_sandbox_reaches(&alias), "the pane made a loop");
+    paneflow_home::links::unlink_directory(&inner).unwrap();
+    link(&repo, &inner);
+    assert!(a_sandbox_reaches(&alias), "the pane leads it outside");
+}
+
+#[test]
+fn a_link_a_pane_keeps_changing_never_hides_that_the_pane_reaches_the_repository() {
+    const CHECKS_WITH_THE_PANE_AT_WORK: usize = 200;
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let pane = bench.at("pane");
+    let inner = pane.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    let alias = bench.at("alias");
+    link(&inner, &alias);
+    let changes = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let restless = std::thread::spawn({
+        let (changes, stop) = (Arc::clone(&changes), Arc::clone(&stop));
+        move || {
+            let _ = std::fs::remove_dir(&inner);
+            while !stop.load(Ordering::SeqCst) {
+                link(&repo, &inner);
+                changes.fetch_add(1, Ordering::SeqCst);
+                while paneflow_home::links::unlink_directory(&inner).is_err() {
+                    std::thread::yield_now();
+                }
+                changes.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(240);
+    let mut missed = 0;
+    let mut checks = 0;
+    while checks < CHECKS_WITH_THE_PANE_AT_WORK && std::time::Instant::now() < deadline {
+        let before = changes.load(Ordering::SeqCst);
+        missed += usize::from(!a_sandbox_reaches(&alias));
+        checks += usize::from(changes.load(Ordering::SeqCst) > before);
+    }
+    stop.store(true, Ordering::SeqCst);
+    restless.join().unwrap();
+    assert_eq!((checks, missed), (CHECKS_WITH_THE_PANE_AT_WORK, 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_a_pane_a_path_steps_back_from_restricts_the_repository() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let pane = bench.at("pane");
+    std::fs::create_dir_all(pane.join("inner")).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    link(&pane.join("inner/../../repo"), &bench.at("alias"));
+    for way in [
+        pane.join("inner/../../repo"),
+        bench.at("alias"),
+        repo.join("../pane/../repo"),
+    ] {
+        assert!(a_sandbox_reaches(&way), "{}", way.display());
+    }
+    assert!(!a_sandbox_reaches(&repo.join("../repo")));
+}

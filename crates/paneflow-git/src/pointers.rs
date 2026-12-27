@@ -100,8 +100,11 @@ pub(crate) fn place_of(path: &Path) -> FolderPlace {
 
 pub(crate) fn refused_unless_on_a_share(path: &Path) -> Option<NoNetworkShares> {
     let is_vetted = !cfg!(windows) || is_on_a_share(path);
-    let refused = (!is_vetted).then(NoNetworkShares::on_this_thread)?;
-    refused
+    (!is_vetted).then(refused_on_this_thread)?
+}
+
+pub(crate) fn refused_on_this_thread() -> Option<NoNetworkShares> {
+    NoNetworkShares::on_this_thread()
         .inspect_err(|error| {
             log::error!("git: Paneflow keeps its access to network shares: {error}");
         })

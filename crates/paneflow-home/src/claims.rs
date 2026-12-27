@@ -128,11 +128,21 @@ pub fn claim_folders(
     folders: &[PathBuf],
     patience: Duration,
 ) -> Result<FolderClaim, ClaimError> {
+    claim_folders_placed_by(FolderPlace::of, home, claimant, folders, patience)
+}
+
+pub fn claim_folders_placed_by(
+    place_of: impl Fn(&Path) -> FolderPlace,
+    home: &Path,
+    claimant: Claimant<'_>,
+    folders: &[PathBuf],
+    patience: Duration,
+) -> Result<FolderClaim, ClaimError> {
     let dir = home.join(CLAIMS_DIR_NAME);
     create_private_dir_all(&dir)?;
     let deadline = Instant::now() + patience;
     loop {
-        match claim_now(home, &dir, claimant, folders) {
+        match claim_now(&place_of, home, &dir, claimant, folders) {
             Err(ClaimError::Held(_) | ClaimError::LeftBehind(_)) if Instant::now() < deadline => {
                 std::thread::sleep(RETRY_DELAY);
             }
@@ -142,18 +152,16 @@ pub fn claim_folders(
 }
 
 fn claim_now(
+    place_of: &impl Fn(&Path) -> FolderPlace,
     home: &Path,
     dir: &Path,
     claimant: Claimant<'_>,
     folders: &[PathBuf],
 ) -> Result<FolderClaim, ClaimError> {
     let _registry = locked_registry(dir)?;
-    let places: Vec<FolderPlace> = folders
-        .iter()
-        .map(|folder| FolderPlace::of(folder))
-        .collect();
+    let places: Vec<FolderPlace> = folders.iter().map(|folder| place_of(folder)).collect();
     let overlaps = |held: &PathBuf| {
-        let held = FolderPlace::of(held);
+        let held = place_of(held);
         places
             .iter()
             .any(|place| held.holds(place) || place.holds(&held))
