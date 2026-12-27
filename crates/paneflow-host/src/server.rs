@@ -4196,7 +4196,7 @@ pub(crate) mod tests {
     fn a_window_behind_a_sleeping_terminal_resumes_without_waking_it() {
         use crate::data_stream::{DataStream, StreamRead, open_terminal, resume_terminal};
         const PATIENCE: Duration = Duration::from_secs(60);
-        let (_home, host, server) = start_with(crate::HostTimings {
+        let (home, host, server) = start_with(crate::HostTimings {
             sleep_after: Duration::from_millis(500),
             ..crate::HostTimings::default()
         });
@@ -4248,17 +4248,28 @@ pub(crate) mod tests {
                 .unwrap()
                 .stream
         };
+        assert!(
+            wait_until(PATIENCE, || host.text(&session).is_ok_and(|shown| {
+                let shown = shown.text.trim_end();
+                if cfg!(windows) {
+                    shown.ends_with('>')
+                } else {
+                    !shown.is_empty()
+                }
+            })),
+            "the shell is ready"
+        );
         until_asleep();
         let start_of_log = log.end_offset();
         let mut first = open();
         while !matches!(first.read(Duration::from_secs(1)), StreamRead::Idle) {}
         let (nonce, first_from) = (first.nonce(), first.received());
         assert_eq!(log.end_offset(), start_of_log);
-        if cfg!(windows) {
-            run("for /L %i in (1,1,3000) do @echo row %i");
-        } else {
-            run("i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo row $i; done");
-        }
+        let rows = home.path().join("rows.txt");
+        let lines: String = (1..=3000).map(|row| format!("row {row}\r\n")).collect();
+        std::fs::write(&rows, lines).unwrap();
+        let print = if cfg!(windows) { "type" } else { "cat" };
+        run(&format!("{print} \"{}\"", rows.display()));
         let mut seen = read_to(&mut first, first_from + 9_000);
         host.resize(&session, None, 90, 26, None).unwrap();
         assert!(wait_until(PATIENCE, || {
