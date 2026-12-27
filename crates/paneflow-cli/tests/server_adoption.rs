@@ -431,10 +431,10 @@ impl ServerHeldWhileStopping {
 
 const LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME: Duration = Duration::from_secs(3);
 
-struct RunningCli(Option<std::process::Child>);
+pub(crate) struct RunningCli(Option<std::process::Child>);
 
 impl RunningCli {
-    fn start(home: &Path, args: &[&str]) -> Self {
+    pub(crate) fn start(home: &Path, args: &[&str]) -> Self {
         Self::spawn(
             Command::new(crate::paneflow_executable())
                 .args(args)
@@ -453,7 +453,7 @@ impl RunningCli {
         Self(Some(child))
     }
 
-    fn run_for(&mut self, hold: Duration) {
+    pub(crate) fn run_for(&mut self, hold: Duration) {
         let release = Instant::now() + hold;
         let child = self.0.as_mut().expect("the paneflow CLI was started");
         while Instant::now() < release && child.try_wait().unwrap().is_none() {
@@ -461,7 +461,7 @@ impl RunningCli {
         }
     }
 
-    fn finish(mut self) -> std::process::Output {
+    pub(crate) fn finish(mut self) -> std::process::Output {
         self.0
             .take()
             .expect("the paneflow CLI was started")
@@ -495,10 +495,10 @@ fn paneflow_run_while_held(
 
 const LONGER_THAN_A_FIRST_UNANSWERED_PROBE: Duration = Duration::from_secs(5);
 
-struct Suspended(u32);
+pub(crate) struct Suspended(u32);
 
 impl Suspended {
-    fn process(pid: u64) -> Self {
+    pub(crate) fn process(pid: u64) -> Self {
         let pid = u32::try_from(pid).unwrap();
         set_suspended(pid, true);
         Self(pid)

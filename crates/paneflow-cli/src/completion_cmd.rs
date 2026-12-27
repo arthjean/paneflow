@@ -1,5 +1,6 @@
 use std::io::{self, Write as _};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use clap::{Arg, Command, CommandFactory as _, Subcommand};
 use paneflow_api::methods::workspace::{WorkspaceList, WorkspaceView};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Cli, EXIT_OK, EXIT_RUNTIME};
 
-const LOOKUP_BUDGET: Duration = Duration::from_millis(150);
+const HUNG_SERVER_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(super) enum Shell {
@@ -313,7 +314,27 @@ fn live_names(kind: Name, selected: &Selection<'_>) -> Vec<String> {
     let Some(endpoint) = endpoint else {
         return Vec::new();
     };
-    query_names(&endpoint, kind, selected).unwrap_or_default()
+    let workspace = selected.workspace.map(str::to_owned);
+    let tab = selected.tab.map(str::to_owned);
+    let (answer, answered) = mpsc::channel();
+    let asked = std::thread::Builder::new()
+        .name("paneflow-cli-completion".into())
+        .spawn(move || {
+            let selected = Selection {
+                workspace: workspace.as_deref(),
+                tab: tab.as_deref(),
+                server: None,
+            };
+            let _ = answer.send(query_names(&endpoint, kind, &selected));
+        });
+    if asked.is_err() {
+        return Vec::new();
+    }
+    answered
+        .recv_timeout(HUNG_SERVER_DEADLINE)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn query_names(
@@ -321,15 +342,12 @@ fn query_names(
     kind: Name,
     selected: &Selection<'_>,
 ) -> Option<Vec<String>> {
-    let deadline = Instant::now() + LOOKUP_BUDGET;
     let hello = ClientHello::local("paneflow-cli-completion");
-    let mut client = HostClient::connect_within(endpoint, &hello, LOOKUP_BUDGET / 3).ok()?;
+    let mut client = HostClient::connect_within(endpoint, &hello, HUNG_SERVER_DEADLINE).ok()?;
     let mut read = |method, params| {
-        let left = deadline.checked_duration_since(Instant::now())?;
-        if left.is_zero() {
-            return None;
-        }
-        client.call_within(method, params, left).ok()
+        client
+            .call_within(method, params, HUNG_SERVER_DEADLINE)
+            .ok()
     };
     names_from_view(kind, selected, &mut read)
 }

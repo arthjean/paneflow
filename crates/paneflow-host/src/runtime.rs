@@ -4395,13 +4395,24 @@ pub(crate) mod tests {
         assert!(!identity.is_provably_live());
     }
 
-    fn status_session() -> (Session, Receiver<Message>, Receiver<Vec<u8>>) {
+    struct Replies {
+        sent: Receiver<Vec<u8>>,
+        _console_input: Option<SyncSender<Vec<u8>>>,
+    }
+
+    impl std::ops::Deref for Replies {
+        type Target = Receiver<Vec<u8>>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.sent
+        }
+    }
+
+    fn status_session() -> (Session, Receiver<Message>, Replies) {
         status_session_observed(Arc::new(|_| {}))
     }
 
-    fn status_session_observed(
-        observer: RuntimeObserver,
-    ) -> (Session, Receiver<Message>, Receiver<Vec<u8>>) {
+    fn status_session_observed(observer: RuntimeObserver) -> (Session, Receiver<Message>, Replies) {
         let mut spec = echo_shell_spec(80, 24);
         #[cfg(unix)]
         {
@@ -4422,8 +4433,11 @@ pub(crate) mod tests {
             observer,
         )
         .expect("session starts");
-        let (writer, replies) = sync_channel(64);
-        session.writer = Some(writer);
+        let (writer, sent) = sync_channel(64);
+        let replies = Replies {
+            sent,
+            _console_input: session.writer.replace(writer),
+        };
         (session, messages, replies)
     }
 

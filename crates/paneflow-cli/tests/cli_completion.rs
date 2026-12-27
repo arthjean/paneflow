@@ -1,9 +1,15 @@
+use std::io::{Read as _, Write as _};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use paneflow_host::{HostClient, protocol::ClientHello};
 use serde_json::{Value, json};
 
 use crate::cli_headless::{command, configured_home};
+use crate::server_adoption::{RunningCli, Suspended};
 use crate::support::ServerProcess;
 
 fn cli(home: &Path, args: &[&str]) -> String {
@@ -118,4 +124,90 @@ fn completion_reads_live_workspace_tab_and_surface_names_in_scope() {
     server.stop();
     assert!(suggest(home.path(), &["run", "--session", "Workspace"]).is_empty());
     assert!(suggest(home.path(), &["run", "--wa"]).contains(&"--wait".to_owned()));
+}
+
+#[test]
+fn completion_waits_for_a_slow_server_and_gives_up_on_one_that_never_answers() {
+    const HELD_UP: std::time::Duration = std::time::Duration::from_secs(1);
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    cli(home.path(), &["new", "--name", "Workspace Alpha"]);
+    let pid = paneflow_host::bootstrap::read_instance_record(home.path())
+        .expect("a server runs")
+        .pid;
+    let words = ["__complete", "--", "select", "Workspace A"];
+
+    let held_up = Suspended::process(u64::from(pid));
+    let mut waiting = RunningCli::start(home.path(), &words);
+    waiting.run_for(HELD_UP);
+    drop(held_up);
+    let offered = waiting.finish();
+    assert!(offered.status.success(), "{offered:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&offered.stdout).trim_end(),
+        "Workspace Alpha"
+    );
+
+    let hung = Suspended::process(u64::from(pid));
+    assert!(suggest(home.path(), &words[2..]).is_empty());
+    drop(hung);
+    server.stop();
+}
+
+#[derive(Default)]
+struct Relay {
+    hold_ms: AtomicU64,
+    answers: AtomicU64,
+}
+
+fn relay_that_holds_each_answer(home: &Path, server: &Path) -> Arc<Relay> {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    if cfg!(unix) {
+        std::fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
+    }
+    let listener = ListenerOptions::new()
+        .name(endpoint.to_fs_name::<GenericFilePath>().unwrap())
+        .create_sync()
+        .unwrap();
+    let server = paneflow_home::host_endpoint_path(server);
+    let relay = Arc::new(Relay::default());
+    let running = Arc::clone(&relay);
+    std::thread::spawn(move || {
+        for client in listener.incoming().map_while(Result::ok) {
+            let name = server.as_path().to_fs_name::<GenericFilePath>().unwrap();
+            let (mut answers, mut asks) = Stream::connect(name).unwrap().split();
+            let (mut asked, mut answered) = client.split();
+            std::thread::spawn(move || std::io::copy(&mut asked, &mut asks));
+            let relay = Arc::clone(&running);
+            std::thread::spawn(move || {
+                let mut answer = vec![0; 1 << 16];
+                while let Ok(count @ 1..) = answers.read(&mut answer) {
+                    std::thread::sleep(Duration::from_millis(relay.hold_ms.load(Ordering::SeqCst)));
+                    if answered.write_all(&answer[..count]).is_err() {
+                        break;
+                    }
+                    relay.answers.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    relay
+}
+
+#[test]
+fn completion_gives_up_on_a_server_whose_answers_together_take_too_long() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    cli(home.path(), &["new", "--name", "Workspace Alpha"]);
+    let relayed = configured_home(json!({}));
+    let relay = relay_that_holds_each_answer(relayed.path(), home.path());
+    let words = ["select", "Workspace A"];
+
+    assert_eq!(suggest(relayed.path(), &words), ["Workspace Alpha"]);
+    relay.hold_ms.store(4_500, Ordering::SeqCst);
+    relay.answers.store(0, Ordering::SeqCst);
+    assert!(suggest(relayed.path(), &words).is_empty());
+    let waited_for = relay.answers.load(Ordering::SeqCst);
+    assert!(waited_for < 3, "it waited for {waited_for} answers");
+    server.stop();
 }

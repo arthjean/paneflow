@@ -225,7 +225,7 @@
                     $true
                 };
                 function Test-Safe($dir) { (Test-Plain $dir) -and (Test-Guarded $dir $anyWrite) };
-                function Test-Free($file) { try { $file.Open('Open', 'Write', 'None').Dispose(); $true } catch { $false } };
+                function Test-Free($file, $share) { try { $file.Open('Open', 'Write', $share).Dispose(); $true } catch { $false } };
                 function Get-Tree($dir) {
                     foreach ($item in Get-ChildItem -LiteralPath $dir -Force) {
                         if ($item.Attributes.value__ -band 1024) { throw 'reparse point' };
@@ -250,28 +250,29 @@
                     };
                     New-Safe $base
                 };
+                function Remove-Each($items) {
+                    foreach ($item in $items) { try { Remove-Item -LiteralPath $item.FullName -Force } catch { } }
+                };
                 function Clear-Retired {
                     if (-not (Test-Path -LiteralPath $base)) { return };
                     if (-not (Test-Safe $base)) { throw 'unsafe folder' };
+                    $readable='ReadWrite, Delete';
                     foreach ($entry in Get-ChildItem -LiteralPath $base -Force) {
                         if ($entry.Attributes.value__ -band 1024) { throw 'reparse point' };
                         if ($entry.PSIsContainer) {
                             if (-not (Test-Guarded $entry.FullName $anyWrite)) { throw 'writable folder' };
                             $tree=@(Get-Tree $entry.FullName);
-                            if (-not ($tree | Where-Object { -not $_.PSIsContainer -and -not (Test-Free $_) })) {
-                                foreach ($item in $tree) { Remove-Item -LiteralPath $item.FullName -Force };
-                                Remove-Item -LiteralPath $entry.FullName -Force
-                            }
-                        } elseif (Test-Free $entry) { Remove-Item -LiteralPath $entry.FullName -Force }
+                            if (-not ($tree | Where-Object { -not $_.PSIsContainer -and -not (Test-Free $_ $readable) })) { Remove-Each (@($tree) + $entry) }
+                        } elseif (Test-Free $entry $readable) { Remove-Each $entry }
                     };
-                    if (-not (Get-ChildItem -LiteralPath $base -Force)) { Remove-Item -LiteralPath $base -Force }
+                    if (-not (Get-ChildItem -LiteralPath $base -Force)) { Remove-Each (Get-Item -LiteralPath $base -Force) }
                 };
                 function Move-Aside {
                     foreach ($rel in $paths) {
                         $from=Join-Path $root $rel;
                         if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue };
                         $file=Get-Item -LiteralPath $from -Force;
-                        if (($file.Attributes.value__ -band 1024) -or (Test-Free $file)) { continue };
+                        if (($file.Attributes.value__ -band 1024) -or (Test-Free $file 'None')) { continue };
                         New-Retired;
                         New-Safe $slot;
                         $to=Join-Path $slot $rel;

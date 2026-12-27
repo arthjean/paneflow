@@ -25,6 +25,9 @@ const THIRD_SLOT: &str = "{6A1B2C3D-0000-4000-8000-000000000003}";
 const AUTHENTICATED_USERS: &str = "*S-1-5-11";
 const TARGET_COLUMN_WIDTH: usize = 255;
 const SHARE_READ: u32 = 1;
+const SHARE_READ_AND_WRITE: u32 = 3;
+const SHARE_EVERYTHING: u32 = 7;
+const FOLDER_ACCESS: u32 = 0x0200_0000;
 const RELEASED_IMAGES: &[&str] = &[
     "paneflow.exe",
     "paneflow-host.exe",
@@ -198,10 +201,11 @@ fn sddl(path: &Path) -> String {
     .to_string()
 }
 
-fn hold_without_write_share(path: &Path) -> File {
+fn hold(path: &Path, share: u32) -> File {
     std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(SHARE_READ)
+        .share_mode(share)
+        .custom_flags(FOLDER_ACCESS)
         .open(path)
         .expect("the file opens")
 }
@@ -331,12 +335,16 @@ impl Install {
     }
 
     fn start(&self, running: &mut Running) -> u32 {
+        running.start(&self.agent, &["idle"]);
+        running.start(&self.versioned, &["idle"]);
+        self.start_server(running)
+    }
+
+    fn start_server(&self, running: &mut Running) -> u32 {
         let server = running.start(
             &self.host,
             &["--home", &self.home.to_string_lossy(), "serve"],
         );
-        running.start(&self.agent, &["idle"]);
-        running.start(&self.versioned, &["idle"]);
         assert_eq!(served_pid(&self.home), server);
         server
     }
@@ -470,7 +478,7 @@ fn an_upgrade_moves_running_images_aside_without_stopping_them() {
     let server = install.start(&mut running);
     let foreign = install.root.join("bin").join("foreign.dll");
     std::fs::write(&foreign, b"foreign").unwrap();
-    let _held = hold_without_write_share(&foreign);
+    let _held = hold(&foreign, SHARE_READ);
 
     run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
 
@@ -506,6 +514,44 @@ fn an_upgrade_moves_running_images_aside_without_stopping_them() {
     assert_eq!(
         std::fs::read(&install.agent).unwrap(),
         b"new agent shim".to_vec()
+    );
+}
+
+#[test]
+fn old_files_that_a_scanner_reads_are_removed_all_the_same() {
+    let install = Install::new();
+    let mut running = Running::new();
+    running.start(&install.agent, &["idle"]);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    let old = install.slot(FIRST_SLOT).join("bin").join("codex.exe");
+    running.stop();
+    let _scanner = hold(&old, SHARE_EVERYTHING);
+
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+
+    assert!(!install.retired().exists());
+}
+
+#[test]
+fn old_files_that_cannot_be_removed_never_keep_an_upgrade_from_moving_the_running_ones() {
+    let install = Install::new();
+    let mut running = Running::new();
+    running.start(&install.agent, &["idle"]);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    let _opened = hold(&install.slot(FIRST_SLOT).join("bin"), SHARE_READ_AND_WRITE);
+    let server = install.start_server(&mut running);
+
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+
+    assert!(running.all_alive());
+    assert_eq!(served_pid(&install.home), server);
+    assert!(!install.host.exists(), "the running server was not moved");
+    assert!(
+        install
+            .slot(SECOND_SLOT)
+            .join("paneflow-host.exe")
+            .is_file()
     );
 }
 
