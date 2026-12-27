@@ -72,6 +72,17 @@ impl Folder {
         })
     }
 
+    pub fn folder_made_if_missing(&self, name: &OsStr) -> io::Result<Self> {
+        for _ in 0..MOST_TRIES {
+            match self.folder(name) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                opened => return opened,
+            }
+            self.make_folder_if_missing(name)?;
+        }
+        Err(changed(&joined(self.path(), name)))
+    }
+
     pub fn folder_or_new(&self, name: &OsStr) -> io::Result<(Self, bool)> {
         for _ in 0..MOST_TRIES {
             match self.folder(name) {
@@ -238,6 +249,7 @@ mod tests {
         assert!(folder.folder(link).is_err());
         assert!(folder.folder_or_new(link).is_err());
         assert!(folder.new_folder(link).is_err());
+        assert!(folder.folder_made_if_missing(link).is_err());
         assert!(folder.new_file(link, b"written").is_err());
         assert!(folder.read(link, 10).is_err());
 

@@ -283,6 +283,43 @@ fn a_killed_server_shows_the_layout_first_then_every_terminal_beside_a_slow_one_
 }
 
 #[test]
+fn a_terminal_between_two_tries_reads_as_starting_until_it_is_given_up() {
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, surface) = workspace(&link, home.path());
+    let session = session(&link, surface);
+    server.live(&session);
+    link.close();
+    server.stop();
+    let id = serde_json::from_value(json!(session)).unwrap();
+    let manifest = manifest_path(home.path(), &id);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    record["launch"]["shell"] = json!(home.path().join("no-such-shell"));
+    std::fs::write(&manifest, record.to_string()).unwrap();
+
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    let link = server.link();
+    let mut waited = 0;
+    until("the terminal is given up", || {
+        let read = link.call("surface.read", json!({"session": session}), PATIENCE);
+        if matches!(&read, Err(error) if error.reason() == Some("launch_pending")) {
+            waited += 1;
+            return None;
+        }
+        let seen = described(&link, surface)["availability"].take();
+        assert!(
+            seen["reason"] == "restore_failed" && seen.get("retry_at").is_none(),
+            "{read:?} while {seen}"
+        );
+        Some(())
+    });
+    assert!(waited > 0);
+    link.close();
+    server.stop();
+}
+
+#[test]
 fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
     let home = configured(&json!({}));
     let tools = tempfile::tempdir().unwrap();

@@ -265,6 +265,35 @@ fn a_missing_folder_is_made_in_a_restricted_folder() {
 }
 
 #[test]
+fn a_missing_folder_wanted_by_several_writers_at_once_is_made_for_all() {
+    const AT_ONCE: usize = 8;
+    let bench = Bench::new();
+    let project = bench.at("project").canonicalize().unwrap();
+    let together = std::sync::Barrier::new(AT_ONCE);
+
+    let refused: Vec<String> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..AT_ONCE)
+            .map(|_| {
+                scope.spawn(|| {
+                    (0..50)
+                        .filter_map(|round| {
+                            together.wait();
+                            make_folder(&project.join(format!("{round}/deep/deeper"))).err()
+                        })
+                        .map(|refusal| refusal.to_string())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .flat_map(|writer| writer.join().unwrap())
+            .collect()
+    });
+    assert_eq!(refused, Vec::<String>::new());
+}
+
+#[test]
 fn a_canceled_clone_is_deleted_only_where_it_was_made() {
     let bench = Bench::new();
     let clone = bench.at("project/clone");

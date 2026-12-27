@@ -8,7 +8,7 @@ use paneflow_home::held::Folder;
 use super::{LayoutAuthority, SetAside, StateStore, shown_terminals};
 use crate::conversations::{NotOpened, Waiting};
 use crate::state_store::SavedSurfaces;
-use crate::surface_states::{StateKey, StatePart, SurfaceStates, Unnamed};
+use crate::surface_states::{NotSaved, StateKey, StatePart, SurfaceStates, Unnamed};
 
 pub(super) type SharedStore = Arc<Mutex<Option<StateStore>>>;
 
@@ -82,14 +82,14 @@ impl LayoutAuthority {
     pub fn save_state(
         &self,
         key: StateKey,
-        write: impl FnOnce(Arc<Folder>) -> Result<bool, String>,
-    ) -> Result<bool, String> {
+        write: impl FnOnce(Arc<Folder>) -> Result<bool, NotSaved>,
+    ) -> Result<bool, NotSaved> {
         self.saved.states.save(key, write, |version| {
             change_store(&self.store, |store| {
                 if !self.held_surfaces().contains(&key.0) {
-                    return Err("the surface was closed".into());
+                    return Err(NotSaved::Refused("the surface was closed".into()));
                 }
-                store.name_state(key, version)
+                store.name_state(key, version).map_err(NotSaved::from)
             })
         })
     }

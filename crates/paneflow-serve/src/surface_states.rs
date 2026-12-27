@@ -40,6 +40,26 @@ pub struct SavedCopy {
 
 type Version = Arc<Mutex<Option<u64>>>;
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotSaved {
+    #[error("{0}")]
+    ForNow(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl From<String> for NotSaved {
+    fn from(error: String) -> Self {
+        Self::ForNow(error)
+    }
+}
+
+impl From<io::Error> for NotSaved {
+    fn from(error: io::Error) -> Self {
+        Self::ForNow(error.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unnamed {
     Removed,
@@ -83,10 +103,7 @@ fn remove(parent: &Folder, name: &OsStr) {
 fn open_child(parent: &Folder, name: &OsStr, create: bool) -> io::Result<Folder> {
     match parent.folder_on_same_mount(name) {
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-            match parent.new_private_folder(name) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                made => drop(made?),
-            }
+            parent.make_private_folder_if_missing(name)?;
             parent.folder_on_same_mount(name)
         }
         opened => opened,
@@ -310,42 +327,41 @@ impl SurfaceStates {
     pub fn save(
         &self,
         key: StateKey,
-        write: impl FnOnce(Arc<Folder>) -> Result<bool, String>,
-        name: impl FnOnce(u64) -> Result<(), String>,
-    ) -> Result<bool, String> {
+        write: impl FnOnce(Arc<Folder>) -> Result<bool, NotSaved>,
+        name: impl FnOnce(u64) -> Result<(), NotSaved>,
+    ) -> Result<bool, NotSaved> {
         let entry = Arc::clone(lock(&self.versions).entry(key).or_default());
         let mut current = lock(&entry);
-        let failed = |error: io::Error| error.to_string();
-        let storage = self.storage().map_err(failed)?;
-        let (parent, root) = storage.open(true).map_err(failed)?;
+        let storage = self
+            .storage()
+            .map_err(|error| NotSaved::Refused(error.to_string()))?;
+        let (parent, root) = storage.open(true)?;
         let parent = parent.as_ref().unwrap_or(&storage.home);
-        let surface = open_child(&root, OsStr::new(&key.0.to_string()), true).map_err(failed)?;
-        let part = open_child(&surface, OsStr::new(key.1.name()), true).map_err(failed)?;
+        let surface = open_child(&root, OsStr::new(&key.0.to_string()), true)?;
+        let part = open_child(&surface, OsStr::new(key.1.name()), true)?;
         let on_disk = part
-            .names()
-            .map_err(failed)?
+            .names()?
             .iter()
             .filter_map(|saved| number_in(saved))
             .max();
         if self.unnamed == Unnamed::KeptUnread && current.is_none() && on_disk.is_some() {
-            return Err("the copy saved before was not read, so it is kept as it is".into());
+            return Err(NotSaved::Refused(
+                "the copy saved before was not read, so it is kept as it is".into(),
+            ));
         }
         let next = on_disk
             .max(*current)
             .map_or(Some(1), |last| last.checked_add(1))
-            .ok_or("the saved versions are exhausted")?;
+            .ok_or_else(|| NotSaved::Refused("the saved versions are exhausted".into()))?;
         let next_name = next.to_string();
         let next_name = OsStr::new(&next_name);
-        let folder = Arc::new(part.new_private_folder(next_name).map_err(failed)?);
+        let folder = Arc::new(part.new_private_folder(next_name)?);
         let written = write(Arc::clone(&folder)).and_then(|kept| {
             if kept {
-                make_durable(&folder)
-                    .and_then(|()| {
-                        [&part, &surface, &root, parent]
-                            .into_iter()
-                            .try_for_each(Folder::sync)
-                    })
-                    .map_err(failed)?;
+                make_durable(&folder)?;
+                [&part, &surface, &root, parent]
+                    .into_iter()
+                    .try_for_each(Folder::sync)?;
                 name(next)?;
             }
             Ok(kept)
@@ -408,7 +424,7 @@ mod tests {
 
     const KEY: StateKey = (7, StatePart::Contents);
 
-    fn write(text: &'static str) -> impl FnOnce(Arc<Folder>) -> Result<bool, String> {
+    fn write(text: &'static str) -> impl FnOnce(Arc<Folder>) -> Result<bool, NotSaved> {
         move |folder| {
             let folder = folder.path();
             std::fs::create_dir(folder.join("more")).unwrap();
@@ -460,18 +476,20 @@ mod tests {
         assert_eq!(states.save(KEY, write("one"), |_| Ok(())), Ok(true));
         assert_eq!(read(&states), both("one"));
 
+        let stopped = NotSaved::Refused("stopped".into());
         let refused = states.save(
             KEY,
             |folder| {
                 write("half")(folder).unwrap();
-                Err("stopped".into())
+                Err(stopped.clone())
             },
             |_| panic!("an unfinished version is never named"),
         );
-        assert_eq!(refused, Err("stopped".into()));
+        assert_eq!(refused, Err(stopped));
+        let full = NotSaved::ForNow("the disk is full".into());
         assert_eq!(
-            states.save(KEY, write("two"), |_| Err("the disk is full".into())),
-            Err("the disk is full".into())
+            states.save(KEY, write("two"), |_| Err(full.clone())),
+            Err(full)
         );
         assert_eq!(states.save(KEY, |_| Ok(false), |_| Ok(())), Ok(false));
         assert_eq!(read(&states), both("one"));
@@ -483,6 +501,36 @@ mod tests {
         states.forget(KEY.0);
         assert_eq!(read(&states), None);
         assert_eq!(files_under(home.path()), 0);
+    }
+
+    #[test]
+    fn surfaces_saved_at_once_in_a_new_home_are_all_saved() {
+        const AT_ONCE: u64 = 16;
+        for _ in 0..20 {
+            let home = tempfile::tempdir().unwrap();
+            let states = SurfaceStates::open(
+                home.path(),
+                &home.path().join("surfaces"),
+                &BTreeMap::new(),
+                Unnamed::Removed,
+                Some(BTreeSet::new()),
+            );
+            let together = std::sync::Barrier::new(usize::try_from(AT_ONCE * 2).unwrap());
+            let saved: Vec<_> = std::thread::scope(|scope| {
+                let saves: Vec<_> = (0..AT_ONCE)
+                    .flat_map(|surface| StatePart::ALL.map(|part| (surface, part)))
+                    .map(|key| {
+                        let (states, together) = (&states, &together);
+                        scope.spawn(move || {
+                            together.wait();
+                            states.save(key, write("kept"), |_| Ok(()))
+                        })
+                    })
+                    .collect();
+                saves.into_iter().map(|save| save.join().unwrap()).collect()
+            });
+            assert!(saved.iter().all(|saved| *saved == Ok(true)), "{saved:?}");
+        }
     }
 
     #[test]

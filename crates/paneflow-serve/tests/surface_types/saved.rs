@@ -314,6 +314,51 @@ fn a_surface_in_a_tab_or_outside_one_comes_back_with_what_it_saved() {
 }
 
 #[test]
+fn what_a_stopping_server_cannot_save_at_first_is_saved_once_it_can() {
+    for holds_a_ledger in [true, false] {
+        let home = new_home();
+        let ledger = Ledger::named("ledger");
+        let server = open(home.path(), &[&ledger]);
+        let in_the_way = paneflow_home::surface_states_dir_in(home.path());
+        std::fs::write(&in_the_way, "").unwrap();
+        let mut asked = client(home.path());
+        let (_, terminal) = terminal(home.path(), &mut asked);
+        running(&mut asked, terminal);
+        let surface = holds_a_ledger.then(|| {
+            let surface = beside(&mut asked, terminal, "ledger.plain");
+            lines(&mut asked, surface, Some("one"));
+            surface
+        });
+        drop(asked);
+        assert!(in_the_way.is_file());
+        let freed = std::thread::spawn({
+            let in_the_way = in_the_way.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(500));
+                soon("the way is free", || {
+                    std::fs::remove_file(&in_the_way).is_ok()
+                });
+            }
+        });
+        server.stop();
+        freed.join().unwrap();
+
+        let of_the_terminal = format!("{terminal}/session/");
+        let saved = saved_files(home.path());
+        assert!(
+            saved.iter().any(|file| file.starts_with(&of_the_terminal)),
+            "{saved:?}"
+        );
+        let server = open(home.path(), &[&ledger]);
+        if let Some(surface) = surface {
+            let mut asked = client(home.path());
+            assert_eq!(lines(&mut asked, surface, None), json!(["one"]));
+        }
+        server.stop();
+    }
+}
+
+#[test]
 fn a_surface_whose_type_leaves_and_returns_keeps_what_it_held() {
     let home = new_home();
     let ledger = Ledger::named("ledger");

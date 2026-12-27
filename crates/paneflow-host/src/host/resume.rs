@@ -1089,6 +1089,9 @@ impl SessionHost {
             let record = sessions
                 .get(session)
                 .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
+            if record.is_starting() {
+                return Err(HostError::LaunchPending(session.clone()));
+            }
             let snapshot = record
                 .manifest
                 .lock()

@@ -254,6 +254,10 @@ impl SessionRecord {
         self.runtime.as_deref().is_some_and(SessionRuntime::is_live)
     }
 
+    fn is_starting(&self) -> bool {
+        self.launch.is_some() || (self.awaits_restore && self.runtime.is_none())
+    }
+
     fn awaits_completed_record(&self) -> Option<SessionGeneration> {
         let runtime = self.runtime.as_deref()?;
         let generation = runtime.generation();
@@ -3841,7 +3845,7 @@ impl SessionHost {
                 });
             }
         }
-        if record.launch.is_some() {
+        if record.is_starting() {
             return Err(HostError::LaunchPending(session.clone()));
         }
         record
@@ -3919,7 +3923,7 @@ impl SessionHost {
             let record = sessions
                 .get(session)
                 .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
-            if record.launch.is_some() {
+            if record.is_starting() {
                 return Err(HostError::LaunchPending(session.clone()));
             }
             let live = record.runtime.clone().filter(|runtime| !runtime.retired());
@@ -4018,7 +4022,7 @@ impl SessionHost {
                 });
             }
         }
-        if record.launch.is_some() {
+        if record.is_starting() {
             return Err(HostError::LaunchPending(session.clone()));
         }
         if let Some(runtime) = record.runtime.as_deref() {

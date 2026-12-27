@@ -354,10 +354,25 @@ impl Folder {
     }
 
     pub fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+        self.create_folder(name, DELETE | TO_LIST)
+    }
+
+    pub fn make_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
+        match self.create_folder(name, TO_LIST) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            made => made.map(drop),
+        }
+    }
+
+    pub fn make_private_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
+        self.make_folder_if_missing(name)
+    }
+
+    fn create_folder(&self, name: &OsStr, access: u32) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
             &Opening {
-                access: DELETE | TO_LIST,
+                access,
                 share: SHARED_BUT_NEVER_MOVED,
                 disposition: FILE_CREATE,
                 options: FILE_DIRECTORY_FILE,

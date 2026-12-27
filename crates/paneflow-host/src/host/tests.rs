@@ -1367,6 +1367,45 @@ fn a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_th
 }
 
 #[test]
+fn a_session_that_waits_for_its_restoration_answers_that_it_is_starting() {
+    let home = tempfile::tempdir().unwrap();
+    let session = {
+        let host =
+            SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
+        host.create(shell_request(80, 24)).unwrap().manifest.session
+    };
+    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
+    let refusals = || {
+        [
+            host.text(&session).err(),
+            host.checkpoint(&session, None).err(),
+            host.output_stream(&session, None).err(),
+            host.prepare_resume(&session, &ResumeRequest { record: None })
+                .err(),
+        ]
+        .map(Option::unwrap)
+    };
+
+    host.expect_restore(&session, true);
+    assert!(host.inspect(&session).unwrap().pending_launch);
+    for refusal in refusals() {
+        assert!(
+            matches!(&refusal, HostError::LaunchPending(waiting) if *waiting == session),
+            "{refusal:?}"
+        );
+    }
+
+    host.expect_restore(&session, false);
+    assert!(!host.inspect(&session).unwrap().pending_launch);
+    for refusal in refusals() {
+        assert!(
+            matches!(&refusal, HostError::SessionNotLive(ended) if *ended == session),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn an_explicit_restart_starts_a_new_generation_as_an_ordinary_shell() {
     let home = tempfile::tempdir().unwrap();
     let host =

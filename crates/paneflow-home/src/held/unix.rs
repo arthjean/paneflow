@@ -155,14 +155,34 @@ impl Folder {
         self.make_folder(name, PRIVATE_FOLDER_MODE)
     }
 
+    pub fn make_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
+        self.create_folder_if_missing(name, FOLDER_MODE)
+    }
+
+    pub fn make_private_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
+        self.create_folder_if_missing(name, PRIVATE_FOLDER_MODE)
+    }
+
+    fn create_folder_if_missing(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+        match self.create_folder(name, mode) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            made => made,
+        }
+    }
+
     fn make_folder(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<Self> {
+        self.create_folder(name, mode)?;
+        self.folder(name)
+    }
+
+    fn create_folder(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
         let path = joined(&self.path, name);
         let named = c_name(name).map_err(|error| failed(&path, &error))?;
         let made = unsafe { libc::mkdirat(self.handle.as_raw_fd(), named.as_ptr(), mode) };
         if made != 0 {
             return Err(failed(&path, &io::Error::last_os_error()));
         }
-        self.folder(name)
+        Ok(())
     }
 
     pub fn file(&self, name: &OsStr) -> io::Result<File> {
