@@ -798,6 +798,7 @@ fn asked(worker: &Arc<Worker>, params: &CallParams) -> Result<Asked, ServeError>
         ))
     })?;
     let args = params.args.clone().unwrap_or_default();
+    known.driver.check_call(method, &args)?;
     check(Some(&declared.input_schema), &args, method)?;
     if !shown.details.live {
         return Err(not_running(params.surface_id));

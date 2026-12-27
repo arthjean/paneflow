@@ -1525,6 +1525,41 @@ fn one_local_tab_draws_a_terminal_browser_and_viewer_from_another_host() {
     assert_eq!(info.width, info.height * 2);
     let pixels = image.pixels().unwrap().unwrap();
     assert_eq!(&pixels[..3], &[45, 80, 120]);
+
+    let log = b"\x1b[31mdropped log\x1b[0m caf\xe9\n";
+    let logged = folder.join("build.log");
+    std::fs::write(&logged, log).unwrap();
+    let shown = "\u{fffd}[31mdropped log\u{fffd}[0m caf\u{fffd}";
+    for (method, item) in [
+        (
+            "drop",
+            json!({"kind": "text-fragment", "name": "inline.log", "data": base64_of(log)}),
+        ),
+        ("open", json!({"path": logged})),
+    ] {
+        client.call(
+            "surface.call",
+            json!({"surface_id": viewer["surface_id"], "method": method, "args": {"items": [item]}}),
+        );
+        let title = if method == "drop" {
+            "inline.log"
+        } else {
+            "build.log"
+        };
+        wait_for("the log in the remote viewer", || {
+            let text = client.typed_in(&viewer);
+            (text.contains(title) && text.contains(shown)).then_some(())
+        });
+    }
+    let refused = client
+        .try_call(
+            "surface.call",
+            json!({"surface_id": viewer["surface_id"], "method": "open",
+                "args": {"items": [{"kind": "text", "data": "typed"}]}}),
+        )
+        .to_string();
+    assert!(refused.contains("call drop"), "{refused}");
+    assert!(client.typed_in(&viewer).contains("build.log"));
 }
 
 #[test]

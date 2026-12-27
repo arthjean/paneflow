@@ -646,6 +646,279 @@ fn a_received_folder_that_cannot_be_read_for_a_moment_is_saved_by_a_stopping_ser
     }
 }
 
+fn viewer_outside_the_tabs(client: &mut Client) -> Value {
+    ok(
+        client,
+        "surface.create",
+        json!({"variant": "viewer.file", "detached": true}),
+    )
+}
+
+fn call_drop(client: &mut Client, made: &Value, item: Value) -> Result<Value, Value> {
+    client.call(
+        "surface.call",
+        json!({"surface_id": made["surface_id"], "method": "drop", "args": {"items": [item]}}),
+        WAIT,
+    )
+}
+
+fn send_content(bench: &Bench, client: &mut Client, made: &Value, asked: &Value, content: &[u8]) {
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("sent");
+    std::fs::write(&file, content).unwrap();
+    let budget = std::sync::Arc::<paneflow_files::Budget>::default();
+    let archive =
+        paneflow_files::Plan::new(&[file], true, budget.share().unwrap(), &|| true).unwrap();
+    let reference = asked["send"][0]["ref"].as_str().unwrap();
+    let issued = ticket(client, made["surface_id"].as_u64().unwrap(), reference);
+    let stream = open_stream(&*bench.endpoint(), issued).unwrap();
+    archive.pack(&mut &stream).unwrap();
+    stream.finish_writing();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+}
+
+fn below_the_title(shown: &str) -> String {
+    let lines = shown.lines().skip(1).map(str::trim_end);
+    lines.collect::<Vec<_>>().join("\n").trim_end().to_owned()
+}
+
+#[test]
+fn the_same_bytes_look_the_same_by_every_way_in_and_after_a_restart() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let mut shown = Vec::new();
+    for (at, (content, expected)) in [
+        (
+            b"\x1b[31mred marker\x1b[0m\n".as_slice(),
+            "\u{fffd}[31mred marker\u{fffd}[0m",
+        ),
+        (b"caf\xe9 marker\n", "caf\u{fffd} marker"),
+        (b"BMW marker\n", "BMW marker"),
+        (b"\x01\x02\x00\xff", "Binary file · 4 bytes"),
+        (b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", "Binary file · 15 bytes"),
+        (b"\xff\xfe\x2d\x4e\x87\x65", "Binary file · 6 bytes"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = bench.home.path().join(format!("sample-{at}"));
+        std::fs::write(&path, content).unwrap();
+        let mut ways = vec![pane(&mut client, "viewer.file", Some(&path))];
+        for mime in [None, Some("text/plain"), Some("image/png")] {
+            let made = viewer_outside_the_tabs(&mut client);
+            let mut item = json!({"path": path});
+            if let Some(mime) = mime {
+                item["mime"] = json!(mime);
+            }
+            show(&mut client, &made, json!([item]), 0);
+            ways.push(made);
+        }
+        let opened = ok(
+            &mut client,
+            "surface.open",
+            json!({"items": [{"path": path, "mime": "text/plain"}]}),
+        );
+        assert_eq!(opened["variant"], "viewer.file");
+        let listed = ok(
+            &mut client,
+            "surface.describe",
+            json!({"surface_id": opened["surface_id"]}),
+        );
+        ways.push(
+            json!({"surface_id": opened["surface_id"], "session": listed["surface"]["session"]}),
+        );
+        for item in [
+            json!({"kind": "file", "path": path}),
+            inline(content),
+            json!({"kind": "text-fragment", "mime": "image/png", "data": STANDARD.encode(content)}),
+        ] {
+            let made = viewer_outside_the_tabs(&mut client);
+            let dropped = call_drop(&mut client, &made, item).unwrap();
+            assert_eq!(dropped, json!({}), "{dropped}");
+            ways.push(made);
+        }
+        for kind in ["file", "data", "text-fragment"] {
+            let made = viewer_outside_the_tabs(&mut client);
+            let item = json!({"kind": kind, "name": "sent", "size": content.len()});
+            let asked = call_drop(&mut client, &made, item).unwrap();
+            send_content(&bench, &mut client, &made, &asked, content);
+            ways.push(made);
+        }
+        let first = below_the_title(&visible(&mut client, &ways[0], expected));
+        for made in &ways {
+            let text = visible(&mut client, made, expected);
+            assert_eq!(below_the_title(&text), first, "{made}");
+        }
+        shown.push((ways, expected, first));
+    }
+
+    std::mem::drop(client);
+    bench.restart();
+    let mut client = bench.client();
+    for (ways, expected, first) in &shown {
+        for made in ways {
+            let text = visible(&mut client, made, expected);
+            assert_eq!(&below_the_title(&text), first, "{made}");
+        }
+    }
+}
+
+#[test]
+fn a_dropped_item_of_an_unknown_kind_is_shown_from_its_path_or_its_empty_content() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let path = bench.home.path().join("note.txt");
+    std::fs::write(&path, "note in place marker").unwrap();
+    let made = pane(&mut client, "viewer.file", None);
+    for kind in ["data", "text-fragment"] {
+        call_drop(&mut client, &made, inline("content before marker")).unwrap();
+        visible(&mut client, &made, "content before marker");
+        call_drop(&mut client, &made, json!({"kind": kind, "path": path})).unwrap();
+        visible(&mut client, &made, "note in place marker");
+        let empty = json!({"kind": kind, "name": "empty one", "size": 0});
+        call_drop(&mut client, &made, empty).unwrap();
+        let text = visible(&mut client, &made, "empty one");
+        assert_eq!(below_the_title(&text), "");
+    }
+    let opened = client.call(
+        "surface.call",
+        json!({"surface_id": made["surface_id"], "method": "open", "args": {
+            "items": [{"kind": "text-fragment", "path": path}]
+        }}),
+        WAIT,
+    );
+    assert_eq!(opened.unwrap(), json!({"declined": true}));
+}
+
+#[test]
+fn a_drop_on_a_full_server_counts_without_the_content_it_replaces() {
+    const LARGEST: u64 = 100_000_000;
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let largest = || json!({"kind": "file", "name": "large.txt", "size": LARGEST});
+    let kept = viewer_outside_the_tabs(&mut client);
+    let mut content = b"kept content marker\n".to_vec();
+    content.resize(60_000_000, b'x');
+    let item = json!({"kind": "file", "name": "kept.txt", "size": content.len()});
+    let asked = call_drop(&mut client, &kept, item).unwrap();
+    send_content(&bench, &mut client, &kept, &asked, &content);
+    visible(&mut client, &kept, "kept content marker");
+    let waiting = (0..20)
+        .map(|_| {
+            let made = viewer_outside_the_tabs(&mut client);
+            call_drop(&mut client, &made, largest()).unwrap();
+            made
+        })
+        .collect::<Vec<_>>();
+    let other = viewer_outside_the_tabs(&mut client);
+    let refused = call_drop(&mut client, &other, largest()).unwrap_err();
+    assert!(refused.to_string().contains("no space left"), "{refused}");
+
+    call_drop(&mut client, &waiting[0], largest()).unwrap();
+    call_drop(&mut client, &kept, largest()).unwrap();
+    call_drop(&mut client, &kept, largest()).unwrap();
+    visible(&mut client, &kept, "kept content marker");
+    let refused = call_drop(&mut client, &other, largest()).unwrap_err();
+    assert!(refused.to_string().contains("no space left"), "{refused}");
+    call_drop(&mut client, &kept, inline("small content marker")).unwrap();
+    visible(&mut client, &kept, "small content marker");
+    call_drop(&mut client, &other, largest()).unwrap();
+}
+
+#[test]
+fn text_given_to_open_is_refused_whole_and_says_what_to_call_instead() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let placed = pane(&mut client, "viewer.file", None);
+    let detached = viewer_outside_the_tabs(&mut client);
+    let file = bench.home.path().join("beside.txt");
+    std::fs::write(&file, "beside marker").unwrap();
+    let text = |content: &str| json!({"kind": "text", "name": "typed", "data": content});
+    let older = Client::connect_revision(
+        &bench.endpoint(),
+        "older-viewer-client",
+        paneflow_api::history::API_REVISION - 1,
+    )
+    .unwrap();
+    for client in [&mut client, &mut { older }] {
+        for made in [&placed, &detached] {
+            call_drop(client, made, inline("content before marker")).unwrap();
+            let described = ok(
+                client,
+                "surface.describe",
+                json!({"surface_id": made["surface_id"]}),
+            );
+            let item = &described["api"]["methods"]["open"]["input_schema"]["properties"]["items"]
+                ["items"]["properties"];
+            assert!(item["path"].is_object(), "{described}");
+            assert_eq!(item["data"], Value::Null);
+            for (items, index) in [
+                (json!([text("alone")]), 0),
+                (json!([text("one"), text("two"), text("three")]), 1),
+                (json!([{"path": file}, text("after a file")]), 0),
+                (json!([text(&"x".repeat(70_000))]), 0),
+            ] {
+                let refused = client
+                    .call(
+                        "surface.call",
+                        json!({"surface_id": made["surface_id"], "method": "open",
+                            "args": {"items": items, "index": index}}),
+                        WAIT,
+                    )
+                    .unwrap_err();
+                assert_eq!(refused["code"], "bad_request", "{refused}");
+                let message = refused["message"].as_str().unwrap();
+                assert!(message.contains("call drop"), "{message}");
+                visible(client, made, "content before marker");
+            }
+        }
+    }
+}
+
+#[test]
+fn content_saved_by_an_earlier_version_is_still_shown() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    call_drop(&mut client, &made, inline("content to replace")).unwrap();
+    visible(&mut client, &made, "content to replace");
+    std::mem::drop(client);
+    bench.server.take().unwrap().stop();
+    let contents = paneflow_home::surface_states_dir_in(bench.home.path())
+        .join(made["surface_id"].to_string());
+    let saved = found_under(&contents, "viewer.json").unwrap();
+    let on_disk = bench.home.path().join("third.txt");
+    std::fs::write(&on_disk, "third kept marker").unwrap();
+    let earlier = json!({"index": 0, "offset": 0, "navigator": true, "received": false, "items": [
+        {"kind": "text", "name": null, "path": null, "mime": "text/plain",
+            "data": "\u{1b}[32mfirst kept marker", "size": null},
+        {"kind": "data", "data": "BM second kept marker"},
+        {"kind": "text", "path": on_disk},
+    ]});
+    std::fs::write(&saved, earlier.to_string()).unwrap();
+    let server = support::open(bench.home.path()).unwrap();
+    server
+        .worker()
+        .restore_sessions(Restored::DrawnByTheServer, || ());
+    bench.server = Some(server);
+    let mut client = bench.client();
+    let text = visible(&mut client, &made, "first kept marker");
+    assert!(text.starts_with("Dropped text · 1/3"), "{text}");
+    for next in ["BM second kept marker", "third kept marker"] {
+        ok(
+            &mut client,
+            "surface.send_text",
+            json!({"session": made["session"], "text": "]"}),
+        );
+        visible(&mut client, &made, next);
+    }
+}
+
 #[test]
 fn a_terminal_client_reads_a_document_with_the_native_markdown_interface() {
     let bench = Bench::open();

@@ -10,6 +10,8 @@ use paneflow_highlights::{LexDocument, language_for_path};
 use pulldown_cmark::{Event, Parser, Tag};
 use unicode_width::UnicodeWidthChar;
 
+use crate::surface_types::file_open::file_type;
+
 const PAGE_BYTES: usize = 64 * 1024;
 const IMAGE_BYTES: u64 = 12 * 1024 * 1024;
 const SAMPLE_BYTES: u64 = 4 * 1024;
@@ -134,14 +136,18 @@ pub(super) fn write_image(
     Ok(())
 }
 
-fn binary(sample: &[u8]) -> bool {
-    if sample
-        .iter()
-        .any(|byte| matches!(byte, 0..=8 | 11 | 14..=31 | 127))
-    {
-        return true;
-    }
-    std::str::from_utf8(sample).is_err_and(|error| error.error_len().is_some())
+pub(in crate::surface_types) fn binary(sample: &[u8]) -> bool {
+    [
+        b"%PDF-".as_slice(),
+        b"\xff\xd8\xff",
+        b"\xff\xfe",
+        b"\xfe\xff",
+    ]
+    .iter()
+    .any(|signature| sample.starts_with(signature))
+        || sample
+            .iter()
+            .any(|byte| matches!(byte, 0..=7 | 14..=26 | 28..=31))
 }
 
 pub(super) fn file(
@@ -156,39 +162,33 @@ pub(super) fn file(
     file.seek(SeekFrom::Start(0))?;
     let mut sample = Vec::new();
     (&mut file).take(SAMPLE_BYTES).read_to_end(&mut sample)?;
-    if let Some(format) = image::guess_format(&sample)
-        .ok()
-        .filter(|format| format.reading_enabled())
-    {
-        let graphic = image(
-            &mut file,
-            size,
-            format,
-            (cols as u32) * 8,
-            (rows as u32) * 16,
-        );
-        match graphic {
-            Ok((graphic, (width, height))) => {
-                return Ok(Page {
-                    lines: vec![clean(&format!("Image · {width} × {height}"), cols)],
-                    graphic: Some(graphic),
-                    ..Page::default()
-                });
-            }
-            Err(error) if binary(&sample) => {
-                return Ok(Page {
-                    lines: vec![clean(&error.to_string(), cols)],
-                    ..Page::default()
-                });
-            }
-            Err(_) => {}
+    if binary(&sample) {
+        if let Some(format) = image::guess_format(&sample)
+            .ok()
+            .filter(|format| format.reading_enabled())
+        {
+            let (graphic, (width, height)) = image(
+                &mut file,
+                size,
+                format,
+                (cols as u32) * 8,
+                (rows as u32) * 16,
+            )?;
+            return Ok(Page {
+                lines: vec![clean(&format!("Image · {width} × {height}"), cols)],
+                graphic: Some(graphic),
+                ..Page::default()
+            });
         }
-    }
-    let text_mime = mime.is_some_and(|mime| mime.starts_with("text/"));
-    if !text_mime && binary(&sample) {
+        let named = file_type(name, &sample, None);
+        let mime = if named.starts_with("text/") {
+            "application/octet-stream"
+        } else {
+            &named
+        };
         let mut lines = vec![
             clean(&format!("Binary file · {size} bytes"), cols),
-            clean(mime.unwrap_or("application/octet-stream"), cols),
+            clean(mime, cols),
         ];
         let preview = sample
             .iter()
@@ -231,7 +231,7 @@ fn page_start(prior: &[u8], rows: usize) -> usize {
         .unwrap_or_default()
 }
 
-pub(super) fn text(
+fn text(
     bytes: &[u8],
     path: &Path,
     mime: Option<&str>,
@@ -342,4 +342,46 @@ fn colored_line(line: &str, tokens: &[paneflow_highlights::Token], cols: usize) 
         result.push_str(&clean(suffix, cols.saturating_sub(used)));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    struct Counted {
+        content: Cursor<Vec<u8>>,
+        read: usize,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.content.read(buffer)?;
+            self.read += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.content.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_page_of_text_that_starts_like_an_image_is_not_decoded_as_one() {
+        for start in ["BMW", "GIF89a", "RIFF----WEBP"] {
+            let mut content = format!("{start}\n").into_bytes();
+            content.resize(1024 * 1024, b'x');
+            let whole = content.len();
+            let mut file = Counted {
+                content: Cursor::new(content),
+                read: 0,
+            };
+            let page = super::file(&mut file, Path::new("notes"), None, 0, 1, 80).unwrap();
+            assert_eq!(page.lines, [start]);
+            assert!(file.read < whole, "{start}: the whole file was read");
+        }
+    }
 }

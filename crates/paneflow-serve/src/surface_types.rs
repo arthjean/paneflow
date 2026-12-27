@@ -153,6 +153,10 @@ pub trait SurfaceDriver: Send + Sync {
         None
     }
 
+    fn check_call(&self, _method: &str, _args: &Map<String, Value>) -> Result<(), ServeError> {
+        Ok(())
+    }
+
     fn api_method(&self, _method: &str) -> Option<&'static str> {
         None
     }

@@ -53,12 +53,13 @@ mod terminal_launch_options;
 mod terminal_reads;
 mod tunnels;
 mod undo_closes;
+mod viewer_open;
 
 use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = apple_diagnostics::REVISION;
+pub const API_REVISION: u32 = viewer_open::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -309,6 +310,7 @@ impl History {
                 key_actions::revision(),
                 host_edits::revision(),
                 apple_diagnostics::revision(),
+                viewer_open::revision(),
             ],
         }
     }

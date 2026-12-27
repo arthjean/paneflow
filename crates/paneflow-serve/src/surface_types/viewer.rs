@@ -1,5 +1,7 @@
 mod preview;
 
+pub(super) use preview::binary;
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -11,7 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
     INLINE_DATA, OpenFormat, OpenRank, SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant,
 };
@@ -32,6 +33,8 @@ use crate::surface_states::NotSaved;
 
 const STATE: &str = "viewer.json";
 const UPLOAD: &str = "content";
+const OPEN_TAKES_NO_DATA: &str = "open takes no data, only paths; call drop with one item instead, \
+    with its data as base64 up to 64 KiB, or without data to get a reference to stream it to";
 const DROPPED_TEXT: &str = "Dropped text";
 const MAX_SAVED: u64 = 4 * 1024 * 1024;
 const MAX_DROP: u64 = 100_000_000;
@@ -79,7 +82,6 @@ fn items_schema(open: bool) -> Value {
                     "name": {"type": "string"},
                     "path": {"type": "string"},
                     "mime": {"type": "string"},
-                    "data": {"type": "string"},
                     "size": {"type": "integer", "minimum": 0}
                 },
                 "additionalProperties": false
@@ -89,12 +91,25 @@ fn items_schema(open: bool) -> Value {
     if open {
         properties["index"] = json!({"type": "integer", "minimum": 0});
     } else {
-        properties["items"]["items"]["properties"]["data"]["description"] = json!(INLINE_DATA);
+        properties["items"]["items"]["properties"]["data"] =
+            json!({"type": "string", "description": INLINE_DATA});
     }
     json!({"type": "object", "required": ["items"], "properties": properties, "additionalProperties": false})
 }
 
 impl SurfaceDriver for Viewer {
+    fn check_call(&self, method: &str, args: &Map<String, Value>) -> Result<(), ServeError> {
+        let mut items = args
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        if method == "open" && items.any(|item| item.get("data").is_some()) {
+            return Err(show_error(OPEN_TAKES_NO_DATA));
+        }
+        Ok(())
+    }
+
     fn describe(&self) -> SurfaceType {
         let method = |description: &str, open| SurfaceMethod {
             description: description.into(),
@@ -203,17 +218,35 @@ impl Item {
             })
     }
 
-    fn supported(&self) -> bool {
-        matches!(
-            self.kind.as_deref(),
-            None | Some("file" | "directory" | "data" | "text")
-        )
+    fn can_be_opened(&self) -> bool {
+        matches!(self.kind.as_deref(), None | Some("file" | "directory"))
+    }
+
+    fn was_dropped_as_text(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("data" | "text"))
+    }
+
+    fn is_a_folder(&self) -> bool {
+        self.kind.as_deref() == Some("directory")
+    }
+
+    fn dropped(mut self) -> Self {
+        let known = self.can_be_opened();
+        self.mime = None;
+        if self.path.is_some() {
+            self.data = None;
+            self.kind = self.kind.filter(|_| known);
+        } else if !known {
+            self.kind = Some("data".into());
+            self.name.get_or_insert_with(|| DROPPED_TEXT.into());
+            if self.size == Some(0) {
+                self.data.get_or_insert_default();
+            }
+        }
+        self
     }
 
     fn check(&self) -> Result<(), ServeError> {
-        if self.data.is_some() {
-            return Ok(());
-        }
         let path = self
             .path
             .as_deref()
@@ -263,7 +296,8 @@ struct Items {
 
 struct Received {
     content: ReceivedContent,
-    _space: Space,
+    space: Arc<Space>,
+    arrived: u64,
 }
 
 enum ReceivedContent {
@@ -281,9 +315,11 @@ struct Space {
 }
 
 impl Space {
-    fn take(used: &Arc<AtomicU64>, size: u64) -> Result<Self, ServeError> {
+    fn take(used: &Arc<AtomicU64>, size: u64, replaced: u64) -> Result<Self, ServeError> {
         used.try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-            total.checked_add(size).filter(|total| *total <= MAX_STORED)
+            total
+                .checked_add(size)
+                .filter(|total| total.saturating_sub(replaced) <= MAX_STORED)
         })
         .map_err(|_| show_error("The viewers have no space left for another drop."))?;
         Ok(Self {
@@ -313,7 +349,7 @@ struct Pending {
     client: String,
     item: Item,
     expires: Instant,
-    space: Option<Space>,
+    space: Arc<Space>,
     stream: Option<Arc<ByteStream>>,
 }
 
@@ -327,6 +363,15 @@ struct View {
 }
 
 impl View {
+    fn space_to_give_back(&self) -> u64 {
+        let shown = self.upload.as_ref().map_or(0, |upload| upload.space.size);
+        let arriving = self
+            .pending
+            .as_ref()
+            .map_or(0, |pending| pending.space.size);
+        shown + arriving
+    }
+
     fn cancel(&mut self, code: EndCode) {
         if let Some(stream) = self.pending.take().and_then(|pending| pending.stream) {
             stream.end(code);
@@ -394,7 +439,7 @@ fn running(
             if size > MAX_DROP {
                 return Err(show_error("The saved viewer content is too large."));
             }
-            let space = Space::take(&stored, size)?;
+            let space = Arc::new(Space::take(&stored, size, 0)?);
             let received = if saved.received_folder_size.is_some() {
                 let home = home
                     .as_deref()
@@ -406,7 +451,8 @@ fn running(
                         file: Mutex::new(file),
                         _temporary: None,
                     },
-                    _space: space,
+                    space,
+                    arrived: size,
                 }
             };
             Some(Arc::new(received))
@@ -457,7 +503,7 @@ fn receive_content(
     input: impl Read,
     home: &Path,
     budget: &Arc<Budget>,
-    mut space: Space,
+    space: Arc<Space>,
     folder: bool,
 ) -> Result<Received, ServeError> {
     paneflow_home::create_private_dir_all(home).map_err(show_error)?;
@@ -484,8 +530,9 @@ fn receive_content(
             ROOM_LEFT_FREE,
         )
         .map_err(show_error)?;
-    let content = if folder {
-        ReceivedContent::Folder(retained.retain_only_folder().map_err(show_error)?)
+    let (content, arrived) = if folder {
+        let folder = retained.retain_only_folder().map_err(show_error)?;
+        (ReceivedContent::Folder(folder), size)
     } else {
         let retained = retained.retain_only_file().map_err(show_error)?;
         let file = retained.file.try_clone().map_err(show_error)?;
@@ -493,41 +540,20 @@ fn receive_content(
         if arrived > size {
             return Err(show_error("The dropped file exceeded its reserved size."));
         }
-        space.shorten(arrived);
-        ReceivedContent::File {
+        let content = ReceivedContent::File {
             file: Mutex::new(file),
             _temporary: Some(retained),
-        }
+        };
+        (content, arrived)
     };
     Ok(Received {
         content,
-        _space: space,
+        space,
+        arrived,
     })
 }
 
 impl RunningSurface for Running {
-    fn event(&self, event: &SurfaceEvent) -> Result<bool, ServeError> {
-        if self.home.is_some()
-            && let SurfaceEvent::Paste {
-                text,
-                require_bracketed: false,
-            } = event
-        {
-            lock(&self.view).replace(
-                vec![Item {
-                    kind: Some("data".into()),
-                    data: Some(text.clone()),
-                    ..Item::default()
-                }],
-                0,
-                None,
-            );
-            self.handle.changed();
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     fn call_with_caller(
         &self,
         method: &str,
@@ -541,7 +567,7 @@ impl RunningSurface for Running {
                 let selected = items
                     .get(index)
                     .ok_or_else(|| show_error("The item index is out of bounds."))?;
-                if !selected.supported() {
+                if !selected.can_be_opened() {
                     return Ok(json!({"declined": true}));
                 }
                 selected.check()?;
@@ -553,24 +579,17 @@ impl RunningSurface for Running {
                 if items.is_empty() {
                     return Err(show_error("Drop at least one item."));
                 }
-                let mut item = items.swap_remove(0);
-                item.mime = None;
-                if item.path.is_some() {
-                    item.data = None;
-                }
-                if !item.supported() {
-                    return Ok(json!({"declined": true}));
-                }
-                let upload = if let Some(encoded) = item.data.take() {
+                let mut item = items.swap_remove(0).dropped();
+                if let Some(encoded) = item.data.take() {
                     item.name.get_or_insert_with(|| DROPPED_TEXT.into());
-                    Some(Arc::new(self.decode(&encoded)?))
+                    let content = STANDARD.decode(encoded).map_err(show_error)?;
+                    self.show_inline(item, content)?;
                 } else if item.path.is_some() {
                     item.check()?;
-                    None
+                    lock(&self.view).replace(vec![item], 0, None);
                 } else {
                     return self.await_drop(item, caller);
-                };
-                lock(&self.view).replace(vec![item], 0, upload);
+                }
                 self.handle.changed();
                 Ok(json!({}))
             }
@@ -595,14 +614,10 @@ impl RunningSurface for Running {
                 bytes.end(EndCode::RefNotFound);
                 return;
             };
-            let Some(space) = pending.space.take() else {
-                bytes.end(EndCode::RefNotFound);
-                return;
-            };
             pending.stream = Some(Arc::clone(&bytes));
-            (pending.item.clone(), space)
+            (pending.item.clone(), Arc::clone(&pending.space))
         };
-        let uploaded = self.receive(&bytes, space, item.kind.as_deref() == Some("directory"));
+        let uploaded = self.receive(&bytes, space, item.is_a_folder());
         let mut view = lock(&self.view);
         if !view
             .pending
@@ -614,7 +629,10 @@ impl RunningSurface for Running {
         }
         view.pending = None;
         match uploaded {
-            Ok(upload) if bytes.ended().is_none() => {
+            Ok(mut upload) if bytes.ended().is_none() => {
+                if let Some(space) = Arc::get_mut(&mut upload.space) {
+                    space.shorten(upload.arrived);
+                }
                 view.replace(vec![item], 0, Some(Arc::new(upload)));
                 drop(view);
                 self.handle.changed();
@@ -727,21 +745,20 @@ impl RunningSurface for Running {
 }
 
 impl Running {
-    fn decode(&self, encoded: &str) -> Result<Received, ServeError> {
-        let bytes = STANDARD.decode(encoded).map_err(show_error)?;
-        let space = Space::take(&self.stored, bytes.len() as u64)?;
-        Ok(Received {
-            content: ReceivedContent::Inline(bytes),
-            _space: space,
-        })
+    fn show_inline(&self, item: Item, content: Vec<u8>) -> Result<(), ServeError> {
+        let arrived = content.len() as u64;
+        let mut view = lock(&self.view);
+        let space = Space::take(&self.stored, arrived, view.space_to_give_back())?;
+        let upload = Received {
+            content: ReceivedContent::Inline(content),
+            space: Arc::new(space),
+            arrived,
+        };
+        view.replace(vec![item], 0, Some(Arc::new(upload)));
+        Ok(())
     }
 
     fn await_drop(&self, item: Item, caller: Option<SurfaceCaller>) -> Result<Value, ServeError> {
-        if !matches!(item.kind.as_deref(), Some("file" | "directory")) {
-            return Err(show_error(
-                "Only a regular file or folder can be streamed to the viewer.",
-            ));
-        }
         let name = item
             .name
             .as_deref()
@@ -766,15 +783,15 @@ impl Running {
         Destination::find(home, true, 1)
             .and_then(|destination| destination.check(size, ROOM_LEFT_FREE, false))
             .map_err(show_error)?;
-        let space = Space::take(&self.stored, size)?;
         let mut view = lock(&self.view);
+        let space = Space::take(&self.stored, size, view.space_to_give_back())?;
         view.cancel(EndCode::Aborted);
         view.pending = Some(Pending {
             reference: reference.clone(),
             client,
             item,
             expires: Instant::now() + PENDING_FOR,
-            space: Some(space),
+            space: Arc::new(space),
             stream: None,
         });
         Ok(json!(Dropped {
@@ -785,7 +802,7 @@ impl Running {
     fn receive(
         &self,
         bytes: &ByteStream,
-        space: Space,
+        space: Arc<Space>,
         folder: bool,
     ) -> Result<Received, ServeError> {
         let home = self
@@ -894,11 +911,6 @@ impl Frame {
                 ..preview::Page::default()
             });
         };
-        if !item.supported() {
-            return Err(io::Error::other(
-                "The viewer does not support this item kind.",
-            ));
-        }
         if let Some(upload) = &self.upload {
             return match &upload.content {
                 ReceivedContent::Inline(bytes) => preview::file(
@@ -923,17 +935,18 @@ impl Frame {
             };
         }
         if let Some(text) = &item.data {
-            let at = usize::try_from(self.offset)
-                .unwrap_or(usize::MAX)
-                .min(text.len());
-            return Ok(preview::text(
-                &text.as_bytes()[at..],
+            return preview::file(
+                Cursor::new(text),
                 Path::new(item.title()),
                 None,
-                at as u64,
-                text.len() as u64,
+                self.offset,
                 rows,
                 cols,
+            );
+        }
+        if !item.can_be_opened() && !item.was_dropped_as_text() {
+            return Err(io::Error::other(
+                "The viewer does not support this item kind.",
             ));
         }
         let path = item
@@ -948,7 +961,7 @@ impl Frame {
         if std::fs::metadata(path)?.is_dir() && item.kind.as_deref() != Some("file") {
             return preview::directory(path, self.offset, rows, cols);
         }
-        if item.kind.as_deref() == Some("directory") {
+        if item.is_a_folder() {
             return Err(io::Error::other("The item is not a folder."));
         }
         preview::file(
@@ -1021,5 +1034,47 @@ impl Frame {
             let _ = preview::write_image(screen, graphic);
         }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_drop_that_failed_gives_its_space_back_once() {
+        let home = tempfile::tempdir().unwrap();
+        let stored = Arc::new(AtomicU64::new(0));
+        let _others = Space::take(&stored, MAX_STORED - 10, 0).unwrap();
+        let space = Arc::new(Space::take(&stored, 10, 0).unwrap());
+        let view = View {
+            saved: Saved::default(),
+            upload: None,
+            pending: Some(Pending {
+                reference: "failing".into(),
+                client: "client".into(),
+                item: Item::default(),
+                expires: Instant::now() + PENDING_FOR,
+                space: Arc::clone(&space),
+                stream: None,
+            }),
+            screen: None,
+            revision: 0,
+            notice: None,
+        };
+        let received = receive_content(
+            b"not an archive".as_slice(),
+            home.path(),
+            &Arc::default(),
+            space,
+            false,
+        );
+        assert!(received.is_err());
+        assert!(Space::take(&stored, 11, view.space_to_give_back()).is_err());
+        assert!(Space::take(&stored, 10, view.space_to_give_back()).is_ok());
+        drop(view);
+        assert_eq!(stored.load(Ordering::Relaxed), MAX_STORED - 10);
     }
 }

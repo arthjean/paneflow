@@ -14,6 +14,7 @@ use paneflow_layout::{
 use paneflow_wire::OrderHold;
 use serde_json::{Map, Value, json};
 
+use super::viewer::binary;
 use super::{Registered, SurfaceCaller, SurfaceOrigin, methods};
 use crate::layout_authority::ConnectionId;
 use crate::registry::{Call, ServeError};
@@ -184,7 +185,7 @@ fn inspect(item: &mut OpenItem) -> Result<String, ServeError> {
     Ok(mime)
 }
 
-fn file_type(path: &Path, sample: &[u8], hint: Option<&str>) -> String {
+pub(super) fn file_type(path: &Path, sample: &[u8], hint: Option<&str>) -> String {
     for (signature, mime) in [
         (b"\x89PNG\r\n\x1a\n".as_slice(), "image/png"),
         (b"\xff\xd8\xff", "image/jpeg"),
@@ -207,13 +208,7 @@ fn file_type(path: &Path, sample: &[u8], hint: Option<&str>) -> String {
     if let Some(mime) = mime_guess::from_path(path).first_raw() {
         return mime.into();
     }
-    if !sample
-        .iter()
-        .any(|byte| matches!(byte, 0..=8 | 11 | 14..=31 | 127))
-        && std::str::from_utf8(sample)
-            .err()
-            .is_none_or(|error| error.error_len().is_none())
-    {
+    if !binary(sample) {
         return "text/plain".into();
     }
     hint.filter(|mime| media_parts(mime).is_some() && !mime.contains('*'))
