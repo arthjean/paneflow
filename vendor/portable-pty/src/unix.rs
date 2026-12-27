@@ -142,12 +142,11 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// also need to make an effort to clean up the mess.
 ///
 /// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
+/// and then marks each open fd that is numbered 3 or higher to be closed by
+/// exec, effectively closing all descriptors except for the stdio streams.
 ///
 /// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
+/// to provide the list of open fds.  Any errors in enumerating or marking
 /// the fds are silently ignored.
 pub fn close_random_fds() {
     // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
@@ -170,7 +169,7 @@ pub fn close_random_fds() {
         }
         for fd in fds {
             unsafe {
-                libc::close(fd);
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
         }
     }
@@ -365,24 +364,9 @@ impl MasterPty for UnixMasterPty {
 }
 
 /// Represents the master end of a pty.
-/// EOT will be sent, and then the file descriptor will be closed when
-/// the Pty is dropped.
+/// The file descriptor will be closed when the Pty is dropped.
 struct UnixMasterWriter {
     fd: PtyFd,
-}
-
-impl Drop for UnixMasterWriter {
-    fn drop(&mut self) {
-        let mut t: libc::termios = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-        if unsafe { libc::tcgetattr(self.fd.0.as_raw_fd(), &mut t) } == 0 {
-            // EOF is only interpreted after a newline, so if it is set,
-            // we send a newline followed by EOF.
-            let eot = t.c_cc[libc::VEOF];
-            if eot != 0 {
-                let _ = self.fd.0.write_all(&[b'\n', eot]);
-            }
-        }
-    }
 }
 
 impl Write for UnixMasterWriter {

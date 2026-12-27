@@ -728,7 +728,10 @@ fn a_changes_dock_terminal_receives_input(cx: &mut TestAppContext, from_window: 
         );
         workspace_in_window
     } else {
-        bench.folder.path().to_string_lossy().into_owned()
+        bench.rig.cx.read(|cx| {
+            let workspace = windows[0].read(cx).active_workspace();
+            workspace.expect("the workspace of the bench").cwd.clone()
+        })
     };
     let terminal = bench.rig.act(|app, window, cx| {
         crate::ui_primitives::set_reduce_motion(true, cx);
@@ -1443,7 +1446,7 @@ fn a_new_terminal_that_first_failed_to_start_stays_the_program_of_its_pane(
     bench.lose(&lost, &windows);
 
     let shell = bench.folder.path().join("shell.exe");
-    std::fs::write(&shell, "not a program").expect("the broken shell");
+    std::fs::write(&shell, "#!/a missing interpreter\n").expect("the broken shell");
     #[cfg(unix)]
     std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .expect("an executable file");

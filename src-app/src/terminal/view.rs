@@ -4345,6 +4345,7 @@ mod tests {
             "PF_READY^_^[ x",
         );
         terminal.update(cx, |view, _| {
+            view.set_option_as_meta(true);
             assert!(matches!(
                 view.terminal.write_to_pty(line.as_bytes().to_vec()),
                 crate::terminal::pty_session::BackendInputResult::Accepted

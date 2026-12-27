@@ -87,21 +87,42 @@ fn script(name: &str, argv: &[String]) -> Option<String> {
     None
 }
 
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 #[cfg(unix)]
-fn name(pid: u32, _path: Option<&str>) -> Option<String> {
-    Some(crate::runtime_observer::process_stamp(pid)?.1)
+const SHORTEST_CUT_NAME: usize = 15;
+
+#[cfg(unix)]
+fn whole_name(known_to_the_kernel: String, path: Option<&str>, argv: &[String]) -> String {
+    if known_to_the_kernel.len() < SHORTEST_CUT_NAME {
+        return known_to_the_kernel;
+    }
+    path.into_iter()
+        .chain(argv.iter().take(2).map(String::as_str))
+        .map(file_name)
+        .find(|name| name.starts_with(&known_to_the_kernel))
+        .map(str::to_string)
+        .unwrap_or(known_to_the_kernel)
+}
+
+#[cfg(unix)]
+fn name(pid: u32, path: Option<&str>, argv: &[String]) -> Option<String> {
+    let (_, known_to_the_kernel) = crate::runtime_observer::process_stamp(pid)?;
+    Some(whole_name(known_to_the_kernel, path, argv))
 }
 
 #[cfg(not(unix))]
-fn name(_pid: u32, path: Option<&str>) -> Option<String> {
-    path?.rsplit(['/', '\\']).next().map(str::to_string)
+fn name(_pid: u32, path: Option<&str>, _argv: &[String]) -> Option<String> {
+    path.map(|path| file_name(path).to_string())
 }
 
 pub(super) fn process(holder: PortHolder) -> Option<ListeningProcess> {
     let pid = holder.pid;
     let path = crate::owner_facts::executable(pid);
-    let name = name(pid, path.as_deref())?;
     let argv = crate::process::process_argv(pid).unwrap_or_default();
+    let name = name(pid, path.as_deref(), &argv)?;
     let described = ListeningProcess {
         pid,
         path: path.and_then(|path| plain(&path)),
@@ -159,6 +180,34 @@ mod tests {
             (&["node"], None),
         ] {
             assert_eq!(script_of(argv).as_deref(), expected, "{argv:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_the_kernel_cut_is_given_whole() {
+        let whole = |known: &str, path: &str, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+            whole_name(known.to_string(), Some(path), &argv)
+        };
+        let server = "/app/language-server-proxy";
+        for (known, path, argv, expected) in [
+            (
+                "language-server",
+                server,
+                &[server][..],
+                "language-server-proxy",
+            ),
+            (
+                "language-server",
+                "/bin/bash",
+                &["/bin/bash", server],
+                "language-server-proxy",
+            ),
+            ("python3", "/usr/bin/python3.12", &["python3"], "python3"),
+            ("renamed-by-itself", server, &[server], "renamed-by-itself"),
+        ] {
+            assert_eq!(whole(known, path, argv), expected);
         }
     }
 

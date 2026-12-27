@@ -267,7 +267,12 @@ fn a_key_for_a_terminal_that_moved_is_refused_with_its_new_workspace() {
         refused.data, None,
         "a caller that holds no terminal is told nothing"
     );
-    let mut failing = pane.typed(named("key_t", "shift+ctrl"), known);
+    let held = if cfg!(target_os = "macos") {
+        "shift+super"
+    } else {
+        "shift+ctrl"
+    };
+    let mut failing = pane.typed(named("key_t", held), known);
     failing["workspace_id"] = to;
     let refused = refusal(&pane.link, "client.key", failing);
     let data = refused.data.expect("a failed action");

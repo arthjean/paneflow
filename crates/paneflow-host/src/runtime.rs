@@ -43,6 +43,8 @@ const DESCENDANT_RECONCILE_MIN: Duration = Duration::from_millis(100);
 const DESCENDANT_RECONCILE_MAX: Duration = Duration::from_secs(1);
 pub const BELL_SIGNAL_INTERVAL_MS: u64 = 2_000;
 const UNATTENDED_STOP_RETRY: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const STOPPED: &str = "Terminated";
 const FORCE_SIGNAL_AFTER: Duration = Duration::from_millis(100);
 const FORCE_SIGNAL_AGAIN_AFTER: Duration = Duration::from_millis(250);
 #[cfg(windows)]
@@ -3011,6 +3013,13 @@ impl Session {
         if self.exit.is_some() {
             return;
         }
+        #[cfg(unix)]
+        let outcome = ExitOutcome {
+            signal: outcome
+                .signal
+                .or_else(|| self.ended_by_a_stop().then(|| STOPPED.to_string())),
+            ..outcome
+        };
         #[cfg(target_os = "macos")]
         if let Some(tree) = &mut self.process_tree.0 {
             tree.root_reaped();
@@ -3044,6 +3053,11 @@ impl Session {
             self.reconcile_backoff = DESCENDANT_RECONCILE_MIN;
             self.schedule_reconcile();
         }
+    }
+
+    #[cfg(unix)]
+    fn ended_by_a_stop(&self) -> bool {
+        self.stop.is_some() && self.far.is_none() && self.process_tree.is_owned()
     }
 
     fn begin_finishing(&mut self, complete: bool) {
@@ -4180,6 +4194,67 @@ pub(crate) mod tests {
         let report = runtime.stop().expect("stop answers");
         assert_eq!(report.descendants_unresolved, 0, "{report:?}");
         assert!(!root.is_provably_live());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_never_runs_the_line_being_typed() {
+        let folder = tempfile::tempdir().unwrap();
+        let ran = folder.path().join("ran");
+        let runtime = SessionRuntime::spawn(
+            echo_shell_spec(80, 24),
+            SessionGeneration::FIRST,
+            Arc::new(|_| {}),
+        )
+        .expect("shell spawns");
+        runtime.input(b"echo PRO''MPTED\r".to_vec()).unwrap();
+        wait_for_output(&runtime, "PROMPTED", 0);
+        let typed = format!("touch '{}'; : TYPED", ran.display());
+        runtime.input(typed.into_bytes()).unwrap();
+        wait_for_output(&runtime, "TYPED", 0);
+        let report = runtime.stop().expect("stop answers");
+        assert!(!ran.exists(), "the stop ran an unfinished line: {report:?}");
+        let exit = report.exit.expect("the shell ended");
+        assert!(exit.signal.is_some(), "{exit:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_hangs_up_the_shell_so_that_it_keeps_its_history() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("history");
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec![
+            "-c".into(),
+            format!(
+                "trap '' TERM; trap 'echo kept > \"{}\"; exit 1' HUP; echo SHELL; while :; do sleep 0.01; done",
+                kept.display()
+            ),
+        ];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("shell spawns");
+        wait_for_output(&runtime, "SHELL", 0);
+        let report = runtime.stop().expect("stop answers");
+        assert_eq!(
+            std::fs::read_to_string(&kept).ok().as_deref(),
+            Some("kept\n"),
+            "{report:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ends_well_when_stopped_is_told_as_stopped() {
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec![
+            "-c".into(),
+            "trap 'exit 0' HUP TERM; echo POLITE; while :; do sleep 0.02; done".into(),
+        ];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("shell spawns");
+        wait_for_output(&runtime, "POLITE", 0);
+        let exit = runtime.stop().expect("stop answers").exit.unwrap();
+        assert!(exit.signal.is_some(), "{exit:?}");
     }
 
     #[cfg(unix)]

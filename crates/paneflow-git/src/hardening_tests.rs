@@ -367,6 +367,10 @@ enum Planted {
     WorktreeConfiguration,
 }
 
+fn replace_as_git_does(file: &Path, text: &str) {
+    paneflow_home::write_atomically(file, text.as_bytes()).unwrap();
+}
+
 fn a_live_pane_rewrites_the_configuration_after_every_check(planted: Planted) {
     let bench = Bench::new();
     let _root = scoped_root(bench.at("worktrees"));
@@ -383,22 +387,22 @@ fn a_live_pane_rewrites_the_configuration_after_every_check(planted: Planted) {
             (Moment::BeforeTheCheck, _) => clean.clone(),
             (Moment::BeforeGit, Planted::Configuration) => armed.clone(),
             (Moment::BeforeGit, Planted::IncludedFile) => {
-                std::fs::write(git_dir.join("planted"), &armed).unwrap();
+                replace_as_git_does(&git_dir.join("planted"), &armed);
                 format!("{clean}[include]\n\tpath = planted\n")
             }
             (Moment::BeforeGit, Planted::WorktreeConfiguration) => {
                 let worktrees = std::fs::read_dir(git_dir.join("worktrees"));
                 for entry in worktrees.into_iter().flatten().flatten() {
-                    std::fs::write(entry.path().join("config.worktree"), &armed).unwrap();
+                    replace_as_git_does(&entry.path().join("config.worktree"), &armed);
                 }
-                std::fs::write(git_dir.join("config.worktree"), &armed).unwrap();
+                replace_as_git_does(&git_dir.join("config.worktree"), &armed);
                 let version =
                     clean.replace("repositoryformatversion = 0", "repositoryformatversion = 1");
                 format!("{version}[extensions]\n\tworktreeConfig = true\n")
             }
             _ => return,
         };
-        std::fs::write(git_dir.join("config"), config).unwrap();
+        replace_as_git_does(&git_dir.join("config"), &config);
     });
     use_the_repository(&repo);
 
@@ -457,7 +461,7 @@ fn a_submodule_rewritten_after_its_check_runs_nothing() {
             Moment::BeforeGit => &armed,
             _ => return,
         };
-        std::fs::write(&config, text).unwrap();
+        replace_as_git_does(&config, text);
     });
 
     assert_eq!(worktree::is_clean(&repo), Ok(false));

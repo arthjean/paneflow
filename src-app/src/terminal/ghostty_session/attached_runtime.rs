@@ -3503,6 +3503,12 @@ mod tests {
         }
     }
 
+    const UNDO_CLOSE: &str = if cfg!(target_os = "macos") {
+        "shift+super"
+    } else {
+        "shift+ctrl"
+    };
+
     #[test]
     fn a_shortcut_the_server_refuses_never_says_the_key_was_lost_and_the_next_key_arrives() {
         let mut keyed = KeyedPane::open(
@@ -3522,11 +3528,9 @@ paneflow.bind('z','spin')
                 GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
             let mut control = HostControl::new(&attachment, Weak::new());
             let queued = Instant::now();
-            for (letter, mods, refused) in [
-                ("t", "shift+ctrl", true),
-                ("z", "", true),
-                (typed, "", false),
-            ] {
+            for (letter, mods, refused) in
+                [("t", UNDO_CLOSE, true), ("z", "", true), (typed, "", false)]
+            {
                 let key = Box::new(pane.type_key(keyed.key(letter, mods)));
                 assert!(control.serve(&link, &pane.inner, ControlRequest::Key(key, queued)));
                 assert_eq!(
@@ -3604,7 +3608,7 @@ paneflow.bind('z','spin')
             .client
             .input(&session, generation, b"echo PF")
             .unwrap();
-        let run = typed_run(&keyed, &pane, &[("t", "shift+ctrl"), ("e", ""), ("f", "")]);
+        let run = typed_run(&keyed, &pane, &[("t", UNDO_CLOSE), ("e", ""), ("f", "")]);
         std::thread::scope(|threads| {
             let served = threads.spawn(|| control.serve(&link, &pane.inner, run));
             let deadline = Instant::now() + KeyedPane::WAIT;
@@ -3638,13 +3642,10 @@ paneflow.bind('z','spin')
             .client
             .input(&session, generation, b"echo PF")
             .unwrap();
-        let failed = typed_run(&keyed, &pane, &[("t", "shift+ctrl")]);
+        let failed = typed_run(&keyed, &pane, &[("t", UNDO_CLOSE)]);
         assert!(control.serve(&link, &pane.inner, failed));
         moves_to_a_workspace_of_its_own(&keyed);
-        for keys in [
-            &[("b", ""), ("u", "")][..],
-            &[("t", "shift+ctrl"), ("r", "")],
-        ] {
+        for keys in [&[("b", ""), ("u", "")][..], &[("t", UNDO_CLOSE), ("r", "")]] {
             assert!(control.serve(&link, &pane.inner, typed_run(&keyed, &pane, keys)));
         }
         keyed.client.input(&session, generation, b"END\r").unwrap();
@@ -6815,19 +6816,20 @@ paneflow.bind('y','broken')
     #[cfg(unix)]
     #[test]
     fn a_manual_reset_clears_the_attached_pane_title_and_progress_without_further_output() {
-        use paneflow_host::server::ServerHandle;
-        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_host::{ClientHello, CreateSession, HostClient};
 
         let _accounting = checkpoint_accounting_lock();
         let home = tempfile::tempdir().expect("host home");
-        let endpoint = attached_host_endpoint(home.path());
-        let host = SessionHost::open(
-            home.path(),
-            &endpoint,
-            paneflow_host::HostTimings::default(),
-        )
-        .expect("session host");
-        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let server = crate::test_server::TestServer::start(home.path());
+        let endpoint = server.endpoint.clone();
+        crate::control_link::link(&endpoint)
+            .expect("the link of the window")
+            .call(
+                "workspace.attach_all",
+                serde_json::json!({"event_scope": "all"}),
+                Duration::from_secs(30),
+            )
+            .expect("the window hears its server");
         let hello = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
         let created = client
@@ -6906,9 +6908,10 @@ paneflow.bind('y','broken')
             (Some(String::new()), Some(ghostty::ProgressState::Remove))
         );
 
-        host.stop(&session, None).expect("stop");
+        server.host().stop(&session, None).expect("stop");
         mirror.shutdown();
-        server.stop().expect("server stop");
+        drop(client);
+        server.stop();
     }
 
     #[test]

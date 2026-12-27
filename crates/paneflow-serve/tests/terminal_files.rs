@@ -831,8 +831,12 @@ fn a_program_that_is_no_shell_gets_the_full_path_of_a_kept_copy() {
     let kept = terminal.kept();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "notes");
-    let path = kept[0].display().to_string();
-    terminal.shows(&format!("\"{path}\""));
+    let path = if cfg!(unix) {
+        kept[0].canonicalize().unwrap()
+    } else {
+        kept[0].clone()
+    };
+    terminal.shows(&format!("\"{}\"", path.display()));
 }
 
 const RELAYED_TO: &str = "PF_TEST_RELAYED_TO";

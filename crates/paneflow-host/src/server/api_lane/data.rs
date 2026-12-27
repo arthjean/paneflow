@@ -788,6 +788,10 @@ struct Source {
 }
 
 impl Source {
+    fn server_is_stopping(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire) || self.host.is_shutting_down()
+    }
+
     fn state(&self) -> Option<MutexGuard<'_, RecordState>> {
         let state = self.record.state();
         (state.epoch == self.epoch).then_some(state)
@@ -922,7 +926,7 @@ impl StreamSource for Source {
         if !self.record.allowed(&self.host) {
             return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
         }
-        if self.shutdown.load(Ordering::Acquire) || self.host.is_shutting_down() {
+        if self.server_is_stopping() {
             return self.close(CLOSE_GOING_AWAY, PROVIDER_CANCELED);
         }
         if self.record.subprotocol != TERMINAL_SUBPROTOCOL {
@@ -960,6 +964,9 @@ impl StreamSource for Source {
         loop {
             match stream.read_sealed(offset, max, self.record.nonce) {
                 Ok(slice) if !slice.data.is_empty() => {
+                    if self.server_is_stopping() {
+                        return self.close(CLOSE_GOING_AWAY, PROVIDER_CANCELED);
+                    }
                     if !self.record.allowed(&self.host) {
                         return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
                     }
@@ -1256,6 +1263,72 @@ mod tests {
             "the server cut this caller off, so it still owes it the last screen"
         );
         let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn a_server_that_stops_never_tells_a_viewer_that_the_program_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-stopping"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let created = host
+            .create(crate::CreateSession {
+                shell: Some(shell.to_string()),
+                cwd: Some(home.path().display().to_string()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap();
+        let (session, generation) = (created.manifest.session, created.manifest.generation);
+        let data = host_data(&host, DataBook::default());
+        let ticket = data
+            .book
+            .issue(
+                terminal(session, generation),
+                (None, random_nonce()),
+                &Origin::Local,
+                (&Principal::External, "test", None),
+            )
+            .unwrap();
+        let opening = data
+            .hello(&some_peer(), TERMINAL_SUBPROTOCOL, (&ticket, None), None)
+            .unwrap();
+        let mut source = opening.source;
+        loop {
+            let mut sent = Vec::new();
+            match source.pull(&mut sent, 64 * 1024, Duration::from_secs(2)) {
+                Pull::Idle => break,
+                Pull::Bytes(_) => source.delivered(sent.len() as u64),
+                other => panic!("the terminal is quiet: {other:?}"),
+            }
+        }
+
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let viewer = std::thread::spawn(move || {
+            waiting.send(()).unwrap();
+            let mut told = Vec::new();
+            loop {
+                let mut sent = Vec::new();
+                match source.pull(&mut sent, 64 * 1024, Duration::from_secs(30)) {
+                    Pull::Bytes(_) => source.delivered(sent.len() as u64),
+                    end => return (told, end),
+                }
+                told.extend(sent);
+            }
+        });
+        waits.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        host.request_shutdown(true).unwrap();
+        let (told, end) = viewer.join().unwrap();
+        let told = String::from_utf8_lossy(&told);
+        assert!(!told.contains("child_exited"), "{told:?}");
+        assert!(
+            matches!(end, Pull::Close(CLOSE_GOING_AWAY, PROVIDER_CANCELED)),
+            "{end:?}"
+        );
     }
 
     #[test]

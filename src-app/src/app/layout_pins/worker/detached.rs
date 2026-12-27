@@ -237,7 +237,7 @@ fn pin_closing_a_workspace_names_its_detached_terminals_first(cx: &mut TestAppCo
     pump(
         &mut rig,
         "beta, with nothing detached, closing at once",
-        |app| settled(app) && app.workspaces.is_empty(),
+        |app| app.workspaces.is_empty() && app.layout.sync.is_drained(),
     );
     finish(&mut rig, server);
 }

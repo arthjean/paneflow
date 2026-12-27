@@ -423,11 +423,14 @@ impl UnixProcessTreeOwner {
     pub(crate) fn signal(&mut self, force: bool) {
         self.discover();
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-        for identity in self
+        let hangup = (!force).then_some((&self.root, libc::SIGHUP));
+        for (identity, signal) in self
             .descendants
             .iter()
             .rev()
-            .chain(std::iter::once(&self.root))
+            .map(|descendant| (descendant, signal))
+            .chain(hangup)
+            .chain(std::iter::once((&self.root, signal)))
         {
             if identity.verify() == ProcessVerdict::Live {
                 #[cfg(target_os = "linux")]

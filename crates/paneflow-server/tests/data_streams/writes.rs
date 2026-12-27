@@ -412,7 +412,7 @@ fn a_shell_that_marks_its_prompt_writes_right_under_the_line_a_clear_kept() {
         let prompt = r"prompt $e]133;A$e\$e]133;B$e\ready$g";
         a_shell_writes_right_under("cmd.exe", &["/d", "/k", prompt], "");
     } else {
-        let prompt = "\x1b]133;A\x1b\\ready>\x1b]133;B\x1b\\";
+        let prompt = "\x1b]133;A\x07ready>\x1b]133;B\x07";
         a_shell_writes_right_under("/bin/sh", &[], prompt);
     }
 }

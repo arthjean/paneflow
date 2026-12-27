@@ -232,11 +232,15 @@ impl<'a> TypedPane<'a> {
         terminal.update(cx, |view, _| {
             let _ = view.terminal.write_to_pty(filler);
         });
-        echo_through(&terminal, cx, "PF_BOTTOM");
+        let gap = if cfg!(windows) { "^" } else { "''" };
+        let last = format!("echo PF_{gap}BOTTOM\r").into_bytes();
+        terminal.update(cx, |view, _| {
+            let _ = view.terminal.write_to_pty(last);
+        });
         settle_until(cx, "the last echo", |cx| {
             terminal.read_with(cx, |view, _| {
                 let text = view.terminal.session_backend().select_all_text();
-                text.is_some_and(|text| text.matches("PF_BOTTOM").count() == 2)
+                text.is_some_and(|text| text.contains("PF_BOTTOM"))
             })
         });
         Self {
@@ -374,7 +378,7 @@ impl<'a> TypedPane<'a> {
         let names_the_window = if cfg!(windows) {
             format!("title {handled}\r")
         } else {
-            format!("printf '\\033]2;{handled}\\007'\r")
+            format!("\x15printf '\\033]2;{handled}\\007'\r")
         };
         let terminal = self.terminal.clone();
         terminal.read_with(self.cx, |view, _| {

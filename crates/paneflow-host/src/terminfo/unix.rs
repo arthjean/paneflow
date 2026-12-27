@@ -397,11 +397,11 @@ fn guard_text(hosts: &BTreeSet<SshDestination>) -> String {
     for host in hosts {
         let _ = writeln!(
             guard,
-            "Match final originalhost {} host {} user {} exec \"test \\\"$TERM\\\" = xterm-paneflow && test %p = {}\"\n    SetEnv TERM=xterm-paneflow",
+            "Match final originalhost {} host {} user {} exec \"test x$TERM = xxterm-paneflow && test %p = {}\"\n    SetEnv TERM=xterm-paneflow",
             host.alias, host.host, host.user, host.port
         );
     }
-    guard.push_str("Match final exec \"test \\\"$TERM\\\" = xterm-paneflow\"\n    SetEnv TERM=xterm-256color\nHost *\n");
+    guard.push_str("Match final exec \"test x$TERM = xxterm-paneflow\"\n    SetEnv TERM=xterm-256color\nHost *\n");
     guard
 }
 
@@ -486,6 +486,28 @@ pub fn terminal_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_holds_no_quote_an_older_ssh_would_misread() {
+        let host =
+            SshDestination::effective("prepared", "hostname host.example\nuser alice\nport 22\n")
+                .unwrap();
+        let guard = guard_text(&BTreeSet::from([host]));
+        let commands: Vec<&str> = guard
+            .lines()
+            .filter_map(|line| line.split_once(" exec ").map(|(_, command)| command))
+            .collect();
+        assert_eq!(commands.len(), 2, "{guard}");
+        for command in commands {
+            let command = command
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'));
+            assert!(
+                command.is_some_and(|command| !command.contains(['"', '\\'])),
+                "{guard}"
+            );
+        }
+    }
 
     #[test]
     fn a_local_entry_is_advertised_only_with_its_matching_ssh_configuration() {

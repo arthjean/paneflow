@@ -366,6 +366,32 @@ fn send(budget: &Arc<Budget>, sources: &[PathBuf]) -> Result<u64, Problem> {
     Ok(plan.pack(Discarded).unwrap())
 }
 
+struct TreeToSend {
+    long_names: usize,
+    levels: usize,
+    level: &'static str,
+    link_target: usize,
+}
+
+impl TreeToSend {
+    const AS_DEEP_AS_WINDOWS_TAKES: Self = Self {
+        long_names: 120,
+        ..Self::WITHIN_THE_PATHS_OF_LINUX
+    };
+    const WITHIN_THE_PATHS_OF_LINUX: Self = Self {
+        long_names: 15,
+        levels: 510,
+        level: "deep",
+        link_target: 3000,
+    };
+    const WITHIN_THE_PATHS_OF_MACOS: Self = Self {
+        long_names: 4,
+        levels: 400,
+        level: "d",
+        link_target: 1000,
+    };
+}
+
 #[test]
 fn a_tree_of_any_shape_is_sent_in_the_memory_that_is_counted() {
     let folder_of_test = tempfile::tempdir().unwrap();
@@ -375,8 +401,15 @@ fn a_tree_of_any_shape_is_sent_in_the_memory_that_is_counted() {
     for at in 0..5000 {
         fs::write(wide.join(at.to_string()), "").unwrap();
     }
+    let shape = if cfg!(windows) {
+        &TreeToSend::AS_DEEP_AS_WINDOWS_TAKES
+    } else if cfg!(target_os = "macos") {
+        &TreeToSend::WITHIN_THE_PATHS_OF_MACOS
+    } else {
+        &TreeToSend::WITHIN_THE_PATHS_OF_LINUX
+    };
     let mut deep = root.join("deep");
-    for _ in 0..if cfg!(windows) { 120 } else { 15 } {
+    for _ in 0..shape.long_names {
         deep.push("n".repeat(200));
     }
     fs::create_dir_all(&deep).unwrap();
@@ -384,21 +417,21 @@ fn a_tree_of_any_shape_is_sent_in_the_memory_that_is_counted() {
         fs::create_dir(deep.join(at.to_string())).unwrap();
     }
     let too_deep = root.join("too deep");
-    let last = (0..510).fold(too_deep.clone(), |path, _| path.join("deep"));
+    let last = (0..shape.levels).fold(too_deep.clone(), |path, _| path.join(shape.level));
     fs::create_dir_all(&last).unwrap();
     for at in 0..1000 {
         fs::create_dir(last.join(at.to_string())).unwrap();
     }
     let links = root.join("links");
     fs::create_dir(&links).unwrap();
-    let target = "t".repeat(3000);
+    let target = "t".repeat(shape.link_target);
     link(&target, &links.join("link"), false);
 
     for (shape, at_least, tree) in [
         ("a wide folder", 150_000, &wide),
         ("long paths", 100_000, &root.join("deep")),
         ("folders too deep", 100_000, &too_deep),
-        ("links", 10_000, &links),
+        ("links", (shape.link_target * 10 / 3).cast_signed(), &links),
     ] {
         all_is_counted(shape, at_least, |budget| {
             send(budget, std::slice::from_ref(tree)).unwrap();
