@@ -5,7 +5,7 @@ use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, KeyContext, MouseButton, Render, Styled, Window, div, prelude::*,
 };
-use paneflow_config::schema::{TerminalConfig, TerminalSurfaceProfile};
+use paneflow_config::schema::{CursorShader, TerminalConfig, TerminalSurfaceProfile};
 use paneflow_layout::WorkspaceId;
 
 use super::TerminalState;
@@ -234,6 +234,7 @@ pub struct TerminalView {
     pub(super) color_emoji_enabled: bool,
     pub(super) minimum_contrast: f32,
     pub(crate) smooth_cursor_movement: bool,
+    pub(crate) cursor_shader: CursorShader,
     was_focused: bool,
     action_origin: gpui::EntityId,
     pub(super) held_keys: super::held_keys::HeldKeys,
@@ -941,6 +942,8 @@ impl TerminalView {
         let integrated_glyphs_enabled = terminal_config.resolved_integrated_glyphs();
         let color_emoji_enabled = terminal_config.resolved_color_emoji();
         let minimum_contrast = terminal_config.resolved_minimum_contrast();
+        cx.on_release(|view, cx| view.release_cursor_shader_image(cx))
+            .detach();
         let scrollbar_enabled = terminal_config.resolved_scrollbar_visible();
 
         Self {
@@ -998,6 +1001,7 @@ impl TerminalView {
             color_emoji_enabled,
             minimum_contrast,
             smooth_cursor_movement: terminal_config.resolved_smooth_cursor_movement(),
+            cursor_shader: terminal_config.resolved_cursor_shader(),
             was_focused: false,
             action_origin: cx.entity_id(),
             held_keys: Default::default(),
@@ -1890,6 +1894,10 @@ impl TerminalView {
 
         self.terminal.set_terminal_focused(focused);
         if !focused {
+            self.layout_cache
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .reset_cursor_effects();
             self.release_ghostty_pressed_keys();
         }
         if self
@@ -1908,6 +1916,17 @@ impl TerminalView {
             });
         }
         self.was_focused = focused;
+    }
+
+    fn release_cursor_shader_image(&self, cx: &mut App) {
+        if let Some(image) = self
+            .layout_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take_cursor_shader_image()
+        {
+            cx.drop_image(image, None);
+        }
     }
 }
 
@@ -2121,6 +2140,7 @@ impl Render for TerminalView {
                     .scrollbar_metrics
                     .lock()
                     .unwrap_or_else(|err| err.into_inner()) = None;
+                self.release_cursor_shader_image(cx);
                 *self
                     .layout_cache
                     .lock()
@@ -2266,6 +2286,11 @@ impl Render for TerminalView {
         .with_smooth_cursor_movement(
             self.smooth_cursor_movement && focused && self.terminal.has_keyboard_input(),
         )
+        .with_cursor_shader(if focused && self.terminal.has_keyboard_input() {
+            self.cursor_shader
+        } else {
+            CursorShader::Off
+        })
         .with_copy_flash(copy_flash)
         .with_search_dim(self.search_active && !self.search_query.is_empty())
         .with_pointer_hitbox(self.pointer_hitbox.clone())
@@ -3676,6 +3701,65 @@ mod tests {
             moving.x >= start.x && moving.x < settled.x,
             "the first animated paint is between the previous and destination cells",
         );
+    }
+
+    #[gpui::test]
+    fn a_reloaded_cursor_shader_paints_on_jumps_and_stops_with_reduce_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::element::{PaintStep, take_paint_steps};
+        use paneflow_config::schema::PaneFlowConfig;
+
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        terminal.update(cx, |view, _| view.terminal.write_to_pty(b"x".to_vec()));
+        focus_terminal(&terminal, cx);
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
+        let mut config = PaneFlowConfig {
+            terminal: Some(TerminalConfig {
+                smooth_cursor_movement: Some(true),
+                cursor_shader: Some(CursorShader::Comet),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
+        let paint = |cx: &mut gpui::VisualTestContext| {
+            take_paint_steps();
+            redraw(cx);
+            take_paint_steps()
+        };
+
+        publish_a_change(&terminal, cx, b"\x1b[2 q\x1b[2;2Ha\x1b[2;2H");
+        assert!(!paint(cx).contains(&PaintStep::CursorEffect));
+        publish_a_change(&terminal, cx, b"\x1b[2;3Hb\x1b[2;3H");
+        assert!(!paint(cx).contains(&PaintStep::CursorEffect));
+        publish_a_change(&terminal, cx, b"\x1b[3;20Hc\x1b[3;20H");
+        assert!(paint(cx).ends_with(&[PaintStep::Cursor, PaintStep::CursorEffect]));
+
+        cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+        let reduced = paint(cx);
+        assert!(!reduced.contains(&PaintStep::CursorEffect));
+        assert!(reduced.contains(&PaintStep::Cursor));
+        cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
+
+        config.terminal.as_mut().unwrap().cursor_shader = Some(CursorShader::BlazeNoTrail);
+        pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
+        assert!(!paint(cx).contains(&PaintStep::CursorEffect));
+        publish_a_change(&terminal, cx, b"\x1b[3;21Hd\x1b[3;21H");
+        assert!(paint(cx).ends_with(&[PaintStep::Cursor, PaintStep::CursorEffect]));
+
+        terminal.update(cx, |view, _| {
+            view.apply_terminal_focus(false);
+            view.apply_terminal_focus(true);
+        });
+        publish_a_change(&terminal, cx, b"\x1b[3;22He\x1b[3;22H");
+        assert!(!paint(cx).contains(&PaintStep::CursorEffect));
+        publish_a_change(&terminal, cx, b"\x1b[3;23Hf\x1b[3;23H");
+        assert!(paint(cx).ends_with(&[PaintStep::Cursor, PaintStep::CursorEffect]));
+
+        config.terminal.as_mut().unwrap().cursor_shader = Some(CursorShader::Off);
+        pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
+        assert!(!paint(cx).contains(&PaintStep::CursorEffect));
     }
 
     #[gpui::test]

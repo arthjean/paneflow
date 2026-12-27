@@ -50,6 +50,7 @@ fn test_terminal_integrated_glyphs_default_on_and_false_opt_out() {
             cursor_shape: None,
             cursor_blink: None,
             smooth_cursor_movement: None,
+            cursor_shader: None,
             env: None,
             scroll_multiplier: None,
             minimum_contrast: None,
@@ -96,6 +97,7 @@ fn test_terminal_color_emoji_default_on_and_false_opt_out() {
             cursor_shape: None,
             cursor_blink: None,
             smooth_cursor_movement: None,
+            cursor_shader: None,
             env: None,
             scroll_multiplier: None,
             minimum_contrast: None,
@@ -134,6 +136,45 @@ fn test_terminal_smooth_cursor_movement_is_opt_in() {
 }
 
 #[test]
+fn cursor_shader_loads_and_round_trips_independently_of_smooth_movement() {
+    use crate::schema::CursorShader;
+
+    for (wire, expected) in [
+        ("off", CursorShader::Off),
+        ("warp", CursorShader::Warp),
+        ("sweep", CursorShader::Sweep),
+        ("comet", CursorShader::Comet),
+        ("blaze", CursorShader::Blaze),
+        ("blaze_tapered", CursorShader::BlazeTapered),
+        ("blaze_no_trail", CursorShader::BlazeNoTrail),
+        ("rainbow", CursorShader::Rainbow),
+        ("gradient", CursorShader::Gradient),
+        ("frozen", CursorShader::Frozen),
+    ] {
+        let json = serde_json::json!({
+            "terminal": { "cursor_shader": wire, "smooth_cursor_movement": true }
+        });
+        let terminal = parse_and_validate(&json.to_string()).terminal.unwrap();
+        assert_eq!(terminal.resolved_cursor_shader(), expected);
+        assert!(terminal.resolved_smooth_cursor_movement());
+        assert_eq!(
+            serde_json::to_value(terminal).unwrap()["cursor_shader"],
+            wire
+        );
+    }
+
+    for json in [
+        r#"{"terminal":{"smooth_cursor_movement":true}}"#,
+        r#"{"terminal":{"cursor_shader":"unknown","smooth_cursor_movement":true}}"#,
+        r#"{"terminal":{"cursor_shader":42,"smooth_cursor_movement":true}}"#,
+    ] {
+        let terminal = parse_and_validate(json).terminal.unwrap();
+        assert_eq!(terminal.resolved_cursor_shader(), CursorShader::Off);
+        assert!(terminal.resolved_smooth_cursor_movement());
+    }
+}
+
+#[test]
 fn test_terminal_scrollback_lines_resolves_to_default_when_absent() {
     let config = parse_and_validate(r#"{"terminal": {}}"#);
     let tc = config.terminal.expect("terminal block present");
@@ -154,6 +195,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         cursor_shape: None,
         cursor_blink: None,
         smooth_cursor_movement: None,
+        cursor_shader: None,
         env: None,
         scroll_multiplier: None,
         minimum_contrast: None,
@@ -178,6 +220,7 @@ fn test_terminal_scrollback_lines_clamps_out_of_range() {
         cursor_shape: None,
         cursor_blink: None,
         smooth_cursor_movement: None,
+        cursor_shader: None,
         env: None,
         scroll_multiplier: None,
         minimum_contrast: None,

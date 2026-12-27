@@ -7,6 +7,7 @@ use gpui::{
     MouseButton, MouseMoveEvent, Pixels, Point, SharedString, Style, Window, px, relative,
 };
 
+use paneflow_config::schema::CursorShader;
 use paneflow_terminal_ghostty::ViewportRows;
 
 use crate::terminal::TerminalSessionBackend;
@@ -17,6 +18,7 @@ use crate::terminal::types::{
 };
 
 pub(super) mod color;
+mod cursor_effect;
 mod face_tables;
 mod font;
 mod geometry;
@@ -559,10 +561,20 @@ pub(crate) struct TerminalRenderCache {
     layout: Option<(LayoutCacheKey, Arc<LayoutState>)>,
     match_ticks: paint::scrollbar::MatchTickCache,
     motion: motion::Motion,
+    cursor_effects: cursor_effect::CursorEffects,
+    cursor_shader_painter: cursor_effect::CursorShaderPainter,
     rows: RowLayoutCache,
 }
 
 impl TerminalRenderCache {
+    pub(crate) fn reset_cursor_effects(&mut self) {
+        self.cursor_effects = cursor_effect::CursorEffects::default();
+    }
+
+    pub(crate) fn take_cursor_shader_image(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        self.cursor_shader_painter.take_image()
+    }
+
     pub(crate) fn current_layout(&self, key: &LayoutCacheKey) -> Option<Arc<LayoutState>> {
         self.layout
             .as_ref()
@@ -653,6 +665,7 @@ pub struct TerminalElement {
     copy_flash: Option<f32>,
     searching: bool,
     smooth_cursor_movement: bool,
+    cursor_shader: CursorShader,
     pointer_hitbox: PointerHitbox,
     painted_rows: Arc<Mutex<ViewportRows>>,
 }
@@ -716,6 +729,7 @@ impl TerminalElement {
             copy_flash: None,
             searching: false,
             smooth_cursor_movement: false,
+            cursor_shader: CursorShader::Off,
             pointer_hitbox: PointerHitbox::default(),
             painted_rows: Arc::default(),
             #[cfg(debug_assertions)]
@@ -725,6 +739,11 @@ impl TerminalElement {
 
     pub fn with_smooth_cursor_movement(mut self, enabled: bool) -> Self {
         self.smooth_cursor_movement = enabled;
+        self
+    }
+
+    pub fn with_cursor_shader(mut self, shader: CursorShader) -> Self {
+        self.cursor_shader = shader;
         self
     }
 
@@ -1858,19 +1877,40 @@ impl Element for TerminalElement {
         let font_size = self.frame_metrics.font_size;
 
         let geom = CellGeometry::new(origin, self.frame_metrics.metrics);
-        let (cursor_shift, cursor_moving) = {
+        let reduce_motion = crate::ui_primitives::reduce_motion();
+        #[cfg(windows)]
+        if self.cursor_shader != CursorShader::Off && !reduce_motion {
+            cursor_effect::prepare(cx);
+        }
+        let (cursor_shift, cursor_moving, cursor_effect) = {
             let mut cache = self.layout_cache.lock().unwrap_or_else(|p| p.into_inner());
-            cache.motion.shift(
+            let grid = motion::Grid::from(&geom);
+            let now = std::time::Instant::now();
+            let (shift, moving) = cache.motion.shift(
                 layout
                     .cursor
                     .as_ref()
                     .map(|cursor| geom.cell_origin(cursor.line, cursor.col)),
-                motion::Grid::from(&geom),
-                self.smooth_cursor_movement && !crate::ui_primitives::reduce_motion(),
-                std::time::Instant::now(),
-            )
+                grid,
+                self.smooth_cursor_movement && !reduce_motion,
+                now,
+            );
+            let shader = if reduce_motion {
+                CursorShader::Off
+            } else {
+                self.cursor_shader
+            };
+            let footprint = if shader == CursorShader::Off {
+                None
+            } else {
+                paint::cursor::effect_bounds(&layout, &geom)
+            };
+            let effect = cache
+                .cursor_effects
+                .sample(shader, grid, bounds, footprint, now);
+            (shift, moving, effect)
         };
-        if cursor_moving {
+        if cursor_moving || (self.cursor_visible && cursor_effect.is_some()) {
             window.request_animation_frame();
         }
         let cell_width = geom.cell_width;
@@ -1994,6 +2034,22 @@ impl Element for TerminalElement {
                     cx,
                 );
             }
+            let shader_frame = if self.cursor_visible {
+                cursor_effect
+                    .as_ref()
+                    .zip(layout.cursor.as_ref())
+                    .map(|(effect, cursor)| (effect, cursor.color))
+            } else {
+                None
+            };
+            if shader_frame.is_some() {
+                paint::record_step(paint::PaintStep::CursorEffect);
+            }
+            self.layout_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .cursor_shader_painter
+                .paint(shader_frame, bounds, window, cx);
 
             let metrics = paint::scrollbar::scrollbar_metrics(
                 layout.history_size,

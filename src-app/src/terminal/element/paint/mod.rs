@@ -22,6 +22,7 @@ pub(crate) enum PaintStep {
     Decorations,
     KittyAboveText,
     SearchDim,
+    CursorEffect,
     Cursor,
 }
 

@@ -78,6 +78,10 @@ pub(crate) const CURSOR_SHAPE: SettingCopy = SettingCopy {
     description: "Default shape before an application overrides it. Takes effect on the next new \
                   terminal.",
 };
+pub(crate) const CURSOR_SHADER: SettingCopy = SettingCopy {
+    title: "Cursor shader",
+    description: "Play a short effect when the terminal cursor jumps.",
+};
 pub(crate) const CURSOR_COLOR: SettingCopy = SettingCopy {
     title: "Cursor color",
     description: "Overrides the cursor color from the active color scheme.",
@@ -286,6 +290,7 @@ const APPEARANCE_COPIES: &[&SettingCopy] = &[
 ];
 const TERMINAL_COPIES: &[&SettingCopy] = &[
     &CURSOR_SHAPE,
+    &CURSOR_SHADER,
     &CURSOR_COLOR,
     &FONT_FAMILY,
     &FONT_SIZE,

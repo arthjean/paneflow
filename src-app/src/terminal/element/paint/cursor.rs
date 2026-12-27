@@ -3,9 +3,61 @@ use gpui::{
     Point, SharedString, TextRun, Window, fill, outline,
 };
 
-use super::super::LayoutState;
 use super::super::geometry::CellGeometry;
+use super::super::{CursorInfo, LayoutState};
 use crate::terminal::types::CursorShape;
+
+struct CursorBody {
+    main: Bounds<Pixels>,
+    second: Option<Bounds<Pixels>>,
+}
+
+fn cursor_body(cursor: &CursorInfo, geom: &CellGeometry) -> Option<CursorBody> {
+    let cols = if cursor.wide { 2 } else { 1 };
+    let x = geom.x_device(cursor.col);
+    let y = geom.y_device(cursor.line);
+    let w = geom.x_device(cursor.col + cols) - x;
+    let h = geom.y_device(cursor.line + 1) - y;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+
+    let metrics = geom.metrics;
+    let thickness = metrics.cursor_thickness.max(1);
+    let rect = |x, y, w, h| geom.device_rect(x, y, w, h);
+    let (main, second) = match cursor.shape {
+        CursorShape::Vintage => {
+            let height = ((h as f32 * 0.28).round() as i32).max(thickness * 2).min(h);
+            (rect(x, y + h - height, w, height), None)
+        }
+        CursorShape::Block | CursorShape::HollowBlock => (rect(x, y, w, h), None),
+        CursorShape::Beam => (rect(x - (thickness + 1) / 2, y, thickness, h), None),
+        CursorShape::Underline => {
+            let baseline = metrics.underline_position.min(h + h / 4 - thickness);
+            (rect(x, y + baseline, w, thickness), None)
+        }
+        CursorShape::DoubleUnderline => {
+            let baseline = metrics.underline_position.min(h + h / 4 - 2 * thickness);
+            (
+                rect(x, y + (baseline - thickness).max(0), w, thickness),
+                Some(rect(x, y + baseline + thickness, w, thickness)),
+            )
+        }
+        CursorShape::Hidden => return None,
+    };
+    Some(CursorBody { main, second })
+}
+
+pub(in crate::terminal::element) fn effect_bounds(
+    layout: &LayoutState,
+    geom: &CellGeometry,
+) -> Option<Bounds<Pixels>> {
+    let body = cursor_body(layout.cursor.as_ref()?, geom)?;
+    Some(
+        body.second
+            .map_or(body.main, |second| body.main.union(&second)),
+    )
+}
 
 pub fn paint_cursor(
     layout: &LayoutState,
@@ -19,36 +71,24 @@ pub fn paint_cursor(
     let Some(cursor) = &layout.cursor else {
         return;
     };
-    let cols = if cursor.wide { 2 } else { 1 };
-    let m = geom.metrics;
-    let x0 = geom.x_device(cursor.col);
-    let y0 = geom.y_device(cursor.line);
-    let w = geom.x_device(cursor.col + cols) - x0;
-    let h = geom.y_device(cursor.line + 1) - y0;
-    let translated = |x, y, width, height| {
-        let mut bounds = geom.device_rect(x, y, width, height);
+    let Some(body) = cursor_body(cursor, geom) else {
+        return;
+    };
+    let translated = |mut bounds: Bounds<Pixels>| {
         bounds.origin += shift;
         bounds
     };
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let t = m.cursor_thickness.max(1);
     let color = cursor.color;
     let moving = shift != Point::default();
     let fill_body = |window: &mut Window, bounds| paint_body(window, bounds, color, None, moving);
+    let main = translated(body.main);
 
     #[cfg(test)]
-    PAINTED_CURSOR.set(Some(translated(x0, y0, w, h).origin));
+    PAINTED_CURSOR.set(Some(geom.cell_origin(cursor.line, cursor.col) + shift));
 
     match cursor.shape {
-        CursorShape::Vintage => {
-            let height = ((h as f32 * 0.28).round() as i32).max(t * 2).min(h);
-            fill_body(window, translated(x0, y0 + h - height, w, height));
-        }
         CursorShape::Block => {
-            let block = translated(x0, y0, w, h);
-            fill_body(window, block);
+            fill_body(window, main);
             if let Some(ch) = cursor.text {
                 let mut cursor_font = base_font.clone();
                 if cursor.bold {
@@ -73,7 +113,7 @@ pub fn paint_cursor(
                     }],
                     Some(geom.cell_width),
                 );
-                let clip = moving.then_some(ContentMask { bounds: block });
+                let clip = moving.then_some(ContentMask { bounds: main });
                 window.with_content_mask(clip, |window| {
                     super::text::paint_shaped_line(
                         &shaped,
@@ -87,29 +127,21 @@ pub fn paint_cursor(
                 });
             }
         }
-        CursorShape::Beam => {
-            let x = x0 - (t + 1) / 2;
-            fill_body(window, translated(x, y0, t, h));
-        }
-        CursorShape::Underline => {
-            let y = m.underline_position.min(h + h / 4 - t);
-            fill_body(window, translated(x0, y0 + y, w, t));
-        }
-        CursorShape::DoubleUnderline => {
-            let y = m.underline_position.min(h + h / 4 - 2 * t);
-            fill_body(window, translated(x0, y0 + (y - t).max(0), w, t));
-            fill_body(window, translated(x0, y0 + y + t, w, t));
-        }
         CursorShape::HollowBlock => {
             paint_body(
                 window,
-                translated(x0, y0, w, h),
+                main,
                 color,
-                Some(geom.logical(t)),
+                Some(geom.logical(geom.metrics.cursor_thickness.max(1))),
                 moving,
             );
         }
-        CursorShape::Hidden => {}
+        _ => {
+            fill_body(window, main);
+            if let Some(second) = body.second {
+                fill_body(window, translated(second));
+            }
+        }
     }
 }
 

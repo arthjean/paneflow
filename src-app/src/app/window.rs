@@ -84,6 +84,7 @@ impl ThemeMode {
 pub(crate) enum TerminalDropdown {
     CursorShape,
     CursorColor,
+    CursorShader,
     FontWeight,
 }
 

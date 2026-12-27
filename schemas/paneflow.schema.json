@@ -810,6 +810,12 @@
           "description": "Animate cursor movement between cells. Reduce Motion turns the animation off.",
           "default": false
         },
+        "cursor_shader": {
+          "type": ["string", "null"],
+          "description": "Draw a short effect when the terminal cursor jumps. Applies immediately. Reduce Motion turns the effect off.",
+          "enum": ["off", "warp", "sweep", "comet", "blaze", "blaze_tapered", "blaze_no_trail", "rainbow", "gradient", "frozen", null],
+          "default": "off"
+        },
         "env": {
           "type": ["object", "null"],
           "description": "Environment variables injected into every new terminal. Per-surface values win on collision. Protected at PTY spawn: TERM, COLORTERM, TERM_PROGRAM, TERM_PROGRAM_VERSION, SHLVL, PANEFLOW_WORKSPACE_ID, PANEFLOW_SURFACE_ID, PANEFLOW_BIN_DIR, ZDOTDIR, PANEFLOW_ORIG_ZDOTDIR. LD_* and DYLD_* keys and inherited agent session markers are dropped. Each ignored key is logged once. LANG defaults to en_US.UTF-8 only when LANG, LC_ALL, and LC_CTYPE are all unset. PATH is accepted, but PANEFLOW_BIN_DIR is re-prepended so agent commands still route through the shim.",

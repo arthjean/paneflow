@@ -249,6 +249,11 @@ fn apply_terminal_render_config(
             .terminal
             .as_ref()
             .is_some_and(paneflow_config::schema::TerminalConfig::resolved_smooth_cursor_movement);
+        terminal.cursor_shader = config
+            .terminal
+            .as_ref()
+            .map(paneflow_config::schema::TerminalConfig::resolved_cursor_shader)
+            .unwrap_or_default();
         terminal.set_cursor_color_override(cursor_color_override, cx);
         cx.notify();
     });

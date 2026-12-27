@@ -1,7 +1,7 @@
 use super::config::{
-    lenient_opt_bool, lenient_opt_cursor_blink, lenient_opt_cursor_shape, lenient_opt_f32,
-    lenient_opt_open_links_in, lenient_opt_osc52_clipboard, lenient_opt_string,
-    lenient_opt_string_map, lenient_opt_usize,
+    lenient_opt_bool, lenient_opt_cursor_blink, lenient_opt_cursor_shader,
+    lenient_opt_cursor_shape, lenient_opt_f32, lenient_opt_open_links_in,
+    lenient_opt_osc52_clipboard, lenient_opt_string, lenient_opt_string_map, lenient_opt_usize,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -63,6 +63,22 @@ pub enum CursorBlinkConfig {
     Off,
     #[default]
     TerminalControlled,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorShader {
+    #[default]
+    Off,
+    Warp,
+    Sweep,
+    Comet,
+    Blaze,
+    BlazeTapered,
+    BlazeNoTrail,
+    Rainbow,
+    Gradient,
+    Frozen,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -244,6 +260,8 @@ pub struct TerminalConfig {
     pub cursor_blink: Option<CursorBlinkConfig>,
     #[serde(default, deserialize_with = "lenient_opt_bool")]
     pub smooth_cursor_movement: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_opt_cursor_shader")]
+    pub cursor_shader: Option<CursorShader>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -320,6 +338,10 @@ impl TerminalConfig {
 
     pub fn resolved_smooth_cursor_movement(&self) -> bool {
         self.smooth_cursor_movement.unwrap_or(false)
+    }
+
+    pub fn resolved_cursor_shader(&self) -> CursorShader {
+        self.cursor_shader.unwrap_or_default()
     }
 
     pub fn resolved_scrollbar_visible(&self) -> bool {

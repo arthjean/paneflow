@@ -5,7 +5,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use paneflow_config::schema::{CursorShapeConfig, MinimumContrast, TerminalConfig};
+use paneflow_config::schema::{CursorShader, CursorShapeConfig, MinimumContrast, TerminalConfig};
 
 use crate::settings::components::{
     deferred_select_menu, select_chevron, select_menu, select_option, select_trigger,
@@ -39,6 +39,19 @@ const CURSOR_SHAPES: [(&str, CursorShapeConfig); 6] = [
     ("Double underline (‿)", CursorShapeConfig::DoubleUnderline),
     ("Filled box (█)", CursorShapeConfig::Block),
     ("Empty box (□)", CursorShapeConfig::Hollow),
+];
+
+const CURSOR_SHADERS: [(&str, CursorShader); 10] = [
+    ("Off", CursorShader::Off),
+    ("Warp", CursorShader::Warp),
+    ("Sweep", CursorShader::Sweep),
+    ("Comet", CursorShader::Comet),
+    ("Blaze", CursorShader::Blaze),
+    ("Blaze Tapered", CursorShader::BlazeTapered),
+    ("Blaze No Trail", CursorShader::BlazeNoTrail),
+    ("Rainbow", CursorShader::Rainbow),
+    ("Gradient", CursorShader::Gradient),
+    ("Frozen", CursorShader::Frozen),
 ];
 
 const FONT_WEIGHT_OPTIONS: [(&str, &str); 11] = [
@@ -203,6 +216,15 @@ impl PaneFlowApp {
                 )
             })
             .collect();
+        let shader = terminal.resolved_cursor_shader();
+        let shader_label = CURSOR_SHADERS
+            .iter()
+            .find_map(|(label, value)| (*value == shader).then_some(*label))
+            .unwrap_or("Off");
+        let shader_options = CURSOR_SHADERS
+            .iter()
+            .map(|(label, value)| (label.to_string(), json!(value), *value == shader))
+            .collect();
         let font_weight_label = FONT_WEIGHT_OPTIONS
             .iter()
             .find_map(|(label, key)| (*key == font_weight_key).then_some(*label))
@@ -316,6 +338,20 @@ impl PaneFlowApp {
                     terminal.resolved_smooth_cursor_movement(),
                     "smooth_cursor_movement",
                     ink,
+                    cx,
+                ),
+            )
+            .row(
+                &search::CURSOR_SHADER,
+                self.terminal_enum_row(
+                    TerminalDropdown::CursorShader,
+                    &search::CURSOR_SHADER,
+                    shader_label.to_string(),
+                    shader_options,
+                    "cursor_shader",
+                    true,
+                    ink,
+                    ui,
                     cx,
                 ),
             );

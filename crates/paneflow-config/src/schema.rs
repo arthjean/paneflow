@@ -172,6 +172,7 @@ mod tests {
                 cursor_shape: Some(CursorShapeConfig::Block),
                 cursor_blink: Some(CursorBlinkConfig::TerminalControlled),
                 smooth_cursor_movement: Some(false),
+                cursor_shader: Some(CursorShader::Rainbow),
                 env: Some(HashMap::new()),
                 scroll_multiplier: Some(1.0),
                 minimum_contrast: Some(0.0),

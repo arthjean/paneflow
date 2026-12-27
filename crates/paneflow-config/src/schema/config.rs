@@ -1,7 +1,7 @@
 use super::{
-    AgentPanelConfig, AgentsConfig, CommandDefinition, CursorBlinkConfig, CursorShapeConfig,
-    LanguageServersConfig, OpenLinksInConfig, Osc52ClipboardConfig, SpaceConfig, SpaceId,
-    TelemetryConfig, TerminalConfig, UsageConfig,
+    AgentPanelConfig, AgentsConfig, CommandDefinition, CursorBlinkConfig, CursorShader,
+    CursorShapeConfig, LanguageServersConfig, OpenLinksInConfig, Osc52ClipboardConfig, SpaceConfig,
+    SpaceId, TelemetryConfig, TerminalConfig, UsageConfig,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -620,6 +620,13 @@ where
     D: serde::Deserializer<'de>,
 {
     lenient_opt_value(d, "terminal cursor blink mode")
+}
+
+pub(super) fn lenient_opt_cursor_shader<'de, D>(d: D) -> Result<Option<CursorShader>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    lenient_opt_value(d, "terminal cursor shader")
 }
 
 pub(super) fn lenient_opt_osc52_clipboard<'de, D>(
