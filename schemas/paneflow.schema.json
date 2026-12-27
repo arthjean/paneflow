@@ -810,6 +810,11 @@
           "description": "Animate cursor movement between cells. Reduce Motion turns the animation off.",
           "default": false
         },
+        "cursor_rounded": {
+          "type": ["boolean", "null"],
+          "description": "Round the corners of the terminal cursor. Applies immediately.",
+          "default": false
+        },
         "cursor_shader": {
           "type": ["string", "null"],
           "description": "Draw a short effect when the terminal cursor jumps. Applies immediately. Reduce Motion turns the effect off.",

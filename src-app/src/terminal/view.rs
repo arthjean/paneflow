@@ -234,6 +234,7 @@ pub struct TerminalView {
     pub(super) color_emoji_enabled: bool,
     pub(super) minimum_contrast: f32,
     pub(crate) smooth_cursor_movement: bool,
+    pub(crate) cursor_rounded: bool,
     pub(crate) cursor_shader: CursorShader,
     was_focused: bool,
     action_origin: gpui::EntityId,
@@ -1001,6 +1002,7 @@ impl TerminalView {
             color_emoji_enabled,
             minimum_contrast,
             smooth_cursor_movement: terminal_config.resolved_smooth_cursor_movement(),
+            cursor_rounded: terminal_config.resolved_cursor_rounded(),
             cursor_shader: terminal_config.resolved_cursor_shader(),
             was_focused: false,
             action_origin: cx.entity_id(),
@@ -2286,6 +2288,7 @@ impl Render for TerminalView {
         .with_smooth_cursor_movement(
             self.smooth_cursor_movement && focused && self.terminal.has_keyboard_input(),
         )
+        .with_cursor_rounded(self.cursor_rounded)
         .with_cursor_shader(if focused && self.terminal.has_keyboard_input() {
             self.cursor_shader
         } else {
@@ -3701,6 +3704,44 @@ mod tests {
             moving.x >= start.x && moving.x < settled.x,
             "the first animated paint is between the previous and destination cells",
         );
+    }
+
+    #[gpui::test]
+    fn terminal_cursor_paints_the_rounded_setting_after_a_config_reload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::element::take_painted_cursor_body;
+        use paneflow_config::schema::PaneFlowConfig;
+
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        terminal.update(cx, |view, _| view.terminal.write_to_pty(b"x".to_vec()));
+        focus_terminal(&terminal, cx);
+        let pane = cx.new(|cx| crate::pane_group::PaneGroup::new(terminal.clone(), 1, cx));
+        let paint = |cx: &mut gpui::VisualTestContext| {
+            take_painted_cursor_body();
+            redraw(cx);
+            take_painted_cursor_body().expect("the focused terminal paints its cursor")
+        };
+        publish_a_change(&terminal, cx, b"\x1b[2 q\x1b[2;2Ha");
+        assert_eq!(paint(cx).1, gpui::px(0.0));
+
+        let mut config: PaneFlowConfig =
+            serde_json::from_str(r#"{"terminal":{"cursor_rounded":true}}"#).unwrap();
+        pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
+        let (block, radius) = paint(cx);
+        assert!((radius - block.size.width * 0.2).as_f32().abs() < 0.001);
+
+        publish_a_change(&terminal, cx, b"\x1b[4 qb");
+        let (underline, radius) = paint(cx);
+        assert_eq!(radius, underline.size.height / 2.0);
+
+        publish_a_change(&terminal, cx, b"\x1b[6 qc");
+        let (beam, radius) = paint(cx);
+        assert_eq!(radius, beam.size.width / 2.0);
+
+        config.terminal.as_mut().unwrap().cursor_rounded = Some(false);
+        pane.update(cx, |pane, cx| pane.apply_config(&config, cx));
+        assert_eq!(paint(cx).1, gpui::px(0.0));
     }
 
     #[gpui::test]

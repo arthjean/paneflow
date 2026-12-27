@@ -27,7 +27,7 @@ mod motion;
 mod oklab;
 mod paint;
 #[cfg(test)]
-pub(crate) use paint::cursor::take_painted_cursor;
+pub(crate) use paint::cursor::{take_painted_cursor, take_painted_cursor_body};
 #[cfg(debug_assertions)]
 pub(super) mod pixel_probe;
 mod sprites;
@@ -665,6 +665,7 @@ pub struct TerminalElement {
     copy_flash: Option<f32>,
     searching: bool,
     smooth_cursor_movement: bool,
+    cursor_rounded: bool,
     cursor_shader: CursorShader,
     pointer_hitbox: PointerHitbox,
     painted_rows: Arc<Mutex<ViewportRows>>,
@@ -729,6 +730,7 @@ impl TerminalElement {
             copy_flash: None,
             searching: false,
             smooth_cursor_movement: false,
+            cursor_rounded: false,
             cursor_shader: CursorShader::Off,
             pointer_hitbox: PointerHitbox::default(),
             painted_rows: Arc::default(),
@@ -744,6 +746,11 @@ impl TerminalElement {
 
     pub fn with_cursor_shader(mut self, shader: CursorShader) -> Self {
         self.cursor_shader = shader;
+        self
+    }
+
+    pub fn with_cursor_rounded(mut self, rounded: bool) -> Self {
+        self.cursor_rounded = rounded;
         self
     }
 
@@ -2027,9 +2034,9 @@ impl Element for TerminalElement {
                 paint::cursor::paint_cursor(
                     &layout,
                     &geom,
-                    base_font,
-                    font_size,
+                    &self.frame_metrics,
                     cursor_shift,
+                    self.cursor_rounded,
                     window,
                     cx,
                 );

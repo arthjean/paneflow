@@ -818,6 +818,7 @@ fn terminal_key_repaints_open_terminals(key: &str) -> bool {
             | "cursor_color"
             | "minimum_contrast"
             | "smooth_cursor_movement"
+            | "cursor_rounded"
             | "cursor_shader"
     )
 }
@@ -1001,6 +1002,7 @@ mod tests {
             "cursor_color",
             "minimum_contrast",
             "smooth_cursor_movement",
+            "cursor_rounded",
             "cursor_shader",
         ] {
             assert!(terminal_key_repaints_open_terminals(key), "{key}");

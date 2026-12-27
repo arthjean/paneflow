@@ -288,6 +288,17 @@ impl PaneFlowApp {
                 ),
             )
             .row(
+                &search::CURSOR_ROUNDED,
+                self.terminal_toggle_row(
+                    "term-cursor-rounded",
+                    &search::CURSOR_ROUNDED,
+                    terminal.resolved_cursor_rounded(),
+                    "cursor_rounded",
+                    ink,
+                    cx,
+                ),
+            )
+            .row(
                 &search::CURSOR_SHADER,
                 self.terminal_enum_row(
                     TerminalDropdown::CursorShader,

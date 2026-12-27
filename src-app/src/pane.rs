@@ -249,6 +249,10 @@ fn apply_terminal_render_config(
             .terminal
             .as_ref()
             .is_some_and(paneflow_config::schema::TerminalConfig::resolved_smooth_cursor_movement);
+        terminal.cursor_rounded = config
+            .terminal
+            .as_ref()
+            .is_some_and(paneflow_config::schema::TerminalConfig::resolved_cursor_rounded);
         terminal.cursor_shader = config
             .terminal
             .as_ref()

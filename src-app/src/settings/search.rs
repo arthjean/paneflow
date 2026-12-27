@@ -82,6 +82,10 @@ pub(crate) const CURSOR_SHADER: SettingCopy = SettingCopy {
     title: "Cursor shader",
     description: "Play a short effect when the terminal cursor jumps.",
 };
+pub(crate) const CURSOR_ROUNDED: SettingCopy = SettingCopy {
+    title: "Rounded cursor",
+    description: "Round the corners of the terminal cursor.",
+};
 pub(crate) const FONT_FAMILY: SettingCopy = SettingCopy {
     title: "Font family",
     description: "Choose the monospace font used by every terminal. Hot-reloads.",
@@ -287,6 +291,7 @@ const APPEARANCE_COPIES: &[&SettingCopy] = &[
 const TERMINAL_COPIES: &[&SettingCopy] = &[
     &CURSOR_SHAPE,
     &CURSOR_SHADER,
+    &CURSOR_ROUNDED,
     &FONT_FAMILY,
     &FONT_SIZE,
     &LINE_HEIGHT,

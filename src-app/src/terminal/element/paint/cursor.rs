@@ -1,10 +1,10 @@
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Font, FontStyle, FontWeight, Hsla, PathBuilder, Pixels,
-    Point, SharedString, TextRun, Window, fill, outline,
+    App, BorderStyle, Bounds, ContentMask, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point,
+    SharedString, TextRun, Window, fill, outline, point, px,
 };
 
 use super::super::geometry::CellGeometry;
-use super::super::{CursorInfo, LayoutState};
+use super::super::{CursorInfo, LayoutState, TerminalFrameMetrics};
 use crate::terminal::types::CursorShape;
 
 struct CursorBody {
@@ -62,9 +62,9 @@ pub(in crate::terminal::element) fn effect_bounds(
 pub fn paint_cursor(
     layout: &LayoutState,
     geom: &CellGeometry,
-    base_font: &Font,
-    font_size: Pixels,
+    frame: &TerminalFrameMetrics,
     shift: Point<Pixels>,
+    rounded: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -80,7 +80,18 @@ pub fn paint_cursor(
     };
     let color = cursor.color;
     let moving = shift != Point::default();
-    let fill_body = |window: &mut Window, bounds| paint_body(window, bounds, color, None, moving);
+    let radius = if rounded {
+        match cursor.shape {
+            CursorShape::Block | CursorShape::HollowBlock => geom.cell_width * 0.2,
+            CursorShape::Beam => body.main.size.width / 2.0,
+            CursorShape::Underline => body.main.size.height / 2.0,
+            _ => px(0.0),
+        }
+    } else {
+        px(0.0)
+    };
+    let fill_body =
+        |window: &mut Window, bounds| paint_body(window, bounds, color, None, radius, moving);
     let main = translated(body.main);
 
     #[cfg(test)]
@@ -90,19 +101,20 @@ pub fn paint_cursor(
         CursorShape::Block => {
             fill_body(window, main);
             if let Some(ch) = cursor.text {
-                let mut cursor_font = base_font.clone();
+                let mut cursor_font = frame.base_font.clone();
                 if cursor.bold {
                     cursor_font.weight = FontWeight::BOLD;
                 }
                 if cursor.italic {
                     cursor_font.style = FontStyle::Italic;
                 }
-                let cursor_font = super::display_font_for_intensity(&cursor_font, base_font.weight);
+                let cursor_font =
+                    super::display_font_for_intensity(&cursor_font, frame.base_font.weight);
                 let text = SharedString::from(ch.to_string());
                 let text_color = cursor.text_color;
                 let shaped = window.text_system().shape_line(
                     text.clone(),
-                    font_size,
+                    frame.font_size,
                     &[TextRun {
                         len: text.len(),
                         font: cursor_font,
@@ -133,6 +145,7 @@ pub fn paint_cursor(
                 main,
                 color,
                 Some(geom.logical(geom.metrics.cursor_thickness.max(1))),
+                radius,
                 moving,
             );
         }
@@ -150,13 +163,19 @@ fn paint_body(
     bounds: Bounds<Pixels>,
     color: Hsla,
     stroke: Option<Pixels>,
+    radius: Pixels,
     moving: bool,
 ) {
+    let radius = radius.min(bounds.size.width.min(bounds.size.height) / 2.0);
+    #[cfg(test)]
+    PAINTED_BODY.set(Some((bounds, radius)));
+
     if !moving {
-        window.paint_quad(match stroke {
+        let body = match stroke {
             Some(thickness) => outline(bounds, color, BorderStyle::Solid).border_widths(thickness),
             None => fill(bounds, color),
-        });
+        };
+        window.paint_quad(body.corner_radii(radius));
         return;
     }
 
@@ -167,15 +186,31 @@ fn paint_body(
         ),
         None => (PathBuilder::fill(), bounds),
     };
-    path.add_polygon(
-        &[
-            rect.origin,
-            rect.top_right(),
-            rect.bottom_right(),
-            rect.bottom_left(),
-        ],
-        true,
-    );
+    let radius = (radius - stroke.unwrap_or_default() / 2.0).max(px(0.0));
+    if radius > px(0.0) {
+        let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let radii = point(radius, radius);
+        path.move_to(point(left + radius, top));
+        path.line_to(point(right - radius, top));
+        path.arc_to(radii, px(0.0), false, true, point(right, top + radius));
+        path.line_to(point(right, bottom - radius));
+        path.arc_to(radii, px(0.0), false, true, point(right - radius, bottom));
+        path.line_to(point(left + radius, bottom));
+        path.arc_to(radii, px(0.0), false, true, point(left, bottom - radius));
+        path.line_to(point(left, top + radius));
+        path.arc_to(radii, px(0.0), false, true, point(left + radius, top));
+        path.close();
+    } else {
+        path.add_polygon(
+            &[
+                rect.origin,
+                rect.top_right(),
+                rect.bottom_right(),
+                rect.bottom_left(),
+            ],
+            true,
+        );
+    }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
@@ -184,9 +219,15 @@ fn paint_body(
 #[cfg(test)]
 thread_local! {
     static PAINTED_CURSOR: std::cell::Cell<Option<gpui::Point<Pixels>>> = const { std::cell::Cell::new(None) };
+    static PAINTED_BODY: std::cell::Cell<Option<(Bounds<Pixels>, Pixels)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn take_painted_cursor() -> Option<gpui::Point<Pixels>> {
     PAINTED_CURSOR.take()
+}
+
+#[cfg(test)]
+pub(crate) fn take_painted_cursor_body() -> Option<(Bounds<Pixels>, Pixels)> {
+    PAINTED_BODY.take()
 }

@@ -260,6 +260,8 @@ pub struct TerminalConfig {
     pub cursor_blink: Option<CursorBlinkConfig>,
     #[serde(default, deserialize_with = "lenient_opt_bool")]
     pub smooth_cursor_movement: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_opt_bool")]
+    pub cursor_rounded: Option<bool>,
     #[serde(default, deserialize_with = "lenient_opt_cursor_shader")]
     pub cursor_shader: Option<CursorShader>,
     #[serde(
@@ -338,6 +340,10 @@ impl TerminalConfig {
 
     pub fn resolved_smooth_cursor_movement(&self) -> bool {
         self.smooth_cursor_movement.unwrap_or(false)
+    }
+
+    pub fn resolved_cursor_rounded(&self) -> bool {
+        self.cursor_rounded.unwrap_or(false)
     }
 
     pub fn resolved_cursor_shader(&self) -> CursorShader {
