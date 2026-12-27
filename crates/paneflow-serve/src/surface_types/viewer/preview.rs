@@ -72,7 +72,7 @@ pub(super) fn unreadable(path: &str, width: usize) -> String {
 
 pub(super) fn directory(
     path: &Path,
-    missing: &Missing,
+    (missing, damaged): (&Missing, &Missing),
     at: u64,
     rows: usize,
     cols: usize,
@@ -84,6 +84,8 @@ pub(super) fn directory(
         let more = format!("{} more unreadable, not saved", missing.unnamed());
         clean(&more, cols)
     });
+    let more_damaged = (damaged.unnamed() > 0)
+        .then(|| clean(&format!("{} more damaged", damaged.unnamed()), cols));
     let present = std::fs::read_dir(path)?
         .filter(|entry| {
             !entry
@@ -100,6 +102,12 @@ pub(super) fn directory(
         .names()
         .map(|path| unreadable(path, cols))
         .chain(more)
+        .chain(
+            damaged
+                .names()
+                .map(|path| name(&format!("Damaged · {path}"), cols)),
+        )
+        .chain(more_damaged)
         .map(Ok)
         .chain(present)
         .skip(skip);

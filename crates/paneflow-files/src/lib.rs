@@ -26,7 +26,7 @@ pub use staging::{Closed, left_behind, remove_tree_counted, sweep};
 pub use trash::{SystemTrash, Trash};
 pub use unpack::{
     Arrived, Destination, Failure, Inventory, Parked, Placed, Received, Refusal, Report,
-    RetainedFile, RetainedFolder, Staged, numbered,
+    RetainedFile, RetainedFolder, Staged, numbered, seal_of,
 };
 pub use working::Working;
 

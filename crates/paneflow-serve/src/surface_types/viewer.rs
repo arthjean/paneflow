@@ -4,7 +4,7 @@ mod unsaved;
 
 pub(super) use preview::binary;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
@@ -23,14 +23,14 @@ use paneflow_config::schema::SurfaceDefinition;
 use paneflow_files::{
     Budget, Destination, ROOM_LEFT_FREE, RetainedFile, RetainedFolder, Staged, Totals,
 };
-use paneflow_home::held::Folder;
+use paneflow_home::held::{Folder, cause};
 use paneflow_host::drawn::{Screen, ScreenEvent, ScreenHandle, ScreenSize, Waited};
 use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream, EndCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use self::keeping::{Keeper, Keeping, Missing, Prepared, Sealed};
-use self::unsaved::{Note, Unsaved};
+use self::unsaved::{Checks, Left, Note, Unsaved};
 use super::{
     LeftOut, RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceHandle, SurfaceStream,
 };
@@ -189,6 +189,12 @@ impl SurfaceDriver for Viewer {
         false
     }
 
+    fn keep_only(&self, held: &dyn Fn() -> HashSet<u64>) {
+        if let Some(unsaved) = &self.unsaved {
+            unsaved.keep_only(held);
+        }
+    }
+
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
         Ok(running(
             starting,
@@ -302,6 +308,9 @@ struct Saved {
     received_folder_size: Option<u64>,
     #[serde(skip_serializing_if = "Missing::is_empty")]
     received_missing: Missing,
+    #[serde(skip_serializing_if = "Missing::is_empty")]
+    received_damaged: Missing,
+    received_unchecked: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     received_from: Option<String>,
 }
@@ -319,6 +328,37 @@ struct Received {
     arrived: u64,
     gone: Missing,
     keeping: Mutex<Keeping>,
+    checks: Mutex<Checks>,
+    is_synced: AtomicBool,
+}
+
+impl Received {
+    fn of(content: ReceivedContent, space: Arc<Space>, arrived: u64) -> Self {
+        Self {
+            content,
+            space,
+            arrived,
+            gone: Missing::default(),
+            keeping: Mutex::default(),
+            checks: Mutex::default(),
+            is_synced: AtomicBool::new(false),
+        }
+    }
+
+    fn what_the_checks_say(&self, title: &str) -> Option<String> {
+        let checks = lock(&self.checks);
+        if !matches!(self.content, ReceivedContent::Folder(_)) && !checks.damaged.is_empty() {
+            return Some(format!(
+                "The received {title:?} was damaged on the disk before it was saved."
+            ));
+        }
+        (checks.uncheckable > 0).then(|| {
+            format!(
+                "Not checked for damage after the restart: {} received entries.",
+                checks.uncheckable
+            )
+        })
+    }
 }
 
 enum ReceivedContent {
@@ -382,6 +422,7 @@ struct View {
     screen: Option<ScreenHandle>,
     revision: u64,
     notice: Option<String>,
+    waiting: Option<String>,
     missing: Arc<Missing>,
 }
 
@@ -459,10 +500,39 @@ fn running(
     if let Some(unsaved) = unsaved.as_deref().filter(|_| !starting.handle.is_placed()) {
         unsaved.forget(surface);
     }
-    let left = unsaved
-        .as_deref()
-        .map_or(Ok(None), |unsaved| left_unsaved(unsaved, surface))?;
     let state = starting.saved.as_ref().map(read_state);
+    let saved_whole = unsaved.as_deref().and_then(|unsaved| {
+        let (Some(Ok(state)), Some(folder)) = (&state, &starting.saved) else {
+            return None;
+        };
+        let note = unsaved.note(surface).ok().flatten()?;
+        if state.received_from.as_ref() != Some(&note.id) || !state.received_missing.is_empty() {
+            return None;
+        }
+        let received = read_received(state, folder, home.as_deref(), &budget, &stored).ok()?;
+        unsaved.discard(surface);
+        Some(received)
+    });
+    let left = match unsaved.as_deref() {
+        Some(unsaved) if saved_whole.is_none() => unsaved.left(surface, &stored),
+        _ => Left::Nothing,
+    };
+    let mut waiting = None;
+    let left = match left {
+        Left::Found(found) => Some(*found),
+        Left::Nothing => None,
+        Left::Gone(note) => {
+            if let Some(unsaved) = &unsaved {
+                unsaved.give_up(surface, &note);
+                unsaved.delete(&note);
+            }
+            None
+        }
+        Left::Waiting(notice) => {
+            waiting = Some(notice);
+            None
+        }
+    };
     let replaces_received = match &state {
         Some(Ok(state)) => state.received && !state.received_missing.is_everything(),
         Some(Err(_)) => true,
@@ -470,9 +540,8 @@ fn running(
     };
     let is_left = left.is_some();
     let (saved, upload) = match (left, starting.saved) {
-        (Some((note, content)), folder) => {
+        (Some((note, received)), folder) => {
             let state = state.and_then(Result::ok);
-            let space = Arc::new(Space::take(&stored, note.arrived, 0)?);
             let is_the_same = |state: &Saved| state.received_from.as_ref() == Some(&note.id);
             let (saved, keeping) = match (state, folder) {
                 (Some(state), Some(folder)) if is_the_same(&state) => {
@@ -490,11 +559,8 @@ fn running(
                 }
             };
             let received = Received {
-                content,
-                space,
-                arrived: note.arrived,
-                gone: Missing::default(),
                 keeping: Mutex::new(keeping),
+                ..received
             };
             (saved, Some(received))
         }
@@ -503,10 +569,17 @@ fn running(
                 Some(state) => state?,
                 None => Saved::default(),
             };
-            let upload = saved
-                .received
-                .then(|| read_received(&saved, &folder, home.as_deref(), &budget, &stored))
-                .transpose()?;
+            let upload = match saved_whole {
+                Some(received) => Some(received),
+                None if saved.received => Some(read_received(
+                    &saved,
+                    &folder,
+                    home.as_deref(),
+                    &budget,
+                    &stored,
+                )?),
+                None => None,
+            };
             (saved, upload)
         }
         (None, None) => {
@@ -531,7 +604,7 @@ fn running(
         Some(upload) if !is_left => upload.gone.clone(),
         _ => saved.received_missing.clone(),
     };
-    if is_left {
+    if is_left || waiting.is_some() {
         starting.handle.changed();
     }
     Ok(Arc::new(Running {
@@ -545,6 +618,7 @@ fn running(
             notice: unsaved
                 .as_deref()
                 .and_then(|unsaved| unsaved.tell_what_was_lost(surface)),
+            waiting,
         }),
         handle: starting.handle,
         surface,
@@ -557,28 +631,11 @@ fn running(
     }))
 }
 
-fn left_unsaved(
-    unsaved: &Unsaved,
-    surface: u64,
-) -> Result<Option<(Note, ReceivedContent)>, ServeError> {
-    let Some(note) = unsaved.note(surface).map_err(show_error)? else {
-        return Ok(None);
-    };
-    let content = unsaved.content(&note).map_err(|error| {
-        let title = note.item.title();
-        show_error(format!("The received {title:?} cannot be opened: {error}"))
-    })?;
-    if content.is_none() {
-        unsaved.give_up(surface, &note);
-    }
-    Ok(content.map(|content| (note, content)))
-}
-
 fn read_state(folder: &Folder) -> Result<Saved, ServeError> {
     let mut bytes = Vec::new();
     folder
         .file(OsStr::new(STATE))
-        .map_err(show_error)?
+        .map_err(|error| show_error(cause(&error)))?
         .take(MAX_SAVED + 1)
         .read_to_end(&mut bytes)
         .map_err(show_error)?;
@@ -618,21 +675,23 @@ fn read_received(
 ) -> Result<Received, ServeError> {
     let gone = saved.received_missing.clone();
     if gone.is_everything() {
+        let space = Arc::new(Space::take(stored, 0, 0)?);
         return Ok(Received {
-            content: ReceivedContent::Gone,
-            space: Arc::new(Space::take(stored, 0, 0)?),
-            arrived: 0,
             gone,
-            keeping: Mutex::default(),
+            ..Received::of(ReceivedContent::Gone, space, 0)
         });
     }
+    let checks = Mutex::new(Checks::done_before(
+        saved.received_damaged.clone(),
+        saved.received_unchecked,
+    ));
     let title = saved.items.first().map(Item::title).unwrap_or_default();
     let unopened = |error: &dyn std::fmt::Display| {
         show_error(format!("The received {title:?} cannot be opened: {error}"))
     };
     let file = folder
         .file(OsStr::new(UPLOAD))
-        .map_err(|error| unopened(&error))?;
+        .map_err(|error| unopened(cause(&error)))?;
     let size = if let Some(size) = saved.received_folder_size {
         size
     } else {
@@ -643,15 +702,14 @@ fn read_received(
     }
     let space = Arc::new(Space::take(stored, size, 0)?);
     if saved.received_folder_size.is_none() {
+        let content = ReceivedContent::File {
+            file: Mutex::new(file),
+            temporary: None,
+        };
         return Ok(Received {
-            content: ReceivedContent::File {
-                file: Mutex::new(file),
-                temporary: None,
-            },
-            space,
-            arrived: size,
             gone,
-            keeping: Mutex::default(),
+            checks,
+            ..Received::of(content, space, size)
         });
     }
     let home = home.ok_or_else(|| show_error("The viewer has no directory for streamed drops."))?;
@@ -664,6 +722,7 @@ fn read_received(
     Ok(Received {
         gone: if gone.is_empty() { received.gone } else { gone },
         keeping: Mutex::new(keeping),
+        checks,
         ..received
     })
 }
@@ -736,11 +795,8 @@ fn receive_content(
         (content, arrived)
     };
     Ok(Received {
-        content,
-        space,
-        arrived,
         gone,
-        keeping: Mutex::default(),
+        ..Received::of(content, space, arrived)
     })
 }
 
@@ -907,7 +963,10 @@ impl RunningSurface for Running {
         let mut view = lock(&self.view);
         if view.shows(&upload) {
             view.show_missing(missing);
-            if is_whole && let Some(unsaved) = &self.unsaved {
+            if is_whole
+                && view.waiting.is_none()
+                && let Some(unsaved) = &self.unsaved
+            {
                 upload.stay(false);
                 unsaved.forget(self.surface);
             }
@@ -929,12 +988,47 @@ impl RunningSurface for Running {
             upload.stay(false);
         }
         if let Some(unsaved) = &self.unsaved {
+            if view.waiting.is_some() {
+                unsaved.discard(self.surface);
+            }
             unsaved.forget(self.surface);
         }
     }
 }
 
 impl Running {
+    fn take_back(&self) -> bool {
+        let Some(unsaved) = &self.unsaved else {
+            return false;
+        };
+        if lock(&self.view).waiting.is_none() {
+            return false;
+        }
+        let left = unsaved.left(self.surface, &self.stored);
+        let mut view = lock(&self.view);
+        if view.waiting.is_none() || view.pending.is_some() {
+            return false;
+        }
+        match left {
+            Left::Waiting(_) => return false,
+            Left::Nothing => {}
+            Left::Gone(note) => {
+                unsaved.give_up(self.surface, &note);
+                unsaved.delete(&note);
+            }
+            Left::Found(found) => {
+                let (note, received) = *found;
+                view.replace(vec![note.item], 0, Some(Arc::new(received)));
+                view.waiting = None;
+                return true;
+            }
+        }
+        view.waiting = None;
+        view.notice = unsaved.tell_what_was_lost(self.surface);
+        view.changed();
+        false
+    }
+
     fn keeper(&self, now: Instant) -> Keeper<'_> {
         Keeper {
             budget: &self.budget,
@@ -944,13 +1038,28 @@ impl Running {
     }
 
     fn save_at(&self, folder: &Folder, now: Instant) -> Result<bool, NotSaved> {
+        self.take_back();
         let (mut saved, upload) = {
             let view = lock(&self.view);
             (view.saved.clone(), view.upload.clone())
         };
         lock(&self.prepared).take();
+        if let Some(upload) = &upload {
+            if upload.check() {
+                lock(&self.view).changed();
+            }
+            let checks = lock(&upload.checks);
+            saved.received_damaged = checks.damaged.clone();
+            saved.received_unchecked = checks.uncheckable;
+        }
+        let sync = |upload: &Received| {
+            if let Some(unsaved) = &self.unsaved {
+                upload.sync_once(unsaved);
+            }
+        };
         let prepared = match &upload {
             Some(upload) => upload.keep(&self.keeper(now), folder).map_err(|refused| {
+                sync(upload);
                 if let Some(unread) = refused.unread {
                     let mut view = lock(&self.view);
                     if view.shows(upload) {
@@ -961,6 +1070,9 @@ impl Running {
             })?,
             None => Prepared::default(),
         };
+        if let Some(upload) = upload.as_ref().filter(|_| !prepared.missing.is_empty()) {
+            sync(upload);
+        }
         saved.received_missing = prepared.missing.clone();
         saved.received_folder_size = prepared.folder_size;
         saved.received_from = upload
@@ -980,10 +1092,14 @@ impl Running {
             replaced.stay(false);
         }
         let mut notice = None;
+        let waited = view.waiting.take().is_some();
         if let Some(unsaved) = &self.unsaved {
+            if waited {
+                unsaved.discard(self.surface);
+            }
             let noted = upload
                 .as_ref()
-                .and_then(|upload| Some((upload, Note::of(items.first()?, upload)?)));
+                .and_then(|upload| Some((upload, Note::of(self.surface, items.first()?, upload)?)));
             match noted.map(|(upload, note)| (upload, unsaved.write(self.surface, &note))) {
                 Some((upload, Ok(()))) => upload.stay(true),
                 Some((_, Err(error))) => {
@@ -1000,23 +1116,27 @@ impl Running {
     }
 
     fn left_out_at(&self, now: Instant) -> LeftOut {
-        let upload = lock(&self.view).upload.clone();
-        upload.map_or(LeftOut::Nothing, |upload| {
+        if self.take_back() {
+            return LeftOut::ReadableAgain;
+        }
+        let (upload, waits) = {
+            let view = lock(&self.view);
+            (view.upload.clone(), view.waiting.is_some())
+        };
+        let left_out = upload.map_or(LeftOut::Nothing, |upload| {
             upload.left_out(&self.keeper(now))
-        })
+        });
+        if waits && left_out == LeftOut::Nothing {
+            return LeftOut::UnreadableForLong;
+        }
+        left_out
     }
 
     fn show_inline(&self, item: Item, content: Vec<u8>) -> Result<(), ServeError> {
         let arrived = content.len() as u64;
         let mut view = lock(&self.view);
         let space = Space::take(&self.stored, arrived, view.space_to_give_back())?;
-        let upload = Received {
-            content: ReceivedContent::Inline(content),
-            space: Arc::new(space),
-            arrived,
-            gone: Missing::default(),
-            keeping: Mutex::default(),
-        };
+        let upload = Received::of(ReceivedContent::Inline(content), Arc::new(space), arrived);
         self.replace(&mut view, vec![item], 0, Some(upload));
         Ok(())
     }
@@ -1079,9 +1199,15 @@ impl Running {
         let view = lock(&self.view);
         let saved = &view.saved;
         let first = saved.index.saturating_sub(5);
+        let current = saved.items.get(saved.index);
+        let checked = || {
+            let upload = view.upload.as_ref()?;
+            upload.what_the_checks_say(current?.title())
+        };
+        let notice = view.notice.clone().or_else(|| view.waiting.clone());
         Frame {
             revision: view.revision,
-            current: saved.items.get(saved.index).cloned(),
+            current: current.cloned(),
             index: saved.index,
             total: saved.items.len(),
             offset: saved.offset,
@@ -1098,7 +1224,7 @@ impl Running {
                 Vec::new()
             },
             upload: view.upload.clone(),
-            notice: view.notice.clone(),
+            notice: notice.or_else(checked),
             missing: Arc::clone(&view.missing),
         }
     }
@@ -1201,7 +1327,14 @@ impl Frame {
                     cols,
                 ),
                 ReceivedContent::Folder(folder) => {
-                    preview::directory(&folder.path, &self.missing, self.offset, rows, cols)
+                    let damaged = &lock(&upload.checks).damaged;
+                    preview::directory(
+                        &folder.path,
+                        (&self.missing, damaged),
+                        self.offset,
+                        rows,
+                        cols,
+                    )
                 }
                 ReceivedContent::Gone => Err(io::ErrorKind::NotFound.into()),
             };
@@ -1231,7 +1364,8 @@ impl Frame {
         let _local =
             paneflow_git::shares::refuse_indirect_shares(path).map_err(io::Error::other)?;
         if std::fs::metadata(path)?.is_dir() && item.kind.as_deref() != Some("file") {
-            return preview::directory(path, &Missing::default(), self.offset, rows, cols);
+            let none = &Missing::default();
+            return preview::directory(path, (none, none), self.offset, rows, cols);
         }
         if item.is_a_folder() {
             return Err(io::Error::other("The item is not a folder."));
@@ -1335,6 +1469,7 @@ mod tests {
             screen: None,
             revision: 0,
             notice: None,
+            waiting: None,
             missing: Arc::default(),
         };
         let received = receive_content(

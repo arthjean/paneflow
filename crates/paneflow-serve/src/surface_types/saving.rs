@@ -359,6 +359,11 @@ impl Worker {
                         );
                     }
                     worker.layout.forget_the_states_of_closed_surfaces();
+                    if worker.layout.knows_every_surface() {
+                        worker
+                            .surfaces
+                            .keep_only(&|| worker.layout.held_surfaces());
+                    }
                 }
                 drop(turn);
                 worker

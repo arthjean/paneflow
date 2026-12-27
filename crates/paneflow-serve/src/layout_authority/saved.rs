@@ -113,6 +113,10 @@ impl LayoutAuthority {
             .collect()
     }
 
+    pub(crate) fn knows_every_surface(&self) -> bool {
+        self.saved.states.removes_unnamed()
+    }
+
     pub(crate) fn forget_the_states_of_closed_surfaces(&self) {
         let held = self.held_surfaces();
         let gone: HashSet<u64> = self

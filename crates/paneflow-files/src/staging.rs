@@ -9,6 +9,7 @@ use paneflow_home::held::{Folder, Held};
 
 use crate::budget::Budget;
 use crate::local::{opened, shown};
+use crate::names::check_name;
 use crate::problem::Problem;
 use crate::rename::while_it_is_held;
 
@@ -42,6 +43,24 @@ pub fn remove_tree_counted(parent: &Folder, name: &OsStr, budget: &Arc<Budget>) 
         let share = budget.share().map_err(io::Error::other)?;
         parent.delete_whole_named_in(name, unlocking, &|bytes| share.take(bytes).is_ok())
     })
+}
+
+fn sync_tree(folder: &Folder, is_kept: &dyn Fn() -> bool) -> io::Result<()> {
+    for name in folder.list()?.iter() {
+        if !is_kept() {
+            return Ok(());
+        }
+        let synced = match folder.kind_of(name) {
+            Ok(Some(Held::Folder)) => folder
+                .movable_folder(name)
+                .and_then(|folder| sync_tree(&folder, is_kept)),
+            _ => folder.sync_file(name),
+        };
+        if let Err(error) = synced {
+            log::debug!("paneflow-files: a received entry is not synced: {error}");
+        }
+    }
+    folder.sync()
 }
 
 #[derive(Debug)]
@@ -118,7 +137,7 @@ impl Staging {
 }
 
 impl Closed {
-    pub(crate) fn left_in(home: &Path, journal: &Path, id: &str) -> Result<Option<Self>, Problem> {
+    pub fn left_in(home: &Path, journal: &Path, id: &str) -> Result<Option<Self>, Problem> {
         let name = format!("{PREFIX}{id}");
         if !is_staging(&name) {
             return Ok(None);
@@ -136,15 +155,37 @@ impl Closed {
         }))
     }
 
-    pub(crate) fn only_child(&self) -> Result<Option<(Folder, OsString)>, Problem> {
+    pub(crate) fn tree(&self) -> io::Result<Folder> {
+        self.parent.movable_folder(&self.name)
+    }
+
+    pub fn names(&self) -> Result<Vec<OsString>, Problem> {
+        self.tree()
+            .and_then(|folder| folder.names())
+            .map_err(|error| Problem::of(&error, &shown(&self.parent.path().join(&self.name))))
+    }
+
+    pub(crate) fn holding(&self, name: &str) -> Result<Option<(Folder, Held)>, Problem> {
+        if check_name(name).is_err() {
+            return Ok(None);
+        }
         let failed =
             |error: io::Error| Problem::of(&error, &shown(&self.parent.path().join(&self.name)));
-        let folder = self.parent.movable_folder(&self.name).map_err(failed)?;
-        let mut names = folder.list().map_err(failed)?;
-        Ok(match (names.pop(), names.pop()) {
-            (Some(name), None) => Some((folder, name)),
-            _ => None,
-        })
+        let folder = self.tree().map_err(failed)?;
+        let kind = folder.kind_of(OsStr::new(name)).map_err(failed)?;
+        Ok(kind.map(|kind| (folder, kind)))
+    }
+
+    pub fn sync(&self) -> io::Result<bool> {
+        sync_tree(&self.tree()?, &|| self.stays())?;
+        if !self.stays() {
+            return Ok(false);
+        }
+        if let Some(journal) = self.noted.as_deref().and_then(Path::parent) {
+            Folder::led_to(journal)?.sync()?;
+        }
+        self.parent.sync()?;
+        Ok(true)
     }
 
     pub fn id(&self) -> &str {
@@ -156,8 +197,12 @@ impl Closed {
         self.stays.store(stays, Ordering::Release);
     }
 
+    pub fn stays(&self) -> bool {
+        self.stays.load(Ordering::Acquire)
+    }
+
     pub(crate) fn open(self) -> io::Result<Staging> {
-        let folder = self.parent.movable_folder(&self.name)?;
+        let folder = self.tree()?;
         Ok(Staging {
             closed: self,
             folder: Arc::new(folder),
@@ -232,7 +277,13 @@ mod tests {
         drop(closed);
         let found = |id: &str| Closed::left_in(folder.path(), &journal, id).unwrap();
         let again = found(&id).unwrap();
-        assert_eq!(again.only_child().unwrap().unwrap().1, "file");
+        assert!(matches!(
+            again.holding("file").unwrap(),
+            Some((_, Held::Other))
+        ));
+        for other in ["", "..", "../file", "missing"] {
+            assert!(again.holding(other).unwrap().is_none(), "{other}");
+        }
         fs::create_dir(folder.path().join("mine")).unwrap();
         for other in ["", "../mine", "mine", &"0".repeat(32)] {
             assert!(found(other).is_none(), "{other}");
@@ -241,6 +292,20 @@ mod tests {
         drop(again);
         assert!(found(&id).is_none());
         assert_eq!(fs::read_dir(&journal).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_sync_of_a_folder_ends_as_soon_as_nobody_keeps_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let staging = Staging::beside(opened(folder.path()), None).unwrap();
+        for file in ["a", "b", "c"] {
+            fs::write(staging.folder().path().join(file), file).unwrap();
+        }
+        let closed = staging.close();
+        closed.stay(true);
+        assert!(closed.sync().unwrap());
+        closed.stay(false);
+        assert!(!closed.sync().unwrap());
     }
 
     #[test]

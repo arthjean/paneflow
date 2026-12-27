@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::hash::{DefaultHasher, Hasher as _};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ impl Missing {
         missing
     }
 
-    fn add(&mut self, path: &str) {
+    pub(super) fn add(&mut self, path: &str) {
         self.total += 1;
         self.known.push(steps_to(path));
         if self.paths.len() < MOST_PATHS
@@ -290,11 +290,41 @@ impl Keeping {
     }
 }
 
-fn is_as_it_arrived(folder: &RetainedFolder, arrived: &Arrived) -> bool {
-    let Some(parent) = folder.path.parent() else {
-        return false;
-    };
-    match std::fs::symlink_metadata(parent.join(&arrived.path)) {
+struct Inside<'a> {
+    parent: &'a Path,
+    real_folder: String,
+}
+
+impl<'a> Inside<'a> {
+    fn of(folder: &'a RetainedFolder) -> Self {
+        Self {
+            parent: folder.path.parent().unwrap_or(&folder.path),
+            real_folder: String::new(),
+        }
+    }
+
+    fn metadata(&mut self, path: &str) -> io::Result<Metadata> {
+        let mut parts = path.split('/');
+        if parts.any(|part| matches!(part, "" | "." | "..")) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let (above, _) = path.rsplit_once('/').unwrap_or_default();
+        if above != self.real_folder {
+            let mut at = self.parent.to_owned();
+            for part in above.split('/') {
+                at.push(part);
+                if !std::fs::symlink_metadata(&at)?.is_dir() {
+                    return Err(io::ErrorKind::NotADirectory.into());
+                }
+            }
+            above.clone_into(&mut self.real_folder);
+        }
+        std::fs::symlink_metadata(self.parent.join(path))
+    }
+}
+
+fn is_as_it_arrived(inside: &mut Inside, arrived: &Arrived) -> bool {
+    match inside.metadata(&arrived.path) {
         Ok(told) => arrived.size.is_none_or(|size| told.len() == size),
         Err(error) => !matches!(
             error.kind(),
@@ -379,11 +409,12 @@ impl Keeper<'_> {
         })?;
         let inventory = &folder.inventory;
         let told = missing.ends();
+        let mut inside = Inside::of(folder);
         for arrived in &inventory.named {
             let is_told = steps_to(&arrived.path)
                 .iter()
                 .any(|step| told.contains(step));
-            if !is_told && !is_as_it_arrived(folder, arrived) {
+            if !is_told && !is_as_it_arrived(&mut inside, arrived) {
                 missing.add(&arrived.path);
                 never_readable = false;
             }
@@ -408,10 +439,11 @@ impl Keeper<'_> {
         })
     }
 
-    fn is_readable(&self, path: &Path) -> bool {
-        let Ok(told) = std::fs::symlink_metadata(path) else {
+    fn is_readable(&self, inside: &mut Inside, path: &str) -> bool {
+        let Ok(told) = inside.metadata(path) else {
             return false;
         };
+        let path = &inside.parent.join(path);
         if told.is_symlink() {
             return std::fs::read_link(path).is_ok();
         }
@@ -458,17 +490,18 @@ impl Received {
                 !missing.is_empty()
                     && read_file(file, self.arrived, &mut io::sink()).unwrap_or(false)
             }
-            ReceivedContent::Folder(folder) => folder.path.parent().is_some_and(|parent| {
+            ReceivedContent::Folder(folder) => {
+                let mut inside = Inside::of(folder);
                 let mut paths = missing.paths.iter();
                 missing.unnamed() > 0
                     || paths.any(|path| {
                         let mut named = folder.inventory.named.iter();
                         named
                             .find(|arrived| arrived.path == *path)
-                            .is_none_or(|arrived| is_as_it_arrived(folder, arrived))
-                            && keeper.is_readable(&parent.join(path))
+                            .is_none_or(|arrived| is_as_it_arrived(&mut inside, arrived))
+                            && keeper.is_readable(&mut inside, path)
                     })
-            }),
+            }
             ReceivedContent::Inline(_) | ReceivedContent::Gone => false,
         }
     }
@@ -1031,8 +1064,14 @@ mod tests {
         let mut lines = Vec::new();
         let mut at = Some(0);
         while let Some(from) = at {
-            let page =
-                super::super::preview::directory(folder.path(), &missing, from, 2, 80).unwrap();
+            let page = super::super::preview::directory(
+                folder.path(),
+                (&missing, &Missing::default()),
+                from,
+                2,
+                80,
+            )
+            .unwrap();
             assert!(page.lines.len() <= 2);
             lines.extend(page.lines);
             at = page.next;
@@ -1139,6 +1178,163 @@ mod tests {
             let lost = "What could not be saved of the received \"folder\" is no longer kept.";
             assert_eq!(notice.as_deref(), too_old.then_some(lost));
         }
+    }
+
+    fn change_note(bench: &Bench, change: impl FnOnce(&mut serde_json::Value)) {
+        let note = bench.home.path().join("drops/unsaved/1");
+        let mut told = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+        change(&mut told);
+        fs::write(&note, told.to_string()).unwrap();
+    }
+
+    #[test]
+    fn what_a_note_cannot_check_is_told_even_after_a_save() {
+        let mut bench = Bench::open();
+        bench.receive("folder", &["a", "b", "c"]);
+        change_note(&bench, |note| {
+            let named = note["folder"]["named"].as_array_mut().unwrap();
+            named.truncate(2);
+            named.push(serde_json::json!({"path": "folder/../../1", "size": 1, "seal": "x"}));
+        });
+        for _ in 0..3 {
+            bench.restart();
+            assert_eq!(shown(&bench.viewer), ["a", "b", "c"]);
+            let notice = bench.viewer.frame().notice.unwrap();
+            assert!(notice.ends_with(": 2 received entries."), "{notice}");
+            assert_eq!(bench.save(Instant::now()), Ok(true));
+        }
+        bench.receive("next", &["d"]);
+        assert_eq!(bench.viewer.frame().notice, None);
+    }
+
+    #[test]
+    fn a_note_of_an_earlier_version_brings_its_content_back_unchecked() {
+        for (name, files, lines) in [
+            ("notes.txt", &[][..], &["content of notes.txt"][..]),
+            ("folder", &["a", "b"], &["a", "b"]),
+        ] {
+            let mut bench = Bench::open();
+            let content = bench.receive(name, files);
+            fs::write(content.with_file_name("desktop.ini"), "").unwrap();
+            change_note(&bench, |note| {
+                let fields = note.as_object_mut().unwrap();
+                for added in ["surface", "name", "seal"] {
+                    fields.remove(added).unwrap();
+                }
+                if let Some(folder) = fields["folder"].as_object_mut() {
+                    for arrived in folder["named"].as_array_mut().unwrap() {
+                        arrived.as_object_mut().unwrap().remove("seal");
+                    }
+                }
+            });
+            bench.restart();
+            assert_eq!(shown(&bench.viewer), lines);
+            let notice = bench.viewer.frame().notice.unwrap();
+            assert!(notice.starts_with("Not checked"), "{notice}");
+        }
+    }
+
+    #[cfg(windows)]
+    fn link_to_folder(target: &Path, link: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[cfg(unix)]
+    fn link_to_folder(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_kept_folder_hides_no_lost_file() {
+        let bench = Bench::open();
+        let folder = bench.receive("folder", &["kept", "sub/lost"]);
+        let elsewhere = bench.home.path().join("elsewhere");
+        fs::rename(folder.join("sub"), &elsewhere).unwrap();
+        link_to_folder(&elsewhere, &folder.join("sub"));
+        assert_eq!(bench.save(Instant::now()), Ok(true));
+        let lines = shown(&bench.viewer);
+        let lost = "Unreadable, not saved · sub/lost";
+        assert!(lines.iter().any(|line| line == lost), "{lines:?}");
+        let later = Instant::now() + RETRY;
+        assert_ne!(bench.viewer.left_out_at(later), LeftOut::ReadableAgain);
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_read_stops_no_other_and_deletes_nothing() {
+        let mut bench = Bench::open();
+        let file = bench.receive("notes.txt", &[]);
+        let notes = bench.home.path().join("drops/unsaved");
+        let busy = held(&notes.join("1"));
+        bench.restart();
+        assert_eq!(shown(&bench.viewer), ["No file is open."]);
+        let notice = bench.viewer.frame().notice.unwrap();
+        assert!(notice.contains("cannot be opened yet"), "{notice}");
+        assert!(file.exists());
+        assert_eq!(bench.save(Instant::now()), Ok(true));
+        drop(busy);
+        assert_eq!(
+            bench.viewer.left_out_at(Instant::now()),
+            LeftOut::ReadableAgain
+        );
+        assert_eq!(shown(&bench.viewer), ["content of notes.txt"]);
+        fs::create_dir(notes.join("2")).unwrap();
+        bench.restart();
+        assert_eq!(shown(&bench.viewer), ["content of notes.txt"]);
+    }
+
+    #[test]
+    fn a_new_item_takes_the_place_of_one_that_waits() {
+        let mut bench = Bench::open();
+        let old = bench.receive("old.txt", &[]);
+        bench.stop();
+        let busy = held(&old);
+        bench.restart();
+        assert_eq!(shown(&bench.viewer), ["No file is open."]);
+        bench.receive("new.txt", &[]);
+        drop(busy);
+        assert_eq!(bench.viewer.left_out_at(Instant::now()), LeftOut::Nothing);
+        for _ in 0..2 {
+            assert_eq!(shown(&bench.viewer), ["content of new.txt"]);
+            assert_eq!(bench.viewer.frame().notice, None);
+            bench.restart();
+        }
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn only_content_that_is_not_saved_whole_is_synced_where_it_is_kept() {
+        for is_whole in [true, false] {
+            let bench = Bench::open();
+            let folder = bench.receive("folder", &["busy", "kept"]);
+            let busy = (!is_whole).then(|| held(&folder.join("busy")));
+            assert_eq!(bench.save(Instant::now()), Ok(true));
+            let upload = lock(&bench.viewer.view).upload.clone().unwrap();
+            let is_synced = upload.is_synced.load(std::sync::atomic::Ordering::Acquire);
+            assert_eq!(is_synced, !is_whole);
+            drop(busy);
+        }
+    }
+
+    #[test]
+    fn a_copy_saved_whole_is_preferred_to_what_a_crash_left_beside_it() {
+        let mut bench = Bench::open();
+        let file = bench.receive("notes.txt", &[]);
+        let note = bench.home.path().join("drops/unsaved/1");
+        let told = fs::read(&note).unwrap();
+        assert_eq!(bench.save(Instant::now()), Ok(true));
+        bench.stop();
+        fs::write(&note, told).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, vec![0; 21]).unwrap();
+        bench.restart();
+        assert_eq!(shown(&bench.viewer), ["content of notes.txt"]);
+        assert_eq!(bench.viewer.frame().notice, None);
+        assert!(!note.exists());
     }
 
     #[test]

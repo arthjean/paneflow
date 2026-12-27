@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use paneflow_home::held::{Folder, Held, Names, NewFile, cause};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::archive::{Broken, Entry, Kind, Reader, Stamp};
 use crate::budget::{NoMemory, Share};
@@ -196,6 +197,32 @@ pub struct Placed {
 pub struct Arrived {
     pub path: String,
     pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<String>,
+}
+
+fn told_as_text(seal: Sha256) -> String {
+    use std::fmt::Write as _;
+
+    seal.finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+pub fn seal_of(mut content: impl Read) -> io::Result<String> {
+    let mut seal = Sha256::new();
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        match content.read(&mut buffer) {
+            Ok(0) => return Ok(told_as_text(seal)),
+            Ok(count) => seal.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +247,14 @@ impl Inventory {
                     Kind::File { size } => Some(*size),
                     _ => None,
                 },
+                seal: None,
             });
+        }
+    }
+
+    fn seal(&mut self, path: &str, seal: Sha256) {
+        if let Some(last) = self.named.last_mut().filter(|last| last.path == path) {
+            last.seal = Some(told_as_text(seal));
         }
     }
 
@@ -234,6 +268,8 @@ impl Inventory {
 
 pub struct RetainedFile {
     pub file: File,
+    pub name: String,
+    pub seal: Option<String>,
     pub staging: Closed,
 }
 
@@ -244,17 +280,32 @@ pub struct RetainedFolder {
 }
 
 impl RetainedFile {
-    pub fn left_in(home: &Path, journal: &Path, id: &str) -> Result<Option<Self>, Problem> {
+    pub fn left_in(
+        home: &Path,
+        journal: &Path,
+        id: &str,
+        name: String,
+        seal: Option<String>,
+    ) -> Result<Option<Self>, Problem> {
         let Some(staging) = Closed::left_in(home, journal, id)? else {
             return Ok(None);
         };
-        let Some((folder, name)) = staging.only_child()? else {
+        let Some((folder, Held::Other)) = staging.holding(&name)? else {
             return Ok(None);
         };
+        let path = folder.path().join(&name);
+        if fs::symlink_metadata(&path).is_ok_and(|told| !told.is_file()) {
+            return Ok(None);
+        }
         let file = folder
-            .file(&name)
-            .map_err(|error| Problem::of(&error, &shown(&folder.path().join(&name))))?;
-        Ok(Some(Self { file, staging }))
+            .file(OsStr::new(&name))
+            .map_err(|error| Problem::of(&error, &shown(&path)))?;
+        Ok(Some(Self {
+            file,
+            name,
+            seal,
+            staging,
+        }))
     }
 }
 
@@ -263,23 +314,48 @@ impl RetainedFolder {
         home: &Path,
         journal: &Path,
         id: &str,
+        name: &str,
         inventory: Inventory,
     ) -> Result<Option<Self>, Problem> {
         let Some(staging) = Closed::left_in(home, journal, id)? else {
             return Ok(None);
         };
-        let Some((folder, name)) = staging.only_child()? else {
+        let Some((folder, Held::Folder)) = staging.holding(name)? else {
             return Ok(None);
         };
-        let path = folder.path().join(&name);
-        let kind = folder
-            .kind_of(&name)
-            .map_err(|error| Problem::of(&error, &shown(&path)))?;
-        Ok((kind == Some(Held::Folder)).then_some(Self {
-            path,
+        Ok(Some(Self {
+            path: folder.path().join(name),
             inventory,
             staging,
         }))
+    }
+
+    pub fn find_changed(&self, unchecked: &mut Vec<Arrived>) -> Vec<String> {
+        let Ok(tree) = self.staging.tree() else {
+            return Vec::new();
+        };
+        let mut tree = Reach::new(Arc::new(tree));
+        let mut changed = Vec::new();
+        unchecked.retain(|arrived| {
+            let (Some(size), Some(seal)) = (arrived.size, &arrived.seal) else {
+                return false;
+            };
+            let read = tree.above(&arrived.path).and_then(|(folder, name)| {
+                let file = folder.file(name)?;
+                if file.metadata()?.len() != size {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                seal_of(file)
+            });
+            let Ok(read) = read else {
+                return true;
+            };
+            if read != *seal {
+                changed.push(arrived.path.clone());
+            }
+            false
+        });
+        changed
     }
 }
 
@@ -597,6 +673,7 @@ impl<R: Read> Receiving<'_, R> {
             }
         };
         let mut buffer = vec![0; usize::try_from(size).map_or(CHUNK, |size| size.min(CHUNK))];
+        let mut seal = self.inventory.is_some().then(Sha256::new);
         loop {
             let count = self.reader.data(&mut buffer)?;
             if count == 0 {
@@ -607,7 +684,13 @@ impl<R: Read> Receiving<'_, R> {
                 self.discard(&path, &file)?;
                 return self.fail(&path, &kind, problem);
             }
+            if let Some(seal) = &mut seal {
+                seal.update(&buffer[..count]);
+            }
             self.count_on_disk(count as u64)?;
+        }
+        if let (Some(inventory), Some(seal)) = (&mut self.inventory, seal) {
+            inventory.seal(&path, seal);
         }
         keep_marks(file.file(), mode, modified);
         self.last_file = Some(path);
@@ -779,6 +862,8 @@ impl Received {
         let file = folder.file(&name).map_err(|error| failed(&error))?;
         Ok(RetainedFile {
             file,
+            name: name.to_string_lossy().into_owned(),
+            seal: self.inventory.named.into_iter().find_map(|told| told.seal),
             staging: self.staging.close(),
         })
     }

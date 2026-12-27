@@ -1175,3 +1175,327 @@ fn a_damaged_saved_copy_stops_neither_the_server_nor_the_other_viewers() {
         }
     }
 }
+
+struct Unsaved {
+    bench: Bench,
+    last_versions: Vec<PathBuf>,
+}
+
+impl Unsaved {
+    fn of(bench: Bench, viewers: &[&Value]) -> Self {
+        let saved = paneflow_home::surface_states_dir_in(bench.home.path());
+        let last_versions: Vec<_> = viewers
+            .iter()
+            .map(|made| {
+                let contents = saved.join(made["surface_id"].to_string()).join("contents");
+                std::fs::create_dir_all(&contents).unwrap();
+                contents.join(u64::MAX.to_string())
+            })
+            .collect();
+        for version in &last_versions {
+            std::fs::write(version, "").unwrap();
+        }
+        Self {
+            bench,
+            last_versions,
+        }
+    }
+
+    fn stopped(mut self) -> Bench {
+        self.bench.server.take().unwrap().stop();
+        for version in &self.last_versions {
+            std::fs::remove_file(version).unwrap();
+        }
+        self.bench
+    }
+}
+
+fn drop_a_file(bench: &Bench, client: &mut Client, made: &Value, name: &str, content: &[u8]) {
+    let asked = call_drop(client, made, json!({"kind": "file", "name": name})).unwrap();
+    send_content(bench, client, made, &asked, content);
+}
+
+fn received(bench: &Bench, name: &str) -> PathBuf {
+    found_under(&bench.home.path().join("viewer-drops"), name).unwrap()
+}
+
+fn saved_once(bench: &Bench, made: &Value) {
+    let surface = paneflow_home::surface_states_dir_in(bench.home.path())
+        .join(made["surface_id"].to_string());
+    let note = bench
+        .home
+        .path()
+        .join("viewer-drops/unsaved")
+        .join(made["surface_id"].to_string());
+    let until = Instant::now() + WAIT;
+    while found_under(&surface, "content").is_none() || note.exists() {
+        assert!(Instant::now() < until, "the drop is never saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn shows_no_private_path(bench: &Bench, shown: &str) {
+    let home = bench.home.path().file_name().unwrap().to_str().unwrap();
+    for private in [home, "viewer-drops", ".paneflow-copy-"] {
+        assert!(!shown.contains(private), "{shown}");
+    }
+}
+
+#[test]
+fn a_file_added_beside_the_kept_content_never_deletes_it() {
+    for is_a_folder in [false, true] {
+        let bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let made = pane(&mut client, "viewer.file", None);
+        let unsaved = Unsaved::of(bench, &[&made]);
+        let name = if is_a_folder {
+            drop(drop_a_folder_and_hold(
+                &unsaved.bench,
+                &mut client,
+                &made,
+                ("received", None),
+            ));
+            "received"
+        } else {
+            drop_a_file(
+                &unsaved.bench,
+                &mut client,
+                &made,
+                "sent.txt",
+                b"kept marker.txt",
+            );
+            "sent"
+        };
+        std::mem::drop(client);
+        let mut bench = unsaved.stopped();
+        for beside in ["desktop.ini", "zz"] {
+            std::fs::write(received(&bench, name).with_file_name(beside), "").unwrap();
+        }
+        for _ in 0..2 {
+            bench.start();
+            let shown = visible(&mut bench.client(), &made, "kept marker.txt");
+            assert!(!shown.contains("no longer kept"), "{shown}");
+            saved_once(&bench, &made);
+            bench.server.take().unwrap().stop();
+        }
+    }
+}
+
+#[test]
+fn a_kept_file_that_cannot_be_opened_leaves_the_viewer_as_it_was_and_comes_back() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    drop_a_file(&bench, &mut client, &made, "before.txt", b"shown before");
+    saved_once(&bench, &made);
+    let unsaved = Unsaved::of(bench, &[&made]);
+    drop_a_file(
+        &unsaved.bench,
+        &mut client,
+        &made,
+        "after.txt",
+        b"shown after",
+    );
+    std::mem::drop(client);
+    let mut bench = unsaved.stopped();
+    let release = made_unreadable(&received(&bench, "sent"));
+    for _ in 0..2 {
+        bench.start();
+        let mut client = bench.client();
+        let shown = visible(&mut client, &made, "shown before");
+        assert!(shown.contains("\"after.txt\" cannot be opened"), "{shown}");
+        shows_no_private_path(&bench, &shown);
+        std::mem::drop(client);
+        bench.server.take().unwrap().stop();
+    }
+    bench.start();
+    let mut client = bench.client();
+    visible(&mut client, &made, "shown before");
+    release();
+    let until = Instant::now() + WAIT * 4;
+    while !ok(
+        &mut client,
+        "surface.read",
+        json!({"session": made["session"]}),
+    )["text"]
+        .as_str()
+        .unwrap()
+        .contains("shown after")
+    {
+        assert!(Instant::now() < until, "the file never comes back");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    saved_once(&bench, &made);
+    std::mem::drop(client);
+    bench.restart();
+    let shown = visible(&mut bench.client(), &made, "shown after");
+    assert!(!shown.contains("cannot be opened"), "{shown}");
+}
+
+#[test]
+fn a_kept_file_replaced_by_a_folder_is_told_and_leaves_what_was_saved_before() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    drop_a_file(&bench, &mut client, &made, "before.txt", b"shown before");
+    saved_once(&bench, &made);
+    let unsaved = Unsaved::of(bench, &[&made]);
+    drop_a_file(
+        &unsaved.bench,
+        &mut client,
+        &made,
+        "after.txt",
+        b"shown after",
+    );
+    std::mem::drop(client);
+    let mut bench = unsaved.stopped();
+    let file = received(&bench, "sent");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    bench.start();
+    let shown = visible(&mut bench.client(), &made, "shown before");
+    assert!(shown.contains("\"after.txt\" is no longer kept"), "{shown}");
+    shows_no_private_path(&bench, &shown);
+}
+
+#[test]
+fn a_damaged_note_harms_the_content_of_no_other_viewer() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let older = pane(&mut client, "viewer.file", None);
+    let newer = pane(&mut client, "viewer.file", None);
+    let unsaved = Unsaved::of(bench, &[&older, &newer]);
+    drop_a_file(
+        &unsaved.bench,
+        &mut client,
+        &older,
+        "older.txt",
+        b"older content",
+    );
+    drop_a_file(
+        &unsaved.bench,
+        &mut client,
+        &newer,
+        "newer.txt",
+        b"newer content",
+    );
+    std::mem::drop(client);
+    let mut bench = unsaved.stopped();
+    let note = bench
+        .home
+        .path()
+        .join("viewer-drops/unsaved")
+        .join(newer["surface_id"].to_string());
+    let mut told: Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    told["arrived"] = u64::MAX.into();
+    told["received_at"] = (told["received_at"].as_u64().unwrap() + 60).into();
+    std::fs::write(&note, told.to_string()).unwrap();
+    bench.start();
+    let mut client = bench.client();
+    visible(&mut client, &older, "older content");
+    visible(&mut client, &newer, "\"newer.txt\" is no longer kept");
+}
+
+#[test]
+fn kept_content_that_changed_on_the_disk_is_told_until_it_is_replaced() {
+    for is_a_folder in [false, true] {
+        let bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let made = pane(&mut client, "viewer.file", None);
+        let unsaved = Unsaved::of(bench, &[&made]);
+        let name = if is_a_folder {
+            drop(drop_a_folder_and_hold(
+                &unsaved.bench,
+                &mut client,
+                &made,
+                ("received", None),
+            ));
+            "fragile.txt"
+        } else {
+            drop_a_file(
+                &unsaved.bench,
+                &mut client,
+                &made,
+                "sent.txt",
+                b"was readable",
+            );
+            "sent"
+        };
+        std::mem::drop(client);
+        let mut bench = unsaved.stopped();
+        let file = received(&bench, name);
+        let length = std::fs::metadata(&file).unwrap().len();
+        std::fs::write(&file, vec![0; usize::try_from(length).unwrap()]).unwrap();
+        let told = if is_a_folder {
+            "Damaged · inside/fragile.txt"
+        } else {
+            "\"sent.txt\" was damaged"
+        };
+        for _ in 0..2 {
+            bench.start();
+            visible(&mut bench.client(), &made, told);
+            saved_once(&bench, &made);
+            bench.server.take().unwrap().stop();
+        }
+        bench.start();
+        let mut client = bench.client();
+        visible(&mut client, &made, told);
+        call_drop(&mut client, &made, inline("another item")).unwrap();
+        let shown = visible(&mut client, &made, "another item");
+        assert!(!shown.to_lowercase().contains("damaged"), "{shown}");
+    }
+}
+
+#[test]
+fn nothing_stays_of_a_viewer_closed_before_it_started_or_of_a_note_cut_by_a_crash() {
+    let bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let closed = pane(&mut client, "viewer.file", None);
+    let kept = pane(&mut client, "viewer.file", None);
+    drop_a_file(&bench, &mut client, &closed, "before.txt", b"shown before");
+    saved_once(&bench, &closed);
+    let unsaved = Unsaved::of(bench, &[&closed, &kept]);
+    for made in [&closed, &kept] {
+        drop_a_file(
+            &unsaved.bench,
+            &mut client,
+            made,
+            "after.txt",
+            b"shown after",
+        );
+    }
+    std::mem::drop(client);
+    let mut bench = unsaved.stopped();
+    let drops = bench.home.path().join("viewer-drops");
+    let notes = drops.join("unsaved");
+    let note = |made: &Value| notes.join(made["surface_id"].to_string());
+    let cut = notes.join(paneflow_home::temporary_name_for("7".as_ref()));
+    std::fs::write(&cut, "{").unwrap();
+    let state = paneflow_home::surface_states_dir_in(bench.home.path())
+        .join(closed["surface_id"].to_string());
+    std::fs::write(found_under(&state, "viewer.json").unwrap(), "damaged").unwrap();
+    let told: Value = serde_json::from_slice(&std::fs::read(note(&closed)).unwrap()).unwrap();
+    let staging = drops.join(format!(".paneflow-copy-{}", told["id"].as_str().unwrap()));
+    let release = made_unreadable(&staging.join("sent"));
+    bench.start();
+    let mut client = bench.client();
+    visible(&mut client, &closed, "Error:");
+    release();
+    ok(
+        &mut client,
+        "surface.close",
+        json!({"surface_id": closed["surface_id"]}),
+    );
+    let until = Instant::now() + WAIT;
+    while note(&closed).exists() || staging.exists() || cut.exists() {
+        assert!(Instant::now() < until, "received files stay");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    visible(&mut client, &kept, "shown after");
+}

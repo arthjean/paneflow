@@ -13,7 +13,7 @@ mod terminal;
 pub(crate) mod tunnel;
 pub(crate) mod viewer;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -186,6 +186,8 @@ pub trait SurfaceDriver: Send + Sync {
     fn answers_a_sandboxed_pane(&self) -> bool {
         true
     }
+
+    fn keep_only(&self, _held: &dyn Fn() -> HashSet<u64>) {}
 
     fn start(&self, _starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
         Ok(Arc::new(Inert))
@@ -463,6 +465,18 @@ impl Surfaces {
             .iter()
             .find(|known| known.described.name == name)
             .cloned()
+    }
+
+    fn keep_only(&self, held: &dyn Fn() -> HashSet<u64>) {
+        let drivers: Vec<_> = self
+            .types()
+            .registered
+            .iter()
+            .map(|known| Arc::clone(&known.driver))
+            .collect();
+        for driver in drivers {
+            driver.keep_only(held);
+        }
     }
 
     pub(crate) fn is_process(&self, name: &str) -> bool {

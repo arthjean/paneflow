@@ -387,6 +387,10 @@ impl SurfaceStates {
         Ok(true)
     }
 
+    pub fn removes_unnamed(&self) -> bool {
+        self.unnamed == Unnamed::Removed
+    }
+
     pub fn known(&self) -> HashSet<u64> {
         lock(&self.versions)
             .keys()

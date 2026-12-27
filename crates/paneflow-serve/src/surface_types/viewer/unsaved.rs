@@ -1,13 +1,18 @@
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use paneflow_files::{Closed, Inventory, RetainedFile, RetainedFolder};
+use paneflow_files::{Arrived, Closed, Inventory, Problem, Reason, RetainedFile, RetainedFolder};
+use paneflow_home::held::Folder;
 use serde::{Deserialize, Serialize};
 
-use super::{Item, MAX_DROP, MAX_STORED, Received, ReceivedContent, lock};
+use super::keeping::Missing;
+use super::{Item, MAX_DROP, MAX_STORED, Received, ReceivedContent, Space, lock};
 
 const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const LARGEST_NOTE: u64 = 64 * 1024 * 1024;
@@ -15,24 +20,132 @@ const LARGEST_NOTE: u64 = 64 * 1024 * 1024;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Note {
     pub(super) id: String,
+    surface: Option<u64>,
     received_at: u64,
     pub(super) item: Item,
     pub(super) arrived: u64,
+    name: Option<String>,
+    seal: Option<String>,
     folder: Option<Inventory>,
 }
 
+pub(super) enum Left {
+    Nothing,
+    Gone(Box<Note>),
+    Waiting(String),
+    Found(Box<(Note, Received)>),
+}
+
+#[derive(Default)]
+pub(super) struct Checks {
+    pub(super) damaged: Missing,
+    pub(super) uncheckable: u64,
+    waiting: Vec<Arrived>,
+}
+
+impl Checks {
+    pub(super) fn done_before(damaged: Missing, uncheckable: u64) -> Self {
+        Self {
+            damaged,
+            uncheckable,
+            waiting: Vec::new(),
+        }
+    }
+
+    fn of(note: &Note) -> Self {
+        let (entries, mut waiting) = match &note.folder {
+            Some(folder) => (folder.entries, folder.named.clone()),
+            None => {
+                let file = Arrived {
+                    path: note.name.clone().unwrap_or_default(),
+                    size: Some(note.arrived),
+                    seal: note.seal.clone(),
+                };
+                (1, vec![file])
+            }
+        };
+        waiting.retain(|arrived| arrived.size.is_none() || arrived.seal.is_some());
+        Self {
+            damaged: Missing::default(),
+            uncheckable: entries
+                .min(paneflow_files::MOST_ENTRIES)
+                .saturating_sub(waiting.len() as u64),
+            waiting,
+        }
+    }
+}
+
+fn is_inside(path: &str, folder: &str) -> bool {
+    path.split('/').next() == Some(folder)
+        && path
+            .split('/')
+            .all(|part| paneflow_files::check_name(part).is_ok())
+}
+
 impl Note {
-    pub(super) fn of(item: &Item, received: &Received) -> Option<Self> {
+    pub(super) fn of(surface: u64, item: &Item, received: &Received) -> Option<Self> {
+        let (name, seal, folder) = match &received.content {
+            ReceivedContent::Folder(folder) => (
+                folder.path.file_name()?.to_str()?.to_owned(),
+                None,
+                Some(folder.inventory.clone()),
+            ),
+            ReceivedContent::File { temporary, .. } => {
+                let file = temporary.as_ref()?;
+                (file.name.clone(), file.seal.clone(), None)
+            }
+            ReceivedContent::Inline(_) | ReceivedContent::Gone => return None,
+        };
         Some(Self {
             id: received.staging()?.id().to_owned(),
+            surface: Some(surface),
             received_at: seconds_now(),
             item: item.clone(),
             arrived: received.arrived,
-            folder: match &received.content {
-                ReceivedContent::Folder(folder) => Some(folder.inventory.clone()),
-                _ => None,
-            },
+            name: Some(name),
+            seal,
+            folder,
         })
+    }
+
+    fn read(path: &Path, surface: u64) -> io::Result<Option<Self>> {
+        let told = std::fs::symlink_metadata(path)?;
+        if !told.is_file() || told.len() > LARGEST_NOTE {
+            return Ok(None);
+        }
+        let note = serde_json::from_slice::<Self>(&std::fs::read(path)?).ok();
+        let note = note.filter(|note| note.surface.is_none_or(|noted| noted == surface));
+        Ok(note.map(|mut note| {
+            if let Some(folder) = &mut note.folder {
+                let first = folder.named.first();
+                let root = first.and_then(|root| root.path.split('/').next());
+                let name = note
+                    .name
+                    .get_or_insert_with(|| root.unwrap_or_default().into());
+                folder
+                    .named
+                    .retain(|arrived| is_inside(&arrived.path, name));
+            }
+            note
+        }))
+    }
+
+    fn name_in(&self, home: &Path, journal: &Path) -> Result<Option<String>, Problem> {
+        if self.name.is_some() {
+            return Ok(self.name.clone());
+        }
+        let Some(staging) = Closed::left_in(home, journal, &self.id)? else {
+            return Ok(None);
+        };
+        let mut names = staging.names()?;
+        if let Some(at) = names.iter().position(|name| name == self.item.title()) {
+            names.swap(0, at);
+            names.truncate(1);
+        }
+        if names.len() > 1 {
+            return Err(Problem::new(Reason::Changed, "several files are there"));
+        }
+        Ok(names.pop().and_then(|name| name.into_string().ok()))
     }
 
     fn is_too_old(&self) -> bool {
@@ -66,7 +179,7 @@ impl Unsaved {
             lost: Mutex::default(),
         };
         let staged = paneflow_files::left_behind(&unsaved.journal());
-        let Ok(mut notes) = unsaved.notes().inspect_err(|error| {
+        let Ok((mut notes, all_are_read)) = unsaved.notes().inspect_err(|error| {
             log::warn!("paneflow-serve: received content is left as it is: {error}");
         }) else {
             return (unsaved, Vec::new());
@@ -75,12 +188,16 @@ impl Unsaved {
         let mut kept = HashSet::new();
         let mut size = 0_u64;
         for (surface, note) in notes {
-            size = size.saturating_add(note.arrived);
-            if note.is_too_old() || note.arrived > MAX_DROP || size > MAX_STORED {
+            let with_it = size.saturating_add(note.arrived);
+            if note.is_too_old() || note.arrived > MAX_DROP || with_it > MAX_STORED {
                 unsaved.give_up(surface, &note);
             } else {
+                size = with_it;
                 kept.insert(note.id);
             }
+        }
+        if !all_are_read {
+            return (unsaved, Vec::new());
         }
         let interrupted = staged
             .into_iter()
@@ -104,38 +221,46 @@ impl Unsaved {
         self.notes_folder().join(surface.to_string())
     }
 
-    fn notes(&self) -> io::Result<Vec<(u64, Note)>> {
-        let entries = match std::fs::read_dir(self.notes_folder()) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries?,
-        };
+    fn names(&self) -> io::Result<Vec<OsString>> {
+        match std::fs::read_dir(self.notes_folder()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            entries => entries?.map(|entry| Ok(entry?.file_name())).collect(),
+        }
+    }
+
+    fn notes(&self) -> io::Result<(Vec<(u64, Note)>, bool)> {
         let mut notes = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name();
-            let Some(surface) = name.to_str().and_then(|name| name.parse().ok()) else {
+        let mut all_are_read = true;
+        for name in self.names()? {
+            let Some(name) = name.to_str() else {
                 continue;
             };
-            notes.extend(self.note(surface)?.map(|note| (surface, note)));
+            if paneflow_home::writer_of_a_temporary(name).is_some() {
+                let _ = std::fs::remove_file(self.notes_folder().join(name));
+                continue;
+            }
+            let Some(surface) = surface_in(name) else {
+                continue;
+            };
+            match self.note(surface) {
+                Ok(note) => notes.extend(note.map(|note| (surface, note))),
+                Err(error) => {
+                    all_are_read = false;
+                    log::warn!(
+                        "paneflow-serve: the note of what surface {surface} received is not read: {error}"
+                    );
+                }
+            }
         }
-        Ok(notes)
+        Ok((notes, all_are_read))
     }
 
     pub(super) fn note(&self, surface: u64) -> io::Result<Option<Note>> {
-        let path = self.path_of(surface);
-        let bytes = match std::fs::metadata(&path).and_then(|told| {
-            if told.len() > LARGEST_NOTE {
-                return Ok(Vec::new());
-            }
-            std::fs::read(&path)
-        }) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            bytes => bytes?,
-        };
-        match serde_json::from_slice(&bytes) {
-            Ok(note) => Ok(Some(note)),
-            Err(error) => {
+        match Note::read(&self.path_of(surface), surface) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Ok(None) => {
                 log::warn!(
-                    "paneflow-serve: the note of what surface {surface} received is damaged: {error}"
+                    "paneflow-serve: the note of what surface {surface} received is damaged"
                 );
                 self.forget(surface);
                 lock(&self.lost).insert(
@@ -144,7 +269,53 @@ impl Unsaved {
                 );
                 Ok(None)
             }
+            read => read,
         }
+    }
+
+    pub(super) fn keep_only(&self, held: &dyn Fn() -> HashSet<u64>) {
+        let noted: Vec<u64> = self
+            .names()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|name| surface_in(name.to_str()?))
+            .collect();
+        if noted.is_empty() {
+            return;
+        }
+        let held = held();
+        for surface in noted {
+            if !held.contains(&surface) {
+                self.discard(surface);
+            }
+        }
+    }
+
+    pub(super) fn discard(&self, surface: u64) {
+        let note = self.note(surface).ok().flatten();
+        self.forget(surface);
+        if let Some(note) = note {
+            self.delete(&note);
+        }
+    }
+
+    pub(super) fn delete(&self, note: &Note) {
+        match Closed::left_in(&self.home, &self.journal(), &note.id) {
+            Ok(None) => {}
+            Ok(Some(left)) => {
+                left.stay(false);
+                let _ = std::thread::Builder::new()
+                    .name("paneflow-viewer-sweep".into())
+                    .spawn(move || drop(left));
+            }
+            Err(error) => {
+                log::warn!("paneflow-serve: a received content is deleted later: {error}");
+            }
+        }
+    }
+
+    pub(super) fn sync(&self) -> io::Result<()> {
+        Folder::led_to(&self.notes_folder())?.sync()
     }
 
     pub(super) fn write(&self, surface: u64, note: &Note) -> io::Result<()> {
@@ -169,29 +340,70 @@ impl Unsaved {
         lock(&self.lost).remove(&surface)
     }
 
-    pub(super) fn content(&self, note: &Note) -> Result<Option<ReceivedContent>, String> {
-        let journal = self.journal();
-        let content = match &note.folder {
-            Some(inventory) => {
-                RetainedFolder::left_in(&self.home, &journal, &note.id, inventory.clone())
-                    .map(|folder| folder.map(ReceivedContent::Folder))
-            }
-            None => RetainedFile::left_in(&self.home, &journal, &note.id).and_then(|file| {
-                file.map(|retained| {
-                    let file = retained
-                        .file
-                        .try_clone()
-                        .map_err(|error| paneflow_files::Problem::of(&error, "it"))?;
-                    Ok(ReceivedContent::File {
-                        file: Mutex::new(file),
-                        temporary: Some(retained),
-                    })
-                })
-                .transpose()
-            }),
+    pub(super) fn left(&self, surface: u64, stored: &Arc<AtomicU64>) -> Left {
+        let waiting = |what: &str, error: &dyn std::fmt::Display| {
+            log::warn!("paneflow-serve: what surface {surface} received is not opened: {error}");
+            Left::Waiting(format!(
+                "The received {what} cannot be opened yet; it is kept and tried again."
+            ))
         };
-        content.map_err(|problem| problem.message)
+        let note = match self.note(surface) {
+            Ok(Some(note)) => note,
+            Ok(None) => return Left::Nothing,
+            Err(error) => return waiting("item", &error),
+        };
+        let title = format!("{:?}", note.item.title());
+        let content = match self.content(&note) {
+            Ok(Some(content)) => content,
+            Ok(None) => return Left::Gone(Box::new(note)),
+            Err(error) => return waiting(&title, &error),
+        };
+        let space = match Space::take(stored, note.arrived, 0) {
+            Ok(space) => space,
+            Err(error) => return waiting(&title, &error.message),
+        };
+        let received = Received {
+            checks: Mutex::new(Checks::of(&note)),
+            ..Received::of(content, Arc::new(space), note.arrived)
+        };
+        received.check();
+        Left::Found(Box::new((note, received)))
     }
+
+    fn content(&self, note: &Note) -> Result<Option<ReceivedContent>, Problem> {
+        let (home, journal) = (&self.home, self.journal());
+        let Some(name) = note.name_in(home, &journal)? else {
+            return Ok(None);
+        };
+        if let Some(inventory) = &note.folder {
+            let folder =
+                RetainedFolder::left_in(home, &journal, &note.id, &name, inventory.clone())?;
+            return Ok(folder.map(ReceivedContent::Folder));
+        }
+        let seal = note.seal.clone();
+        let Some(retained) = RetainedFile::left_in(home, &journal, &note.id, name, seal)? else {
+            return Ok(None);
+        };
+        let file = retained.file.try_clone();
+        Ok(Some(ReceivedContent::File {
+            file: Mutex::new(file.map_err(|error| Problem::of(&error, "it"))?),
+            temporary: Some(retained),
+        }))
+    }
+}
+
+fn surface_in(name: &str) -> Option<u64> {
+    let surface: u64 = name.parse().ok()?;
+    (surface.to_string() == name).then_some(surface)
+}
+
+fn seal_of_file(file: &Mutex<File>, length: u64) -> io::Result<String> {
+    let mut file = lock(file);
+    if file.metadata()?.len() < length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    file.seek(SeekFrom::Start(0))?;
+    paneflow_files::seal_of((&mut *file).take(length))
 }
 
 impl Received {
@@ -208,6 +420,43 @@ impl Received {
     pub(super) fn stay(&self, stays: bool) {
         if let Some(staging) = self.staging() {
             staging.stay(stays);
+        }
+    }
+
+    pub(super) fn check(&self) -> bool {
+        let mut waiting = std::mem::take(&mut lock(&self.checks).waiting);
+        if waiting.is_empty() {
+            return false;
+        }
+        let changed = match &self.content {
+            ReceivedContent::Folder(folder) => folder.find_changed(&mut waiting),
+            ReceivedContent::File { file, .. } => match seal_of_file(file, self.arrived) {
+                Ok(seal) => waiting
+                    .drain(..)
+                    .filter(|arrived| arrived.seal.as_ref() != Some(&seal))
+                    .map(|arrived| arrived.path)
+                    .collect(),
+                Err(_) => Vec::new(),
+            },
+            ReceivedContent::Inline(_) | ReceivedContent::Gone => Vec::new(),
+        };
+        let mut checks = lock(&self.checks);
+        checks.waiting = waiting;
+        for path in &changed {
+            checks.damaged.add(path);
+        }
+        !changed.is_empty()
+    }
+
+    pub(super) fn sync_once(&self, unsaved: &Unsaved) {
+        let Some(staging) = self.staging().filter(|staging| staging.stays()) else {
+            return;
+        };
+        if self.is_synced.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Err(error) = staging.sync().and_then(|_| unsaved.sync()) {
+            log::warn!("paneflow-serve: a received content is not synced: {error}");
         }
     }
 }
