@@ -67,7 +67,7 @@ const FORMS: [Form; 13] = [
     },
     Form {
         name: "a shell another program starts",
-        written: |_| format!("timeout 50s sh -c '\"$HOME\"/{TOOL}'"),
+        written: |_| format!("nice sh -c '\"$HOME\"/{TOOL}'"),
     },
     Form {
         name: "a pattern for one letter",

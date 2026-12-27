@@ -564,7 +564,7 @@ fn a_wide_tree_goes_to_the_trash_without_its_names() {
 #[test]
 fn a_copy_left_by_a_crash_is_cleaned_up_in_the_memory_that_is_counted() {
     let folder_of_test = tempfile::tempdir().unwrap();
-    let root = base(&folder_of_test);
+    let root = fs::canonicalize(folder_of_test.path()).unwrap();
     let left = root.join(format!(".paneflow-copy-{}", "a".repeat(32)));
     let wide = left.join("wide");
     let deep = (0..100).fold(left.join("deep"), |path, _| path.join("d".repeat(200)));

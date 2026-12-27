@@ -1165,6 +1165,9 @@ fn pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show(cx: &m
         return;
     }
     forget_the_previous_pin();
+    if cfg!(target_os = "macos") {
+        open_a_sidebar_wide_enough_for_every_title_action();
+    }
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);

@@ -773,6 +773,7 @@ struct Stage {
     server: Server,
     project: tempfile::TempDir,
     _agents: tempfile::TempDir,
+    _tools: tempfile::TempDir,
     _home: tempfile::TempDir,
 }
 
@@ -809,6 +810,7 @@ fn recorded_stage() -> Stage {
         server,
         project,
         _agents: agents,
+        _tools: tools,
         _home: home,
     }
 }

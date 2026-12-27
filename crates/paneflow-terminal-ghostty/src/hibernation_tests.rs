@@ -3,6 +3,7 @@ use crate::{BackendEvent, TerminalAppearance};
 
 const SCROLLBACK: usize = 10_000;
 const CELL: (u32, u32) = (9, 18);
+const HAS_PAGES_OF_16_KIB: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 const LIMITS: EngineLimits = EngineLimits {
     continuation_max_bytes: 64 * 1024,
     images: ImageLimits::SHARED,
@@ -100,13 +101,22 @@ fn busy_fixture() -> Vec<u8> {
     bytes
 }
 
+fn history_at_its_byte_limit_that_a_nap_keeps_whole() -> (usize, Vec<u8>) {
+    if HAS_PAGES_OF_16_KIB {
+        (100, busy_fixture())
+    } else {
+        (200, long_fixture())
+    }
+}
+
 fn plain(terminal: &DisplayTerminal) -> Vec<u8> {
     terminal.encode_snapshot().unwrap()
 }
 
 #[test]
 fn a_long_history_and_a_cut_sequence_come_back_whole_nap_after_nap() {
-    for (name, cols, fixture) in [("10,000 kept lines", 100, long_fixture()), ("history at its byte limit", 200, long_fixture())] {
+    let (full_cols, full) = history_at_its_byte_limit_that_a_nap_keeps_whole();
+    for (name, cols, fixture) in [("10,000 kept lines", 100, long_fixture()), ("history at its byte limit", full_cols, full)] {
     for (cut, tail) in [
         (&b"\x1b[38;2;10;2"[..], &b"0;30mCOLORED\x1b[0m done"[..]),
         (&b"\x1b]8;;https://exa"[..], &b"mple.invalid/late\x07LATE\x1b]8;;\x07"[..]),
@@ -584,6 +594,9 @@ fn a_program_that_changes_the_width_by_itself_keeps_its_history() {
 #[test]
 fn a_history_that_its_limit_would_cut_after_a_nap_keeps_the_terminal_awake() {
     let mut terminal = fresh();
+    terminal
+        .resize(WindowSize::new(200, 30, CELL.0, CELL.1).unwrap())
+        .unwrap();
     terminal.feed(&busy_fixture()).unwrap();
     terminal.drain_events();
     let before = unlimited(&mut terminal);

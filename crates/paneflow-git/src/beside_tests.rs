@@ -1572,7 +1572,7 @@ fn a_commit_the_user_made_is_kept_when_the_git_directory_becomes_a_link() {
         assert_eq!(fixture::run(&place, &["status", "--porcelain"]), "");
         let named = format!(
             "The worktree at {} is left",
-            crate::work_tree::shown(&place)
+            crate::work_tree::shown(&crate::repo::canonicalize_or(&place))
         );
         assert!(refused.contains(&named), "{kind}: {refused}");
     }

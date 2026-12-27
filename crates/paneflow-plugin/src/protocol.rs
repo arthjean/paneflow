@@ -438,11 +438,9 @@ pub enum Packet {
     Event(StreamEvent),
 }
 
-#[cfg(windows)]
 pub(crate) mod farewell {
     use std::io::{ErrorKind, Read as _};
     use std::net::{Shutdown, TcpStream};
-    use std::os::windows::io::AsRawSocket as _;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::{Duration, Instant};
@@ -487,11 +485,8 @@ pub(crate) mod farewell {
     }
 
     fn release_readers(link: &Link, deadline: Instant) {
-        let socket = link.stream.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE;
         while link.readers.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
-            unsafe {
-                windows_sys::Win32::System::IO::CancelIoEx(socket, std::ptr::null());
-            }
+            link.release.wake(&link.stream);
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -528,8 +523,84 @@ pub(crate) mod farewell {
     }
 }
 
+#[cfg(windows)]
+struct Release;
+
+#[cfg(windows)]
+impl Release {
+    fn new() -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    fn wake(&self, stream: &TcpStream) {
+        use std::os::windows::io::AsRawSocket as _;
+
+        let socket = stream.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE;
+        unsafe {
+            windows_sys::Win32::System::IO::CancelIoEx(socket, std::ptr::null());
+        }
+    }
+
+    fn wait_for_data(&self, _: &TcpStream) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct Release {
+    ended: io::PipeReader,
+    open: std::sync::Mutex<Option<io::PipeWriter>>,
+}
+
+#[cfg(unix)]
+impl Release {
+    fn new() -> io::Result<Self> {
+        let (ended, open) = io::pipe()?;
+        let open = std::sync::Mutex::new(Some(open));
+        Ok(Self { ended, open })
+    }
+
+    fn wake(&self, _: &TcpStream) {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(open.take());
+    }
+
+    fn wait_for_data(&self, stream: &TcpStream) -> io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+
+        let mut ready = [stream.as_raw_fd(), self.ended.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        while unsafe { libc::poll(ready.as_mut_ptr(), ready.len() as libc::nfds_t, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        if ready[1].revents != 0 {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        Ok(())
+    }
+}
+
+struct Incoming<'a>(&'a Link);
+
+impl Read for Incoming<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.release.wait_for_data(&self.0.stream)?;
+        (&self.0.stream).read(buffer)
+    }
+}
+
 struct Link {
     stream: TcpStream,
+    release: Release,
     closed: AtomicBool,
     readers: AtomicUsize,
 }
@@ -544,25 +615,26 @@ impl Channel {
         let mut stream = TcpStream::connect_timeout(&endpoint, DATA_TIMEOUT)?;
         stream.set_write_timeout(Some(DATA_TIMEOUT))?;
         write_control(&mut stream, key)?;
-        Ok(Self::of(stream))
+        Self::of(stream)
     }
 
     pub fn from_local_stream(stream: TcpStream) -> io::Result<Self> {
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(DATA_TIMEOUT))?;
-        Ok(Self::of(stream))
+        Self::of(stream)
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self(Arc::clone(&self.0)))
     }
 
-    fn of(stream: TcpStream) -> Self {
-        Self(Arc::new(Link {
+    fn of(stream: TcpStream) -> io::Result<Self> {
+        Ok(Self(Arc::new(Link {
             stream,
+            release: Release::new()?,
             closed: AtomicBool::new(false),
             readers: AtomicUsize::new(0),
-        }))
+        })))
     }
 
     pub fn recv(&mut self) -> io::Result<Option<Packet>> {
@@ -584,7 +656,7 @@ impl Channel {
     }
 
     fn read(&mut self) -> io::Result<Option<Packet>> {
-        let mut stream = &self.0.stream;
+        let mut stream = Incoming(&self.0);
         let mut header = [0; 5];
         if stream.read(&mut header[..1])? == 0 {
             return Ok(None);
@@ -618,7 +690,6 @@ impl Channel {
         if self.0.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        #[cfg(windows)]
         if self.0.stream.shutdown(std::net::Shutdown::Write).is_ok()
             && farewell::start(Arc::clone(&self.0))
         {
@@ -682,6 +753,38 @@ mod tests {
             far.read_to_end(&mut received).unwrap();
             assert!(received.ends_with(b"last words"));
         }
+    }
+
+    #[test]
+    fn everything_written_before_the_close_arrives_when_input_crosses_it_before_it_is_read() {
+        let (channel, mut far) = pair();
+        let mut near = &channel.0.stream;
+        near.set_nonblocking(true).unwrap();
+        let mut written = 0;
+        let full = loop {
+            match near.write(&[7; 4096]) {
+                Ok(count) => written += count,
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+        near.set_nonblocking(false).unwrap();
+        let mut reader = channel.try_clone().unwrap();
+        let reading = std::thread::spawn(move || reader.recv());
+        channel.close();
+        drop(channel);
+        assert!(matches!(reading.join().unwrap(), Ok(None)));
+        for _ in 0..5 {
+            far.write_all(&[1, 0, 0, 0, 1, 7]).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut received = Vec::new();
+        let ended = far.read_to_end(&mut received);
+        assert_eq!(
+            (received.len(), ended.is_ok()),
+            (written, true),
+            "{ended:?}"
+        );
     }
 
     #[test]

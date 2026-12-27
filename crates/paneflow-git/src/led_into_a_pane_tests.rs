@@ -631,16 +631,19 @@ fn a_place_in_a_pane_is_found_however_a_setting_writes_it() {
     let commands: [fn(String) -> String; 5] = [
         |tool| format!("'{tool}' --flag"),
         |tool| format!("cat | \"{tool}\"; true"),
-        |tool| format!("env PATH={tool} run"),
-        |tool| format!("file://{tool}"),
+        |tool| format!("env PATH='{tool}' run"),
+        |tool| format!("'file://{tool}'"),
         |tool| tool.replace('/', std::path::MAIN_SEPARATOR_STR),
     ];
     for write in commands {
-        let key = "filter.any.clean";
-        let found = is_restricted_once("a pane", |bench| {
-            vec![(key, write(below(bench, "a pane/tool")))]
-        });
-        assert!(found, "{}", write("<tool>".to_string()));
+        for tool in ["a pane/tool", "linked/a pane/tool"] {
+            let key = "filter.any.clean";
+            let found = is_restricted_once("a pane", |bench| {
+                link(&bench.at(""), &bench.at("linked"));
+                vec![(key, write(below(bench, tool)))]
+            });
+            assert!(found, "{}", write(format!("<{tool}>")));
+        }
     }
     let climbs = |_: &Bench| vec![("filter.any.clean", "../pane/x".to_string())];
     assert!(is_restricted_once("pane", climbs));

@@ -13,6 +13,7 @@ fn run_fixture(link: &Link, args: &[&str]) -> String {
     run(link, &fixture(), args, (40, 12))
 }
 
+#[track_caller]
 fn read_until(
     link: &Link,
     method: &str,
@@ -283,11 +284,12 @@ fn a_process_is_given_with_its_parents_and_never_its_arguments() {
     assert!(Path::new(read["home"].as_str().unwrap()).is_dir(), "{read}");
 
     let wrapped = run(&link, shell, &[], (120, 30));
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     let command = fixture().replace('\\', "/");
     send_line(
         &link,
         &wrapped,
-        &format!("git -c \"alias.hold=!{command} idle --token=hunter2\" hold"),
+        &format!("git -c {quote}alias.hold=!{command} idle --token=hunter2{quote} hold"),
     );
     let read = read_until(
         &link,

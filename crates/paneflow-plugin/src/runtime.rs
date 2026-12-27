@@ -122,7 +122,6 @@ pub trait Block: Send + Sync + 'static {
     }
 }
 
-#[cfg(windows)]
 const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(2);
 
 type Output = Arc<Mutex<io::Stdout>>;
@@ -244,7 +243,6 @@ fn run_frames(
         }
     }
     runtime.close_all();
-    #[cfg(windows)]
     crate::protocol::farewell::finish(LAST_WORDS);
     Ok(())
 }

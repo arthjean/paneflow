@@ -1189,13 +1189,12 @@ impl Bench {
     }
 
     fn wait_for_the_paste(&self, pasted: &str, session: &str) {
-        let end_echoed_by_a_shell_that_edits_no_line = "^[[201~";
+        let end_shown_by_a_shell_that_knows_no_paste = "^[[201~";
         wait_for("the pasted text", || {
             let shown = self.text(session);
-            shown
-                .strip_suffix(end_echoed_by_a_shell_that_edits_no_line)
-                .unwrap_or(&shown)
-                .ends_with(pasted)
+            let (_, after) = shown.rsplit_once(pasted)?;
+            end_shown_by_a_shell_that_knows_no_paste
+                .ends_with(after)
                 .then_some(())
         });
     }

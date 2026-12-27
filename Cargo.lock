@@ -6198,6 +6198,7 @@ dependencies = [
 name = "paneflow-plugin"
 version = "0.20.0"
 dependencies = [
+ "libc",
  "schemars",
  "serde",
  "serde_json",

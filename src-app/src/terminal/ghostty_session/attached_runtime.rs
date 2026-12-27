@@ -7989,7 +7989,8 @@ paneflow.bind('y','broken')
         }
 
         fn types(&self, parts: &[&str]) {
-            self.runs(&self.writes(parts));
+            let on_a_line_the_prompt_never_redraws = "\r\n";
+            self.runs(&self.writes(&[&parts.concat(), on_a_line_the_prompt_never_redraws]));
         }
 
         #[cfg(windows)]
@@ -8011,6 +8012,16 @@ paneflow.bind('y','broken')
             journal
                 .read(recent, 4096)
                 .is_ok_and(|slice| String::from_utf8_lossy(&slice.data).contains(marker))
+        }
+
+        fn beside(&self, pane: &GhosttySession, what: &str) -> String {
+            let last_lines = |text: String| -> Vec<String> {
+                let lines: Vec<_> = text.trim_end().lines().map(str::to_owned).collect();
+                lines[lines.len().saturating_sub(3)..].to_vec()
+            };
+            let shown = pane.screen_text().map(last_lines);
+            let kept = last_lines(self.text());
+            format!("{what}: it shows {shown:?} and the server keeps {kept:?}")
         }
 
         fn saying(&self, what: &str) -> String {
@@ -8694,11 +8705,14 @@ paneflow.bind('y','broken')
         );
         meanwhile(&view, cx);
         drop(behind);
-        eventually("the pane never caught up", || {
-            cx.run_until_parked();
-            pane.screen_text()
-                .is_some_and(|screen| screen.contains("ASKED_WHILE_BEHIND"))
-        });
+        eventually_or_else(
+            || shell.beside(&pane, "the pane never caught up"),
+            || {
+                cx.run_until_parked();
+                pane.screen_text()
+                    .is_some_and(|screen| screen.contains("ASKED_WHILE_BEHIND"))
+            },
+        );
         shell.types(&["READ_AFTERWARDS"]);
         eventually("the pane never read on after it caught up", || {
             cx.run_until_parked();
@@ -9171,11 +9185,14 @@ paneflow.bind('y','broken')
             let asked = Instant::now();
             shell.asks(&[skipped], &end);
             drop(behind);
-            eventually("the pane never caught up", || {
-                cx.run_until_parked();
-                pane.screen_text()
-                    .is_some_and(|screen| screen.contains(&end))
-            });
+            eventually_or_else(
+                || shell.beside(&pane, "the pane never caught up"),
+                || {
+                    cx.run_until_parked();
+                    pane.screen_text()
+                        .is_some_and(|screen| screen.contains(&end))
+                },
+            );
             let caught_up_before_the_progress_went_stale =
                 asked.elapsed() < crate::terminal::pty_session::PROGRESS_STALE_AFTER / 2;
             if caught_up_before_the_progress_went_stale {

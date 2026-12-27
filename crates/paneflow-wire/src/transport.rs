@@ -670,7 +670,7 @@ mod tests {
     fn fill(link: &TcpLink) {
         let bytes = vec![0u8; 64 * 1024];
         let mut refusals = 0;
-        while refusals < 20 {
+        while refusals < 60 {
             match (&link.0).write(&bytes) {
                 Ok(count) => {
                     assert_ne!(count, 0);
@@ -694,17 +694,19 @@ mod tests {
         fill(&link);
         peer.shutdown(Shutdown::Write).unwrap();
         assert_eq!(link.recv(&mut [0u8; 1], OUTCOME_DEADLINE).unwrap(), 0);
+        fill(&link);
 
         let (woke, woken) = channel();
         let sender = std::thread::spawn(move || {
             link.wait(Awaited::Writable, OUTCOME_DEADLINE).unwrap();
-            woke.send(()).unwrap();
+            let written = (&link.0).write(b"!").map_err(|error| error.kind());
+            woke.send(written).unwrap();
             link.send_all(b"the end", OUTCOME_DEADLINE)
         });
         assert_eq!(
             woken.recv_timeout(Duration::from_millis(200)),
             Err(RecvTimeoutError::Timeout),
-            "the wait ended while the link was still full"
+            "the wait ended too early; Ok(Ok(1)) means the link still had room"
         );
         peer.set_read_timeout(Some(OUTCOME_DEADLINE)).unwrap();
         let mut received = Vec::new();
