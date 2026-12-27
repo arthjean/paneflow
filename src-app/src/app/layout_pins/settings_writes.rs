@@ -126,3 +126,147 @@ fn pin_forgetting_language_server_permissions_empties_the_trust_file(cx: &mut Te
     );
     std::fs::remove_file(&trust).expect("the trust file is removed");
 }
+
+#[cfg(windows)]
+fn refuse_the_config(path: &Path) -> [crate::administrator_files::Restored; 2] {
+    use crate::administrator_files::{
+        changed_only_by_the_system, folder_changed_only_by_the_system,
+    };
+    let home = paneflow_home::paneflow_home().expect("a home");
+    [
+        folder_changed_only_by_the_system(&home),
+        changed_only_by_the_system(path),
+    ]
+}
+
+#[cfg(windows)]
+fn offered(rig: &mut Rig<'_>) -> Vec<crate::ToastAction> {
+    let app = rig.app.clone();
+    rig.cx.update(|_, cx| {
+        let app = app.read(cx);
+        app.toast
+            .iter()
+            .chain(app.toast_queue.iter())
+            .flat_map(|toast| toast.actions.clone())
+            .collect()
+    })
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_command(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_setting_refused_for_lack_of_rights_names_the_file_and_copies_the_command,
+    ) {
+        return;
+    }
+    let path = write_config("{}");
+    let mut rig = Rig::mount(cx);
+    let home = paneflow_home::paneflow_home().expect("a home");
+    let _refused = refuse_the_config(&path);
+
+    rig.act(|app, _, cx| app.persist_semantic_tokens(true, cx));
+    wait_until(&mut rig, "the refused write names its file", |rig| {
+        rig.toasts().iter().any(|toast| {
+            toast.starts_with("Could not save setting: editor. ")
+                && toast.contains(&path.display().to_string())
+        })
+    });
+
+    let actions = offered(&mut rig);
+    assert_eq!(actions.len(), 1);
+    rig.act(|app, window, cx| app.run_toast_action(&actions[0], window, cx));
+    let copied = rig
+        .cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+        .expect("a copied command");
+    let named = copied
+        .strip_prefix("icacls \"")
+        .and_then(|rest| rest.split_once("\" /grant \"*S-1-"))
+        .expect("an icacls command")
+        .0;
+    assert_eq!(
+        std::fs::canonicalize(named).expect("the named folder"),
+        std::fs::canonicalize(&home).expect("the home")
+    );
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn pin_a_refused_setting_in_a_home_a_shell_would_read_offers_no_command(cx: &mut TestAppContext) {
+    if super::ran_in_a_home_named(
+        "a$(1+1)b",
+        pin_a_refused_setting_in_a_home_a_shell_would_read_offers_no_command,
+    ) {
+        return;
+    }
+    let path = write_config("{}");
+    let mut rig = Rig::mount(cx);
+    let _refused = refuse_the_config(&path);
+
+    rig.act(|app, _, cx| app.persist_semantic_tokens(true, cx));
+    wait_until(&mut rig, "the refused write says what to do", |rig| {
+        rig.toasts()
+            .iter()
+            .any(|toast| toast.contains("Security tab") && toast.contains("a$(1+1)b"))
+    });
+    assert!(offered(&mut rig).is_empty());
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn pin_a_refused_theme_reset_names_the_file_once_until_a_save_succeeds(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_refused_theme_reset_names_the_file_once_until_a_save_succeeds,
+    ) {
+        return;
+    }
+    let path = write_config("{}");
+    let mut rig = Rig::mount(cx);
+    let named = |rig: &mut Rig<'_>| {
+        rig.toasts()
+            .iter()
+            .filter(|toast| toast.contains(&path.display().to_string()))
+            .count()
+    };
+    let refused = refuse_the_config(&path);
+    rig.act(|app, _, cx| app.reset_theme_selection(cx));
+    wait_until(&mut rig, "the refused reset names its file", |rig| {
+        rig.toasts()
+            .iter()
+            .any(|toast| toast.starts_with("Could not reset theme. "))
+            && named(rig) == 1
+    });
+    assert_eq!(offered(&mut rig).len(), 1);
+
+    rig.act(|app, _, cx| {
+        app.dismiss_toast(cx);
+        app.show_toast("another message", cx);
+    });
+    rig.act(|app, _, cx| app.persist_semantic_tokens(true, cx));
+    assert!(shown_semantic_tokens(&mut rig));
+    wait_until(&mut rig, "the second save is refused", |rig| {
+        !shown_semantic_tokens(rig)
+    });
+    assert_eq!(named(&mut rig), 0, "{:?}", rig.toasts());
+    assert!(
+        rig.toasts()
+            .contains(&"Could not save setting: editor".to_string()),
+        "{:?}",
+        rig.toasts()
+    );
+
+    drop(refused);
+    rig.act(|app, _, cx| app.persist_semantic_tokens(true, cx));
+    wait_until(&mut rig, "a save succeeds", |_| {
+        stored(&path).editor.semantic_tokens == Some(true)
+    });
+    let _refused = refuse_the_config(&path);
+    rig.act(|app, _, cx| app.reset_theme_selection(cx));
+    wait_until(&mut rig, "a refusal after a save is told again", |rig| {
+        named(rig) == 1
+    });
+}

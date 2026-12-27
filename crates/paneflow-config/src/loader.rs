@@ -1,7 +1,7 @@
 use crate::schema::{validate_layout, PaneFlowConfig};
 use serde_json::{Map, Value};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -51,12 +51,7 @@ pub fn lock_config_write(path: &Path) -> io::Result<File> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
+    let lock = paneflow_home::open_lock_file(&lock_path)?;
     lock.lock()?;
     Ok(lock)
 }

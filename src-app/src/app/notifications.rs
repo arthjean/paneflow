@@ -83,6 +83,7 @@ pub(crate) enum ToastAction {
     OpenReleasesPage(String),
     OpenReleaseNotes(String),
     ReopenTab(u64),
+    CopyCommand(String),
     ShowSpace(Option<paneflow_config::schema::SpaceId>),
     OpenConfig {
         path: std::path::PathBuf,
@@ -102,7 +103,10 @@ impl ToastAction {
         match self {
             Self::OpenConfig { failed, .. } => *failed,
             Self::ReopenTab(_) | Self::OpenReleaseNotes(_) | Self::ShowSpace(_) => false,
-            Self::RetryUpdate | Self::OpenReleasesPage(_) | Self::CheckoutInWorktree { .. } => true,
+            Self::RetryUpdate
+            | Self::OpenReleasesPage(_)
+            | Self::CopyCommand(_)
+            | Self::CheckoutInWorktree { .. } => true,
         }
     }
 
@@ -112,6 +116,7 @@ impl ToastAction {
             Self::OpenReleasesPage(_) => "Open releases",
             Self::OpenReleaseNotes(_) => "View release notes",
             Self::ReopenTab(_) => "Undo",
+            Self::CopyCommand(_) => "Copy command",
             Self::ShowSpace(_) => "Show",
             Self::OpenConfig { .. } => "Open",
             Self::CheckoutInWorktree { .. } => "Create worktree",
@@ -124,6 +129,7 @@ impl ToastAction {
             Self::OpenReleasesPage(_) => "releases",
             Self::OpenReleaseNotes(_) => "release-notes",
             Self::ReopenTab(_) => "undo",
+            Self::CopyCommand(_) => "copy-command",
             Self::ShowSpace(_) => "show-space",
             Self::OpenConfig { .. } => "open-config",
             Self::CheckoutInWorktree { .. } => "checkout-in-worktree",
@@ -165,6 +171,40 @@ impl PaneFlowApp {
 
     pub(crate) fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.push_toast(message.into(), Vec::new(), TOAST_HOLD_MS, cx);
+    }
+
+    pub(crate) fn show_unsaved_toast(
+        &mut self,
+        notice: impl Into<String>,
+        missing: Option<paneflow_home::MissingRights>,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = notice.into();
+        let Some(missing) = missing else {
+            self.show_toast(notice, cx);
+            return;
+        };
+        let told = (missing.file, crate::config_writer::saves());
+        if self.told_unsaved.as_ref() == Some(&told) {
+            self.show_toast(notice, cx);
+            return;
+        }
+        self.told_unsaved = Some(told);
+        let (advice, actions) = match missing.remedy {
+            paneflow_home::Remedy::Command(command) => (
+                "Copy the command that gives it access, then run it in a terminal opened with Run as administrator".to_owned(),
+                vec![ToastAction::CopyCommand(command)],
+            ),
+            paneflow_home::Remedy::Words(words) => {
+                (format!("To give it access, {words}"), Vec::new())
+            }
+        };
+        self.push_toast(
+            format!("{notice}. {}. {advice}.", missing.reason),
+            actions,
+            TOAST_HOLD_MS * 4,
+            cx,
+        );
     }
 
     pub(crate) fn show_release_notes_toast(&mut self, version: &str, cx: &mut Context<Self>) {
@@ -303,6 +343,10 @@ impl PaneFlowApp {
             }
             ToastAction::ReopenTab(tab_id) => {
                 self.reopen_closed_tab(*tab_id, window, cx);
+                self.dismiss_toast(cx);
+            }
+            ToastAction::CopyCommand(command) => {
+                crate::user_clipboard::copy(cx, gpui::ClipboardItem::new_string(command.clone()));
                 self.dismiss_toast(cx);
             }
             ToastAction::ShowSpace(space) => {
@@ -573,6 +617,7 @@ mod tests {
             ToastAction::OpenReleasesPage(String::new()),
             ToastAction::OpenReleaseNotes(String::new()),
             ToastAction::ReopenTab(1),
+            ToastAction::CopyCommand(String::new()),
             ToastAction::ShowSpace(None),
         ];
         let ids: std::collections::BTreeSet<String> =

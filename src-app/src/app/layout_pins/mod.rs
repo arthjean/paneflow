@@ -63,6 +63,10 @@ pub(crate) fn isolated_child(home: &std::path::Path, args: &[&str]) -> Command {
 }
 
 pub(crate) fn ran_in_its_own_home<R>(pin: impl FnOnce() -> R) -> bool {
+    ran_in_a_home_named("", pin)
+}
+
+pub(crate) fn ran_in_a_home_named<R>(folder: &str, pin: impl FnOnce() -> R) -> bool {
     if std::env::var_os(CHILD_ENV).is_some() {
         return false;
     }
@@ -70,7 +74,9 @@ pub(crate) fn ran_in_its_own_home<R>(pin: impl FnOnce() -> R) -> bool {
         .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
         .expect("a pin of this crate");
     let home = tempfile::tempdir().expect("a pin home");
-    let output = isolated_child(home.path(), &["--exact", name])
+    let home_of_the_pin = home.path().join(folder);
+    std::fs::create_dir_all(&home_of_the_pin).expect("the named home");
+    let output = isolated_child(&home_of_the_pin, &["--exact", name])
         .output()
         .expect("the pin runner starts");
     let stdout = String::from_utf8_lossy(&output.stdout);

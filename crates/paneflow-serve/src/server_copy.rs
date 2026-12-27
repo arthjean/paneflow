@@ -260,6 +260,14 @@ pub fn retain_running_copy(home: &Path) -> Option<fs::File> {
     Some(lease)
 }
 
+fn open_existing_lease(path: &Path) -> std::io::Result<fs::File> {
+    if cfg!(windows) {
+        fs::File::open(path)
+    } else {
+        fs::File::options().read(true).write(true).open(path)
+    }
+}
+
 fn prune_inactive(home: &Path, active: &Path) {
     let root = paneflow_home::server_dir_in(home);
     if check_directory(&root).is_err() || active.parent() != root.canonicalize().ok().as_deref() {
@@ -290,18 +298,20 @@ fn prune_inactive(home: &Path, active: &Path) {
         {
             continue;
         }
-        let Ok(lock) = fs::File::options()
-            .read(true)
-            .write(true)
-            .open(entry.path().join(LEASE))
-        else {
+        let lease = entry.path().join(LEASE);
+        let Ok(lock) = open_existing_lease(&lease) else {
             continue;
         };
         if lock.try_lock().is_err() {
             continue;
         }
         if let Err(error) = fs::remove_dir_all(entry.path()) {
-            log::warn!("cannot retire {}: {error}", entry.path().display());
+            drop(lock);
+            log::warn!(
+                "cannot retire {}: {}",
+                entry.path().display(),
+                paneflow_home::explained(&lease, error)
+            );
         }
     }
 }
@@ -309,6 +319,22 @@ fn prune_inactive(home: &Path, active: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_whose_lock_an_administrator_made_is_retired() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let old = publish(root, &host, root).unwrap();
+        let lease = old.parent().unwrap().join(LEASE);
+        let _restored = crate::administrator_files::made_by_an_administrator(&lease);
+        executable(&root.join(file_name(AI_HOOK_STEM)), true);
+        let current = publish(root, &host, root).unwrap();
+        prune_inactive(root, &current.parent().unwrap().canonicalize().unwrap());
+        assert!(!old.exists());
+        assert!(current.is_file());
+    }
 
     fn executable(path: &Path, updated: bool) {
         #[cfg(target_os = "macos")]

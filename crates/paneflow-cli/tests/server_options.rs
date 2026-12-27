@@ -534,73 +534,74 @@ fn the_timeout_flag_applies_to_the_handshake_and_a_waiting_request() {
 #[cfg(windows)]
 mod a_home_an_administrator_made {
     use super::*;
+    use crate::administrator_files::{
+        Restored, folder_on_a_server_drive, inherited_from_an_administrators_folder,
+        made_by_an_administrator, open_only_to_the_system,
+    };
     use std::path::PathBuf;
-
-    const ADMINISTRATORS: &str = "*S-1-5-32-544";
-    const SYSTEM: &str = "*S-1-5-18";
-    const CREATOR: &str = "*S-1-3-0";
-    const USERS: &str = "*S-1-5-32-545";
-
-    fn icacls(path: &Path, changes: &[String]) {
-        let changed = Command::new("icacls.exe")
-            .arg(path)
-            .args(changes)
-            .output()
-            .unwrap();
-        assert!(changed.status.success(), "{changed:?}");
-    }
 
     struct Home {
         folder: tempfile::TempDir,
+        name: &'static str,
+        _restored: Restored,
     }
 
     impl Home {
         fn on_a_server_drive() -> Self {
+            Self::named("home")
+        }
+
+        fn named(name: &'static str) -> Self {
             let folder = tempfile::tempdir().unwrap();
-            let home = Self { folder };
-            let folders = [
-                home.path(),
+            let restored = folder_on_a_server_drive(&folder.path().join(name));
+            let home = Self {
+                folder,
+                name,
+                _restored: restored,
+            };
+            for made in [
                 paneflow_home::host_dir_in(&home.path()),
                 paneflow_home::server_dir_in(&home.path()),
-            ];
-            for made in folders {
-                std::fs::create_dir(&made).unwrap();
-                icacls(
-                    &made,
-                    &[
-                        "/inheritance:r".into(),
-                        "/grant".into(),
-                        format!("{ADMINISTRATORS}:(OI)(CI)F"),
-                        format!("{SYSTEM}:(OI)(CI)F"),
-                        format!("{CREATOR}:(OI)(CI)(IO)F"),
-                        format!("{USERS}:(OI)(CI)RX"),
-                        format!("{USERS}:(CI)(AD,WD)"),
-                    ],
-                );
+            ] {
+                folder_on_a_server_drive(&made).kept();
             }
             home
         }
 
         fn path(&self) -> PathBuf {
-            self.folder.path().join("home")
+            self.folder.path().join(self.name)
         }
 
-        fn made_by_another(&self, name: &str, granted: &[String]) -> PathBuf {
+        fn made_by_an_administrator(&self, name: &str) -> PathBuf {
             let file = self.path().join(name);
-            std::fs::write(&file, b"").unwrap();
-            let access = ["/inheritance:r".into(), "/grant".into()];
-            icacls(&file, &[&access, granted].concat());
+            if !file.exists() {
+                std::fs::write(&file, b"").unwrap();
+            }
+            made_by_an_administrator(&file).kept();
             file
+        }
+
+        fn started_once(&self) {
+            succeeded(&self.path(), &["host", "start"]);
+            succeeded(&self.path(), &["server", "stop", "--yes"]);
         }
     }
 
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = Command::new("icacls.exe")
-                .arg(self.path())
-                .args(["/reset", "/T", "/C", "/Q"])
-                .output();
+    fn command_given_by(refusal: &str) -> &str {
+        let from = refusal.find("icacls \"").unwrap();
+        refusal[from..].lines().next().unwrap()
+    }
+
+    fn run_in_a_shell(shell: &str, line: &str) {
+        use std::os::windows::process::CommandExt;
+        let mut started = Command::new(shell);
+        if shell == "cmd.exe" {
+            started.raw_arg(format!("/d /c {line}"));
+        } else {
+            started.args(["-NoProfile", "-NonInteractive", "-Command", line]);
         }
+        let ran = started.output().unwrap();
+        assert!(ran.status.success(), "{line}: {ran:?}");
     }
 
     #[test]
@@ -611,14 +612,7 @@ mod a_home_an_administrator_made {
             "host/bootstrap.lock",
             "server/publish.lock",
         ] {
-            home.made_by_another(
-                lock,
-                &[
-                    format!("{ADMINISTRATORS}:F"),
-                    format!("{SYSTEM}:F"),
-                    format!("{USERS}:RX"),
-                ],
-            );
+            home.made_by_an_administrator(lock);
         }
         let path = home.path();
         let _stopped = Stopped(&path);
@@ -634,9 +628,34 @@ mod a_home_an_administrator_made {
     }
 
     #[test]
+    fn opens_panes_when_conpty_was_installed_by_an_administrator() {
+        let home = Home::on_a_server_drive();
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        succeeded(&path, &["host", "start"]);
+        client(&path)
+            .call("session.create", shell_running(&path, "exit"))
+            .unwrap();
+        succeeded(&path, &["server", "stop", "--yes"]);
+        let installed = paneflow_home::cache_dir_in(&path).join("conpty");
+        let version = std::fs::read_dir(installed).unwrap().next().unwrap();
+        let target = std::fs::read_dir(version.unwrap().path()).unwrap().next();
+        for file in std::fs::read_dir(target.unwrap().unwrap().path()).unwrap() {
+            made_by_an_administrator(&file.unwrap().path()).kept();
+        }
+
+        succeeded(&path, &["host", "start"]);
+        client(&path)
+            .call("session.create", shell_running(&path, "exit"))
+            .unwrap();
+    }
+
+    #[test]
     fn names_the_file_that_stays_refused() {
         let home = Home::on_a_server_drive();
-        let refused = home.made_by_another("host\\owner.lock", &[format!("{SYSTEM}:F")]);
+        let refused = home.path().join("host\\owner.lock");
+        std::fs::write(&refused, b"").unwrap();
+        open_only_to_the_system(&refused).kept();
         let mut server = Command::new(
             Path::new(crate::paneflow_executable()).with_file_name("paneflow-server.exe"),
         );
@@ -652,5 +671,100 @@ mod a_home_an_administrator_made {
             "{}",
             said(&answer)
         );
+    }
+
+    fn refused_for(home: &Path, file: &Path) -> String {
+        let answer = run(home, &["host", "start"]);
+        assert!(!answer.status.success(), "{} was used", file.display());
+        let said = said(&answer);
+        assert!(said.contains(&file.display().to_string()), "{said}");
+        said
+    }
+
+    #[test]
+    fn starts_once_the_command_given_with_the_refused_layout_ran() {
+        let home = Home::on_a_server_drive();
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        home.started_once();
+        let layout = path.join("state.db");
+        inherited_from_an_administrators_folder(&path, &layout).kept();
+
+        let refusal = refused_for(&path, &layout);
+        run_in_a_shell("powershell.exe", command_given_by(&refusal));
+        succeeded(&path, &["host", "start"]);
+    }
+
+    #[test]
+    fn starts_once_the_command_given_with_an_unreadable_file_ran() {
+        for (name, shell) in [
+            ("state.db", "cmd.exe"),
+            ("host\\owner.lock", "powershell.exe"),
+        ] {
+            let home = Home::on_a_server_drive();
+            let path = home.path();
+            let _stopped = Stopped(&path);
+            home.started_once();
+            let unreadable = path.join(name);
+            open_only_to_the_system(&unreadable).kept();
+
+            let refusal = refused_for(&path, &unreadable);
+            run_in_a_shell(shell, command_given_by(&refusal));
+            succeeded(&path, &["host", "start"]);
+        }
+    }
+
+    #[test]
+    fn gives_words_and_no_command_for_a_home_whose_name_a_shell_would_read() {
+        let home = Home::named("a$(1+1)b");
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        home.started_once();
+        let layout = home.made_by_an_administrator("state.db");
+        inherited_from_an_administrators_folder(&path, &layout).kept();
+
+        let refusal = refused_for(&path, &layout);
+        assert!(!refusal.contains("icacls"), "{refusal}");
+        assert!(refusal.contains("Security tab"), "{refusal}");
+    }
+
+    #[test]
+    fn names_the_program_that_holds_a_refused_layout_open() {
+        let home = Home::on_a_server_drive();
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        home.started_once();
+        let layout = home.made_by_an_administrator("state.db");
+        let _held = std::fs::File::open(&layout).unwrap();
+
+        let refusal = refused_for(&path, &layout);
+        assert!(refusal.contains("A program has"), "{refusal}");
+        assert!(refusal.contains("Close that program"), "{refusal}");
+    }
+
+    #[test]
+    fn names_the_server_record_that_an_administrators_server_left() {
+        let home = Home::on_a_server_drive();
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        let record = home.made_by_an_administrator("host\\instance.json");
+        refused_for(&path, &record);
+    }
+
+    #[test]
+    fn keeps_the_reason_of_a_refusal_when_its_log_is_closed() {
+        let home = Home::on_a_server_drive();
+        let path = home.path();
+        let _stopped = Stopped(&path);
+        home.started_once();
+        home.made_by_an_administrator("host\\host.log");
+        let refused = home.made_by_an_administrator("state.db");
+
+        let answer = run(&path, &["host", "start"]);
+        assert!(!answer.status.success());
+        let refused = refused.display().to_string();
+        assert!(said(&answer).contains(&refused), "{}", said(&answer));
+        let logged = succeeded(&path, &["server", "logs"]);
+        assert!(printed(&logged).contains(&refused), "{}", printed(&logged));
     }
 }

@@ -10,6 +10,9 @@
 
 pub mod action_runs;
 pub mod activity;
+#[cfg(all(test, windows))]
+#[path = "../../test_support/administrator_files.rs"]
+mod administrator_files;
 pub mod agent_asks;
 pub mod agent_caller;
 pub mod agent_prompts;

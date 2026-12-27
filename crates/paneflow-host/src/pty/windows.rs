@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -102,13 +102,9 @@ fn load() -> Result<(), String> {
 
 fn install(root: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("install.lock"))?;
-    lock.lock()?;
+    let path = root.join("install.lock");
+    let lock = paneflow_home::open_lock_file(&path).map_err(|error| at(&path, error))?;
+    lock.lock().map_err(|error| at(&path, error))?;
     for (name, bytes) in [
         ("conpty.dll", DLL),
         ("OpenConsole.exe", HOST),
@@ -131,8 +127,14 @@ fn install_file(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;
     temporary.write_all(bytes)?;
     temporary.flush()?;
-    temporary.persist(&path).map_err(|error| error.error)?;
-    Ok(())
+    temporary
+        .persist(&path)
+        .map(drop)
+        .map_err(|error| at(&path, paneflow_home::explained(&path, error.error)))
+}
+
+fn at(path: &Path, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]

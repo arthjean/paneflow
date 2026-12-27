@@ -115,11 +115,15 @@ impl PaneFlowApp {
         ]
         .map(|(key, value)| (key, serde_json::Value::String(value.to_string())));
         cx.spawn(async move |this, cx| {
-            let ok = smol::unblock(move || config_writer::save_config_values_checked(values)).await;
-            if !ok {
+            let unsaved = smol::unblock(move || {
+                (!config_writer::save_config_values_checked(values))
+                    .then(config_writer::missing_rights)
+            })
+            .await;
+            if let Some(missing) = unsaved {
                 log::warn!("theme: failed to persist the selection; it is in-memory only");
                 let _ = this.update(cx, |this, cx| {
-                    this.show_toast("Could not save theme", cx);
+                    this.show_unsaved_toast("Could not save theme", missing, cx);
                 });
             }
         })
@@ -137,17 +141,18 @@ impl PaneFlowApp {
         crate::theme::publish_theme_generation(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let ok = smol::unblock(|| {
-                config_writer::save_config_values_checked(
+            let unsaved = smol::unblock(|| {
+                (!config_writer::save_config_values_checked(
                     ["theme_mode", "light_theme", "dark_theme", "theme"]
                         .map(|key| (key, serde_json::Value::Null)),
-                )
+                ))
+                .then(config_writer::missing_rights)
             })
             .await;
-            if !ok {
+            if let Some(missing) = unsaved {
                 log::warn!("theme: failed to persist the reset; it is in-memory only");
                 let _ = this.update(cx, |this, cx| {
-                    this.show_toast("Could not reset theme", cx);
+                    this.show_unsaved_toast("Could not reset theme", missing, cx);
                 });
             }
         })

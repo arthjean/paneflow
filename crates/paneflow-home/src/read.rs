@@ -26,7 +26,9 @@ pub fn open_lock_file(path: &Path) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         options.access_mode(windows_sys::Win32::Foundation::GENERIC_READ);
     }
-    options.open(path)
+    options
+        .open(path)
+        .map_err(|error| crate::explained(path, error))
 }
 
 pub fn not_regular_file(path: &Path) -> io::Error {

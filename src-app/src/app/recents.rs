@@ -54,7 +54,7 @@ fn write_to_disk(path: &Path, workspaces: &[RecentWorkspace]) {
     };
     match serde_json::to_string_pretty(&file) {
         Ok(json) => {
-            if let Err(error) = std::fs::write(path, json) {
+            if let Err(error) = paneflow_home::write_atomically(path, json.as_bytes()) {
                 log::warn!("recents: could not write {}: {error}", path.display());
             }
         }
@@ -184,6 +184,23 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn recents_made_by_an_administrator_are_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("recents.json");
+        write_to_disk(&path, &[]);
+        let _restored = crate::administrator_files::made_by_an_administrator(&path);
+        write_to_disk(
+            &path,
+            &[RecentWorkspace {
+                path: PathBuf::from("/a"),
+                title: "a".into(),
+            }],
+        );
+        assert_eq!(read_from_disk(&path).len(), 1);
+    }
 
     #[test]
     fn promote_moves_a_known_path_back_to_the_front() {

@@ -147,7 +147,9 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     {
         fs::create_dir_all(parent)?;
     }
-    stage_write(path, contents)?.commit()
+    stage_write(path, contents)?
+        .commit()
+        .map_err(|error| crate::explained(path, error))
 }
 
 pub fn temporary_name_for(name: &OsStr) -> String {

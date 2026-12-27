@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(windows)]
+#[path = "../../test_support/administrator_files.rs"]
+mod administrator_files;
 #[path = "../../test_support/child.rs"]
 mod child;
 mod install;

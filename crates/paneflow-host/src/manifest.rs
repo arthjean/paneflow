@@ -231,7 +231,7 @@ pub fn write_atomically_with(path: &Path, bytes: &[u8], durable: bool) -> io::Re
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(error);
+                return Err(paneflow_home::explained(path, error));
             }
         }
     }

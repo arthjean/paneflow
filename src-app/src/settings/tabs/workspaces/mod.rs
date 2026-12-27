@@ -561,14 +561,17 @@ impl PaneFlowApp {
             crate::config_writer::with_commands(&self.cached_config, commands.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let ok =
-                smol::unblock(move || crate::config_writer::save_commands_checked(commands)).await;
-            if ok {
+            let unsaved = smol::unblock(move || {
+                (!crate::config_writer::save_commands_checked(commands))
+                    .then(crate::config_writer::missing_rights)
+            })
+            .await;
+            let Some(missing) = unsaved else {
                 return;
-            }
+            };
             let _ = this.update(cx, |this, cx| {
                 log::warn!("settings: failed to persist workspace templates");
-                this.show_toast("Workspace templates could not be saved", cx);
+                this.show_unsaved_toast("Workspace templates could not be saved", missing, cx);
             });
         })
         .detach();

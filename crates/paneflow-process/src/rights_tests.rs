@@ -1,9 +1,12 @@
 use super::*;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-use windows_sys::Win32::Security::{DISABLE_MAX_PRIVILEGE, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    DISABLE_MAX_PRIVILEGE, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, CreateProcessW, GetCurrentThread, OpenThreadToken, TerminateProcess,
+    WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 fn started_with(
@@ -162,6 +165,55 @@ fn fail_with_ordinary_rights() {
 fn a_failure_in_the_second_program_is_told() {
     let told = run_again_with_ordinary_rights(fail_with_ordinary_rights).unwrap_err();
     assert!(told.to_string().contains("exit code 101"), "{told}");
+}
+
+#[test]
+fn files_made_as_an_ordinary_program_belong_to_the_user() {
+    let owner = |path: &std::path::Path| {
+        let mut sid: PSID = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        succeeded(unsafe {
+            GetNamedSecurityInfoW(
+                wide(path.to_str().unwrap()).as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut sid,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        })
+        .unwrap();
+        let _descriptor = Allocated(descriptor);
+        rendered(sid).unwrap()
+    };
+    let has_its_own_token = || {
+        let mut token: HANDLE = null_mut();
+        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+        if opened != 0 {
+            drop(unsafe { OwnedHandle::from_raw_handle(token) });
+        }
+        opened != 0
+    };
+    let own = information(&own_token(TOKEN_QUERY).unwrap(), TokenUser).unwrap();
+    let user = rendered(unsafe { (*own.as_ptr().cast::<TOKEN_USER>()).User.Sid }).unwrap();
+    let folder = std::env::temp_dir().join(format!("paneflow-rights-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+
+    let reduced = folder.join("reduced");
+    let rights = OrdinaryRights::take().unwrap();
+    assert!(has_its_own_token());
+    let written = std::fs::write(&reduced, b"");
+    drop(rights);
+    written.unwrap();
+    assert!(!has_its_own_token());
+    let made = folder.join("made");
+    as_an_ordinary_program_first(|| std::fs::write(&made, b"")).unwrap();
+    assert!(!has_its_own_token());
+    let owners = [owner(&reduced), owner(&made)];
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(owners, [user.clone(), user]);
 }
 
 #[test]

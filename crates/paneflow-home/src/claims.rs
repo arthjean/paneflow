@@ -6,7 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::left_behind::{Trace, programs_left_by, this_boot};
 use crate::{
-    EarlierPrograms, FolderPlace, LeftBehind, create_private_dir_all, read_regular_capped,
+    EarlierPrograms, FolderPlace, LeftBehind, create_private_dir_all, open_lock_file,
+    read_regular_capped,
 };
 
 const CLAIMS_DIR_NAME: &str = "work-tree-claims";
@@ -238,12 +239,7 @@ fn claim_now(
 }
 
 fn locked_registry(dir: &Path) -> io::Result<File> {
-    let registry = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join(REGISTRY_FILE_NAME))?;
+    let registry = open_lock_file(&dir.join(REGISTRY_FILE_NAME))?;
     let deadline = Instant::now() + REGISTRY_PATIENCE;
     loop {
         match registry.try_lock() {
@@ -372,6 +368,22 @@ fn new_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_made_by_an_administrator_still_records_claims() {
+        let home = tempfile::tempdir().unwrap();
+        drop(claim(home.path(), Claimant::GitAction, "repo").unwrap());
+        let registry = home.path().join(CLAIMS_DIR_NAME).join(REGISTRY_FILE_NAME);
+        let _restored = crate::administrator_files::made_by_an_administrator(&registry);
+
+        let _held = claim(home.path(), Claimant::GitAction, "repo").unwrap();
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: None,
+        };
+        assert!(is_held(&claim(home.path(), pane, "repo")));
+    }
 
     fn claim(home: &Path, claimant: Claimant<'_>, folder: &str) -> Result<FolderClaim, ClaimError> {
         claim_folders(home, claimant, &[home.join(folder)], Duration::ZERO)

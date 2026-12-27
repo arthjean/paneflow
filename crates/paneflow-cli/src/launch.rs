@@ -63,6 +63,21 @@ fn integration_is_read_only(args: &[String]) -> bool {
             && rest.iter().any(|arg| arg == "--dry-run"))
 }
 
+fn make_home(home: &Path, args: &[String]) -> std::io::Result<()> {
+    let make = || paneflow_home::secure_home_dir(home, paneflow_home::is_default_home(home));
+    #[cfg(windows)]
+    if !home.exists()
+        && !args
+            .iter()
+            .any(|arg| arg == paneflow_host::bootstrap::ELEVATED_FLAG)
+    {
+        return paneflow_process::rights::as_an_ordinary_program_first(make);
+    }
+    #[cfg(not(windows))]
+    let _ = args;
+    make()
+}
+
 pub fn open_home(args: &[String]) {
     if matches!(args, [_, verb, rest @ ..] if verb == "integrations" && integration_is_read_only(rest))
         || matches!(
@@ -73,8 +88,7 @@ pub fn open_home(args: &[String]) {
         return;
     }
     if let Some(home) = paneflow_home::paneflow_home()
-        && let Err(error) =
-            paneflow_home::secure_home_dir(&home, paneflow_home::is_default_home(&home))
+        && let Err(error) = make_home(&home, args)
     {
         eprintln!("paneflow: cannot secure {}: {error}", home.display());
     }

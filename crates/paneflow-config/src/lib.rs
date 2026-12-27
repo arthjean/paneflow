@@ -8,6 +8,9 @@
     )
 )]
 
+#[cfg(all(test, windows))]
+#[path = "../../test_support/administrator_files.rs"]
+mod administrator_files;
 pub mod declared;
 pub mod loader;
 pub mod schema;

@@ -10,6 +10,9 @@
 )]
 
 use paneflow_agents::launcher as agent_launcher;
+#[cfg(all(test, windows))]
+#[path = "../../crates/test_support/administrator_files.rs"]
+mod administrator_files;
 mod agent_resume;
 mod agent_sessions;
 mod agent_updates;
@@ -380,6 +383,7 @@ struct PaneFlowApp {
     toast: Option<Toast>,
     toast_queue: std::collections::VecDeque<Toast>,
     _toast_task: Option<gpui::Task<()>>,
+    told_unsaved: Option<(std::path::PathBuf, u64)>,
     sidebar_view: Option<Entity<app::sidebar::view::SidebarView>>,
     window_title: String,
     backdrop: window_chrome::veil::Backdrop,

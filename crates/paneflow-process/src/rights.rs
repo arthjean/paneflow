@@ -14,14 +14,14 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, CreateWellKnownSid, GetLengthSid, GetSecurityDescriptorDacl,
-    GetSidSubAuthority, GetSidSubAuthorityCount, IsTokenRestricted, IsWellKnownSid,
-    LookupPrivilegeValueW, SetTokenInformation, TokenDefaultDacl, TokenElevation, TokenGroups,
-    TokenIntegrityLevel, TokenOwner, TokenPrivileges, TokenUser, WinBuiltinAdministratorsSid,
-    WinMediumLabelSid, ACL, DACL_SECURITY_INFORMATION, LUA_TOKEN, LUID_AND_ATTRIBUTES,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    TOKEN_USER,
+    GetSidSubAuthority, GetSidSubAuthorityCount, ImpersonateLoggedOnUser, IsTokenRestricted,
+    IsWellKnownSid, LookupPrivilegeValueW, RevertToSelf, SetTokenInformation, TokenDefaultDacl,
+    TokenElevation, TokenGroups, TokenIntegrityLevel, TokenOwner, TokenPrivileges, TokenUser,
+    WinBuiltinAdministratorsSid, WinMediumLabelSid, ACL, DACL_SECURITY_INFORMATION, LUA_TOKEN,
+    LUID_AND_ATTRIBUTES, PSECURITY_DESCRIPTOR, PSID, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
+    TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -149,6 +149,47 @@ pub fn ordinary_token() -> io::Result<OwnedHandle> {
     match kept_by(&token)? {
         None => Ok(token),
         Some(kept) => Err(io::Error::other(kept.to_string())),
+    }
+}
+
+pub fn as_an_ordinary_program_first<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    if !matches!(kept_by_this_process(), Ok(None)) {
+        match OrdinaryRights::take() {
+            Ok(rights) => {
+                let done = work();
+                drop(rights);
+                if done.is_ok() {
+                    return done;
+                }
+            }
+            Err(error) => log::warn!(
+                "the files made now may stay closed to this account without administrator rights: {error}"
+            ),
+        }
+    }
+    work()
+}
+
+struct OrdinaryRights(std::marker::PhantomData<*const ()>);
+
+impl OrdinaryRights {
+    fn take() -> io::Result<Self> {
+        let token = ordinary_token()?;
+        if unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for OrdinaryRights {
+    fn drop(&mut self) {
+        if unsafe { RevertToSelf() } == 0 {
+            log::warn!(
+                "this thread stays without administrator rights: {}",
+                io::Error::last_os_error()
+            );
+        }
     }
 }
 

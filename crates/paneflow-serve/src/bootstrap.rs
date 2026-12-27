@@ -209,8 +209,7 @@ pub fn ensure_worker_with(
                 endpoint,
                 pid: server.identity.pid,
                 waited: STARTUP_WAIT,
-                log: paneflow_home::host_dir_in(home)
-                    .join(paneflow_host::bootstrap::HOST_LOG_FILE_NAME),
+                log: paneflow_host::bootstrap::log_path_in(home),
             });
         }
         std::thread::sleep(STARTUP_POLL);

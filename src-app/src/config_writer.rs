@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 static SETTING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static SAVES: AtomicU64 = AtomicU64::new(0);
 static LAST_WRITTEN: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -13,6 +14,14 @@ pub enum SettingWrite {
     Written,
     Superseded,
     Failed,
+}
+
+pub fn missing_rights() -> Option<paneflow_home::MissingRights> {
+    paneflow_home::missing_rights(&paneflow_config::loader::config_path()?)
+}
+
+pub fn saves() -> u64 {
+    SAVES.load(Ordering::Relaxed)
 }
 
 pub fn next_setting_sequence() -> u64 {
@@ -68,9 +77,13 @@ fn write_config_checked(path: &PathBuf, value: &serde_json::Value) -> bool {
             return false;
         }
     };
-    paneflow_home::write_atomically(path, json_str.as_bytes())
+    let saved = paneflow_home::write_atomically(path, json_str.as_bytes())
         .inspect_err(|e| log::warn!("config: failed to write {}: {e}", path.display()))
-        .is_ok()
+        .is_ok();
+    if saved {
+        SAVES.fetch_add(1, Ordering::Relaxed);
+    }
+    saved
 }
 
 pub fn save_config_value_checked(key: &str, value: serde_json::Value) -> bool {

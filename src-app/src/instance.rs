@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -75,7 +75,7 @@ fn claim(path: &Path) -> Claim {
 #[cfg(unix)]
 fn open_lock(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    OpenOptions::new()
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -87,17 +87,27 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
 
 #[cfg(not(unix))]
 fn open_lock(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+    paneflow_home::open_lock_file(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_lock_made_by_an_administrator_still_allows_one_window() {
+        let home = tempfile::tempdir().expect("home");
+        let lock = paneflow_home::window_lock_path_in(home.path());
+        drop(claim(&lock));
+        let _restored = crate::administrator_files::made_by_an_administrator(&lock);
+
+        let first = claim(&lock);
+        assert!(matches!(first, Claim::Claimed(_)), "{first:?}");
+        let second = claim(&lock);
+        assert!(matches!(second, Claim::HeldElsewhere), "{second:?}");
+    }
+
     use std::time::{Duration, Instant};
 
     #[test]

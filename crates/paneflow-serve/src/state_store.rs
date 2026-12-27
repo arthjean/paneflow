@@ -74,7 +74,7 @@ CREATE TABLE conversations (
 pub enum StoreError {
     #[error("another program holds the saved layout {0}; close it, then start Paneflow again")]
     InUse(PathBuf),
-    #[error("cannot open the saved layout {}: {cause}; nothing was changed", path.display())]
+    #[error("cannot open the saved layout {}, which was left as it is: {cause}", path.display())]
     Unavailable { path: PathBuf, cause: String },
 }
 
@@ -393,6 +393,14 @@ pub fn open(home: &Path) -> Result<OpenedState, StoreError> {
             cause: cause.to_string(),
         }
     })?;
+    for file in
+        std::iter::once(path.clone()).chain(COMPANIONS.map(|companion| beside(&path, companion)))
+    {
+        paneflow_home::make_writable(&file).map_err(|cause| StoreError::Unavailable {
+            path: file.clone(),
+            cause: cause.to_string(),
+        })?;
+    }
     let mut retries = OPEN_RETRIES;
     loop {
         match open_once(home, &path) {

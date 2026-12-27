@@ -32,6 +32,8 @@ const STARTUP_STEP_FILE_NAME: &str = "bootstrap.step.json";
 const MAX_STARTUP_STEP_BYTES: u64 = 1024;
 const STARTUP_STEP_RECHECK: Duration = Duration::from_millis(250);
 pub const HOST_LOG_FILE_NAME: &str = "host.log";
+
+const SECOND_LOG_FILE_NAME: &str = "host-2.log";
 pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 const RESTORE_WAIT: Duration = Duration::from_secs(30);
@@ -856,7 +858,7 @@ pub fn ensure_host_with(
     home: &Path,
     client_name: &str,
     lifetime: HostLifetime,
-    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+    prepare: impl FnMut() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
     ensure_host_reporting(home, client_name, lifetime, &|_| {}, prepare)
 }
@@ -866,7 +868,7 @@ pub fn ensure_host_reporting(
     client_name: &str,
     lifetime: HostLifetime,
     report: &dyn Fn(StartupStep),
-    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+    prepare: impl FnMut() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
     let start = HostStart {
         lifetime,
@@ -906,6 +908,19 @@ impl HostStart {
     fn keeps_administrator_rights(&self) -> bool {
         self.flags.iter().any(|flag| flag == ELEVATED_FLAG)
     }
+}
+
+fn with_the_rights_of_the_server<T, E>(
+    start: &HostStart,
+    mut work: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    #[cfg(windows)]
+    if !start.keeps_administrator_rights() {
+        return paneflow_process::rights::as_an_ordinary_program_first(work);
+    }
+    #[cfg(not(windows))]
+    let _ = start;
+    work()
 }
 
 pub fn refuse_elevation() -> Option<String> {
@@ -958,7 +973,7 @@ pub fn ensure_host_as(
     client_name: &str,
     start: &HostStart,
     report: &dyn Fn(StartupStep),
-    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+    prepare: impl FnMut() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
@@ -966,6 +981,10 @@ pub fn ensure_host_as(
         && let Some(reason) = refuse_elevation()
     {
         return Err(BootstrapError::CannotElevate(reason));
+    }
+    for lock in [OWNER_LOCK_FILE_NAME, BOOTSTRAP_LOCK_FILE_NAME] {
+        let lock = paneflow_home::host_dir_in(home).join(lock);
+        let _ = with_the_rights_of_the_server(start, || open_lock_file(&lock));
     }
     let previous = PreviousServer::of(home, &endpoint);
     let mut startup = BootstrapLock::acquire(home, report)?;
@@ -982,7 +1001,8 @@ pub fn ensure_host_as(
         }
         None => {
             startup.enter(StartupStep::Starting);
-            start_host(home, client_name, start, prepare()?)
+            let executable = with_the_rights_of_the_server(start, prepare)?;
+            start_host(home, client_name, start, executable)
         }
     }
 }
@@ -1043,10 +1063,10 @@ pub fn migrate_legacy_host(
     home: &Path,
     confirmed: &HostIdentity,
     client_name: &str,
-    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+    prepare: impl FnMut() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
     let mut startup = BootstrapLock::acquire(home, &|_| {})?;
-    let executable = prepare()?;
+    let executable = with_the_rights_of_the_server(&HostStart::default(), prepare)?;
     let mut client = legacy_client(home, REQUEST_DEADLINE)
         .filter(|client| client.identity() == confirmed)
         .ok_or_else(|| {
@@ -1108,10 +1128,10 @@ pub fn discard_saved_sessions(home: &Path) -> Result<(), String> {
 pub fn restart_host_with(
     home: &Path,
     client_name: &str,
-    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+    prepare: impl FnMut() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
     let mut startup = BootstrapLock::acquire(home, &|_| {})?;
-    let executable = prepare()?;
+    let executable = with_the_rights_of_the_server(&HostStart::default(), prepare)?;
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::control(STOPPING_CLIENT);
     let mut previous = PreviousServer::of(home, &endpoint);
@@ -1150,13 +1170,21 @@ fn start_host(
     let restore = start.restore;
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
-    let log = log_path_in(home);
+    let (log, log_file, unlogged) =
+        match with_the_rights_of_the_server(start, || writable_log(home)) {
+            Ok((log, file)) => (log, Some(file), None),
+            Err(error) => (
+                log_path_in(home),
+                None,
+                Some(format!("\nIts log could not be written. {error}")),
+            ),
+        };
     let offset = log.metadata().map_or(0, |info| info.len());
     let (reader, writer) = io::pipe().map_err(|source| BootstrapError::SpawnFailed {
         executable: executable.clone(),
         source,
     })?;
-    let mut child = spawn_detached_host(&executable, home, &log, start, writer)?;
+    let mut child = spawn_detached_host(&executable, home, log_file, start, writer)?;
     let deadline = Instant::now() + STARTUP_WAIT;
     let instance = match await_ready(reader, deadline) {
         Ok(instance) => instance,
@@ -1171,7 +1199,7 @@ fn start_host(
                     error.to_string()
                 }
             };
-            let tail = log_tail(&log, offset).unwrap_or_default();
+            let tail = unlogged.unwrap_or_else(|| log_tail(&log, offset).unwrap_or_default());
             if error.kind() == io::ErrorKind::TimedOut {
                 return Err(BootstrapError::StartupTimeout {
                     endpoint,
@@ -1314,8 +1342,34 @@ pub fn release_child(child: DetachedChild) {
     drop(child);
 }
 
+fn log_paths_in(home: &Path) -> [PathBuf; 2] {
+    [HOST_LOG_FILE_NAME, SECOND_LOG_FILE_NAME]
+        .map(|name| paneflow_home::host_dir_in(home).join(name))
+}
+
 pub fn log_path_in(home: &Path) -> PathBuf {
-    paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME)
+    let [usual, second] = log_paths_in(home);
+    let written = |path: &Path| path.metadata().and_then(|info| info.modified()).ok();
+    if written(&second) > written(&usual) {
+        second
+    } else {
+        usual
+    }
+}
+
+fn writable_log(home: &Path) -> io::Result<(PathBuf, File)> {
+    let [usual, second] = log_paths_in(home);
+    let error = match paneflow_home::make_writable(&usual).and_then(|()| detached_log_file(&usual))
+    {
+        Ok(file) => return Ok((usual, file)),
+        Err(error) => error,
+    };
+    if error.kind() == io::ErrorKind::PermissionDenied
+        && let Ok(file) = detached_log_file(&second)
+    {
+        return Ok((second, file));
+    }
+    Err(naming("open", &usual, &error))
 }
 
 pub const AS_SERVICE_FLAG: &str = "--as-service";
@@ -1361,22 +1415,26 @@ pub fn spawn_detached(
     arguments: &[&std::ffi::OsStr],
     log: &Path,
 ) -> Result<DetachedChild, BootstrapError> {
-    spawn_with_output(executable, arguments, log, None, &[])
+    spawn_with_output(
+        executable,
+        arguments,
+        detached_log_file(log).ok(),
+        None,
+        &[],
+    )
 }
 
 #[cfg(unix)]
 fn spawn_with_output(
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
-    log: &Path,
+    log: Option<File>,
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let stderr = detached_log_file(log)
-        .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
+    let stderr = log.map_or_else(Stdio::null, Stdio::from);
     let mut command = Command::new(executable);
     command
         .args(arguments)
@@ -1436,7 +1494,7 @@ fn close_inherited_descriptors_on_exec(descriptor_limit: libc::c_int) {
 fn spawn_detached_host(
     executable: &Path,
     home: &Path,
-    log: &Path,
+    log: Option<File>,
     start: &HostStart,
     output: io::PipeWriter,
 ) -> Result<DetachedChild, BootstrapError> {
@@ -1668,7 +1726,7 @@ fn quote_windows_argument(argument: &std::ffi::OsStr) -> Vec<u16> {
 fn spawn_with_output(
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
-    log: &Path,
+    log: Option<File>,
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
@@ -1680,7 +1738,7 @@ fn spawn_as(
     token: Option<&std::os::windows::io::OwnedHandle>,
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
-    log: &Path,
+    log: Option<File>,
     output: Option<io::PipeWriter>,
     env: &[(OsString, OsString)],
 ) -> Result<DetachedChild, BootstrapError> {
@@ -1701,9 +1759,10 @@ fn spawn_as(
         Some(writer) => File::from(std::os::windows::io::OwnedHandle::from(writer)),
         None => File::create("NUL").map_err(spawn_failed)?,
     };
-    let stderr = detached_log_file(log)
-        .or_else(|_| File::create("NUL"))
-        .map_err(spawn_failed)?;
+    let stderr = match log {
+        Some(file) => file,
+        None => File::create("NUL").map_err(spawn_failed)?,
+    };
     let handles = [
         inheritable(&stdin).map_err(spawn_failed)?,
         inheritable(&stdout).map_err(spawn_failed)?,
@@ -2550,7 +2609,7 @@ mod tests {
             Some(&ordinary_token().unwrap()),
             Path::new(r"C:\Windows\System32\ping.exe"),
             &["-n", "30", "127.0.0.1"].map(std::ffi::OsStr::new),
-            &folder.path().join("server.log"),
+            detached_log_file(&folder.path().join("server.log")).ok(),
             Some(writer),
             &[],
         )

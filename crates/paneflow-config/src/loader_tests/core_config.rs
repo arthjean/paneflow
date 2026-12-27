@@ -250,3 +250,20 @@ fn old_glass_interface_style_resolves_to_an_independent_glass_switch() {
         assert_eq!(config.resolved_background_style(), BackgroundStyle::Blended);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_config_lock_made_by_an_administrator_still_locks() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("paneflow.json");
+    drop(lock_config_write(&path).unwrap());
+    let lock = home.path().join(".paneflow.json.lock");
+    let _restored = crate::administrator_files::made_by_an_administrator(&lock);
+
+    let _held = lock_config_write(&path).unwrap();
+    let second = std::fs::File::open(&lock).unwrap();
+    assert!(matches!(
+        second.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+}

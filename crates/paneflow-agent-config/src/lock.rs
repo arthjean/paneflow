@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,12 +27,7 @@ pub fn lock_config_in(paneflow_dir: &Path, path: &Path) -> Result<ConfigLock> {
 }
 
 fn acquire_lock(lock_path: &Path, target: &Path, timeout: Duration) -> Result<ConfigLock> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
+    let file = paneflow_home::open_lock_file(lock_path)?;
     let deadline = Instant::now() + timeout;
     loop {
         match file.try_lock() {
@@ -57,6 +52,21 @@ fn acquire_lock(lock_path: &Path, target: &Path, timeout: Duration) -> Result<Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_made_by_an_administrator_still_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-config.lock");
+        std::fs::write(&path, b"").unwrap();
+        let _restored = crate::administrator_files::made_by_an_administrator(&path);
+
+        let _held = lock_config_in(dir.path(), Path::new("settings.json")).unwrap();
+        let second = acquire_lock(&path, Path::new("settings.json"), Duration::ZERO);
+        assert_eq!(second.err().unwrap().kind(), ErrorKind::TimedOut);
+    }
+
+    use std::fs::OpenOptions;
     use std::path::PathBuf;
 
     #[test]

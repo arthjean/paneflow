@@ -1094,3 +1094,27 @@ fn the_database_is_readable_by_its_owner_only() {
         assert_eq!(mode & 0o777, 0o600, "{name}");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_layout_an_administrator_saved_opens_in_a_home_of_this_user() {
+    use crate::administrator_files::made_by_an_administrator;
+
+    let home = tempfile::tempdir().unwrap();
+    seeded(home.path());
+    let mut running = open(home.path());
+    let state = rename_first_workspace(&mut running, "only in the journal");
+    let left = tempfile::tempdir().unwrap();
+    let main_alone = tempfile::tempdir().unwrap();
+    std::fs::copy(database(home.path()), database(main_alone.path())).unwrap();
+    let _restored = ["state.db", "state.db-wal"].map(|name| {
+        let file = left.path().join(name);
+        std::fs::copy(home.path().join(name), &file).unwrap();
+        made_by_an_administrator(&file)
+    });
+    assert_ne!(*open(main_alone.path()).model.state(), state);
+
+    let opened = open(left.path());
+    assert!(matches!(opened.origin, Origin::Read));
+    assert_eq!(*opened.model.state(), state);
+}

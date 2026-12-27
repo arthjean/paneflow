@@ -16,6 +16,18 @@ fn notifications_with(
     serde_json::Value::Object(block)
 }
 
+fn with_missing_rights(
+    outcome: config_writer::SettingWrite,
+) -> (
+    config_writer::SettingWrite,
+    Option<paneflow_home::MissingRights>,
+) {
+    let missing = (outcome == config_writer::SettingWrite::Failed)
+        .then(config_writer::missing_rights)
+        .flatten();
+    (outcome, missing)
+}
+
 impl PaneFlowApp {
     pub(crate) fn open_settings_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(SettingsSection::General, window, cx);
@@ -154,12 +166,18 @@ impl PaneFlowApp {
     ) {
         self.cancel_shortcut_recording();
         cx.spawn(async move |this, cx| {
-            let saved =
-                smol::unblock(move || write().then(paneflow_config::loader::load_config)).await;
+            let saved = smol::unblock(move || {
+                if write() {
+                    Ok(paneflow_config::loader::load_config())
+                } else {
+                    Err(config_writer::missing_rights())
+                }
+            })
+            .await;
             let _ = this.update(cx, |app, cx| {
                 match saved {
-                    Some(config) => app.apply_saved_shortcuts(config, cx),
-                    None => app.show_toast("Could not save shortcut", cx),
+                    Ok(config) => app.apply_saved_shortcuts(config, cx),
+                    Err(missing) => app.show_unsaved_toast("Could not save shortcut", missing, cx),
                 }
                 cx.notify();
             });
@@ -298,8 +316,10 @@ impl PaneFlowApp {
             },
         );
         cx.spawn(async move |this, cx| {
-            let outcome = smol::unblock(move || {
-                config_writer::save_setting_ordered(nested, key, value, sequence)
+            let (outcome, missing) = smol::unblock(move || {
+                with_missing_rights(config_writer::save_setting_ordered(
+                    nested, key, value, sequence,
+                ))
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -328,7 +348,11 @@ impl PaneFlowApp {
                             "settings: failed to persist {key}; choice is in-memory only this session"
                         ),
                     }
-                    this.show_toast(format!("Could not save setting: {key}"), cx);
+                    this.show_unsaved_toast(
+                        format!("Could not save setting: {key}"),
+                        missing,
+                        cx,
+                    );
                 }
             });
         })
@@ -374,12 +398,14 @@ impl PaneFlowApp {
         let sequence = config_writer::next_setting_sequence();
         self.background_style_save_sequence = sequence;
         cx.spawn(async move |this, cx| {
-            let outcome = smol::unblock(move || {
-                config_writer::save_background_style_ordered(style, sequence)
+            let (outcome, missing) = smol::unblock(move || {
+                with_missing_rights(config_writer::save_background_style_ordered(
+                    style, sequence,
+                ))
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_background_style_save(style, sequence, outcome, cx);
+                this.finish_background_style_save(style, sequence, outcome, missing, cx);
             });
         })
         .detach();
@@ -390,11 +416,12 @@ impl PaneFlowApp {
         style: paneflow_config::schema::BackgroundStyle,
         sequence: u64,
         outcome: config_writer::SettingWrite,
+        missing: Option<paneflow_home::MissingRights>,
         cx: &mut Context<Self>,
     ) {
         if outcome == config_writer::SettingWrite::Failed {
             log::warn!("settings: failed to persist background_style; keeping the previous style");
-            self.show_toast("Could not save the background style", cx);
+            self.show_unsaved_toast("Could not save the background style", missing, cx);
             return;
         }
         let latest = self.background_style_save_sequence == sequence;

@@ -30,7 +30,7 @@ fn write_marker(marker_path: &Path, current: &str) {
         );
         return;
     }
-    if let Err(err) = std::fs::write(marker_path, current.as_bytes()) {
+    if let Err(err) = paneflow_home::write_atomically(marker_path, current.as_bytes()) {
         log::warn!(
             "paneflow: cannot write version marker {} ({err}); the release toast may repeat next launch",
             marker_path.display()
@@ -52,6 +52,17 @@ fn is_upgrade(previous: Option<&str>, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_marker_made_by_an_administrator_is_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join(MARKER_FILENAME);
+        assert_eq!(record_launch(&marker, "0.14.2"), None);
+        let _restored = crate::administrator_files::made_by_an_administrator(&marker);
+        assert_eq!(record_launch(&marker, "0.15.0").as_deref(), Some("0.15.0"));
+        assert_eq!(record_launch(&marker, "0.15.0"), None);
+    }
 
     #[test]
     fn changelog_url_points_at_the_tag_page() {
