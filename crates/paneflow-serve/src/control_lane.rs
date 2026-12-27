@@ -618,7 +618,11 @@ impl WorkerLane for ControlLane {
         let worker = self.worker.upgrade()?;
         let (_, type_name) = type_without_a_process(&worker, surface, Some(workspace))?;
         use crate::surface_types::methods::{RemoteSurface, remote_error, remote_surface};
-        if let Some(RemoteSurface::Block(block)) = remote_surface(&worker, surface) {
+        let remote = remote_surface(&worker, surface);
+        if let Some(RemoteSurface::NotBackYet(error)) = remote {
+            return Some(Err(lane_error(error)));
+        }
+        if let Some(RemoteSurface::Block(block)) = remote {
             if let Some(order) = OrderHold::current() {
                 order.release();
             }
@@ -654,6 +658,8 @@ impl WorkerLane for ControlLane {
     }
 
     fn streaming_workspace(&self, surface: u64) -> Result<Option<u64>, LaneError> {
+        use crate::surface_types::availability::not_back_yet;
+        use crate::surface_types::methods::{RemoteSurface, remote_surface};
         let worker = self.worker()?;
         let state = worker.layout.current_state();
         let id = paneflow_layout::SurfaceId(surface);
@@ -668,9 +674,17 @@ impl WorkerLane for ControlLane {
             .workspace_of_surface(id)
             .map(|workspace| workspace.id.get());
         if shown.definition.host.is_some() {
-            return Ok(
-                crate::surface_types::methods::remote_surface(&worker, surface).and(workspace),
-            );
+            return match remote_surface(&worker, surface) {
+                Some(RemoteSurface::Drawn(_)) => {
+                    match worker.surfaces.unfinished_restore(surface) {
+                        Some(availability) => Err(lane_error(not_back_yet(surface, &availability))),
+                        None => Ok(workspace),
+                    }
+                }
+                Some(RemoteSurface::Block(_)) => Ok(workspace),
+                Some(RemoteSurface::NotBackYet(error)) => Err(lane_error(error)),
+                None => Ok(None),
+            };
         }
         match worker.surfaces.ready(surface, type_name) {
             Ok(_) => Ok(workspace),
@@ -693,12 +707,13 @@ impl WorkerLane for ControlLane {
         match remote_surface(&worker, surface) {
             Some(RemoteSurface::Drawn(session)) => {
                 let host = Arc::clone(worker.core.host());
+                let comes_back = worker.surfaces.unfinished_restore(surface).is_some();
                 worker.surfaces.serve_remote_stream(
                     &worker,
                     surface,
                     link,
                     stream,
-                    move |stream| host.stream_far_surface(&session, stream),
+                    move |stream| host.stream_far_surface(&session, stream, comes_back),
                 );
             }
             Some(RemoteSurface::Block(block)) => {
@@ -708,6 +723,9 @@ impl WorkerLane for ControlLane {
                         block.stream(stream)
                     })
             }
+            Some(RemoteSurface::NotBackYet(_)) => stream
+                .bytes
+                .end(paneflow_wire::bytes::EndCode::ReconnectRequired),
             None => worker.surfaces.serve_stream(surface, link, stream),
         }
     }

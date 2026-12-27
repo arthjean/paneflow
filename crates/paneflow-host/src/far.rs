@@ -236,7 +236,12 @@ impl From<paneflow_wire::ApiError> for FarError {
 
 impl From<HostError> for FarError {
     fn from(error: HostError) -> Self {
-        Self::new(ERR_INTERNAL, error.to_string())
+        let code = match &error {
+            HostError::SessionNotLive(_) => crate::protocol::ERR_SESSION_NOT_LIVE,
+            HostError::LaunchPending(_) => crate::protocol::ERR_LAUNCH_PENDING,
+            _ => ERR_INTERNAL,
+        };
+        Self::new(code, error.to_string())
     }
 }
 

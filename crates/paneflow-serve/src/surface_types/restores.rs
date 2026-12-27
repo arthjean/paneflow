@@ -9,7 +9,7 @@ use paneflow_config::schema::SessionId;
 use paneflow_host::far::FarVariant;
 use paneflow_host::host::{RestoreEnd, RestoreTicket};
 
-use super::availability::{Outage, TRIES, next_try};
+use super::availability::{Outage, TRIES, next_try, next_try_after};
 use super::{RemoteBlock, Surfaces, Worker};
 
 pub(super) struct UnfinishedRestore {
@@ -57,7 +57,7 @@ impl Surfaces {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn unfinished_restore(&self, surface: u64) -> Option<Availability> {
+    pub(crate) fn unfinished_restore(&self, surface: u64) -> Option<Availability> {
         self.unfinished_restores()
             .get(&surface)
             .map(|unfinished| unfinished.availability.clone())
@@ -210,7 +210,7 @@ impl Worker {
                     {
                         return;
                     }
-                    match worker
+                    let next_try = match worker
                         .core
                         .host()
                         .restore_remote_surface(surface, &host, &variant)
@@ -232,14 +232,30 @@ impl Worker {
                             if !worker.surfaces.remote_blocks().contains_key(&surface) {
                                 return;
                             }
-                            let outage = Availability::unavailable(RESTORE_FAILED, error.message);
-                            if worker.surfaces.set_remote_outage(surface, Some(outage)) {
+                            let next_try = next_try_after(delay);
+                            let outage = Outage {
+                                reason: RESTORE_FAILED.into(),
+                                message: format!(
+                                    "The surface could not start again: {}.",
+                                    error.message.trim_end_matches('.')
+                                ),
+                                retry_at: Some(next_try),
+                            };
+                            if worker
+                                .surfaces
+                                .set_remote_outage(surface, Some(outage.into()))
+                            {
                                 worker.show_availability();
                             }
+                            next_try
                         }
-                    }
+                    };
                     drop(worker);
-                    std::thread::park_timeout(delay);
+                    std::thread::park_timeout(
+                        next_try
+                            .duration_since(SystemTime::now())
+                            .unwrap_or_default(),
+                    );
                     delay = (delay * 2).min(Duration::from_secs(30));
                 }
             });

@@ -13,7 +13,7 @@ use paneflow_api::methods::surface_type::{
 use paneflow_api::methods::workspace::WorkspaceIdParams;
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_host::far::{FarBlock, FarError, FarRequest, FarSurfaceRequest};
-use paneflow_host::protocol::ERR_DEADLINE;
+use paneflow_host::protocol::{ERR_DEADLINE, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_LIVE};
 use paneflow_host::worker_lane::ERR_NOT_FOUND;
 use paneflow_layout::{
     Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Op, Place, SlotId, State, Surface,
@@ -22,7 +22,7 @@ use paneflow_layout::{
 use paneflow_wire::OrderHold;
 use serde_json::{Map, Value};
 
-use super::availability::{not_running, unavailable};
+use super::availability::{not_back_yet, not_running, unavailable};
 use super::{Facts, Registered, SurfaceCaller, SurfaceOrigin};
 use crate::authority::Authority;
 use crate::registry::{Call, ServeError};
@@ -719,6 +719,7 @@ pub(crate) fn actions(
         let client = worker.client_of(call.connection);
         return ask_remote_surface(
             worker,
+            id,
             remote,
             client.as_deref(),
             FarSurfaceRequest::Actions,
@@ -835,6 +836,7 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
             .refuse_in_sandbox("calling a surface on a host")?;
         return ask_remote_surface(
             worker,
+            params.surface_id,
             remote,
             caller
                 .as_ref()
@@ -870,6 +872,7 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
 pub(crate) enum RemoteSurface {
     Drawn(SessionId),
     Block(Arc<FarBlock>),
+    NotBackYet(ServeError),
 }
 
 pub(crate) fn remote_surface(worker: &Worker, id: u64) -> Option<RemoteSurface> {
@@ -877,15 +880,23 @@ pub(crate) fn remote_surface(worker: &Worker, id: u64) -> Option<RemoteSurface> 
     let surface = state
         .surface(SurfaceId(id))
         .filter(|surface| surface.definition.host.is_some() && !surface.definition.is_terminal())?;
-    surface
-        .session()
-        .cloned()
-        .map(RemoteSurface::Drawn)
-        .or_else(|| worker.surfaces.remote_block(id).map(RemoteSurface::Block))
+    if let Some(session) = surface.session() {
+        return Some(RemoteSurface::Drawn(session.clone()));
+    }
+    let block = || worker.surfaces.remote_block(id).map(RemoteSurface::Block);
+    block()
+        .or_else(|| {
+            worker
+                .surfaces
+                .availability_of_definition(id, &surface.definition)
+                .map(|availability| RemoteSurface::NotBackYet(not_back_yet(id, &availability)))
+        })
+        .or_else(block)
 }
 
 fn ask_remote_surface(
     worker: &Worker,
+    surface: u64,
     remote: RemoteSurface,
     client: Option<&str>,
     request: FarSurfaceRequest,
@@ -898,8 +909,15 @@ fn ask_remote_surface(
         RemoteSurface::Drawn(session) => worker
             .core
             .host()
-            .call_far_surface(&session, client, request),
-        RemoteSurface::Block(block) => block.request(client, request),
+            .call_far_surface(&session, client, request)
+            .map_err(|error| {
+                let is_away = matches!(error.code, ERR_SESSION_NOT_LIVE | ERR_LAUNCH_PENDING);
+                match worker.surfaces.unfinished_restore(surface) {
+                    Some(availability) if is_away => not_back_yet(surface, &availability),
+                    _ => remote_error(error),
+                }
+            }),
+        RemoteSurface::Block(block) => block.request(client, request).map_err(remote_error),
+        RemoteSurface::NotBackYet(error) => Err(error),
     }
-    .map_err(remote_error)
 }

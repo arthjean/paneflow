@@ -1864,6 +1864,8 @@ pub(crate) enum Moment {
     BeforeTheFileIsWritten,
     WhilePublishing,
     BetweenSteps,
+    BeforeTheFolderIsUsed,
+    WhileAFolderIsInUse,
 }
 
 #[cfg(test)]

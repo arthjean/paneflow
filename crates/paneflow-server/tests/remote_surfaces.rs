@@ -2247,6 +2247,151 @@ fn a_saved_surface_without_a_session_keeps_its_state_after_the_local_server_rest
     });
 }
 
+fn restarted_to_restore(near: &mut Machine, mut client: Client, workspace: u64) -> Client {
+    client.call("server.stop", json!({}));
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    let mut client = Client::of(near);
+    client.call("workspace.attach", json!({"workspace_id": workspace}));
+    client
+}
+
+fn says_it_starts_again(client: &mut Client, method: &str, params: &Value) {
+    let error = client.try_call(method, params.clone())["error"].clone();
+    assert_eq!(error["code"], "conflict", "{method}: {error}");
+    assert_eq!(
+        error["data"]["reason"], "launch_pending",
+        "{method}: {error}"
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("starting again"), "{method}: {error}");
+}
+
+#[test]
+fn a_remote_surface_without_a_session_that_waits_for_its_server_says_so() {
+    let (mut near, far) = (Machine::start(&[]), start_counter_server());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, links) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, _) = client.open_workspace(near.home.path());
+    let counter = client.call(
+        "surface.create",
+        json!({"variant": "opaque.counter", "host": host}),
+    );
+    assert!(counter["session"].is_null(), "{counter}");
+    let surface = &counter["surface_id"];
+    let increment = json!({"surface_id": surface, "method": "increment"});
+    let shown = json!({"surface_id": surface});
+    let connected = json!({"surface_id": surface, "ref": "any"});
+    assert_eq!(client.call("surface.call", increment.clone()), 1);
+
+    let mut unanswered = links.lock().unwrap();
+    offline.store(true, Ordering::Release);
+    for link in unanswered.drain(..) {
+        let _ = link.shutdown(Shutdown::Both);
+    }
+    let mut client = restarted_to_restore(&mut near, client, workspace);
+    wait_for("the surface to start again", || {
+        let described = client.call("surface.describe", shown.clone());
+        (described["surface"]["availability"]["state"] == "starting").then_some(())
+    });
+    for (method, params) in [
+        ("surface.call", &increment),
+        ("surface.actions", &shown),
+        ("data.connect", &connected),
+    ] {
+        says_it_starts_again(&mut client, method, params);
+    }
+
+    drop(unanswered);
+    wait_for("a try to fail", || {
+        let described = client.call("surface.describe", shown.clone());
+        (described["surface"]["availability"]["reason"] == "restore_failed").then_some(())
+    });
+    for (method, params) in [
+        ("surface.call", &increment),
+        ("surface.actions", &shown),
+        ("data.connect", &connected),
+    ] {
+        let error = client.try_call(method, params.clone())["error"].clone();
+        assert_eq!(error["code"], "surface_unavailable", "{method}: {error}");
+        assert!(error["data"]["retry_at"].is_string(), "{method}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(". Next try at "), "{method}: {error}");
+    }
+
+    offline.store(false, Ordering::Release);
+    wait_for("the surface to answer again", || {
+        let answer = client.try_call("surface.call", increment.clone());
+        (answer["payload"] == 2).then_some(())
+    });
+}
+
+#[test]
+fn a_remote_surface_that_waits_for_its_server_is_never_called_stopped() {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let offline = Arc::new(AtomicBool::new(false));
+    let (address, _, links) = relayed_while(far.address(), None, Arc::clone(&offline));
+    let mut client = Client::of(&near);
+    let host = client.save_host("lab", &format!("ws://{address}"));
+    let (workspace, anchor) = client.open_workspace(near.home.path());
+    let browser = client.call(
+        "surface.create",
+        json!({"variant": "files.browser", "host": host, "surface_id": anchor,
+            "direction": "vertical", "options": {"cwd": far.home.path()}}),
+    );
+    assert!(browser["session"].is_string(), "{browser}");
+    let surface = &browser["surface_id"];
+    let asked = json!({"surface_id": surface, "method": "selected"});
+    let availability = |client: &mut Client| {
+        client.call("surface.describe", json!({"surface_id": surface}))["surface"]["availability"]
+            .clone()
+    };
+    let connected = json!({"surface_id": surface, "ref": "any"});
+
+    let mut unanswered = links.lock().unwrap();
+    offline.store(true, Ordering::Release);
+    for link in unanswered.drain(..) {
+        let _ = link.shutdown(Shutdown::Both);
+    }
+    let mut client = restarted_to_restore(&mut near, client, workspace);
+    wait_for("the surface to start again", || {
+        (availability(&mut client)["state"] == "starting").then_some(())
+    });
+    for (method, params) in [
+        ("surface.call", &asked),
+        ("surface.actions", &json!({"surface_id": surface})),
+        ("data.connect", &connected),
+    ] {
+        says_it_starts_again(&mut client, method, params);
+    }
+
+    drop(unanswered);
+    wait_for("the surface to give up", || {
+        let shown = availability(&mut client);
+        (shown["reason"] == "restore_failed" && shown["retry_at"].is_null()).then_some(())
+    });
+    for (method, params) in [("surface.call", &asked), ("data.connect", &connected)] {
+        let error = client.try_call(method, params.clone())["error"].clone();
+        assert_eq!(error["code"], "surface_unavailable", "{method}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("could not start again"),
+            "{method}: {error}"
+        );
+    }
+
+    offline.store(false, Ordering::Release);
+    let mut client = restarted_to_restore(&mut near, client, workspace);
+    wait_for("the surface to answer again", || {
+        let answer = client.try_call("surface.call", asked.clone());
+        answer["payload"]["items"].is_array().then_some(())
+    });
+}
+
 #[test]
 fn closing_a_saved_surface_while_offline_reaches_only_that_surface_after_restart() {
     let (mut near, far) = (Machine::start(&[]), start_counter_server());

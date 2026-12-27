@@ -50,6 +50,50 @@ fn the_agent_guide_names_the_workspace_only_with_the_requested_option() {
     assert!(naming.contains("paneflow session rename workspace:ID"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_project_state_read_during_a_removal_waits_for_it_to_finish() {
+    use paneflow_home::held::Folder;
+    use std::ffi::OsStr;
+    use std::time::Duration;
+
+    for args in [
+        &["list", "--project", "--json"][..],
+        &["install", "codex", "--project", "--dry-run", "--json"],
+    ] {
+        let isolated = tempfile::tempdir().unwrap();
+        let home = isolated.path().canonicalize().unwrap();
+        let project = home.join("project");
+        let skills = project
+            .join(".agents")
+            .join("skills")
+            .join("paneflow-conductor");
+        std::fs::create_dir_all(&skills).unwrap();
+        let paneflow_home = home.join(".paneflow-dev");
+        let record = paneflow_home.join("integrations");
+        let removing = paneflow_agent_config::lock_config_in(&paneflow_home, &record).unwrap();
+        let folder = Folder::at(&skills).unwrap();
+        let skill = folder
+            .new_private_file_holding(OsStr::new("SKILL.md"), b"skill")
+            .unwrap();
+        folder.discard(&skill).unwrap();
+        let refused = folder.file(OsStr::new("SKILL.md")).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        let removal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(skill);
+            drop(removing);
+        });
+
+        let output = integrations_in(&home, &project, args);
+
+        removal.join().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert!(shown.contains("not installed"), "{args:?}: {shown}");
+    }
+}
+
 #[test]
 fn project_integrations_share_the_skill_without_removing_modified_project_files() {
     let isolated = tempfile::tempdir().unwrap();

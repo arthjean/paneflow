@@ -119,8 +119,25 @@ impl Folder {
     }
 
     pub fn delete_known_if_empty(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {
-        self.known_to_delete(name, known)?
-            .map_or(Ok(()), |folder| self.delete_emptied(&folder))
+        match self.known_to_delete(name, known) {
+            Err(error)
+                if error.kind() == io::ErrorKind::ResourceBusy
+                    && self.holds_something_in(name, known) =>
+            {
+                Err(failed(
+                    &joined(self.path(), name),
+                    &io::ErrorKind::DirectoryNotEmpty.into(),
+                ))
+            }
+            opened => opened?.map_or(Ok(()), |folder| self.delete_emptied(&folder)),
+        }
+    }
+
+    fn holds_something_in(&self, name: &OsStr, known: &FolderIdentity) -> bool {
+        self.movable_folder(name).is_ok_and(|folder| {
+            folder.identity().is_ok_and(|now| now == *known)
+                && folder.names().is_ok_and(|names| !names.is_empty())
+        })
     }
 
     pub fn delete_known_whole(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {

@@ -41,6 +41,7 @@ const MOST_NAMES_SHOWN: usize = 5;
 const DEEPEST_FOLDER: usize = 128;
 
 const DELETE_ATTEMPTS: usize = 6;
+const MOST_LOST_FOLDERS: usize = 8;
 
 const DELETE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -340,6 +341,22 @@ fn while_publishing() {}
 #[cfg(test)]
 fn while_publishing() {
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::WhilePublishing);
+}
+
+#[cfg(not(test))]
+fn while_a_folder_is_in_use() {}
+
+#[cfg(test)]
+fn while_a_folder_is_in_use() {
+    crate::hardening::act_as_a_live_pane(crate::hardening::Moment::WhileAFolderIsInUse);
+}
+
+#[cfg(not(test))]
+fn before_the_folder_is_used() {}
+
+#[cfg(test)]
+fn before_the_folder_is_used() {
+    crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheFolderIsUsed);
 }
 
 #[cfg(not(test))]
@@ -1132,6 +1149,19 @@ struct LockedBranch {
     lock: Rc<RefCell<Option<NewFile>>>,
 }
 
+fn while_in_use<T>(mut open: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 1..DELETE_ATTEMPTS {
+        match open() {
+            Err(error) if error.kind() == ErrorKind::ResourceBusy => {
+                while_a_folder_is_in_use();
+                std::thread::sleep(DELETE_RETRY_DELAY);
+            }
+            outcome => return outcome,
+        }
+    }
+    open()
+}
+
 fn folder_holding(
     from: &Rc<Folder>,
     names: &[&str],
@@ -1139,20 +1169,43 @@ fn folder_holding(
 ) -> std::io::Result<Rc<Folder>> {
     let mut at = Rc::clone(from);
     for name in names {
-        let (folder, is_new) = at.folder_or_new(OsStr::new(name))?;
+        let (folder, is_new) = while_in_use(|| at.folder_or_new(OsStr::new(name)))?;
         if is_new {
             let (parent, name) = (Rc::clone(&at), OsString::from(name));
             let made = folder.identity()?;
-            undo.with(move || match parent.delete_known_if_empty(&name, &made) {
-                Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => {
-                    Err(format!("an empty folder is left ({error})"))
-                }
-                _ => Ok(()),
-            });
+            undo.with(
+                move || match while_in_use(|| parent.delete_known_if_empty(&name, &made)) {
+                    Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => {
+                        Err(format!("a folder is left ({error})"))
+                    }
+                    _ => Ok(()),
+                },
+            );
         }
         at = Rc::new(folder);
     }
     Ok(at)
+}
+
+fn make_in<T>(
+    from: &Rc<Folder>,
+    names: &[&str],
+    undo: &mut Undo,
+    mut make: impl FnMut(&Folder) -> std::io::Result<T>,
+) -> std::io::Result<(Rc<Folder>, T)> {
+    let mut make_once = || -> std::io::Result<_> {
+        let folder = folder_holding(from, names, undo)?;
+        before_the_folder_is_used();
+        let made = make(&folder)?;
+        Ok((folder, made))
+    };
+    for _ in 1..MOST_LOST_FOLDERS {
+        match make_once() {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            outcome => return outcome,
+        }
+    }
+    make_once()
 }
 
 fn names_of(kept_in: &[&'static str], branch: &str) -> (Vec<String>, String) {
@@ -1185,26 +1238,26 @@ impl LockedBranch {
             .map_err(|error| format!("git did not write the branch '{branch}': {error}"))?;
         let (folders, last) = names_of(&[], branch);
         let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
-        let folder = folder_holding(common, &folders, undo).map_err(|error| error.to_string())?;
         let lock_name = OsString::from(format!("{last}.lock"));
         let deadline = Instant::now() + LOCK_PATIENCE;
-        let lock = loop {
-            match folder.new_file(&lock_name, &contents) {
-                Ok(lock) => break lock,
-                Err(error)
-                    if error.kind() == ErrorKind::AlreadyExists && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(LOCK_RETRY_DELAY);
+        let (folder, lock) = make_in(common, &folders, undo, |folder| {
+            loop {
+                match folder.new_file(&lock_name, &contents) {
+                    Err(error)
+                        if error.kind() == ErrorKind::AlreadyExists
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(LOCK_RETRY_DELAY);
+                    }
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        return Ok(Err(how_to_unlock(&folder.path().join(&lock_name))));
+                    }
+                    made => return made.map(Ok),
                 }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                    return Err(format!(
-                        "the branch '{branch}' is locked. {}",
-                        how_to_unlock(&folder.path().join(&lock_name))
-                    ));
-                }
-                Err(error) => return Err(error.to_string()),
             }
-        };
+        })
+        .map_err(|error| error.to_string())?;
+        let lock = lock.map_err(|advice| format!("the branch '{branch}' is locked. {advice}"))?;
         let locked = Self {
             folder,
             last_name: last.into(),
@@ -1274,9 +1327,10 @@ fn keep_its_log(
     };
     let (folders, last) = names_of(&["logs"], branch);
     let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
-    let folder = folder_holding(common, &folders, undo)?;
     let last = OsString::from(last);
-    drop(folder.new_file(&last, &contents)?);
+    let (folder, _) = make_in(common, &folders, undo, |folder| {
+        folder.new_file(&last, &contents)
+    })?;
     undo.with(move || {
         folder
             .delete_file_holding(&last, &contents)
@@ -1291,22 +1345,23 @@ fn register(
     entry: &Path,
     undo: &mut Undo,
 ) -> Result<(Rc<Folder>, NewFile), String> {
-    let worktrees =
-        folder_holding(common, &[WORKTREES], undo).map_err(|error| error.to_string())?;
     let wanted = entry.file_name().unwrap_or_default();
-    let made = (0..MOST_WORKTREES_OF_ONE_NAME).find_map(|number| {
-        let mut name = wanted.to_os_string();
-        if number > 0 {
-            name.push(number.to_string());
-        }
-        match worktrees.new_folder(&name) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
-            made => Some(made.and_then(|made| Ok((made.identity()?, name, made)))),
-        }
-    });
-    let (made, name, registered) = made
-        .ok_or("too many worktrees have this name")?
-        .map_err(|error| error.to_string())?;
+    let (worktrees, made) = make_in(common, &[WORKTREES], undo, |worktrees| {
+        (0..MOST_WORKTREES_OF_ONE_NAME)
+            .find_map(|number| {
+                let mut name = wanted.to_os_string();
+                if number > 0 {
+                    name.push(number.to_string());
+                }
+                match worktrees.new_folder(&name) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
+                    made => Some(made.and_then(|made| Ok((made.identity()?, name, made)))),
+                }
+            })
+            .transpose()
+    })
+    .map_err(|error| error.to_string())?;
+    let (made, name, registered) = made.ok_or("too many worktrees have this name")?;
     let registered = Rc::new(registered);
     let place = registered.path().to_path_buf();
     undo.with(move || {

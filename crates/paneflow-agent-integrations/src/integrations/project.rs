@@ -58,6 +58,13 @@ impl Project {
         Ok(folder)
     }
 
+    fn read_between_changes<T>(&self, read: impl Fn() -> Result<T>) -> Result<T> {
+        read().or_else(|refused| match io::lock_config(&self.records) {
+            Ok(_no_change_runs) => read(),
+            Err(_) => Err(refused),
+        })
+    }
+
     fn status(&self, runtime: &'static Runtime) -> Result<IntegrationStatus> {
         let mut status = status_for(runtime, None);
         status.post_install_step = None;
@@ -160,10 +167,12 @@ fn project_status(
 
 pub(super) fn list() -> Result<Vec<IntegrationStatus>> {
     let project = Project::current()?;
-    RUNTIMES
-        .iter()
-        .map(|runtime| project.status(runtime))
-        .collect()
+    project.read_between_changes(|| {
+        RUNTIMES
+            .iter()
+            .map(|runtime| project.status(runtime))
+            .collect()
+    })
 }
 
 pub(super) fn change(action: &str, slug: &str, options: &CliOptions) -> Result<IntegrationStatus> {
@@ -182,7 +191,7 @@ pub(super) fn change(action: &str, slug: &str, options: &CliOptions) -> Result<I
         );
     }
     if options.dry_run {
-        return project.status(runtime);
+        return project.read_between_changes(|| project.status(runtime));
     }
 
     let record_path = project.record(directory);

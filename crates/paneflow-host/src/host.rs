@@ -678,6 +678,21 @@ impl SessionHost {
         self.lock_sessions().get(session)?.far.clone()
     }
 
+    fn connected_far_terminal(
+        &self,
+        session: &SessionId,
+    ) -> Result<Arc<crate::far::Far>, HostError> {
+        let sessions = self.lock_sessions();
+        let record = sessions.get(session);
+        match record.and_then(|record| record.far.clone()) {
+            Some(far) => Ok(far),
+            None if record.is_some_and(SessionRecord::is_starting) => {
+                Err(HostError::LaunchPending(session.clone()))
+            }
+            None => Err(HostError::SessionNotLive(session.clone())),
+        }
+    }
+
     pub fn run_maintenance(&self) {
         crate::sandbox::close_folders_soon(&self.home, false);
         self.trim_terminated_records();
@@ -2175,8 +2190,7 @@ impl SessionHost {
         client: Option<&str>,
         request: crate::far::FarSurfaceRequest,
     ) -> Result<Value, crate::far::FarError> {
-        self.far_terminal(session)
-            .ok_or_else(|| HostError::SessionNotLive(session.clone()))?
+        self.connected_far_terminal(session)?
             .surface_request(client, request)
     }
 
@@ -2184,13 +2198,15 @@ impl SessionHost {
         &self,
         session: &SessionId,
         stream: crate::worker_lane::SurfaceStream,
+        comes_back: bool,
     ) {
-        if let Some(far) = self.far_terminal(session) {
-            far.surface_stream(stream);
-        } else {
-            stream
-                .bytes
-                .end(paneflow_wire::bytes::EndCode::SurfaceClosed);
+        use paneflow_wire::bytes::EndCode;
+        match self.connected_far_terminal(session) {
+            Ok(far) => far.surface_stream(stream),
+            Err(error) if comes_back || matches!(error, HostError::LaunchPending(_)) => {
+                stream.bytes.end(EndCode::ReconnectRequired);
+            }
+            Err(_) => stream.bytes.end(EndCode::SurfaceClosed),
         }
     }
 

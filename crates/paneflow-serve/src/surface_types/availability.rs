@@ -3,7 +3,9 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paneflow_api::methods::availability::{Availability, RESTORE_FAILED, TYPE_MISSING};
-use paneflow_host::protocol::{ERR_DEADLINE, ERR_SESSION_NOT_LIVE, ERR_SURFACE_UNAVAILABLE};
+use paneflow_host::protocol::{
+    ERR_DEADLINE, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_LIVE, ERR_SURFACE_UNAVAILABLE,
+};
 
 use super::callers::Asking;
 use super::live::{Instance, Running, Stage};
@@ -46,7 +48,11 @@ impl From<Outage> for Availability {
 }
 
 pub(super) fn next_try() -> SystemTime {
-    whole_second_after(SystemTime::now() + RETRY_AFTER)
+    next_try_after(RETRY_AFTER)
+}
+
+pub(super) fn next_try_after(delay: Duration) -> SystemTime {
+    whole_second_after(SystemTime::now() + delay)
 }
 
 pub(super) struct FailedStart {
@@ -90,6 +96,17 @@ pub(crate) fn unavailable(what: &str, availability: &Availability) -> ServeError
             availability.explanation()
         ),
         data: Some(availability.to_value()),
+    }
+}
+
+pub(crate) fn not_back_yet(surface: u64, availability: &Availability) -> ServeError {
+    if !availability.is_starting() {
+        return unavailable(&format!("surface {surface}"), availability);
+    }
+    ServeError {
+        code: ERR_LAUNCH_PENDING,
+        message: format!("surface {surface} is starting again"),
+        data: None,
     }
 }
 

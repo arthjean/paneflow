@@ -561,7 +561,7 @@ fn a_branch_the_user_makes_or_moves_meanwhile_is_kept_as_the_user_left_it() {
         let commit = |name: &str| fixture::run(&repo, &["rev-parse", name]);
         assert_eq!(commit(branch), commit(target), "{branch}");
         assert_eq!(checkouts_in(&bench.at("worktrees")), Vec::<PathBuf>::new());
-        assert!(!repo.join(".git/worktrees").exists(), "{branch}");
+        assert!(!repo.join(".git").join("worktrees").exists(), "{branch}");
         assert!(!repo.join(".git/refs/heads/feat/x.lock").exists());
     }
 }
@@ -1606,7 +1606,7 @@ fn two_worktrees_are_created_at_once_beside_a_pane_in_a_repository_without_any()
     let _root = scoped_root(bench.at("worktrees"));
     let repo = bench.repo("repo");
     let _pane = open_a_pane_in(&bench, &repo);
-    let worktrees = repo.join(".git/worktrees");
+    let worktrees = repo.join(".git").join("worktrees");
     assert!(!worktrees.exists());
     let second = Rc::new(RefCell::new(None));
     let first = {
@@ -1625,4 +1625,215 @@ fn two_worktrees_are_created_at_once_beside_a_pane_in_a_repository_without_any()
     let second = second.take().expect("the second creation ran");
     assert!(first.is_ok(), "{first:?}");
     assert!(second.is_ok(), "{second:?}");
+}
+
+#[test]
+fn a_failed_creation_says_nothing_of_the_folder_another_one_uses() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let worktrees = repo.join(".git").join("worktrees");
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let waits = RefCell::new(Some(waits));
+    let second = Rc::new(RefCell::new(None));
+    let refused = {
+        let (repo, second) = (repo.clone(), Rc::clone(&second));
+        let _meanwhile = PaneAtWork::on(move |moment| {
+            if moment != Moment::BetweenSteps || !worktrees.exists() {
+                return;
+            }
+            let Some(waits) = waits.take() else {
+                return;
+            };
+            let (is_registered, registered) = std::sync::mpsc::channel();
+            let (of_the_second, worktrees) = (repo.clone(), worktrees.clone());
+            *second.borrow_mut() = Some(std::thread::spawn(move || {
+                let waits = Cell::new(Some(waits));
+                let _first = PaneAtWork::on(move |moment| {
+                    let entries = std::fs::read_dir(&worktrees).map_or(0, Iterator::count);
+                    if moment == Moment::BetweenSteps
+                        && entries == 2
+                        && let Some(waits) = waits.take()
+                    {
+                        is_registered.send(()).unwrap();
+                        waits.recv().unwrap();
+                    }
+                });
+                worktree::create_branch_checkout(&of_the_second, "second", None)
+            }));
+            registered.recv().unwrap();
+            fixture::run(&repo, &["branch", "first"]);
+        });
+        worktree::create_branch_checkout(&bench.at("repo"), "first", None).unwrap_err()
+    };
+    go_on.send(()).unwrap();
+    let second = second.take().unwrap().join().unwrap();
+
+    assert!(refused.contains("'first' already exists"), "{refused}");
+    assert!(!refused.contains("could not undo"), "{refused}");
+    assert!(second.is_ok(), "{second:?}");
+}
+
+fn a_creation_that_fails_while(
+    bench: &Bench,
+    repo: &Path,
+    act: impl FnOnce(PathBuf) + 'static,
+    while_in_use: impl Fn() + 'static,
+) -> String {
+    let worktrees = repo.join(".git").join("worktrees");
+    let (of_the_user, act) = (repo.to_path_buf(), Cell::new(Some(act)));
+    let _meanwhile = PaneAtWork::on(move |moment| {
+        if moment == Moment::WhileAFolderIsInUse {
+            while_in_use();
+        }
+        if moment == Moment::BetweenSteps
+            && worktrees.exists()
+            && let Some(act) = act.take()
+        {
+            act(worktrees.clone());
+            fixture::run(&of_the_user, &["branch", "first"]);
+        }
+    });
+    worktree::create_branch_checkout(&bench.at("repo"), "first", None).unwrap_err()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_creation_names_the_empty_folder_another_program_keeps_open() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let held = Rc::new(RefCell::new(None));
+    let holder = Rc::clone(&held);
+
+    let hold = move |worktrees: PathBuf| {
+        *holder.borrow_mut() = Some(paneflow_home::held::Folder::at(&worktrees).unwrap());
+    };
+    let refused = a_creation_that_fails_while(&bench, &repo, hold, || {});
+
+    let worktrees = held.take().unwrap().path().to_path_buf();
+    assert!(
+        std::fs::read_dir(&worktrees).unwrap().next().is_none(),
+        "{refused}"
+    );
+    let named = format!("a folder is left ({}", crate::work_tree::shown(&worktrees));
+    assert!(refused.contains(&named), "{refused}");
+}
+
+#[test]
+fn a_failed_creation_deletes_its_folder_once_another_program_closes_it() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let held = Rc::new(RefCell::new(None));
+    let (holder, closer) = (Rc::clone(&held), Rc::clone(&held));
+
+    let hold = move |worktrees: PathBuf| {
+        *holder.borrow_mut() = Some(paneflow_home::held::Folder::at(&worktrees).unwrap());
+    };
+    let refused = a_creation_that_fails_while(&bench, &repo, hold, move || {
+        drop(closer.take());
+    });
+
+    assert_eq!(held.borrow().is_none(), cfg!(windows), "{refused}");
+    assert!(!refused.contains("could not undo"), "{refused}");
+    assert!(!repo.join(".git").join("worktrees").exists(), "{refused}");
+}
+
+#[test]
+fn a_failed_creation_leaves_what_took_the_place_of_its_folder() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let outside = folder_with_a_file(&bench, "outside");
+    let (aside, target) = (bench.at("aside"), outside.clone());
+    let moved = Rc::new(Cell::new(false));
+    let did_move = Rc::clone(&moved);
+
+    let replace = move |worktrees: PathBuf| {
+        if std::fs::rename(&worktrees, &aside).is_ok() {
+            link_directory(&target, &worktrees).unwrap();
+            did_move.set(true);
+        }
+    };
+    let refused = a_creation_that_fails_while(&bench, &repo, replace, || {});
+
+    assert_eq!(moved.get(), cfg!(unix), "{refused}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "{refused}");
+    assert_eq!(
+        refused.contains("a folder is left ("),
+        moved.get(),
+        "{refused}"
+    );
+    assert!(!refused.contains("an empty folder"), "{refused}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_creation_waits_for_a_failed_one_to_finish_deleting_the_shared_folder() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const READ_AND_DELETE: u32 = 0x0001_0001;
+    const FOLDER: u32 = 0x0200_0000;
+
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let worktrees = repo.join(".git").join("worktrees");
+    let deleting = RefCell::new(None);
+    let made = {
+        let _failed = PaneAtWork::on(move |moment| {
+            if moment == Moment::WhileAFolderIsInUse {
+                drop(deleting.take());
+            }
+            if moment == Moment::WhilePublishing && !worktrees.exists() {
+                std::fs::create_dir(&worktrees).unwrap();
+                *deleting.borrow_mut() = Some(
+                    std::fs::OpenOptions::new()
+                        .access_mode(READ_AND_DELETE)
+                        .custom_flags(FOLDER)
+                        .open(&worktrees)
+                        .unwrap(),
+                );
+            }
+        });
+        worktree::create_branch_checkout(&repo, "first", None)
+    };
+
+    assert!(made.is_ok(), "{made:?}");
+}
+
+#[test]
+fn a_creation_survives_a_failed_one_deleting_each_folder_it_just_opened() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let shared = ["refs/heads/topic", "logs/refs/heads/topic", "worktrees"]
+        .map(|name| repo.join(".git").join(name));
+    let deleted = Rc::new(RefCell::new(Vec::new()));
+    let made = {
+        let (shared, deleted) = (shared.clone(), Rc::clone(&deleted));
+        let _failed = PaneAtWork::on(move |moment| {
+            if moment != Moment::BeforeTheFolderIsUsed {
+                return;
+            }
+            for folder in &shared {
+                if !deleted.borrow().contains(folder) && std::fs::remove_dir(folder).is_ok() {
+                    deleted.borrow_mut().push(folder.clone());
+                }
+            }
+        });
+        worktree::create_branch_checkout(&repo, "topic/first", None)
+    };
+
+    assert!(made.is_ok(), "{made:?}");
+    assert_eq!(deleted.borrow().len(), if cfg!(unix) { 3 } else { 0 });
+    assert!(shared[0].join("first").is_file());
+    assert!(shared[1].join("first").is_file());
+    assert_eq!(std::fs::read_dir(&shared[2]).unwrap().count(), 1);
 }
