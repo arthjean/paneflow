@@ -1073,12 +1073,13 @@ mod tests {
                 .all(|agent| agent.supports_current_platform())
         );
         if cfg!(windows) {
-            assert_eq!(builtins.len(), 10);
+            assert_eq!(builtins.len(), 11);
             assert_eq!(
                 TerminalAgent::from_tag("grok").map(TerminalAgent::display_name),
                 Some("Grok")
             );
             assert!(builtins.contains(&TerminalAgent::Grok));
+            assert!(builtins.contains(&TerminalAgent::Pi));
             assert!(!builtins.contains(&TerminalAgent::Fx));
         } else {
             assert_eq!(builtins.len(), TerminalAgent::all().count());
@@ -1140,6 +1141,7 @@ mod tests {
                 "claude-code",
                 "codex",
                 "opencode",
+                "pi",
                 "grok",
                 "amp",
                 "vibe",
@@ -1199,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_lists_fx_and_pi_only_where_they_run_and_opencode_and_grok_everywhere() {
+    fn the_launcher_lists_fx_only_where_it_runs_and_opencode_grok_and_pi_everywhere() {
         let config: PaneFlowConfig = serde_json::from_value(serde_json::json!({
             "fx_button_visible": true,
             "pi_button_visible": true,
@@ -1210,15 +1212,10 @@ mod tests {
         let visible = TerminalAgent::visible(&config);
         assert!(visible.contains(&TerminalAgent::Opencode), "{visible:?}");
         assert!(visible.contains(&TerminalAgent::Grok), "{visible:?}");
-        let runs_here = !cfg!(windows);
+        assert!(visible.contains(&TerminalAgent::Pi), "{visible:?}");
         assert_eq!(
             visible.contains(&TerminalAgent::Fx),
-            runs_here,
-            "{visible:?}"
-        );
-        assert_eq!(
-            visible.contains(&TerminalAgent::Pi),
-            runs_here,
+            !cfg!(windows),
             "{visible:?}"
         );
     }

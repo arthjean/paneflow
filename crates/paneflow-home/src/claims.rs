@@ -473,16 +473,27 @@ mod tests {
     }
 
     #[cfg(windows)]
+    struct EndedWithTheTest(std::process::Child);
+
+    #[cfg(windows)]
+    impl Drop for EndedWithTheTest {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_hidden_program_that_ran_before_the_pane_never_keeps_its_folder_closed() {
         let home = tempfile::tempdir().unwrap();
-        let mut hidden = std::process::Command::new("ping.exe")
+        let hidden = std::process::Command::new("ping.exe")
             .args(["-n", "60", "127.0.0.1"])
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let _lifetime = paneflow_peer::PaneJob::contain(hidden.id(), None).unwrap();
-        close_to_every_program(&hidden);
+        let hidden = EndedWithTheTest(hidden);
+        close_to_every_program(&hidden.0);
         let pane = Claimant::SandboxedPane {
             session: "s-1",
             folder_sid: Some("S-1-9-1347-2-1"),
@@ -501,8 +512,7 @@ mod tests {
         std::fs::write(record, text).unwrap();
         let after_a_crash = claim(home.path(), Claimant::GitAction, "repo").map(drop);
 
-        hidden.kill().unwrap();
-        hidden.wait().unwrap();
+        drop(hidden);
         after_its_end.unwrap();
         after_a_crash.unwrap();
     }

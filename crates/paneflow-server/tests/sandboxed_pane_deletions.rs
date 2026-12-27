@@ -478,37 +478,42 @@ mod traces {
     }
 
     fn descriptor_of(path: &Path) -> String {
-        use widestring::{U16CStr, U16CString};
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::os::windows::io::AsRawHandle as _;
+        use widestring::U16CStr;
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-            SDDL_REVISION_1, SE_FILE_OBJECT,
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
         };
         use windows_sys::Win32::Security::{
-            DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION,
-            OWNER_SECURITY_INFORMATION,
+            DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+            LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
         const EVERYTHING: u32 = OWNER_SECURITY_INFORMATION
             | GROUP_SECURITY_INFORMATION
             | DACL_SECURITY_INFORMATION
             | LABEL_SECURITY_INFORMATION;
         const NO_LABEL: [&str; 2] = ["S:AINO_ACCESS_CONTROL", "S:NO_ACCESS_CONTROL"];
-        let name = U16CString::from_os_str(path).unwrap();
-        let (mut descriptor, mut text) = (std::ptr::null_mut(), std::ptr::null_mut());
+        const LONGEST: u32 = 1 << 16;
+        let file = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap();
+        let mut stored = vec![0_u64; LONGEST as usize / size_of::<u64>()];
+        let (mut needed, mut text) = (0, std::ptr::null_mut());
         unsafe {
-            let read = GetNamedSecurityInfoW(
-                name.as_ptr(),
-                SE_FILE_OBJECT,
+            let read = GetKernelObjectSecurity(
+                file.as_raw_handle(),
                 EVERYTHING,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut descriptor,
+                stored.as_mut_ptr().cast(),
+                LONGEST,
+                &mut needed,
             );
-            assert_eq!(read, 0, "{}", path.display());
+            assert_ne!(read, 0, "{}", path.display());
             let written = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
+                stored.as_mut_ptr().cast(),
                 SDDL_REVISION_1,
                 EVERYTHING,
                 &mut text,
@@ -517,7 +522,6 @@ mod traces {
             assert_ne!(written, 0, "{}", path.display());
             let described = U16CStr::from_ptr_str(text).to_string().unwrap();
             LocalFree(text.cast());
-            LocalFree(descriptor);
             NO_LABEL
                 .iter()
                 .fold(described, |described, none| described.replace(none, ""))
@@ -575,6 +579,13 @@ mod traces {
 
     #[test]
     fn what_was_made_moved_or_given_rights_meanwhile_is_as_if_no_pane_had_been_open() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            what_was_made_moved_or_given_rights_meanwhile_is_as_if_no_pane_had_been_open,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let user = std::env::var("USERNAME").unwrap();
         let home = tempfile::tempdir().unwrap();
         let [opened, never_opened] = [(); 2].map(|()| {

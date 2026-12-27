@@ -32,7 +32,7 @@ const TO_CREATE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
 
 #[derive(Debug)]
 pub struct Folder {
-    handle: File,
+    pub(super) handle: File,
     path: PathBuf,
 }
 
@@ -155,34 +155,14 @@ impl Folder {
         self.make_folder(name, PRIVATE_FOLDER_MODE)
     }
 
-    pub fn make_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
-        self.create_folder_if_missing(name, FOLDER_MODE)
-    }
-
-    pub fn make_private_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
-        self.create_folder_if_missing(name, PRIVATE_FOLDER_MODE)
-    }
-
-    fn create_folder_if_missing(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
-        match self.create_folder(name, mode) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            made => made,
-        }
-    }
-
     fn make_folder(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<Self> {
-        self.create_folder(name, mode)?;
-        self.folder(name)
-    }
-
-    fn create_folder(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
         let path = joined(&self.path, name);
         let named = c_name(name).map_err(|error| failed(&path, &error))?;
         let made = unsafe { libc::mkdirat(self.handle.as_raw_fd(), named.as_ptr(), mode) };
         if made != 0 {
             return Err(failed(&path, &io::Error::last_os_error()));
         }
-        Ok(())
+        self.folder(name)
     }
 
     pub fn file(&self, name: &OsStr) -> io::Result<File> {
@@ -400,7 +380,7 @@ impl Folder {
     pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
         let folder = self.folder_on_same_mount(name)?;
         folder.delete_what_it_holds(None, false, ANY_ROOM, true)?;
-        self.delete_if_empty(&folder)
+        self.delete_emptied(&folder)
     }
 
     pub fn delete_whole_named_in(
@@ -417,7 +397,7 @@ impl Folder {
             opened => opened?,
         };
         folder.delete_what_it_holds(None, unlocking, room, false)?;
-        self.delete_if_empty(&folder)
+        self.delete_emptied(&folder)
     }
 
     pub fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
@@ -542,16 +522,20 @@ impl Folder {
         self.unlink(name, 0).map(|()| true)
     }
 
-    pub fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
+    pub(super) fn delete_emptied(&self, folder: &Self) -> io::Result<()> {
         self.unlink(
             folder.path.file_name().unwrap_or_default(),
             libc::AT_REMOVEDIR,
         )
     }
 
-    pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
+    pub(super) fn folder_to_delete(&self, name: &OsStr) -> io::Result<Self> {
+        self.folder(name)
+    }
+
+    pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
         folder.delete_what_it_holds(None, false, ANY_ROOM, false)?;
-        self.delete_if_empty(folder)
+        self.delete_emptied(&folder)
     }
 
     pub(super) fn delete_whole_if(
@@ -581,7 +565,7 @@ impl Folder {
             return Err(replaced(path));
         }
         folder.delete_what_it_holds(last, false, ANY_ROOM, false)?;
-        parent.delete_if_empty(&folder)
+        parent.delete_emptied(&folder)
     }
 
     fn delete_what_it_holds(

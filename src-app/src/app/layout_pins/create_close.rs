@@ -36,8 +36,11 @@ fn finish_program(rig: &mut Rig<'_>, name: &str, runtime_ms: u64, code: i32) {
 fn receive_exit_policy_from_the_server(rig: &mut Rig<'_>, exit: Value) {
     rig.act(|app, _, cx| {
         let mut snapshot = app.layout.model().snapshot();
-        let root = snapshot.state.workspaces[0].tabs[0].root.as_mut().unwrap();
-        let paneflow_layout::Node::Split(split) = root else {
+        let paneflow_layout::Tab {
+            root: Some(paneflow_layout::Node::Split(split)),
+            ..
+        } = &mut snapshot.state.workspaces[0].tabs[0]
+        else {
             panic!("the server split the tab");
         };
         let paneflow_layout::Node::Pane(pane) = &mut split.children[1].node else {

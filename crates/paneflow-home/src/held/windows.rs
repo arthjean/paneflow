@@ -61,7 +61,7 @@ const SHARED_BUT_NEVER_MOVED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
 #[derive(Debug)]
 pub struct Folder {
-    handle: File,
+    pub(super) handle: File,
     path: PathBuf,
 }
 
@@ -338,41 +338,17 @@ impl Folder {
         if unlocking {
             let _ = self.unlock(name);
         }
-        let opened = self.only_a_real_folder(
-            name,
-            &Opening {
-                access: DELETE | TO_LIST,
-                share: SHARED_WITH_ALL,
-                disposition: FILE_OPEN,
-                options: FILE_OPEN_FOR_BACKUP_INTENT,
-            },
-        );
-        match opened {
+        match self.folder_to_delete(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             opened => opened?.delete_with_what_it_holds(None, unlocking, room),
         }
     }
 
     pub fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
-        self.create_folder(name, DELETE | TO_LIST)
-    }
-
-    pub fn make_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
-        match self.create_folder(name, TO_LIST) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            made => made.map(drop),
-        }
-    }
-
-    pub fn make_private_folder_if_missing(&self, name: &OsStr) -> io::Result<()> {
-        self.make_folder_if_missing(name)
-    }
-
-    fn create_folder(&self, name: &OsStr, access: u32) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
             &Opening {
-                access,
+                access: TO_LIST,
                 share: SHARED_BUT_NEVER_MOVED,
                 disposition: FILE_CREATE,
                 options: FILE_DIRECTORY_FILE,
@@ -532,15 +508,23 @@ impl Folder {
         delete(&file, &joined(&self.path, name)).map(|()| true)
     }
 
-    pub fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
+    pub(super) fn folder_to_delete(&self, name: &OsStr) -> io::Result<Self> {
+        self.only_a_real_folder(
+            name,
+            &Opening {
+                access: DELETE | TO_LIST,
+                share: SHARED_WITH_ALL,
+                disposition: FILE_OPEN,
+                options: FILE_OPEN_FOR_BACKUP_INTENT,
+            },
+        )
+    }
+
+    pub(super) fn delete_emptied(&self, folder: &Self) -> io::Result<()> {
         delete(&folder.handle, &folder.path)
     }
 
-    pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
-        let folder = Self {
-            handle: folder.handle.try_clone()?,
-            path: folder.path.clone(),
-        };
+    pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
         folder.delete_with_what_it_holds(None, false, ANY_ROOM)
     }
 

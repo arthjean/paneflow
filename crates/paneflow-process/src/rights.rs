@@ -271,6 +271,88 @@ impl Descriptor {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+const ORDINARY_RUN: &str = "PANEFLOW_TEST_RUNS_WITH_ORDINARY_RIGHTS";
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn ran_with_ordinary_rights<R>(test: impl FnOnce() -> R) -> io::Result<bool> {
+    let proof = std::env::var_os(ORDINARY_RUN);
+    match (kept_by_this_process()?, proof) {
+        (None, None) => Ok(false),
+        (None, Some(proof)) => std::fs::write(proof, "").map(|()| false),
+        (Some(kept), Some(_)) => Err(io::Error::other(kept.to_string())),
+        (Some(_), None) => run_again_with_ordinary_rights(test).map(|()| true),
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn run_again_with_ordinary_rights<R>(test: impl FnOnce() -> R) -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessAsUserW, GetExitCodeProcess, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+        INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+    };
+
+    let path = std::any::type_name_of_val(&test);
+    let name = path.split_once("::").map_or(path, |(_, name)| name);
+    let proof = std::env::temp_dir().join(format!("ordinary-rights-{}", std::process::id()));
+    let mut line = wide(&format!(
+        "\"{}\" --exact \"{name}\" --nocapture --include-ignored",
+        std::env::current_exe()?.display()
+    ));
+    let mut environment: Vec<u16> = std::env::vars_os()
+        .chain([(ORDINARY_RUN.into(), proof.clone().into())])
+        .flat_map(|(key, value)| {
+            let mut entry: Vec<u16> = key.encode_wide().collect();
+            entry.push(u16::from(b'='));
+            entry.extend(value.encode_wide().chain([0]));
+            entry
+        })
+        .collect();
+    environment.push(0);
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESTDHANDLES,
+        hStdInput: io::stdin().as_raw_handle(),
+        hStdOutput: io::stdout().as_raw_handle(),
+        hStdError: io::stderr().as_raw_handle(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    let token = ordinary_token()?;
+    let mut started: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        CreateProcessAsUserW(
+            token.as_raw_handle(),
+            null(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
+            null(),
+            &startup,
+            &mut started,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    drop(unsafe { OwnedHandle::from_raw_handle(started.hThread) });
+    let process = unsafe { OwnedHandle::from_raw_handle(started.hProcess) };
+    let mut code = u32::MAX;
+    let ended = unsafe {
+        WaitForSingleObject(process.as_raw_handle(), INFINITE) == 0
+            && GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0
+    };
+    let ran = std::fs::remove_file(&proof).is_ok();
+    if ended && ran && code == 0 {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{name} with ordinary rights: exit code {code}, started: {ran}"
+    )))
+}
+
 fn own_token(access: u32) -> io::Result<OwnedHandle> {
     token_of(unsafe { GetCurrentProcess() }, access)
 }

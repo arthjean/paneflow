@@ -310,10 +310,13 @@ mod tests {
             (InterfaceStyle::Classic, true, false, true, false),
         ] {
             pane.update(cx, |pane, _| {
-                pane.0.style = style;
-                pane.0.glass = glass;
-                pane.0.light = light;
-                pane.0.floating = floating;
+                pane.0 = PaneAppearance {
+                    style,
+                    glass,
+                    light,
+                    floating,
+                    ..pane.0
+                };
             });
             let expected = linear_gradient(
                 180.,

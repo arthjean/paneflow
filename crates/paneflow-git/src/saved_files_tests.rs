@@ -1156,6 +1156,43 @@ fn removals_in_the_same_second_each_keep_their_snapshot() {
 }
 
 #[test]
+fn a_worktree_deep_in_the_disk_is_saved_and_comes_back() {
+    const DEEP: usize = 120;
+    const ROOM_FOR_A_REFERENCE: usize = 90;
+
+    let mut bench = Bench::with(&[("a.txt", "a\n")]);
+    let taken = bench.dir.path().as_os_str().len() + "/repo".len();
+    let deep = bench.at(&"d".repeat(DEEP.saturating_sub(taken).max(1)));
+    std::fs::create_dir(&deep).unwrap();
+    std::fs::rename(&bench.repo, deep.join("repo")).unwrap();
+    bench.repo = deep.join("repo");
+    let branch = format!("feat/{}", "long-".repeat(12));
+    for detached in [true, false] {
+        let made = worktree::create_branch_checkout(&bench.repo, &branch, None).unwrap();
+        if detached {
+            fixture::run(&made.path, &["checkout", "-q", "--detach"]);
+        }
+        write(&made.path, "a.txt", "edited\n");
+
+        let snapshot = bench.remove(&made.path).expect("the changes are saved");
+
+        assert_eq!(snapshot.path, made.path);
+        assert!(
+            snapshot.reference.len() <= ROOM_FOR_A_REFERENCE,
+            "{}",
+            snapshot.reference
+        );
+        let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+        assert_eq!(read(&restored, "a.txt"), "edited\n");
+        fixture::run(
+            &bench.repo,
+            &["worktree", "remove", "--force", &restored.to_string_lossy()],
+        );
+        fixture::run(&bench.repo, &["branch", "-D", "-q", &branch]);
+    }
+}
+
+#[test]
 fn a_snapshot_is_deleted_only_while_its_reference_names_it() {
     let bench = Bench::with(&[("a.txt", "a\n")]);
     let checkout = bench.checkout();

@@ -38,6 +38,18 @@ impl ParentLink {
     }
 }
 
+#[cfg(windows)]
+impl crate::WindowsProcessEntry {
+    pub fn is_child_of(&self, parent: Lifetime) -> bool {
+        ParentLink {
+            pid: self.pid,
+            parent_pid: self.parent_pid,
+            started_at: self.started_at,
+        }
+        .is_child_of(parent)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

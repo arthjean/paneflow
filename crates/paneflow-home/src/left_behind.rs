@@ -525,7 +525,7 @@ mod system {
     }
 
     pub(super) fn running_programs() -> Vec<Lifetime> {
-        paneflow_peer::windows_processes()
+        crate::process_list::windows_processes()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|listed| {
@@ -640,7 +640,7 @@ mod system {
             return Ok(Vec::new());
         }
         let mut running = Vec::new();
-        for listed in paneflow_peer::windows_processes()? {
+        for listed in crate::process_list::windows_processes()? {
             let opened = unsafe { OpenProcess(READ_CONTROL, 0, listed.pid) };
             if opened.is_null() {
                 continue;
@@ -1026,11 +1026,13 @@ mod tests {
     fn start_relay_in(folder: &Path, session: &str) {
         use std::os::windows::ffi::OsStrExt as _;
         use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-        use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, HANDLE, LocalFree};
         use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
         use windows_sys::Win32::Security::{
-            CreateRestrictedToken, GetTokenInformation, PSID, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS,
-            TOKEN_GROUPS, TOKEN_USER, TokenLogonSid, TokenUser, WRITE_RESTRICTED,
+            ACL, ACL_REVISION, AddAccessAllowedAce, CreateRestrictedToken, CreateWellKnownSid,
+            GetTokenInformation, InitializeAcl, PSID, SID_AND_ATTRIBUTES, SetTokenInformation,
+            TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TOKEN_USER, TokenDefaultDacl,
+            TokenLogonSid, TokenUser, WRITE_RESTRICTED, WinLocalSystemSid,
         };
         use windows_sys::Win32::System::Threading::{
             CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken,
@@ -1093,6 +1095,41 @@ mod tests {
         };
         assert_ne!(created, 0, "{}", io::Error::last_os_error());
         let restricted = unsafe { OwnedHandle::from_raw_handle(restricted) };
+        let mut system = [0_u64; 16];
+        let mut size = size_of_val(&system) as u32;
+        let known = unsafe {
+            CreateWellKnownSid(
+                WinLocalSystemSid,
+                std::ptr::null_mut(),
+                system.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        assert_ne!(known, 0, "{}", io::Error::last_os_error());
+        let mut access = [0_u64; 64];
+        let default = TOKEN_DEFAULT_DACL {
+            DefaultDacl: access.as_mut_ptr().cast::<ACL>(),
+        };
+        let opened_to_itself = unsafe {
+            InitializeAcl(
+                default.DefaultDacl,
+                size_of_val(&access) as u32,
+                ACL_REVISION,
+            ) != 0
+                && [user, system.as_mut_ptr().cast(), sids[1].Sid]
+                    .into_iter()
+                    .all(|sid| {
+                        AddAccessAllowedAce(default.DefaultDacl, ACL_REVISION, GENERIC_ALL, sid)
+                            != 0
+                    })
+                && SetTokenInformation(
+                    restricted.as_raw_handle(),
+                    TokenDefaultDacl,
+                    (&raw const default).cast(),
+                    size_of_val(&default) as u32,
+                ) != 0
+        };
+        assert!(opened_to_itself, "{}", io::Error::last_os_error());
         for sid in sids {
             unsafe { LocalFree(sid.Sid) };
         }

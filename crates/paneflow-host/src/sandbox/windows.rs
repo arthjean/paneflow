@@ -622,6 +622,13 @@ mod tests {
 
     #[test]
     fn a_folder_its_user_may_only_modify_opens_to_the_sandbox_whatever_it_holds() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_folder_its_user_may_only_modify_opens_to_the_sandbox_whatever_it_holds,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("app");
         let (inside, closed) = (folder.join("inside"), folder.join("closed"));

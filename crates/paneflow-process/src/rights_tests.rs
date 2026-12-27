@@ -142,7 +142,35 @@ fn a_token_that_kept_a_privilege_is_told_apart() {
 }
 
 #[test]
+fn a_test_goes_on_in_a_second_program_that_has_ordinary_rights() {
+    if std::env::var_os(ORDINARY_RUN).is_none() {
+        run_again_with_ordinary_rights(a_test_goes_on_in_a_second_program_that_has_ordinary_rights)
+            .unwrap();
+        return;
+    }
+    assert!(!ran_with_ordinary_rights(|| ()).unwrap());
+    assert_eq!(kept_by_this_process().unwrap(), None);
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn fail_with_ordinary_rights() {
+    assert!(std::env::var_os(ORDINARY_RUN).is_none());
+}
+
+#[test]
+fn a_failure_in_the_second_program_is_told() {
+    let told = run_again_with_ordinary_rights(fail_with_ordinary_rights).unwrap_err();
+    assert!(told.to_string().contains("exit code 101"), "{told}");
+}
+
+#[test]
 fn a_process_closed_to_its_user_opens_to_be_identified_and_no_further() {
+    if ran_with_ordinary_rights(a_process_closed_to_its_user_opens_to_be_identified_and_no_further)
+        .unwrap()
+    {
+        return;
+    }
     let (process, pid) = started_with("ping.exe -n 30 127.0.0.1", None, Some("D:P(A;;GA;;;SY)"));
     let opened = |access| {
         let handle = unsafe { OpenProcess(access, 0, pid) };

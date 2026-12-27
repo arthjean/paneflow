@@ -9,12 +9,21 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return (unsafe { GetLastError() } == ERROR_ACCESS_DENIED)
-            .then(|| crate::process_list::listed_start_time(pid))
+            .then(|| listed_start_time(pid))
             .flatten();
     }
     let created = crate::windows::creation_time(handle);
     unsafe { CloseHandle(handle) };
     created
+}
+
+#[cfg(windows)]
+fn listed_start_time(pid: u32) -> Option<u64> {
+    crate::windows_processes()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.pid == pid)?
+        .started_at
 }
 
 #[cfg(target_os = "linux")]

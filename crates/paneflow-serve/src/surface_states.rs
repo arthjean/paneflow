@@ -103,8 +103,10 @@ fn remove(parent: &Folder, name: &OsStr) {
 fn open_child(parent: &Folder, name: &OsStr, create: bool) -> io::Result<Folder> {
     match parent.folder_on_same_mount(name) {
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-            parent.make_private_folder_if_missing(name)?;
-            parent.folder_on_same_mount(name)
+            match parent.new_private_folder(name) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+                _ => parent.folder_on_same_mount(name),
+            }
         }
         opened => opened,
     }

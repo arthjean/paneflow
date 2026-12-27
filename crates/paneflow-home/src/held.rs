@@ -72,15 +72,29 @@ impl Folder {
         })
     }
 
-    pub fn folder_made_if_missing(&self, name: &OsStr) -> io::Result<Self> {
-        for _ in 0..MOST_TRIES {
-            match self.folder(name) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                opened => return opened,
-            }
-            self.make_folder_if_missing(name)?;
+    pub fn identity(&self) -> io::Result<FolderIdentity> {
+        FolderIdentity::of_opened(&self.handle).map_err(|error| failed(self.path(), &error))
+    }
+
+    pub fn delete_known_if_empty(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {
+        self.known_to_delete(name, known)?
+            .map_or(Ok(()), |folder| self.delete_emptied(&folder))
+    }
+
+    pub fn delete_known_whole(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {
+        self.known_to_delete(name, known)?
+            .map_or(Ok(()), |folder| self.delete_opened_whole(folder))
+    }
+
+    fn known_to_delete(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<Option<Self>> {
+        let folder = match self.folder_to_delete(name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            opened => opened?,
+        };
+        if folder.identity()? != *known {
+            return Err(replaced(folder.path()));
         }
-        Err(changed(&joined(self.path(), name)))
+        Ok(Some(folder))
     }
 
     pub fn folder_or_new(&self, name: &OsStr) -> io::Result<(Self, bool)> {
@@ -249,7 +263,6 @@ mod tests {
         assert!(folder.folder(link).is_err());
         assert!(folder.folder_or_new(link).is_err());
         assert!(folder.new_folder(link).is_err());
-        assert!(folder.folder_made_if_missing(link).is_err());
         assert!(folder.new_file(link, b"written").is_err());
         assert!(folder.read(link, 10).is_err());
 
@@ -523,7 +536,8 @@ mod tests {
             let (folder, to) = (real.join(into), moved.clone());
             let act = move |path: &Path| {
                 if path.parent() == Some(&folder) && aside.exists() {
-                    std::fs::rename(&aside, &to).unwrap();
+                    std::fs::copy(&aside, &to).unwrap();
+                    std::fs::remove_file(&aside).unwrap();
                 }
             };
 
@@ -532,6 +546,59 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::DirectoryNotEmpty, "{into}");
             assert_eq!(std::fs::read(&moved).unwrap(), b"kept", "{into}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_folder_held_open_lets_others_move_files_into_it_on_every_windows() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            SYNCHRONIZE,
+        };
+
+        let (_dir, real) = real_folder();
+        let parent = Folder::at(&real).unwrap();
+        for held in [
+            parent.new_folder(OsStr::new("new")).unwrap(),
+            parent.new_hidden_folder(OsStr::new("hidden")).unwrap(),
+            parent.folder_or_new(OsStr::new("either")).unwrap().0,
+        ] {
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE | SYNCHRONIZE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(held.path())
+                .expect("the way a rename opens the folder it moves a file into before Windows 11");
+        }
+    }
+
+    #[test]
+    fn only_the_folder_that_was_made_is_deleted() {
+        let (_dir, real) = real_folder();
+        let parent = Folder::at(&real).unwrap();
+        let name = OsStr::new("made");
+        let made = parent.new_folder(name).unwrap();
+        let known = made.identity().unwrap();
+        drop(made);
+        std::fs::write(real.join("made/file"), "kept").unwrap();
+        let full = parent.delete_known_if_empty(name, &known).unwrap_err();
+        assert_eq!(full.kind(), io::ErrorKind::DirectoryNotEmpty);
+
+        std::fs::rename(real.join("made"), real.join("aside")).unwrap();
+        plant_files_in(&real.join("made"));
+        assert!(parent.delete_known_whole(name, &known).is_err());
+        assert!(real.join("made").join(FILES[0]).exists());
+        std::fs::remove_dir_all(real.join("made")).unwrap();
+        std::fs::create_dir(real.join("made")).unwrap();
+        assert!(parent.delete_known_if_empty(name, &known).is_err());
+        assert!(real.join("made").exists());
+
+        std::fs::remove_dir(real.join("made")).unwrap();
+        parent.delete_known_whole(name, &known).unwrap();
+        std::fs::rename(real.join("aside"), real.join("made")).unwrap();
+        parent.delete_known_whole(name, &known).unwrap();
+        assert!(is_empty(&real));
     }
 
     #[test]

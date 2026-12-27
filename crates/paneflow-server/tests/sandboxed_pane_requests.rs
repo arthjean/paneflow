@@ -1517,6 +1517,13 @@ fn a_program_that_carries_only_the_sid_of_the_folder_keeps_it_closed() {
 #[cfg(windows)]
 #[test]
 fn a_hidden_process_of_a_sandboxed_pane_keeps_the_folder_closed() {
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        a_hidden_process_of_a_sandboxed_pane_keeps_the_folder_closed,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let helper = child::name(beat_from_a_hidden_process);
     the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
 }

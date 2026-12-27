@@ -390,11 +390,18 @@ mod tests {
                 }
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "the folder stays open: {:#?}",
+                    "the folder stays open, kept by {:?}: {:#?}",
+                    self.program_that_may_be_left(),
                     self.rights()
                 );
                 std::thread::sleep(Duration::from_millis(50));
             }
+        }
+
+        fn program_that_may_be_left(&self) -> std::io::Result<Option<paneflow_home::Program>> {
+            let sid = reopen(&self.at("app")).unwrap().sid().to_string();
+            let none_known = paneflow_home::EarlierPrograms::parse("");
+            paneflow_home::program_of_a_sandboxed_folder(&self.at("home"), &sid, &none_known)
         }
 
         fn is_marked(&self, home: &str) -> bool {
@@ -467,6 +474,13 @@ mod tests {
 
     #[test]
     fn a_closed_folder_has_the_rights_it_had_before_whatever_they_were() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_closed_folder_has_the_rights_it_had_before_whatever_they_were,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let set_ups: [&[(&str, &str)]; 19] = [
             &[],
             &[("app", "D:P(A;OICI;0x1301bf;;;USER)")],
@@ -716,6 +730,13 @@ mod tests {
 
     #[test]
     fn a_folder_an_earlier_version_left_open_is_closed() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_folder_an_earlier_version_left_open_is_closed,
+        )
+        .unwrap()
+        {
+            return;
+        }
         let bench = Bench::new();
         paneflow_home::record_sandboxed_folder(&bench.at("home"), &bench.at("app")).unwrap();
         let sid = reopen(&bench.at("app")).unwrap().sid().to_string();

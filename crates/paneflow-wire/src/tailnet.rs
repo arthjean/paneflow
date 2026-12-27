@@ -294,9 +294,20 @@ mod tests {
             Device {
                 id: "phone".into(),
                 name: Some("phone.lab.ts.net".into()),
+                tags: vec!["tag:test".into()],
+                ..Device::default()
+            }
+        );
+        assert_eq!(
+            device(json!({
+                "Node": {"StableID": "phone", "User": 42, "Addresses": []},
+                "UserProfile": {"ID": 42, "LoginName": "me@example.com"},
+            })),
+            Device {
+                id: "phone".into(),
                 user_id: "42".into(),
                 login_name: Some("me@example.com".into()),
-                tags: vec!["tag:test".into()],
+                ..Device::default()
             }
         );
         assert_eq!(

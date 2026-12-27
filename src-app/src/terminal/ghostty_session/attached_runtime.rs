@@ -9205,16 +9205,19 @@ paneflow.bind('y','broken')
     fn print_then_wait(shell: &HostedShell, output: &str) -> Vec<String> {
         #[cfg(windows)]
         let (name, script) = {
+            const SMALLER_THAN_THE_BUFFER_OF_COPY: usize = 32 * 1024;
             let mut parts = vec![String::new()];
             for line in output.split_inclusive('\n') {
-                if parts.last().expect("a part").len() + line.len() > 512 * 1024 {
+                if parts.last().expect("a part").len() + line.len()
+                    > SMALLER_THAN_THE_BUFFER_OF_COPY
+                {
                     parts.push(String::new());
                 }
                 parts.last_mut().expect("a part").push_str(line);
             }
             let copies: Vec<String> = parts.iter().map(|part| shell.writes(&[part])).collect();
             let script = format!(
-                "@echo off\r\n{}\r\nset /p _=LAST_LINE\r\n",
+                "@echo off\r\ncls\r\n{}\r\nset /p _=LAST_LINE\r\n",
                 copies.join("\r\n")
             );
             (".\\print.cmd", script)

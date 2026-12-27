@@ -577,6 +577,11 @@ impl CommandBuilder {
 }
 
 #[cfg(windows)]
+fn is_there_and_no_folder(path: &Path) -> bool {
+    path.exists() && !path.is_dir()
+}
+
+#[cfg(windows)]
 impl CommandBuilder {
     fn search_path(&self, exe: &OsStr) -> OsString {
         if let Some(path) = self.get_env("PATH") {
@@ -584,7 +589,7 @@ impl CommandBuilder {
             for path in std::env::split_paths(&path) {
                 // Check for exactly the user's string in this path dir
                 let candidate = path.join(&exe);
-                if candidate.exists() {
+                if is_there_and_no_folder(&candidate) {
                     return candidate.into_os_string();
                 }
 
@@ -596,7 +601,7 @@ impl CommandBuilder {
                     // doesn't want that
                     let ext = ext.to_str().expect("PATHEXT entries must be utf8");
                     let path = path.join(&exe).with_extension(&ext[1..]);
-                    if path.exists() {
+                    if is_there_and_no_folder(&path) {
                         return path.into_os_string();
                     }
                 }

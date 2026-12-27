@@ -89,7 +89,11 @@ fn apple_diagnostics_report_local_readability_without_altering_files() {
                 .is_some_and(|text| !text.is_empty())
         );
     }
-    let oversized = call(grant, json!({"files":vec![json!({"path":file}); 257]}));
+    let too_many = home.path().join("too-many.json");
+    let files = json!({"files":vec![json!({"path":file}); 257]});
+    std::fs::write(&too_many, files.to_string()).unwrap();
+    let too_many = format!("@{}", too_many.display());
+    let oversized = paneflow(home.path(), &["api", "call", grant, "--args", &too_many]);
     assert_eq!(oversized.status.code(), Some(1));
     assert!(stderr(&oversized).contains("256"));
     assert_eq!(std::fs::read(&file).unwrap(), b"sample");

@@ -269,6 +269,8 @@ pub fn created_at(worktree_path: &Path) -> Option<SystemTime> {
 
 const SNAPSHOT_NAMES_TO_TRY: usize = 50;
 
+const LONGEST_SNAPSHOT_LABEL: usize = 48;
+
 const PARENTS_AT_ONCE: usize = 100;
 
 const SNAPSHOT_REF_PREFIX: &str = "refs/paneflow/snapshots/";
@@ -675,10 +677,15 @@ fn snapshot_worktree(
         return Ok(None);
     }
     let taken_at = unix_now();
-    let label = branch
-        .as_deref()
-        .map(branch_slug_or_default)
-        .unwrap_or_else(|| branch_slug_or_default(&recorded_path.to_string_lossy()));
+    let named_after = branch.as_deref().map_or_else(
+        || {
+            let folder = recorded_path.file_name().unwrap_or_default();
+            folder.to_string_lossy()
+        },
+        Into::into,
+    );
+    let mut label = branch_slug_or_default(&named_after);
+    label.truncate(LONGEST_SNAPSHOT_LABEL);
     let message = format!(
         "Paneflow snapshot of {}\n\nPaneflow-Path: {}\nPaneflow-Branch: {}\nPaneflow-Head: {head}\nPaneflow-Taken-At: {taken_at}\n",
         branch.as_deref().unwrap_or("detached HEAD"),

@@ -1311,6 +1311,13 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_this_account_cannot_open_and_what_it_started_still_count_in_the_pane() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_program_this_account_cannot_open_and_what_it_started_still_count_in_the_pane,
+        )
+        .unwrap()
+        {
+            return;
+        }
         use std::io::Write;
         use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
         let mut program = std::process::Command::new("cmd.exe")

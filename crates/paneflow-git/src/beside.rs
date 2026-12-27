@@ -1148,19 +1148,17 @@ fn folder_holding(
     let mut at = Rc::clone(from);
     for name in names {
         let (folder, is_new) = at.folder_or_new(OsStr::new(name))?;
-        let folder = Rc::new(folder);
         if is_new {
-            let (parent, made) = (Rc::clone(&at), Rc::clone(&folder));
-            undo.with(move || {
-                if made.names().is_ok_and(|names| !names.is_empty()) {
-                    return Ok(());
+            let (parent, name) = (Rc::clone(&at), OsString::from(name));
+            let made = folder.identity()?;
+            undo.with(move || match parent.delete_known_if_empty(&name, &made) {
+                Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => {
+                    Err(format!("an empty folder is left ({error})"))
                 }
-                parent
-                    .delete_if_empty(&made)
-                    .map_err(|error| format!("an empty folder is left ({error})"))
+                _ => Ok(()),
             });
         }
-        at = folder;
+        at = Rc::new(folder);
     }
     Ok(at)
 }
@@ -1311,19 +1309,19 @@ fn register(
         }
         match worktrees.new_folder(&name) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
-            made => Some(made),
+            made => Some(made.and_then(|made| Ok((made.identity()?, name, made)))),
         }
     });
-    let registered = made
+    let (made, name, registered) = made
         .ok_or("too many worktrees have this name")?
-        .map(Rc::new)
         .map_err(|error| error.to_string())?;
-    let made = Rc::clone(&registered);
+    let registered = Rc::new(registered);
+    let place = registered.path().to_path_buf();
     undo.with(move || {
         retry_while_held(DELETE_ATTEMPTS, DELETE_RETRY_DELAY, || {
             worktrees
-                .delete_whole(&made)
-                .map_err(|error| format!("{} is left ({error})", shown(made.path())))
+                .delete_known_whole(&name, &made)
+                .map_err(|error| format!("{} is left ({error})", shown(&place)))
         })
     });
     a_step_is_done();

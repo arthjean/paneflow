@@ -3675,12 +3675,9 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
     let shown_by_the_server = || {
         let view = call(&home, "workspace.view", json!({"workspace_id": workspace}));
         let bounds = &view["tabs"][0]["floating"][0]["bounds"];
-        ["x", "y", "width", "height"].map(|part| bounds[part].as_f64().expect("a share"))
+        serde_json::from_value::<paneflow_layout::Bounds>(bounds.clone()).expect("the shares")
     };
     let saved_by_the_server = || server_view(&home).state.workspaces[0].tabs[0].floating[0].bounds;
-    let share = |bounds: paneflow_layout::Bounds| {
-        [bounds.x, bounds.y, bounds.width, bounds.height].map(f64::from)
-    };
     let sent = changes_sent(&mut rig).len();
     for step in 1..=6 {
         std::thread::sleep(Duration::from_millis(40));
@@ -3690,7 +3687,7 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
     }
     pump(&mut rig, "the server showing the drag", settled);
     let live = shown_by_the_server();
-    assert!(live[0] > f64::from(layer.bounds.x), "{live:?}");
+    assert!(live.x > layer.bounds.x, "{live:?}");
     assert_eq!(saved_by_the_server(), layer.bounds, "a drag saves nothing");
     rig.cx
         .simulate_mouse_up(grab + by, gpui::MouseButton::Left, none);
@@ -3699,7 +3696,7 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
     let commits = changes.iter().filter(|change| *change == "place_layer");
     assert_eq!(commits.count(), 1, "{changes:?}");
     let moved = saved_by_the_server();
-    assert_eq!(shown_by_the_server(), share(moved));
+    assert_eq!(shown_by_the_server(), moved);
 
     std::thread::sleep(Duration::from_millis(250));
     rig.act(|_, window, _| window.refresh());
@@ -3719,11 +3716,11 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
         );
     }
     pump(&mut rig, "the server showing the resize", settled);
-    assert!(shown_by_the_server()[2] < f64::from(moved.width));
+    assert!(shown_by_the_server().width < moved.width);
     assert_eq!(saved_by_the_server(), moved, "a resize saves nothing");
     rig.act(|app, _, cx| assert!(app.cancel_floating_drag(cx)));
     assert_converged(&mut rig, &home);
-    assert_eq!(shown_by_the_server(), share(moved), "a canceled resize");
+    assert_eq!(shown_by_the_server(), moved, "a canceled resize");
     let changes = changes_since(&mut rig, sent);
     assert!(!changes.contains(&"place_layer".to_string()), "{changes:?}");
     rig.cx

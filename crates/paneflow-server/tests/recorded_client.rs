@@ -784,6 +784,7 @@ fn recorded_stage() -> Stage {
     let config = json!({
         "default_shell": shell,
         "shell_integration": false,
+        "terminal": {"program_resume": {"accept_elevated": true}},
         "server": {"pairing": {"listen": ["127.0.0.1:0"]}},
     });
     std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();

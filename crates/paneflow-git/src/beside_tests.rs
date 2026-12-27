@@ -1586,3 +1586,30 @@ fn a_leftover_is_refused_with_how_to_clear_it_and_no_name_in_a_command() {
     let again = worktree::prepare_branch_checkout(&repo, "feat/planted").unwrap();
     assert!(again.created);
 }
+
+#[test]
+fn two_worktrees_are_created_at_once_beside_a_pane_in_a_repository_without_any() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let _pane = open_a_pane_in(&bench, &repo);
+    let worktrees = repo.join(".git/worktrees");
+    assert!(!worktrees.exists());
+    let second = Rc::new(RefCell::new(None));
+    let first = {
+        let (repo, second) = (repo.clone(), Rc::clone(&second));
+        let _meanwhile = PaneAtWork::on(move |moment| {
+            if moment == Moment::BetweenSteps && worktrees.exists() && second.borrow().is_none() {
+                let repo = repo.clone();
+                let made = std::thread::spawn(move || {
+                    worktree::create_branch_checkout(&repo, "feat/second", None)
+                });
+                *second.borrow_mut() = Some(made.join().unwrap());
+            }
+        });
+        worktree::create_branch_checkout(&bench.at("repo"), "feat/first", None)
+    };
+    let second = second.take().expect("the second creation ran");
+    assert!(first.is_ok(), "{first:?}");
+    assert!(second.is_ok(), "{second:?}");
+}

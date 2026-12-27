@@ -67,6 +67,10 @@ fn screen_of(test: &str, role: &str) -> Vec<String> {
     spec.shell = std::env::current_exe().unwrap().display().to_string();
     spec.args = arguments(test);
     spec.env.insert(PROGRAM.into(), role.into());
+    screen_shown_by(spec)
+}
+
+fn screen_shown_by(spec: SpawnSpec) -> Vec<String> {
     let runtime = SessionRuntime::spawn(
         spec,
         paneflow_config::schema::SessionGeneration::FIRST,
@@ -111,6 +115,24 @@ fn text_placed_after_an_image_lands_below_it() {
     let row = |text: &str| screen.iter().position(|line| line.contains(text));
     let above = row("[above]").unwrap();
     assert_eq!(row("[below]"), Some(above + 1 + IMAGE_ROWS), "{screen:?}");
+}
+
+#[test]
+fn a_folder_on_the_path_named_like_a_program_never_hides_the_program() {
+    let folders = tempfile::tempdir().unwrap();
+    for named_like_it in ["bare/cmd", "whole/cmd.exe"] {
+        std::fs::create_dir_all(folders.path().join(named_like_it)).unwrap();
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let first = ["bare", "whole"].map(|folder| folders.path().join(folder));
+    let path = std::env::join_paths(first.into_iter().chain(std::env::split_paths(&path)));
+    let mut spec = crate::runtime::tests::echo_shell_spec(80, 24);
+    spec.shell = "cmd".into();
+    spec.args = ["/d", "/c", "echo started[end]"].map(str::to_owned).into();
+    let path = path.unwrap().into_string().unwrap();
+    spec.env.insert("PATH".into(), path);
+
+    assert_eq!(screen_shown_by(spec)[0], "started[end]");
 }
 
 #[test]

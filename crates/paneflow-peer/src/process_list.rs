@@ -7,8 +7,6 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
 };
 
-use crate::{Lifetime, ParentLink};
-
 const FIRST_ROOM: usize = 512 * 1024;
 const SPARE_ROOM: usize = 64 * 1024;
 
@@ -18,17 +16,6 @@ pub struct WindowsProcessEntry {
     pub parent_pid: u32,
     pub started_at: Option<u64>,
     pub name: String,
-}
-
-impl WindowsProcessEntry {
-    pub fn is_child_of(&self, parent: Lifetime) -> bool {
-        ParentLink {
-            pid: self.pid,
-            parent_pid: self.parent_pid,
-            started_at: self.started_at,
-        }
-        .is_child_of(parent)
-    }
 }
 
 #[repr(C)]
@@ -107,12 +94,4 @@ pub fn windows_processes() -> io::Result<Vec<WindowsProcessEntry>> {
         }
         at = unsafe { at.add(listed.next_entry_offset as usize) };
     }
-}
-
-pub(crate) fn listed_start_time(pid: u32) -> Option<u64> {
-    windows_processes()
-        .ok()?
-        .into_iter()
-        .find(|entry| entry.pid == pid)?
-        .started_at
 }

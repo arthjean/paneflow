@@ -63,6 +63,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+paneflow-process = { workspace = true, features = ["test-support"] }
 widestring.workspace = true
 windows-sys = { version = "0.59", features = [
     "Wdk_System_SystemInformation",

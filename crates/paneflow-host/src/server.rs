@@ -5243,10 +5243,43 @@ pub(crate) mod tests {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+            ConvertSecurityDescriptorToStringSecurityDescriptorW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
             SE_KERNEL_OBJECT,
         };
         use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        fn written(descriptor: PSECURITY_DESCRIPTOR) -> String {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            let converted = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_ne!(converted, 0);
+            let written = unsafe { widestring::U16CStr::from_ptr_str(text) }.to_string_lossy();
+            unsafe {
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+            }
+            written
+        }
+
+        fn trustees(sddl: &str) -> Vec<&str> {
+            let entries = sddl.split('(').skip(1);
+            entries
+                .map(|entry| {
+                    let fields: Vec<&str> = entry.trim_end_matches(')').split(';').collect();
+                    assert_eq!(fields.len(), 6, "{sddl}");
+                    assert_eq!(fields[0], "A", "{sddl}");
+                    fields[5]
+                })
+                .collect()
+        }
 
         let (_home, _host, server) = start();
         let pipe =
@@ -5266,35 +5299,25 @@ pub(crate) mod tests {
             )
         };
         assert_eq!(read, 0, "GetSecurityInfo failed with {read}");
-        let mut text: *mut u16 = std::ptr::null_mut();
-        let converted = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
+        let sddl = written(descriptor);
+        let user = crate::sandbox::current_user_sid().unwrap();
+        let mut only_the_user: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let expected = widestring::U16CString::from_str(format!("D:(A;;GA;;;{user})")).unwrap();
+        let parsed = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                expected.as_ptr(),
                 SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
+                &mut only_the_user,
                 std::ptr::null_mut(),
             )
         };
-        assert_ne!(converted, 0);
-        let sddl = unsafe { widestring::U16CStr::from_ptr_str(text) }.to_string_lossy();
-        unsafe {
-            LocalFree(text.cast());
-            LocalFree(descriptor);
-        }
-        let user = crate::sandbox::current_user_sid().unwrap();
-        let aces: Vec<&str> = sddl
-            .split('(')
-            .skip(1)
-            .map(|ace| ace.trim_end_matches(')'))
-            .collect();
-        assert!(!aces.is_empty(), "the pipe has no ACE: {sddl}");
-        for ace in &aces {
-            let fields: Vec<&str> = ace.split(';').collect();
-            assert_eq!(fields.len(), 6, "{sddl}");
-            assert_eq!(fields[0], "A", "{sddl}");
-            assert_eq!(fields[5], user, "a trustee other than the user: {sddl}");
-        }
+        assert_ne!(parsed, 0);
+        let expected = written(only_the_user);
+        assert_eq!(
+            trustees(&sddl),
+            trustees(&expected),
+            "a trustee other than the user: {sddl}"
+        );
         drop(pipe);
         server.stop().unwrap();
     }

@@ -168,7 +168,7 @@ fn make_folder(folder: &Path) -> Result<(), Refusal> {
         }
     };
     while let Some(name) = missing.pop() {
-        held = held.folder_made_if_missing(name)?;
+        held = held.folder_or_new(name)?.0;
     }
     Ok(())
 }

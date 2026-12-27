@@ -2111,6 +2111,14 @@ fn synthetic_ssh_agent(
 
 #[test]
 fn forward_ssh_agent_reuses_the_existing_terminal_address_and_returns_to_the_original_agent() {
+    #[cfg(windows)]
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        forward_ssh_agent_reuses_the_existing_terminal_address_and_returns_to_the_original_agent,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let home = configured_home(json!({}));
     let original_home = tempfile::tempdir().unwrap();
     let forwarded_home = tempfile::tempdir().unwrap();
@@ -2496,6 +2504,14 @@ fn a_session_outside_the_layout_is_listed_read_and_written_by_its_own_id() {
 
 #[test]
 fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
+    #[cfg(windows)]
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        up_with_a_worktree_has_the_server_create_it_with_no_window,
+    )
+    .unwrap()
+    {
+        return;
+    }
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");
     paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);

@@ -571,7 +571,7 @@ mod tests {
             .expect("codex rule");
         assert!(
             codex.spec.starts_with(
-                r#"{"command":["codex","-c","check_for_update_on_startup=false","resume",{"match":"uuid"}],"flags":{"#
+                r#"{"command":["codex","-c","check_for_update_on_startup=false","resume",{"match":"uuid"}],"env":{"CODEX_HOME":"keep"},"flags":{"#
             ),
             "{}",
             codex.spec

@@ -8,6 +8,10 @@ mod left_behind;
 pub mod links;
 mod pane;
 mod places;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../paneflow-peer/src/process_list.rs"]
+mod process_list;
 mod read;
 mod sandboxed;
 mod write;
