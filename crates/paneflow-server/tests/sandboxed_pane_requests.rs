@@ -437,6 +437,10 @@ mod disguise {
         unsafe { LocalFree(descriptor) };
     }
 
+    pub(super) fn close_this_process_to_its_owner() {
+        close_to_its_owner(unsafe { GetCurrentProcess() });
+    }
+
     pub(super) fn close_the_token_to_its_owner() {
         close_to_its_owner(own_token().as_raw_handle());
     }
@@ -476,6 +480,16 @@ fn beat_with_a_hidden_token() {
 fn beat_with_a_token_closed_to_its_owner() {
     if std::env::var_os(BEATING_DIR).is_some() {
         disguise::close_the_token_to_its_owner();
+        beat_until_told_to_end();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "helper subprocess"]
+fn beat_from_a_process_closed_to_its_owner() {
+    if std::env::var_os(BEATING_DIR).is_some() {
+        disguise::close_this_process_to_its_owner();
         beat_until_told_to_end();
     }
 }
@@ -1573,6 +1587,20 @@ fn a_hidden_token_of_a_sandboxed_pane_keeps_the_folder_closed() {
 #[test]
 fn a_token_closed_to_its_owner_keeps_the_folder_of_its_sandboxed_pane_closed() {
     let helper = child::name(beat_with_a_token_closed_to_its_owner);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_process_closed_to_its_owner_keeps_the_folder_of_its_sandboxed_pane_closed() {
+    if paneflow_process::rights::ran_with_ordinary_rights(
+        a_process_closed_to_its_owner_keeps_the_folder_of_its_sandboxed_pane_closed,
+    )
+    .unwrap()
+    {
+        return;
+    }
+    let helper = child::name(beat_from_a_process_closed_to_its_owner);
     the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
 }
 

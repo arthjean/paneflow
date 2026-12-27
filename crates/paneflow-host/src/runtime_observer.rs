@@ -1120,6 +1120,7 @@ mod platform {
                 pid,
                 parent_pid,
                 started_at,
+                session: 1,
                 name: format!("{pid}.exe"),
             };
             let entries = [

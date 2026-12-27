@@ -15,6 +15,7 @@ pub struct WindowsProcessEntry {
     pub pid: u32,
     pub parent_pid: u32,
     pub started_at: Option<u64>,
+    pub session: u32,
     pub name: String,
 }
 
@@ -33,11 +34,15 @@ struct ListedProcess {
     base_priority: i32,
     pid: usize,
     parent_pid: usize,
+    handle_count: u32,
+    session: u32,
 }
 
 const _: () = assert!(std::mem::offset_of!(ListedProcess, create_time) == 32);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::offset_of!(ListedProcess, parent_pid) == 88);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::offset_of!(ListedProcess, session) == 100);
 
 fn read_listing() -> io::Result<Vec<u64>> {
     let mut room = FIRST_ROOM;
@@ -87,6 +92,7 @@ pub fn windows_processes() -> io::Result<Vec<WindowsProcessEntry>> {
             started_at: u64::try_from(listed.create_time)
                 .ok()
                 .filter(|started_at| *started_at != 0),
+            session: listed.session,
             name,
         });
         if listed.next_entry_offset == 0 {

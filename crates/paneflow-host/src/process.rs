@@ -1216,6 +1216,7 @@ pub(crate) mod tests {
             pid: process.pid,
             parent_pid,
             started_at: process.started_at,
+            session: 0,
             name: "wininit.exe".into(),
         }
     }
@@ -1530,6 +1531,7 @@ pub(crate) mod tests {
                 pid: foreign.id(),
                 parent_pid: launcher.id(),
                 started_at: process_start_time(foreign.id()),
+                session: 1,
                 name: "cmd.exe".into(),
             }]),
         );

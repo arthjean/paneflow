@@ -122,7 +122,14 @@ pub(super) fn open_to_the_sandbox(home: &Path, workdir: &Workdir) -> Result<Pres
             write_mark(home, &earlier)?;
             earlier
         }
-        Ok(earlier) => earlier,
+        Ok(mut earlier) => {
+            let mut programs = earlier.programs();
+            if programs.add_own_windows_session() {
+                earlier.earlier_programs = programs.to_string();
+                write_mark(home, &earlier)?;
+            }
+            earlier
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Mark::default().with_programs_running_now()
         }

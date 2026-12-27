@@ -49,9 +49,17 @@ pub(crate) struct Trace {
 const MOST_EARLIER_PROGRAMS: usize = 4096;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EarlierPrograms(Vec<Lifetime>);
+pub struct EarlierPrograms {
+    programs: Vec<Lifetime>,
+    windows_sessions: Vec<u32>,
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const WINDOWS_SESSION_MARK: char = '@';
+
+#[cfg(windows)]
+const WINDOWS_SESSION_OF_SERVICES: u32 = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Lifetime {
     pid: u32,
     started_at: u64,
@@ -61,7 +69,10 @@ impl EarlierPrograms {
     pub fn all_running_now() -> Self {
         let mut running = system::running_programs();
         running.truncate(MOST_EARLIER_PROGRAMS);
-        Self(running)
+        Self {
+            programs: running,
+            windows_sessions: system::own_windows_session().into_iter().collect(),
+        }
     }
 
     pub fn parse(text: &str) -> Self {
@@ -72,7 +83,22 @@ impl EarlierPrograms {
                 started_at: u64::from_str_radix(started_at, 16).ok()?,
             })
         };
-        Self(text.split(',').filter_map(lifetime).collect())
+        let windows_session = |entry: &str| {
+            let session = entry.strip_prefix(WINDOWS_SESSION_MARK)?;
+            u32::from_str_radix(session, 16).ok()
+        };
+        Self {
+            programs: text.split(',').filter_map(lifetime).collect(),
+            windows_sessions: text.split(',').filter_map(windows_session).collect(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn add_own_windows_session(&mut self) -> bool {
+        let new = system::own_windows_session()
+            .filter(|own| !self.is_unknown() && !self.windows_sessions.contains(own));
+        self.windows_sessions.extend(new);
+        new.is_some()
     }
 
     #[cfg(windows)]
@@ -85,22 +111,35 @@ impl EarlierPrograms {
 
     #[cfg(windows)]
     fn is_unknown(&self) -> bool {
-        self.0.is_empty()
+        self.programs.is_empty()
     }
 
     #[cfg(windows)]
     fn include(&self, program: Lifetime) -> bool {
-        self.0.contains(&program)
+        self.programs.contains(&program)
+    }
+
+    #[cfg(windows)]
+    fn may_be_followed_by(&self, program: Lifetime, windows_session: u32) -> bool {
+        let is_one_of_a_pane = match self.windows_sessions.as_slice() {
+            [] => system::own_windows_session() == Some(windows_session),
+            recorded => recorded.contains(&windows_session),
+        };
+        is_one_of_a_pane
+            && windows_session != WINDOWS_SESSION_OF_SERVICES
+            && !self.is_unknown()
+            && !self.include(program)
     }
 }
 
 impl fmt::Display for EarlierPrograms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (at, Lifetime { pid, started_at }) in self.0.iter().enumerate() {
-            let separator = if at == 0 { "" } else { "," };
-            write!(f, "{separator}{pid:x}:{started_at:x}")?;
-        }
-        Ok(())
+        let programs = self.programs.iter();
+        let programs =
+            programs.map(|Lifetime { pid, started_at }| format!("{pid:x}:{started_at:x}"));
+        let sessions = self.windows_sessions.iter();
+        let sessions = sessions.map(|session| format!("{WINDOWS_SESSION_MARK}{session:x}"));
+        f.write_str(&programs.chain(sessions).collect::<Vec<_>>().join(","))
     }
 }
 
@@ -219,6 +258,10 @@ mod system {
         Vec::new()
     }
 
+    pub(super) fn own_windows_session() -> Option<u32> {
+        None
+    }
+
     pub(super) fn programs_left_by(
         _home: &Path,
         traces: &[&Trace],
@@ -311,6 +354,10 @@ mod system {
         Vec::new()
     }
 
+    pub(super) fn own_windows_session() -> Option<u32> {
+        None
+    }
+
     pub(super) fn programs_left_by(
         home: &Path,
         traces: &[&Trace],
@@ -384,14 +431,16 @@ mod system {
         EarlierPrograms, Lifetime, MOST_LISTINGS, Processes, Program, Rights, Trace,
         examine_every_process, too_busy,
     };
+    use std::collections::HashSet;
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
     use std::path::Path;
     use std::rc::Rc;
 
+    use crate::process_list::{WindowsProcessEntry, windows_processes};
     use windows_sys::Win32::Foundation::{
-        CompareObjectHandles, DuplicateHandle, FILETIME, HANDLE, LocalFree, NTSTATUS,
-        RtlNtStatusToDosError, STATUS_NO_MORE_ENTRIES, WAIT_OBJECT_0,
+        CompareObjectHandles, DuplicateHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, LocalFree,
+        NTSTATUS, RtlNtStatusToDosError, STATUS_NO_MORE_ENTRIES, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -401,13 +450,14 @@ mod system {
         TOKEN_GROUPS, TOKEN_QUERY, TokenRestrictedSids,
     };
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::SystemServices::{
         SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-        WaitForSingleObject,
+        GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessTimes, OpenProcess,
+        OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        QueryFullProcessImageNameW, WaitForSingleObject,
     };
 
     const EXAMINED: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
@@ -611,10 +661,14 @@ mod system {
                 },
             },
         };
-        if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+        if has_ended(process) {
             return Process::Ended;
         }
         examined
+    }
+
+    fn has_ended(process: &OwnedHandle) -> bool {
+        unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
     fn name_of(process: &OwnedHandle) -> String {
@@ -640,21 +694,29 @@ mod system {
     }
 
     pub(super) fn running_programs() -> Vec<Lifetime> {
-        crate::process_list::windows_processes()
+        windows_processes()
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|listed| {
-                Some(Lifetime {
-                    pid: listed.pid,
-                    started_at: listed.started_at?,
-                })
-            })
+            .filter_map(|listed| lifetime_of(&listed))
             .collect()
+    }
+
+    pub(super) fn own_windows_session() -> Option<u32> {
+        let mut session = 0;
+        let read = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
+        (read != 0).then_some(session)
     }
 
     struct Sought<'a> {
         sids: Vec<Sid>,
         earlier: &'a EarlierPrograms,
+    }
+
+    fn lifetime_of(listed: &WindowsProcessEntry) -> Option<Lifetime> {
+        Some(Lifetime {
+            pid: listed.pid,
+            started_at: listed.started_at?,
+        })
     }
 
     struct Search<'a> {
@@ -695,6 +757,101 @@ mod system {
             for (program, sought) in self.programs.iter_mut().zip(&self.sought) {
                 if program.is_none() && hidden.may_belong_to(sought) {
                     *program = Some(hidden.program.clone());
+                }
+            }
+        }
+    }
+
+    enum Named {
+        Opened(OwnedHandle),
+        ShowsItsOwner(OwnedHandle),
+        Closed,
+        Ended,
+    }
+
+    fn open_listed(listed: &WindowsProcessEntry) -> Named {
+        let open = |access| {
+            let process = unsafe { OpenProcess(access, 0, listed.pid) };
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { OwnedHandle::from_raw_handle(process) })
+        };
+        if let Ok(process) = open(EXAMINED) {
+            return if start_of(&process) == listed.started_at {
+                Named::Opened(process)
+            } else {
+                Named::Ended
+            };
+        }
+        match open(READ_CONTROL) {
+            Ok(process) => Named::ShowsItsOwner(process),
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Named::Closed,
+            Err(_) => Named::Ended,
+        }
+    }
+
+    impl Search<'_> {
+        fn examine_every_listed_process(&mut self) -> io::Result<()> {
+            let mut examined = HashSet::new();
+            let mut closed_before = HashSet::new();
+            for _ in 0..MOST_LISTINGS {
+                let mut closed = HashSet::new();
+                let mut must_look_again = false;
+                for listed in windows_processes()?.into_iter().rev() {
+                    let Some(lifetime) = lifetime_of(&listed) else {
+                        continue;
+                    };
+                    let session = listed.session;
+                    if examined.contains(&lifetime) || !self.may_be_left(lifetime, session) {
+                        continue;
+                    }
+                    match open_listed(&listed) {
+                        Named::Opened(process) => {
+                            self.examine(&process);
+                            examined.insert(lifetime);
+                            must_look_again |= has_ended(&process);
+                        }
+                        Named::ShowsItsOwner(process) => {
+                            self.notice_hidden(&hidden_but_for_its_owner(listed, &process));
+                            examined.insert(lifetime);
+                        }
+                        Named::Closed if closed_before.contains(&lifetime) => {
+                            self.notice_closed(lifetime, listed);
+                        }
+                        Named::Closed => {
+                            closed.insert(lifetime);
+                            must_look_again = true;
+                        }
+                        Named::Ended => must_look_again = true,
+                    }
+                }
+                if !must_look_again {
+                    return Ok(());
+                }
+                closed_before = closed;
+            }
+            Err(too_busy())
+        }
+
+        fn may_be_left(&self, lifetime: Lifetime, session: u32) -> bool {
+            self.programs
+                .iter()
+                .zip(&self.sought)
+                .any(|(program, sought)| {
+                    program.is_none() && sought.earlier.may_be_followed_by(lifetime, session)
+                })
+        }
+
+        fn notice_closed(&mut self, lifetime: Lifetime, listed: WindowsProcessEntry) {
+            for (program, sought) in self.programs.iter_mut().zip(&self.sought) {
+                if program.is_none() && sought.earlier.may_be_followed_by(lifetime, listed.session)
+                {
+                    *program = Some(Program {
+                        pid: listed.pid,
+                        name: listed.name.clone(),
+                        hidden: true,
+                    });
                 }
             }
         }
@@ -770,28 +927,32 @@ mod system {
         })
     }
 
+    fn hidden_but_for_its_owner(listed: WindowsProcessEntry, process: &OwnedHandle) -> Hidden {
+        Hidden {
+            program: Program {
+                pid: listed.pid,
+                name: listed.name,
+                hidden: true,
+            },
+            started_at: listed.started_at,
+            level: integrity_level_of(process.as_raw_handle()),
+            shows_its_owner: true,
+        }
+    }
+
     fn those_running_of(processes: &[Rc<OwnedHandle>]) -> io::Result<Vec<Hidden>> {
         if processes.is_empty() {
             return Ok(Vec::new());
         }
         let mut running = Vec::new();
-        for listed in crate::process_list::windows_processes()? {
+        for listed in windows_processes()? {
             let opened = unsafe { OpenProcess(READ_CONTROL, 0, listed.pid) };
             if opened.is_null() {
                 continue;
             }
             let opened = unsafe { OwnedHandle::from_raw_handle(opened) };
             if is_one_of(processes, &opened) {
-                running.push(Hidden {
-                    program: Program {
-                        pid: listed.pid,
-                        name: listed.name,
-                        hidden: true,
-                    },
-                    started_at: listed.started_at,
-                    level: integrity_level_of(opened.as_raw_handle()),
-                    shows_its_owner: true,
-                });
+                running.push(hidden_but_for_its_owner(listed, &opened));
             }
         }
         Ok(running)
@@ -832,6 +993,7 @@ mod system {
             }
             let has_ended_ones = running.len() < unreadable.len();
             if !has_ended_ones || search.programs.iter().all(Option::is_some) {
+                search.examine_every_listed_process()?;
                 return Ok(search.programs);
             }
             known.append(&mut unreadable);
@@ -1384,6 +1546,117 @@ mod tests {
         assert_eq!(below_every_level, hidden);
         assert_eq!(above_the_panes, None);
         assert_eq!(as_an_earlier_one, None);
+    }
+
+    #[cfg(windows)]
+    fn close_to_its_owner(program: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+
+        let nothing_for_the_owner: Vec<u16> =
+            "D:P(A;;0x0;;;OW)".encode_utf16().chain([0]).collect();
+        let mut descriptor = std::ptr::null_mut();
+        let closed = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                nothing_for_the_owner.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) != 0
+                && SetKernelObjectSecurity(
+                    program.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    descriptor,
+                ) != 0
+        };
+        assert!(closed, "{}", io::Error::last_os_error());
+        unsafe { LocalFree(descriptor) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_closed_to_its_owner_counts_until_it_ends_unless_no_pane_can_have_started_it() {
+        if paneflow_process::rights::ran_with_ordinary_rights(
+            a_program_closed_to_its_owner_counts_until_it_ends_unless_no_pane_can_have_started_it,
+        )
+        .unwrap()
+        {
+            return;
+        }
+        let before = EarlierPrograms::all_running_now();
+        let mut program = std::process::Command::new("ping.exe")
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first_answers = [0; 64];
+        std::io::Read::read_exact(program.stdout.as_mut().unwrap(), &mut first_answers).unwrap();
+        close_to_its_owner(&program);
+        let pid = program.id();
+        let is_found_after = |earlier: &EarlierPrograms| {
+            let trace = Trace {
+                session: "s-closed".into(),
+                folder_sid: None,
+                earlier: earlier.clone(),
+            };
+            let left = programs_left_by(Path::new("unused"), &[&trace]).unwrap();
+            left[0]
+                .as_ref()
+                .is_some_and(|left| left.pid == pid && left.hidden)
+        };
+        let own_session = system::own_windows_session().unwrap();
+        let in_another_session = EarlierPrograms {
+            windows_sessions: vec![own_session + 1],
+            ..before.clone()
+        };
+        let in_an_earlier_record = EarlierPrograms {
+            windows_sessions: Vec::new(),
+            ..before.clone()
+        };
+        let found = [
+            is_found_after(&before),
+            is_found_after(&EarlierPrograms::parse(&before.to_string())),
+            is_found_after(&in_an_earlier_record),
+            is_found_after(&in_another_session),
+            is_found_after(&EarlierPrograms::all_running_now()),
+            is_found_after(&EarlierPrograms::default()),
+        ];
+        let ended_early = program.try_wait().unwrap();
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(ended_early, None, "the closed program ended by itself");
+        assert_eq!(found, [true, true, true, false, false, false]);
+        assert!(!is_found_after(&before), "with a handle to it still held");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_closed_program_of_the_session_of_services_never_counts() {
+        let program = |pid| Lifetime { pid, started_at: 7 };
+        let earlier = EarlierPrograms {
+            programs: vec![program(1)],
+            windows_sessions: vec![WINDOWS_SESSION_OF_SERVICES, 3],
+        };
+        assert!(earlier.may_be_followed_by(program(2), 3));
+        assert!(!earlier.may_be_followed_by(program(1), 3));
+        assert!(!earlier.may_be_followed_by(program(2), 4));
+        assert!(!earlier.may_be_followed_by(program(2), WINDOWS_SESSION_OF_SERVICES));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_record_gains_the_session_of_each_server_that_opens_a_pane_there() {
+        let mut elsewhere = EarlierPrograms::parse("a:7,@ffff");
+        assert_eq!(elsewhere.windows_sessions, [0xffff]);
+        assert!(elsewhere.add_own_windows_session());
+        assert!(!elsewhere.add_own_windows_session());
+        let own = system::own_windows_session().unwrap();
+        assert_eq!(elsewhere.to_string(), format!("a:7,@ffff,@{own:x}"));
+        assert!(!EarlierPrograms::default().add_own_windows_session());
     }
 
     #[cfg(windows)]
