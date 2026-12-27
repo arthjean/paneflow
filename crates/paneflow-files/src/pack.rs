@@ -534,13 +534,22 @@ impl Plan {
     }
 
     pub fn pack<W: Write>(&self, out: W) -> io::Result<u64> {
+        let mut failures = 0;
+        self.pack_telling(out, |_, _| failures += 1)?;
+        Ok(failures)
+    }
+
+    pub fn pack_telling<W: Write>(
+        &self,
+        out: W,
+        mut failed: impl FnMut(&str, &Problem),
+    ) -> io::Result<()> {
         let mut writer = Writer::new(out);
         let mut roots = self.roots.iter();
         let mut root = Path::new("");
         let mut path = PathBuf::new();
         let mut relative = String::new();
         let mut above: Vec<usize> = Vec::new();
-        let mut failures = 0;
         let mut below_a_failure = None;
         for planned in self.entries.iter().copied() {
             if below_a_failure.is_some_and(|depth| planned.depth > depth) {
@@ -573,7 +582,7 @@ impl Plan {
             let entry = match packed {
                 Ok(entry) => entry,
                 Err(problem) => {
-                    failures += 1;
+                    failed(&relative, &problem);
                     if matches!(planned.what, What::Folder) {
                         below_a_failure = Some(planned.depth);
                     }
@@ -590,7 +599,7 @@ impl Plan {
             }
         }
         writer.finish()?;
-        Ok(failures)
+        Ok(())
     }
 }
 

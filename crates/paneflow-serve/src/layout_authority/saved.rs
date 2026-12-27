@@ -83,6 +83,7 @@ impl LayoutAuthority {
         &self,
         key: StateKey,
         write: impl FnOnce(Arc<Folder>) -> Result<bool, NotSaved>,
+        committed: impl FnOnce(),
     ) -> Result<bool, NotSaved> {
         self.saved.states.save(key, write, |version| {
             change_store(&self.store, |store| {
@@ -90,7 +91,9 @@ impl LayoutAuthority {
                     return Err(NotSaved::Refused("the surface was closed".into()));
                 }
                 store.name_state(key, version).map_err(NotSaved::from)
-            })
+            })?;
+            committed();
+            Ok(())
         })
     }
 

@@ -74,6 +74,14 @@ pub struct Starting {
     pub handle: SurfaceHandle,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    Nothing,
+    ReadableAgain,
+    UnreadableForNow,
+    UnreadableForLong,
+}
+
 pub trait RunningSurface: Send + Sync {
     fn call(&self, method: &str, _args: Map<String, Value>) -> Result<Value, ServeError> {
         Err(ServeError::internal(format!(
@@ -111,6 +119,12 @@ pub trait RunningSurface: Send + Sync {
         _folder: &paneflow_home::held::Folder,
     ) -> Result<bool, crate::surface_states::NotSaved> {
         Ok(false)
+    }
+
+    fn committed(&self) {}
+
+    fn left_out(&self) -> LeftOut {
+        LeftOut::Nothing
     }
 
     fn stop(&self) {}

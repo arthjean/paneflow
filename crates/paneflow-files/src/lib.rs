@@ -22,11 +22,11 @@ pub use names::{check_name, windows_refuses};
 pub use pack::{MOST_ENTRIES, Plan, Totals, expand};
 pub use problem::{Problem, Reason};
 pub use rename::{New, create, rename};
-pub use staging::{left_behind, remove_tree_counted, sweep};
+pub use staging::{Closed, left_behind, remove_tree_counted, sweep};
 pub use trash::{SystemTrash, Trash};
 pub use unpack::{
-    Destination, Failure, Parked, Placed, Received, Refusal, Report, RetainedFile, RetainedFolder,
-    Staged, numbered,
+    Arrived, Destination, Failure, Inventory, Parked, Placed, Received, Refusal, Report,
+    RetainedFile, RetainedFolder, Staged, numbered,
 };
 pub use working::Working;
 

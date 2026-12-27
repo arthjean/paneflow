@@ -3,10 +3,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use paneflow_home::held::{Folder, Held};
 
 use crate::budget::Budget;
+use crate::local::{opened, shown};
+use crate::problem::Problem;
 use crate::rename::while_it_is_held;
 
 const PREFIX: &str = ".paneflow-copy-";
@@ -42,10 +45,11 @@ pub fn remove_tree_counted(parent: &Folder, name: &OsStr, budget: &Arc<Budget>) 
 }
 
 #[derive(Debug)]
-pub(crate) struct Closed {
+pub struct Closed {
     parent: Arc<Folder>,
     name: OsString,
     noted: Option<PathBuf>,
+    stays: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -98,6 +102,7 @@ impl Staging {
                 parent,
                 name,
                 noted,
+                stays: AtomicBool::new(false),
             },
             folder: Arc::new(folder),
         })
@@ -113,6 +118,44 @@ impl Staging {
 }
 
 impl Closed {
+    pub(crate) fn left_in(home: &Path, journal: &Path, id: &str) -> Result<Option<Self>, Problem> {
+        let name = format!("{PREFIX}{id}");
+        if !is_staging(&name) {
+            return Ok(None);
+        }
+        let parent = opened(home)?;
+        let name = OsString::from(name);
+        let kind = parent
+            .kind_of(&name)
+            .map_err(|error| Problem::of(&error, &shown(&parent.path().join(&name))))?;
+        Ok((kind == Some(Held::Folder)).then(|| Self {
+            parent: Arc::new(parent),
+            name,
+            noted: Some(journal.join(id)),
+            stays: AtomicBool::new(true),
+        }))
+    }
+
+    pub(crate) fn only_child(&self) -> Result<Option<(Folder, OsString)>, Problem> {
+        let failed =
+            |error: io::Error| Problem::of(&error, &shown(&self.parent.path().join(&self.name)));
+        let folder = self.parent.movable_folder(&self.name).map_err(failed)?;
+        let mut names = folder.list().map_err(failed)?;
+        Ok(match (names.pop(), names.pop()) {
+            (Some(name), None) => Some((folder, name)),
+            _ => None,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        let name = self.name.to_str().unwrap_or_default();
+        name.strip_prefix(PREFIX).unwrap_or_default()
+    }
+
+    pub fn stay(&self, stays: bool) {
+        self.stays.store(stays, Ordering::Release);
+    }
+
     pub(crate) fn open(self) -> io::Result<Staging> {
         let folder = self.parent.movable_folder(&self.name)?;
         Ok(Staging {
@@ -124,6 +167,9 @@ impl Closed {
 
 impl Drop for Closed {
     fn drop(&mut self) {
+        if *self.stays.get_mut() {
+            return;
+        }
         match remove_tree(|unlocking| {
             self.parent
                 .delete_whole_named_in(&self.name, unlocking, &|_| true)
@@ -172,6 +218,29 @@ mod tests {
 
     fn opened(folder: &Path) -> Arc<Folder> {
         Arc::new(crate::local::opened(folder).unwrap())
+    }
+
+    #[test]
+    fn a_staging_folder_that_stays_is_found_again_by_its_id_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let journal = folder.path().join("journal");
+        let staging = Staging::beside(opened(folder.path()), Some(&journal)).unwrap();
+        fs::write(staging.folder().path().join("file"), "kept").unwrap();
+        let closed = staging.close();
+        let id = closed.id().to_owned();
+        closed.stay(true);
+        drop(closed);
+        let found = |id: &str| Closed::left_in(folder.path(), &journal, id).unwrap();
+        let again = found(&id).unwrap();
+        assert_eq!(again.only_child().unwrap().unwrap().1, "file");
+        fs::create_dir(folder.path().join("mine")).unwrap();
+        for other in ["", "../mine", "mine", &"0".repeat(32)] {
+            assert!(found(other).is_none(), "{other}");
+        }
+        again.stay(false);
+        drop(again);
+        assert!(found(&id).is_none());
+        assert_eq!(fs::read_dir(&journal).unwrap().count(), 0);
     }
 
     #[test]

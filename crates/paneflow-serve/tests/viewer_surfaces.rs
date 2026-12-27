@@ -47,6 +47,10 @@ impl Bench {
 
     fn restart(&mut self) {
         self.server.take().unwrap().stop();
+        self.start();
+    }
+
+    fn start(&mut self) {
         let server = support::open(self.home.path()).unwrap();
         server
             .worker()
@@ -572,7 +576,7 @@ fn found_under(folder: &Path, name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
+fn made_unreadable(file: &Path) -> impl FnOnce() + Send + use<> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     let held = OpenOptions::new()
@@ -584,12 +588,15 @@ fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
 }
 
 #[cfg(unix)]
-fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
+fn made_unreadable(file: &Path) -> impl FnOnce() + Send + use<> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let file = file.to_path_buf();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o0)).unwrap();
-    move || std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap()
+    move || {
+        let released = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        assert!(released.is_ok() || !file.exists(), "{released:?}");
+    }
 }
 
 fn moved_away(folder: &Path) -> impl FnOnce() + Send + 'static {
@@ -934,4 +941,237 @@ fn a_terminal_client_reads_a_document_with_the_native_markdown_interface() {
         json!({"surface_id": made["surface_id"]}),
     );
     assert_eq!(details["surface"]["ui"], json!(["document", "terminal"]));
+}
+
+fn drop_a_folder_and_hold(
+    bench: &Bench,
+    client: &mut Client,
+    made: &Value,
+    (name, held): (&str, Option<&str>),
+) -> Box<dyn FnOnce() + Send> {
+    let id = made["surface_id"].as_u64().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().join(name);
+    std::fs::create_dir_all(root.join("inside")).unwrap();
+    for file in ["inside/fragile.txt", "kept marker.txt", "zz last.txt"] {
+        std::fs::write(root.join(file), file).unwrap();
+    }
+    let budget = std::sync::Arc::<paneflow_files::Budget>::default();
+    let plan = paneflow_files::Plan::new(&[root], true, budget.share().unwrap(), &|| true).unwrap();
+    let mut archive = Vec::new();
+    plan.pack(&mut archive).unwrap();
+    let pending = ok(
+        client,
+        "surface.call",
+        json!({"surface_id": id, "method": "drop", "args": {
+            "items": [{"kind": "directory", "name": name, "size": plan.totals().size}]
+        }}),
+    );
+    let reference = pending["send"][0]["ref"].as_str().unwrap();
+    let issued = ticket(client, id, reference);
+    let stream = open_stream(&*bench.endpoint(), issued).unwrap();
+    let (files, end) = archive.split_at(archive.len() - 1024);
+    stream.write_all(files).unwrap();
+    let mut release: Box<dyn FnOnce() + Send> = Box::new(|| ());
+    if let Some(held) = held {
+        let drops = bench.home.path().join("viewer-drops");
+        let until = Instant::now() + WAIT;
+        let last = loop {
+            let folder = found_under(&drops, name);
+            if let Some(last) = folder.and_then(|folder| found_under(&folder, "zz last.txt")) {
+                break last;
+            }
+            assert!(Instant::now() < until, "the files never arrive");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        release = Box::new(made_unreadable(&last.with_file_name("inside").join(held)));
+    }
+    stream.write_all(end).unwrap();
+    stream.finish_writing();
+    assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
+    release
+}
+
+fn nothing_unreadable(client: &mut Client, made: &Value) -> String {
+    let until = Instant::now() + WAIT * 4;
+    loop {
+        let shown = visible(client, made, "kept marker.txt");
+        if !shown.contains("Unreadable") {
+            return shown;
+        }
+        assert!(Instant::now() < until, "the file never comes back: {shown}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+const FRAGILE: &str = "Unreadable, not saved · inside/fragile.txt";
+
+#[test]
+fn the_rest_of_a_received_folder_comes_back_and_names_the_file_that_was_lost() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    let held = ("received", Some("fragile.txt"));
+    let release = drop_a_folder_and_hold(&bench, &mut client, &made, held);
+    let shown = visible(&mut client, &made, FRAGILE);
+    assert!(shown.contains("kept marker.txt"), "{shown}");
+    std::mem::drop(client);
+    for _ in 0..2 {
+        bench.restart();
+        let shown = visible(&mut bench.client(), &made, FRAGILE);
+        assert!(shown.starts_with("received"), "{shown}");
+        assert!(shown.contains("kept marker.txt"), "{shown}");
+    }
+    release();
+}
+
+#[test]
+fn a_file_that_can_be_read_again_comes_back_while_the_server_runs_and_as_it_stops() {
+    for (stops, late) in [(true, true), (true, false), (false, false)] {
+        let mut bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let made = pane(&mut client, "viewer.file", None);
+        let held = ("received", Some("fragile.txt"));
+        let release = drop_a_folder_and_hold(&bench, &mut client, &made, held);
+        visible(&mut client, &made, FRAGILE);
+        let mut release = Some(release);
+        if !late {
+            release.take().unwrap()();
+        }
+        if !stops {
+            nothing_unreadable(&mut client, &made);
+        }
+        std::mem::drop(client);
+        let surface = paneflow_home::surface_states_dir_in(bench.home.path())
+            .join(made["surface_id"].to_string());
+        let version = || found_under(&surface, "viewer.json");
+        let released = release.map(|release| {
+            let (surface, before) = (surface.clone(), version());
+            std::thread::spawn(move || {
+                let until = Instant::now() + WAIT;
+                let saved_again =
+                    || found_under(&surface, "viewer.json").is_some_and(|now| Some(now) != before);
+                while !saved_again() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                release();
+            })
+        });
+        bench.server.take().unwrap().stop();
+        if let Some(released) = released {
+            released.join().unwrap();
+        }
+        bench.start();
+        nothing_unreadable(&mut bench.client(), &made);
+        let received = found_under(&bench.home.path().join("viewer-drops"), "fragile.txt");
+        assert_eq!(
+            std::fs::read_to_string(received.unwrap()).unwrap(),
+            "inside/fragile.txt"
+        );
+    }
+}
+
+#[test]
+fn a_server_that_stops_while_a_new_file_is_held_brings_the_whole_new_content_back() {
+    for before in [None, Some("before")] {
+        let mut bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let made = pane(&mut client, "viewer.file", None);
+        if let Some(before) = before {
+            let _ = drop_a_folder_and_hold(&bench, &mut client, &made, (before, None));
+        }
+        std::mem::drop(client);
+        bench.restart();
+        let mut client = bench.client();
+        visible(&mut client, &made, before.unwrap_or("No file is open."));
+        let held = ("after", Some("fragile.txt"));
+        let release = drop_a_folder_and_hold(&bench, &mut client, &made, held);
+        visible(&mut client, &made, FRAGILE);
+        std::mem::drop(client);
+        bench.server.take().unwrap().stop();
+        release();
+        bench.start();
+        for _ in 0..2 {
+            let shown = nothing_unreadable(&mut bench.client(), &made);
+            assert!(shown.starts_with("after"), "{shown}");
+            let received = found_under(&bench.home.path().join("viewer-drops"), "fragile.txt");
+            assert_eq!(
+                std::fs::read_to_string(received.unwrap()).unwrap(),
+                "inside/fragile.txt"
+            );
+            bench.restart();
+        }
+    }
+}
+
+#[test]
+fn a_file_lost_after_a_complete_save_stops_no_later_save_and_comes_back() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    let _ = drop_a_folder_and_hold(&bench, &mut client, &made, ("received", None));
+    let surfaces = paneflow_home::surface_states_dir_in(bench.home.path());
+    let saved_as = |navigator: bool| {
+        let until = Instant::now() + WAIT;
+        loop {
+            let state = found_under(&surfaces, "viewer.json");
+            let state = state.and_then(|state| std::fs::read_to_string(state).ok());
+            if state.is_some_and(|state| state.contains(&format!("\"navigator\":{navigator}"))) {
+                return;
+            }
+            assert!(Instant::now() < until, "the view is not saved");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    saved_as(true);
+    let folder = found_under(&bench.home.path().join("viewer-drops"), "received").unwrap();
+    let release = made_unreadable(&folder.join("inside").join("fragile.txt"));
+    ok(
+        &mut client,
+        "surface.send_text",
+        json!({"session": made["session"], "text": "n"}),
+    );
+    saved_as(false);
+    std::mem::drop(client);
+    bench.restart();
+    let shown = visible(&mut bench.client(), &made, "kept marker.txt");
+    assert!(!shown.contains("Unreadable"), "{shown}");
+    release();
+}
+
+#[test]
+fn a_damaged_saved_copy_stops_neither_the_server_nor_the_other_viewers() {
+    for damaged in ["viewer.json", "content"] {
+        let mut bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let broken = pane(&mut client, "viewer.file", None);
+        let intact = pane(&mut client, "viewer.file", None);
+        for made in [&broken, &intact] {
+            let _ = drop_a_folder_and_hold(&bench, &mut client, made, ("received", None));
+        }
+        std::mem::drop(client);
+        bench.server.take().unwrap().stop();
+        let contents = paneflow_home::surface_states_dir_in(bench.home.path())
+            .join(broken["surface_id"].to_string());
+        let file = found_under(&contents, damaged).unwrap();
+        std::fs::write(&file, b"damaged").unwrap();
+        for _ in 0..2 {
+            let server = support::open(bench.home.path()).unwrap();
+            server
+                .worker()
+                .restore_sessions(Restored::DrawnByTheServer, || ());
+            bench.server = Some(server);
+            let mut client = bench.client();
+            visible(&mut client, &intact, "kept marker.txt");
+            visible(&mut client, &broken, "Error:");
+            std::mem::drop(client);
+            bench.server.take().unwrap().stop();
+            assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+        }
+    }
 }

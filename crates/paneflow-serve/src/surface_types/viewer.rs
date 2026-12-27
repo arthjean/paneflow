@@ -1,13 +1,15 @@
+mod keeping;
 mod preview;
+mod unsaved;
 
 pub(super) use preview::binary;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write as _};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,7 +21,7 @@ use paneflow_api::methods::surface_type::{
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend};
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_files::{
-    Budget, Destination, Plan, ROOM_LEFT_FREE, Reason, RetainedFile, RetainedFolder, Staged, Totals,
+    Budget, Destination, ROOM_LEFT_FREE, RetainedFile, RetainedFolder, Staged, Totals,
 };
 use paneflow_home::held::Folder;
 use paneflow_host::drawn::{Screen, ScreenEvent, ScreenHandle, ScreenSize, Waited};
@@ -27,7 +29,11 @@ use paneflow_wire::bytes::{BYTES_SUBPROTOCOL, ByteStream, EndCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceHandle, SurfaceStream};
+use self::keeping::{Keeper, Keeping, Missing, Prepared, Sealed};
+use self::unsaved::{Note, Unsaved};
+use super::{
+    LeftOut, RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceHandle, SurfaceStream,
+};
 use crate::registry::ServeError;
 use crate::surface_states::NotSaved;
 
@@ -48,12 +54,13 @@ pub(crate) struct Viewer {
     home: Option<PathBuf>,
     budget: Arc<Budget>,
     stored: Arc<AtomicU64>,
+    unsaved: Option<Arc<Unsaved>>,
 }
 
 impl Viewer {
     pub(crate) fn hosted(home: &Path, budget: Arc<Budget>) -> Self {
         let home = home.join("viewer-drops");
-        let interrupted = paneflow_files::left_behind(&home.join("journal"));
+        let (unsaved, interrupted) = Unsaved::open(&home);
         if !interrupted.is_empty() {
             let budget = Arc::clone(&budget);
             if let Err(error) = std::thread::Builder::new()
@@ -67,6 +74,7 @@ impl Viewer {
             home: Some(home),
             budget,
             stored: Arc::default(),
+            unsaved: Some(Arc::new(unsaved)),
         }
     }
 }
@@ -182,17 +190,24 @@ impl SurfaceDriver for Viewer {
     }
 
     fn start(&self, starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
-        running(
+        Ok(running(
             starting,
             self.home.clone(),
             Arc::clone(&self.budget),
             Arc::clone(&self.stored),
-        )
+            self.unsaved.clone(),
+        )?)
     }
 }
 
 pub(super) fn markdown(starting: Starting) -> Result<Arc<dyn RunningSurface>, ServeError> {
-    running(starting, None, Arc::default(), Arc::default())
+    Ok(running(
+        starting,
+        None,
+        Arc::default(),
+        Arc::default(),
+        None,
+    )?)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -285,6 +300,10 @@ struct Saved {
     received: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     received_folder_size: Option<u64>,
+    #[serde(skip_serializing_if = "Missing::is_empty")]
+    received_missing: Missing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received_from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -298,15 +317,18 @@ struct Received {
     content: ReceivedContent,
     space: Arc<Space>,
     arrived: u64,
+    gone: Missing,
+    keeping: Mutex<Keeping>,
 }
 
 enum ReceivedContent {
     File {
         file: Mutex<File>,
-        _temporary: Option<RetainedFile>,
+        temporary: Option<RetainedFile>,
     },
     Folder(RetainedFolder),
     Inline(Vec<u8>),
+    Gone,
 }
 
 struct Space {
@@ -360,6 +382,7 @@ struct View {
     screen: Option<ScreenHandle>,
     revision: u64,
     notice: Option<String>,
+    missing: Arc<Missing>,
 }
 
 impl View {
@@ -385,9 +408,24 @@ impl View {
         self.saved.offset = 0;
         self.saved.received = upload.is_some();
         self.saved.received_folder_size = None;
+        self.saved.received_missing = Missing::default();
+        self.missing = Arc::default();
         self.upload = upload;
         self.notice = None;
         self.changed();
+    }
+
+    fn shows(&self, upload: &Arc<Received>) -> bool {
+        self.upload
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, upload))
+    }
+
+    fn show_missing(&mut self, missing: Missing) {
+        if *self.missing != missing {
+            self.missing = Arc::new(missing);
+            self.changed();
+        }
     }
 
     fn changed(&mut self) {
@@ -404,6 +442,10 @@ struct Running {
     home: Option<PathBuf>,
     budget: Arc<Budget>,
     stored: Arc<AtomicU64>,
+    surface: u64,
+    unsaved: Option<Arc<Unsaved>>,
+    replaces_received: AtomicBool,
+    prepared: Mutex<Option<(Option<Arc<Received>>, Prepared)>>,
 }
 
 fn running(
@@ -411,92 +453,230 @@ fn running(
     home: Option<PathBuf>,
     budget: Arc<Budget>,
     stored: Arc<AtomicU64>,
-) -> Result<Arc<dyn RunningSurface>, ServeError> {
-    let (saved, upload) = if let Some(folder) = &starting.saved {
-        let mut bytes = Vec::new();
-        folder
-            .file(OsStr::new(STATE))
-            .map_err(show_error)?
-            .take(MAX_SAVED + 1)
-            .read_to_end(&mut bytes)
-            .map_err(show_error)?;
-        let saved: Saved = serde_json::from_slice(&bytes).map_err(show_error)?;
-        if bytes.len() as u64 > MAX_SAVED
-            || saved.items.len() > MAX_ITEMS
-            || saved.index >= saved.items.len().max(1)
-        {
-            return Err(ServeError::invalid_params(
-                "The viewer snapshot is out of bounds.",
-            ));
-        }
-        let upload = if saved.received {
-            let file = folder.file(OsStr::new(UPLOAD)).map_err(show_error)?;
-            let size = if let Some(size) = saved.received_folder_size {
-                size
-            } else {
-                file.metadata().map_err(show_error)?.len()
-            };
-            if size > MAX_DROP {
-                return Err(show_error("The saved viewer content is too large."));
-            }
-            let space = Arc::new(Space::take(&stored, size, 0)?);
-            let received = if saved.received_folder_size.is_some() {
-                let home = home
-                    .as_deref()
-                    .ok_or_else(|| show_error("The viewer has no directory for streamed drops."))?;
-                receive_content(file, home, &budget, space, true)?
-            } else {
-                Received {
-                    content: ReceivedContent::File {
-                        file: Mutex::new(file),
-                        _temporary: None,
-                    },
-                    space,
-                    arrived: size,
+    unsaved: Option<Arc<Unsaved>>,
+) -> Result<Arc<Running>, ServeError> {
+    let surface = starting.surface;
+    if let Some(unsaved) = unsaved.as_deref().filter(|_| !starting.handle.is_placed()) {
+        unsaved.forget(surface);
+    }
+    let left = unsaved
+        .as_deref()
+        .map_or(Ok(None), |unsaved| left_unsaved(unsaved, surface))?;
+    let state = starting.saved.as_ref().map(read_state);
+    let replaces_received = match &state {
+        Some(Ok(state)) => state.received && !state.received_missing.is_everything(),
+        Some(Err(_)) => true,
+        None => false,
+    };
+    let is_left = left.is_some();
+    let (saved, upload) = match (left, starting.saved) {
+        (Some((note, content)), folder) => {
+            let state = state.and_then(Result::ok);
+            let space = Arc::new(Space::take(&stored, note.arrived, 0)?);
+            let is_the_same = |state: &Saved| state.received_from.as_ref() == Some(&note.id);
+            let (saved, keeping) = match (state, folder) {
+                (Some(state), Some(folder)) if is_the_same(&state) => {
+                    let keeping = keeping_of(&state, &folder);
+                    (state, keeping)
+                }
+                (state, _) => {
+                    let saved = Saved {
+                        items: vec![note.item],
+                        navigator: state.is_none_or(|state| state.navigator),
+                        received: true,
+                        ..Saved::default()
+                    };
+                    (saved, Keeping::default())
                 }
             };
-            Some(Arc::new(received))
-        } else {
-            None
-        };
-        (saved, upload)
-    } else {
-        let items = starting
-            .definition
-            .path
-            .map(|path| Item {
-                path: Some(PathBuf::from(path)),
-                ..Item::default()
-            })
-            .into_iter()
-            .collect();
-        (
-            Saved {
+            let received = Received {
+                content,
+                space,
+                arrived: note.arrived,
+                gone: Missing::default(),
+                keeping: Mutex::new(keeping),
+            };
+            (saved, Some(received))
+        }
+        (None, Some(folder)) => {
+            let saved = match state {
+                Some(state) => state?,
+                None => Saved::default(),
+            };
+            let upload = saved
+                .received
+                .then(|| read_received(&saved, &folder, home.as_deref(), &budget, &stored))
+                .transpose()?;
+            (saved, upload)
+        }
+        (None, None) => {
+            let items = starting
+                .definition
+                .path
+                .map(|path| Item {
+                    path: Some(PathBuf::from(path)),
+                    ..Item::default()
+                })
+                .into_iter()
+                .collect();
+            let saved = Saved {
                 items,
                 navigator: true,
                 ..Saved::default()
-            },
-            None,
-        )
+            };
+            (saved, None)
+        }
     };
+    let missing = match &upload {
+        Some(upload) if !is_left => upload.gone.clone(),
+        _ => saved.received_missing.clone(),
+    };
+    if is_left {
+        starting.handle.changed();
+    }
     Ok(Arc::new(Running {
         view: Mutex::new(View {
+            missing: Arc::new(missing),
             saved,
-            upload,
+            upload: upload.map(Arc::new),
             pending: None,
             screen: None,
             revision: 0,
-            notice: None,
+            notice: unsaved
+                .as_deref()
+                .and_then(|unsaved| unsaved.tell_what_was_lost(surface)),
         }),
         handle: starting.handle,
+        surface,
         home,
         budget,
         stored,
+        unsaved,
+        replaces_received: AtomicBool::new(replaces_received),
+        prepared: Mutex::default(),
     }))
+}
+
+fn left_unsaved(
+    unsaved: &Unsaved,
+    surface: u64,
+) -> Result<Option<(Note, ReceivedContent)>, ServeError> {
+    let Some(note) = unsaved.note(surface).map_err(show_error)? else {
+        return Ok(None);
+    };
+    let content = unsaved.content(&note).map_err(|error| {
+        let title = note.item.title();
+        show_error(format!("The received {title:?} cannot be opened: {error}"))
+    })?;
+    if content.is_none() {
+        unsaved.give_up(surface, &note);
+    }
+    Ok(content.map(|content| (note, content)))
+}
+
+fn read_state(folder: &Folder) -> Result<Saved, ServeError> {
+    let mut bytes = Vec::new();
+    folder
+        .file(OsStr::new(STATE))
+        .map_err(show_error)?
+        .take(MAX_SAVED + 1)
+        .read_to_end(&mut bytes)
+        .map_err(show_error)?;
+    let saved: Saved = serde_json::from_slice(&bytes).map_err(show_error)?;
+    if bytes.len() as u64 > MAX_SAVED
+        || saved.items.len() > MAX_ITEMS
+        || saved.index >= saved.items.len().max(1)
+    {
+        return Err(ServeError::invalid_params(
+            "The viewer snapshot is out of bounds.",
+        ));
+    }
+    Ok(saved)
+}
+
+fn keeping_of(saved: &Saved, folder: &Folder) -> Keeping {
+    let missing = &saved.received_missing;
+    if missing.is_everything() || missing.unnamed() > 0 {
+        return Keeping::default();
+    }
+    folder
+        .file(OsStr::new(UPLOAD))
+        .and_then(|file| {
+            let seal = Sealed::of(&file).read_all()?;
+            let missing = missing.clone().read_back();
+            Keeping::of_a_saved_copy(file, saved.received_folder_size, missing, seal)
+        })
+        .unwrap_or_default()
+}
+
+fn read_received(
+    saved: &Saved,
+    folder: &Folder,
+    home: Option<&Path>,
+    budget: &Arc<Budget>,
+    stored: &Arc<AtomicU64>,
+) -> Result<Received, ServeError> {
+    let gone = saved.received_missing.clone();
+    if gone.is_everything() {
+        return Ok(Received {
+            content: ReceivedContent::Gone,
+            space: Arc::new(Space::take(stored, 0, 0)?),
+            arrived: 0,
+            gone,
+            keeping: Mutex::default(),
+        });
+    }
+    let title = saved.items.first().map(Item::title).unwrap_or_default();
+    let unopened = |error: &dyn std::fmt::Display| {
+        show_error(format!("The received {title:?} cannot be opened: {error}"))
+    };
+    let file = folder
+        .file(OsStr::new(UPLOAD))
+        .map_err(|error| unopened(&error))?;
+    let size = if let Some(size) = saved.received_folder_size {
+        size
+    } else {
+        file.metadata().map_err(|error| unopened(&error))?.len()
+    };
+    if size > MAX_DROP {
+        return Err(show_error("The saved viewer content is too large."));
+    }
+    let space = Arc::new(Space::take(stored, size, 0)?);
+    if saved.received_folder_size.is_none() {
+        return Ok(Received {
+            content: ReceivedContent::File {
+                file: Mutex::new(file),
+                temporary: None,
+            },
+            space,
+            arrived: size,
+            gone,
+            keeping: Mutex::default(),
+        });
+    }
+    let home = home.ok_or_else(|| show_error("The viewer has no directory for streamed drops."))?;
+    let mut archive = Sealed::of(&file);
+    let received = receive_content(&mut archive, home, budget, space, Arriving::SavedFolder)
+        .map_err(|error| unopened(&error.message))?;
+    let seal = archive.read_all().map_err(|error| unopened(&error))?;
+    let keeping = Keeping::of_a_saved_copy(file, Some(size), Missing::default(), seal)
+        .map_err(|error| unopened(&error))?;
+    Ok(Received {
+        gone: if gone.is_empty() { received.gone } else { gone },
+        keeping: Mutex::new(keeping),
+        ..received
+    })
 }
 
 fn show_error(error: impl std::fmt::Display) -> ServeError {
     ServeError::invalid_params(error.to_string())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arriving {
+    File,
+    Folder,
+    SavedFolder,
 }
 
 fn receive_content(
@@ -504,8 +684,9 @@ fn receive_content(
     home: &Path,
     budget: &Arc<Budget>,
     space: Arc<Space>,
-    folder: bool,
+    arriving: Arriving,
 ) -> Result<Received, ServeError> {
+    let folder = arriving != Arriving::File;
     paneflow_home::create_private_dir_all(home).map_err(show_error)?;
     let destination = Destination::find(home, true, 1).map_err(show_error)?;
     let size = space.size;
@@ -516,6 +697,7 @@ fn receive_content(
     let retained = Staged::beside(destination, Some(&home.join("journal")), share)
         .map_err(show_error)?
         .with_files_up_to(Some(MAX_DROP))
+        .with_an_inventory()
         .receive(
             input,
             Totals {
@@ -530,8 +712,15 @@ fn receive_content(
             ROOM_LEFT_FREE,
         )
         .map_err(show_error)?;
+    let mut gone = Missing::default();
     let (content, arrived) = if folder {
-        let folder = retained.retain_only_folder().map_err(show_error)?;
+        let folder = if arriving == Arriving::SavedFolder {
+            gone = Missing::told_by(retained.failures(), retained.failed());
+            retained.retain_folder_without_what_was_told_failed()
+        } else {
+            retained.retain_only_folder()
+        }
+        .map_err(show_error)?;
         (ReceivedContent::Folder(folder), size)
     } else {
         let retained = retained.retain_only_file().map_err(show_error)?;
@@ -542,7 +731,7 @@ fn receive_content(
         }
         let content = ReceivedContent::File {
             file: Mutex::new(file),
-            _temporary: Some(retained),
+            temporary: Some(retained),
         };
         (content, arrived)
     };
@@ -550,6 +739,8 @@ fn receive_content(
         content,
         space,
         arrived,
+        gone,
+        keeping: Mutex::default(),
     })
 }
 
@@ -571,7 +762,7 @@ impl RunningSurface for Running {
                     return Ok(json!({"declined": true}));
                 }
                 selected.check()?;
-                lock(&self.view).replace(items, index, None);
+                self.replace(&mut lock(&self.view), items, index, None);
                 self.handle.changed();
                 Ok(json!({}))
             }
@@ -586,7 +777,7 @@ impl RunningSurface for Running {
                     self.show_inline(item, content)?;
                 } else if item.path.is_some() {
                     item.check()?;
-                    lock(&self.view).replace(vec![item], 0, None);
+                    self.replace(&mut lock(&self.view), vec![item], 0, None);
                 } else {
                     return self.await_drop(item, caller);
                 }
@@ -617,7 +808,12 @@ impl RunningSurface for Running {
             pending.stream = Some(Arc::clone(&bytes));
             (pending.item.clone(), Arc::clone(&pending.space))
         };
-        let uploaded = self.receive(&bytes, space, item.is_a_folder());
+        let arriving = if item.is_a_folder() {
+            Arriving::Folder
+        } else {
+            Arriving::File
+        };
+        let uploaded = self.receive(&bytes, space, arriving);
         let mut view = lock(&self.view);
         if !view
             .pending
@@ -633,7 +829,7 @@ impl RunningSurface for Running {
                 if let Some(space) = Arc::get_mut(&mut upload.space) {
                     space.shorten(upload.arrived);
                 }
-                view.replace(vec![item], 0, Some(Arc::new(upload)));
+                self.replace(&mut view, vec![item], 0, Some(upload));
                 drop(view);
                 self.handle.changed();
                 bytes.end(EndCode::Ok);
@@ -691,60 +887,125 @@ impl RunningSurface for Running {
     }
 
     fn save(&self, folder: &Folder) -> Result<bool, NotSaved> {
-        let (mut saved, upload) = {
-            let view = lock(&self.view);
-            (view.saved.clone(), view.upload.clone())
+        self.save_at(folder, Instant::now())
+    }
+
+    fn committed(&self) {
+        let Some((upload, prepared)) = lock(&self.prepared).take() else {
+            return;
         };
-        if let Some(upload) = upload {
-            let output = folder.new_private_file(OsStr::new(UPLOAD))?;
-            match &upload.content {
-                ReceivedContent::File { file, .. } => {
-                    let mut file = lock(file);
-                    file.seek(SeekFrom::Start(0))?;
-                    io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file())?;
-                }
-                ReceivedContent::Inline(bytes) => {
-                    output.file().write_all(bytes)?;
-                }
-                ReceivedContent::Folder(retained) => {
-                    let share = self
-                        .budget
-                        .share()
-                        .map_err(|error| NotSaved::ForNow(error.to_string()))?;
-                    let plan =
-                        Plan::new(std::slice::from_ref(&retained.path), true, share, &|| true)
-                            .map_err(|problem| match problem.reason {
-                                Reason::BadName | Reason::BadPath | Reason::Unsupported => {
-                                    NotSaved::Refused(problem.message)
-                                }
-                                _ => NotSaved::ForNow(problem.message),
-                            })?;
-                    if plan.totals().size > MAX_DROP {
-                        return Err(show_error("The saved viewer content is too large.").into());
-                    }
-                    if plan.pack(output.file())? > 0 {
-                        return Err(NotSaved::ForNow(
-                            "a file of the received folder cannot be read".into(),
-                        ));
-                    }
-                    saved.received_folder_size = Some(plan.totals().size);
-                }
+        let missing = prepared.missing.clone();
+        self.replaces_received.store(
+            upload.is_some() && !missing.is_everything(),
+            Ordering::Release,
+        );
+        let Some(upload) = upload else {
+            return;
+        };
+        upload.committed(prepared);
+        let is_whole = missing.is_empty();
+        let mut view = lock(&self.view);
+        if view.shows(&upload) {
+            view.show_missing(missing);
+            if is_whole && let Some(unsaved) = &self.unsaved {
+                upload.stay(false);
+                unsaved.forget(self.surface);
             }
         }
-        let data = serde_json::to_vec(&saved).map_err(show_error)?;
-        if data.len() as u64 > MAX_SAVED {
-            return Err(show_error("The viewer snapshot is too large.").into());
-        }
-        folder.new_file(OsStr::new(STATE), &data)?;
-        Ok(true)
+    }
+
+    fn left_out(&self) -> LeftOut {
+        self.left_out_at(Instant::now())
     }
 
     fn stop(&self) {
         lock(&self.view).cancel(EndCode::SurfaceClosed);
     }
+
+    fn removed(&self) {
+        let mut view = lock(&self.view);
+        view.cancel(EndCode::SurfaceClosed);
+        if let Some(upload) = &view.upload {
+            upload.stay(false);
+        }
+        if let Some(unsaved) = &self.unsaved {
+            unsaved.forget(self.surface);
+        }
+    }
 }
 
 impl Running {
+    fn keeper(&self, now: Instant) -> Keeper<'_> {
+        Keeper {
+            budget: &self.budget,
+            replaces_received: self.replaces_received.load(Ordering::Acquire),
+            now,
+        }
+    }
+
+    fn save_at(&self, folder: &Folder, now: Instant) -> Result<bool, NotSaved> {
+        let (mut saved, upload) = {
+            let view = lock(&self.view);
+            (view.saved.clone(), view.upload.clone())
+        };
+        lock(&self.prepared).take();
+        let prepared = match &upload {
+            Some(upload) => upload.keep(&self.keeper(now), folder).map_err(|refused| {
+                if let Some(unread) = refused.unread {
+                    let mut view = lock(&self.view);
+                    if view.shows(upload) {
+                        view.show_missing(unread);
+                    }
+                }
+                refused.why
+            })?,
+            None => Prepared::default(),
+        };
+        saved.received_missing = prepared.missing.clone();
+        saved.received_folder_size = prepared.folder_size;
+        saved.received_from = upload
+            .as_ref()
+            .and_then(|upload| Some(upload.staging()?.id().to_owned()));
+        let data = serde_json::to_vec(&saved).map_err(show_error)?;
+        if data.len() as u64 > MAX_SAVED {
+            return Err(show_error("The viewer snapshot is too large.").into());
+        }
+        folder.new_file(OsStr::new(STATE), &data)?;
+        *lock(&self.prepared) = Some((upload, prepared));
+        Ok(true)
+    }
+
+    fn replace(&self, view: &mut View, items: Vec<Item>, index: usize, upload: Option<Received>) {
+        if let Some(replaced) = &view.upload {
+            replaced.stay(false);
+        }
+        let mut notice = None;
+        if let Some(unsaved) = &self.unsaved {
+            let noted = upload
+                .as_ref()
+                .and_then(|upload| Some((upload, Note::of(items.first()?, upload)?)));
+            match noted.map(|(upload, note)| (upload, unsaved.write(self.surface, &note))) {
+                Some((upload, Ok(()))) => upload.stay(true),
+                Some((_, Err(error))) => {
+                    unsaved.forget(self.surface);
+                    notice = Some(format!(
+                        "This item is lost if the server stops before it is saved: {error}"
+                    ));
+                }
+                None => unsaved.forget(self.surface),
+            }
+        }
+        view.replace(items, index, upload.map(Arc::new));
+        view.notice = notice;
+    }
+
+    fn left_out_at(&self, now: Instant) -> LeftOut {
+        let upload = lock(&self.view).upload.clone();
+        upload.map_or(LeftOut::Nothing, |upload| {
+            upload.left_out(&self.keeper(now))
+        })
+    }
+
     fn show_inline(&self, item: Item, content: Vec<u8>) -> Result<(), ServeError> {
         let arrived = content.len() as u64;
         let mut view = lock(&self.view);
@@ -753,8 +1014,10 @@ impl Running {
             content: ReceivedContent::Inline(content),
             space: Arc::new(space),
             arrived,
+            gone: Missing::default(),
+            keeping: Mutex::default(),
         };
-        view.replace(vec![item], 0, Some(Arc::new(upload)));
+        self.replace(&mut view, vec![item], 0, Some(upload));
         Ok(())
     }
 
@@ -803,13 +1066,13 @@ impl Running {
         &self,
         bytes: &ByteStream,
         space: Arc<Space>,
-        folder: bool,
+        arriving: Arriving,
     ) -> Result<Received, ServeError> {
         let home = self
             .home
             .as_deref()
             .ok_or_else(|| show_error("No directory for streamed drops."))?;
-        receive_content(bytes, home, &self.budget, space, folder)
+        receive_content(bytes, home, &self.budget, space, arriving)
     }
 
     fn frame(&self) -> Frame {
@@ -836,6 +1099,7 @@ impl Running {
             },
             upload: view.upload.clone(),
             notice: view.notice.clone(),
+            missing: Arc::clone(&view.missing),
         }
     }
 
@@ -891,6 +1155,7 @@ struct Frame {
     items: Vec<(usize, String)>,
     upload: Option<Arc<Received>>,
     notice: Option<String>,
+    missing: Arc<Missing>,
 }
 
 impl Frame {
@@ -911,6 +1176,12 @@ impl Frame {
                 ..preview::Page::default()
             });
         };
+        if self.missing.is_everything() {
+            return Ok(preview::Page {
+                lines: vec![preview::unreadable(item.title(), cols)],
+                ..preview::Page::default()
+            });
+        }
         if let Some(upload) = &self.upload {
             return match &upload.content {
                 ReceivedContent::Inline(bytes) => preview::file(
@@ -930,8 +1201,9 @@ impl Frame {
                     cols,
                 ),
                 ReceivedContent::Folder(folder) => {
-                    preview::directory(&folder.path, self.offset, rows, cols)
+                    preview::directory(&folder.path, &self.missing, self.offset, rows, cols)
                 }
+                ReceivedContent::Gone => Err(io::ErrorKind::NotFound.into()),
             };
         }
         if let Some(text) = &item.data {
@@ -959,7 +1231,7 @@ impl Frame {
         let _local =
             paneflow_git::shares::refuse_indirect_shares(path).map_err(io::Error::other)?;
         if std::fs::metadata(path)?.is_dir() && item.kind.as_deref() != Some("file") {
-            return preview::directory(path, self.offset, rows, cols);
+            return preview::directory(path, &Missing::default(), self.offset, rows, cols);
         }
         if item.is_a_folder() {
             return Err(io::Error::other("The item is not a folder."));
@@ -989,7 +1261,7 @@ impl Frame {
         let mut text = String::from("\x1b_Ga=d,d=A,q=2\x1b\\\x1b[2J\x1b[H\x1b[1m");
         if let Some(item) = &self.current {
             let title = format!("{} · {}/{}", item.title(), self.index + 1, self.total);
-            text.push_str(&preview::clean(&title, cols));
+            text.push_str(&preview::name(&title, cols));
         } else {
             text.push_str("File Viewer");
         }
@@ -1009,7 +1281,7 @@ impl Frame {
                     "\x1b[{};{}H{}",
                     row + 2,
                     width + 2,
-                    preview::clean(&label, 25)
+                    preview::name(&label, 25)
                 );
             }
         }
@@ -1063,13 +1335,14 @@ mod tests {
             screen: None,
             revision: 0,
             notice: None,
+            missing: Arc::default(),
         };
         let received = receive_content(
             b"not an archive".as_slice(),
             home.path(),
             &Arc::default(),
             space,
-            false,
+            Arriving::File,
         );
         assert!(received.is_err());
         assert!(Space::take(&stored, 11, view.space_to_give_back()).is_err());

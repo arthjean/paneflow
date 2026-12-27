@@ -242,6 +242,57 @@ fn a_file_told_as_failed_after_its_content_is_not_placed() {
     assert_eq!(names(&root), ["whole"]);
 }
 
+#[test]
+fn only_the_failures_the_archive_tells_leave_the_rest_of_a_folder_to_keep() {
+    let longer_than_any_name = "n".repeat(1025);
+    for (refused, kept) in [("x", true), (longer_than_any_name.as_str(), false)] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = base(&folder);
+        let entry = |path: &str, kind| Entry {
+            path: path.into(),
+            kind,
+            mode: 0o644,
+            modified: None,
+        };
+        let failed = || Kind::Failed(Problem::new(Reason::Changed, "it changed"));
+        let mut writer = Writer::new(Vec::new());
+        for told in [
+            entry("top", Kind::Folder),
+            entry("top/whole", Kind::File { size: 0 }),
+            entry(&format!("top/{refused}"), Kind::File { size: 0 }),
+            entry("top/x", failed()),
+        ] {
+            writer.entry(&told).unwrap();
+        }
+        let tar = writer.finish().unwrap();
+        let totals = Totals {
+            roots: 1,
+            entries: 3,
+            size: 0,
+        };
+        let received = || {
+            Staged::beside(
+                Destination::find(&root, false, 1).unwrap(),
+                None,
+                Arc::new(share()),
+            )
+            .unwrap()
+            .with_an_inventory()
+            .receive(&tar[..], totals, 0)
+            .unwrap()
+        };
+        assert!(received().retain_only_folder().is_err());
+        let left = received().retain_folder_without_what_was_told_failed();
+        assert_eq!(left.is_ok(), kept);
+        if let Ok(left) = left {
+            assert_eq!(names(&left.path), ["whole"]);
+            let named: Vec<_> = left.inventory.named.iter().map(|one| &*one.path).collect();
+            assert_eq!(named, ["top", "top/whole"]);
+            assert_eq!(left.inventory.entries, 2);
+        }
+    }
+}
+
 struct Watched<'a> {
     tar: &'a [u8],
     folder: &'a Path,

@@ -192,18 +192,100 @@ pub struct Placed {
     name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arrived {
+    pub path: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inventory {
+    pub entries: u64,
+    pub named: Vec<Arrived>,
+    #[serde(skip)]
+    text: usize,
+}
+
+impl Inventory {
+    const MOST_NAMED: usize = 10_000;
+    const MOST_TEXT: usize = 1024 * 1024;
+
+    fn add(&mut self, path: &str, kind: &Kind) {
+        self.entries += 1;
+        if self.named.len() < Self::MOST_NAMED && self.text + path.len() <= Self::MOST_TEXT {
+            self.text += path.len();
+            self.named.push(Arrived {
+                path: path.to_owned(),
+                size: match kind {
+                    Kind::File { size } => Some(*size),
+                    _ => None,
+                },
+            });
+        }
+    }
+
+    fn take_back(&mut self, path: &str) {
+        self.entries = self.entries.saturating_sub(1);
+        if self.named.last().is_some_and(|last| last.path == path) {
+            self.named.pop();
+        }
+    }
+}
+
 pub struct RetainedFile {
     pub file: File,
-    _staging: Closed,
+    pub staging: Closed,
 }
 
 pub struct RetainedFolder {
     pub path: PathBuf,
-    _staging: Closed,
+    pub inventory: Inventory,
+    pub staging: Closed,
+}
+
+impl RetainedFile {
+    pub fn left_in(home: &Path, journal: &Path, id: &str) -> Result<Option<Self>, Problem> {
+        let Some(staging) = Closed::left_in(home, journal, id)? else {
+            return Ok(None);
+        };
+        let Some((folder, name)) = staging.only_child()? else {
+            return Ok(None);
+        };
+        let file = folder
+            .file(&name)
+            .map_err(|error| Problem::of(&error, &shown(&folder.path().join(&name))))?;
+        Ok(Some(Self { file, staging }))
+    }
+}
+
+impl RetainedFolder {
+    pub fn left_in(
+        home: &Path,
+        journal: &Path,
+        id: &str,
+        inventory: Inventory,
+    ) -> Result<Option<Self>, Problem> {
+        let Some(staging) = Closed::left_in(home, journal, id)? else {
+            return Ok(None);
+        };
+        let Some((folder, name)) = staging.only_child()? else {
+            return Ok(None);
+        };
+        let path = folder.path().join(&name);
+        let kind = folder
+            .kind_of(&name)
+            .map_err(|error| Problem::of(&error, &shown(&path)))?;
+        Ok((kind == Some(Held::Folder)).then_some(Self {
+            path,
+            inventory,
+            staging,
+        }))
+    }
 }
 
 pub struct Staged {
     largest_file: Option<u64>,
+    inventory: Option<Inventory>,
     share: Arc<Share>,
     destination: Destination,
     staging: Staging,
@@ -211,10 +293,12 @@ pub struct Staged {
 
 pub struct Received {
     share: Arc<Share>,
+    inventory: Inventory,
     destination: Destination,
     staging: Staging,
     folders: CountedMap<String, Known>,
     report: Report,
+    told: u64,
 }
 
 struct Placing {
@@ -233,6 +317,7 @@ pub struct Parked {
     staging: Closed,
     folders: CountedMap<String, Known>,
     report: Report,
+    told: u64,
 }
 
 struct Receiving<'a, R> {
@@ -242,6 +327,7 @@ struct Receiving<'a, R> {
     destination: &'a Destination,
     announced: Totals,
     largest_file: Option<u64>,
+    inventory: Option<Inventory>,
     left_free: u64,
     seen: Totals,
     written: u64,
@@ -252,6 +338,7 @@ struct Receiving<'a, R> {
     deepest: usize,
     last_file: Option<String>,
     report: Report,
+    told: u64,
 }
 
 fn checked(path: &str) -> Result<&str, Refusal> {
@@ -328,8 +415,12 @@ impl<R: Read> Receiving<'_, R> {
                 .above(&path)
                 .and_then(|(folder, name)| folder.delete_file(name))
                 .map_err(|error| Refusal::Failed(format!("{path}: {}", cause(&error))))?;
+            if let Some(inventory) = &mut self.inventory {
+                inventory.take_back(&path);
+            }
         }
         self.report.fail(&self.share, &path, 1, problem);
+        self.told += 1;
         if self.report.failed > self.announced.entries.saturating_add(crate::MOST_ENTRIES) {
             return broken("the tar tells too many failures");
         }
@@ -391,6 +482,9 @@ impl<R: Read> Receiving<'_, R> {
         self.share.take(Names::most_memory_for(name.len()))?;
         if let Err(problem) = check_name(name) {
             return self.fail(&path, &entry.kind, problem);
+        }
+        if let Some(inventory) = &mut self.inventory {
+            inventory.add(&path, &entry.kind);
         }
         match entry.kind {
             Kind::Folder => self.make_folder(path, entry.mode, entry.modified),
@@ -599,6 +693,7 @@ impl Staged {
             .map_err(|error| Problem::of(&error, &shown(destination.folder.path())))?;
         Ok(Self {
             largest_file: None,
+            inventory: None,
             share,
             destination,
             staging,
@@ -609,6 +704,14 @@ impl Staged {
     pub fn with_files_up_to(self, largest_file: Option<u64>) -> Self {
         Self {
             largest_file,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_an_inventory(self) -> Self {
+        Self {
+            inventory: Some(Inventory::default()),
             ..self
         }
     }
@@ -626,6 +729,7 @@ impl Staged {
             destination: &self.destination,
             announced,
             largest_file: self.largest_file,
+            inventory: self.inventory,
             left_free,
             seen: Totals::default(),
             written: 0,
@@ -636,14 +740,21 @@ impl Staged {
             deepest: 0,
             last_file: None,
             report: Report::default(),
+            told: 0,
         };
         receiving.receive()?;
         let Receiving {
-            folders, report, ..
-        } = receiving;
-        Ok(Received {
             folders,
             report,
+            told,
+            inventory,
+            ..
+        } = receiving;
+        Ok(Received {
+            inventory: inventory.unwrap_or_default(),
+            folders,
+            report,
+            told,
             share: self.share,
             destination: self.destination,
             staging: self.staging,
@@ -668,13 +779,22 @@ impl Received {
         let file = folder.file(&name).map_err(|error| failed(&error))?;
         Ok(RetainedFile {
             file,
-            _staging: self.staging.close(),
+            staging: self.staging.close(),
         })
     }
 
     pub fn retain_only_folder(self) -> Result<RetainedFolder, Problem> {
         if let Some(problem) = self.first_failure() {
             return Err(problem.clone());
+        }
+        self.retain_folder_without_what_was_told_failed()
+    }
+
+    pub fn retain_folder_without_what_was_told_failed(self) -> Result<RetainedFolder, Problem> {
+        if self.report.failed > self.told {
+            return Err(self.first_failure().cloned().unwrap_or_else(|| {
+                Problem::new(Reason::Failed, "a part of the copy could not be written")
+            }));
         }
         let folder = self.staging.folder();
         let failed = |error: &io::Error| Problem::of(error, &shown(folder.path()));
@@ -693,12 +813,17 @@ impl Received {
         }
         Ok(RetainedFolder {
             path: folder.path().join(name),
-            _staging: self.staging.close(),
+            inventory: self.inventory,
+            staging: self.staging.close(),
         })
     }
 
     pub const fn failed(&self) -> u64 {
         self.report.failed
+    }
+
+    pub fn failures(&self) -> &[Failure] {
+        &self.report.failures
     }
 
     pub fn first_failure(&self) -> Option<&Problem> {
@@ -712,6 +837,8 @@ impl Received {
             staging,
             folders,
             report,
+            told: _,
+            inventory: _,
         } = self;
         let placing = Placing {
             share,
@@ -740,6 +867,7 @@ impl Received {
             destination: self.destination,
             staging: self.staging.close(),
             folders: self.folders,
+            told: self.told,
             report: self.report,
         }
     }
@@ -810,11 +938,13 @@ impl Parked {
         let folder = shown(self.destination.folder.path());
         let staging = self.staging.open();
         let received = Received {
+            inventory: Inventory::default(),
             share: self.share,
             destination: self.destination,
             staging: staging.map_err(|error| Problem::of(&error, &folder))?,
             folders: self.folders,
             report: self.report,
+            told: self.told,
         };
         received.place_under_a_free_name()
     }
@@ -1055,6 +1185,7 @@ mod tests {
             destination: &destination,
             announced: Totals::default(),
             largest_file: None,
+            inventory: None,
             left_free: 0,
             seen: Totals::default(),
             written: 0,
@@ -1065,6 +1196,7 @@ mod tests {
             deepest: 0,
             last_file: None,
             report: Report::default(),
+            told: 0,
         };
         for full in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
             let ended = receiving.refused("a", &full.into());

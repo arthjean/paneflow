@@ -19,7 +19,9 @@ use serde_json::{Map, Value};
 use super::availability::{FailedStart, not_running, unavailable};
 use super::bounded::{Presence, RUNS_AT_ONCE, Slot, Slots, Waited};
 use super::streams::OpenStreams;
-use super::{Registered, RunningSurface, Starting, SurfaceCaller, SurfaceOrigin, Surfaces};
+use super::{
+    LeftOut, Registered, RunningSurface, Starting, SurfaceCaller, SurfaceOrigin, Surfaces,
+};
 use crate::layout_authority::{ConnectionId, WantedSurface};
 use crate::registry::ServeError;
 use crate::server::Worker;
@@ -40,6 +42,7 @@ pub(crate) struct Running {
     calls: Arc<Slots>,
     events: Arc<Slots>,
     saves: Arc<Slots>,
+    looks: Arc<Slots>,
     presence: Arc<Presence>,
     canvas: Arc<Canvas>,
 }
@@ -127,6 +130,13 @@ impl Running {
         self.ask(&self.saves, "a save", move |surface| {
             Ok(surface.save(&folder))
         })?
+    }
+
+    pub(super) fn left_out(&self) -> LeftOut {
+        self.ask(&self.looks, "a look at what a save left out", |surface| {
+            Ok(surface.left_out())
+        })
+        .unwrap_or(LeftOut::UnreadableForNow)
     }
 
     fn is(&self, other: &Self) -> bool {
@@ -353,6 +363,7 @@ pub(super) struct Instance {
     pub(super) placed: bool,
     pub(super) try_now: bool,
     pub(super) save_at: Option<Instant>,
+    pub(super) look_again_at: Option<Instant>,
     pub(super) plugin_slow: Option<Availability>,
     failures: u32,
     failure: Option<String>,
@@ -368,6 +379,7 @@ impl Instance {
             placed,
             try_now: false,
             save_at: None,
+            look_again_at: None,
             plugin_slow: None,
             failures,
             failure: None,
@@ -385,6 +397,16 @@ pub struct SurfaceHandle {
 }
 
 impl SurfaceHandle {
+    #[cfg(test)]
+    pub(super) fn of_no_worker() -> Self {
+        Self {
+            worker: Weak::new(),
+            surface: 1,
+            attempt: Arc::default(),
+            described: Arc::default(),
+        }
+    }
+
     pub(crate) fn id(&self) -> u64 {
         self.surface
     }
@@ -475,6 +497,18 @@ impl SurfaceHandle {
             return Err(not_running(self.surface));
         }
         Ok(worker)
+    }
+
+    pub(crate) fn is_placed(&self) -> bool {
+        self.worker.upgrade().is_none_or(|worker| {
+            worker
+                .surfaces
+                .live()
+                .get(&self.surface)
+                .is_some_and(|instance| {
+                    instance.placed && Arc::ptr_eq(&instance.attempt, &self.attempt)
+                })
+        })
     }
 
     pub(crate) fn client_is_connected(&self, client: &str) -> bool {
@@ -863,6 +897,7 @@ impl Worker {
                 calls: Arc::default(),
                 events: Arc::new(Slots::of(1)),
                 saves: Arc::new(Slots::of(1)),
+                looks: Arc::new(Slots::of(1)),
                 presence: started.presence,
                 canvas: started.canvas,
             });

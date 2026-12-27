@@ -11,9 +11,9 @@ use paneflow_home::held::Folder;
 use paneflow_host::host::SessionLook;
 use paneflow_host::{HostError, SessionManifest};
 
-use super::Surfaces;
 use super::live::{Running, Stage};
 use super::restores::unread;
+use super::{LeftOut, Surfaces};
 use crate::layout_authority::LayoutAuthority;
 use crate::server::Worker;
 use crate::surface_states::{NotSaved, StatePart};
@@ -36,6 +36,13 @@ fn save_until(
             saved => return saved,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Saved,
+    SavedInPart,
+    NotSaved,
 }
 
 struct ContentSaves {
@@ -261,20 +268,33 @@ impl Surfaces {
         Ok(())
     }
 
-    fn to_save_now(&self) -> Vec<Running> {
+    fn to_save_now(&self) -> Vec<(Running, bool)> {
         let now = Instant::now();
+        let is_due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         self.live()
             .values_mut()
-            .filter(|instance| instance.placed && instance.save_at.is_some_and(|at| at <= now))
+            .filter(|instance| {
+                instance.placed && (is_due(instance.save_at) || is_due(instance.look_again_at))
+            })
             .filter_map(|instance| match &instance.stage {
                 Stage::Running(running) => {
                     let running = running.clone();
-                    instance.save_at = None;
-                    Some(running)
+                    let changed = is_due(instance.save_at);
+                    if changed {
+                        instance.save_at = None;
+                    }
+                    instance.look_again_at = None;
+                    Some((running, changed))
                 }
                 Stage::Starting | Stage::Unavailable(_) | Stage::Ended => None,
             })
             .collect()
+    }
+
+    fn look_again_later(&self, surface: u64) {
+        if let Some(instance) = self.live().get_mut(&surface) {
+            instance.look_again_at = Some(Instant::now() + RETRY_AFTER);
+        }
     }
 
     fn save_later(&self, surface: u64) {
@@ -286,14 +306,33 @@ impl Surfaces {
 
 impl Worker {
     pub(crate) fn save_what_changed(self: &Arc<Self>) {
-        for running in self.surfaces.to_save_now() {
+        for (running, changed) in self.surfaces.to_save_now() {
             let worker = Arc::clone(self);
             let surface = running.surface();
             let spawned = std::thread::Builder::new()
                 .name("paneflow-serve-surface-save".into())
                 .spawn(move || {
-                    if !worker.is_stopping() && !worker.save_contents_of(&running, Instant::now()) {
-                        worker.surfaces.save_later(running.surface());
+                    if worker.is_stopping() {
+                        return;
+                    }
+                    let left_out = if changed {
+                        LeftOut::ReadableAgain
+                    } else {
+                        running.left_out()
+                    };
+                    let contents = match left_out {
+                        LeftOut::Nothing => Contents::Saved,
+                        LeftOut::ReadableAgain => worker.save_contents_of(&running, Instant::now()),
+                        LeftOut::UnreadableForNow | LeftOut::UnreadableForLong => {
+                            Contents::SavedInPart
+                        }
+                    };
+                    match contents {
+                        Contents::Saved => {}
+                        Contents::SavedInPart => {
+                            worker.surfaces.look_again_later(running.surface());
+                        }
+                        Contents::NotSaved => worker.surfaces.save_later(running.surface()),
                     }
                 });
             if let Err(error) = spawned {
@@ -335,20 +374,43 @@ impl Worker {
         }
     }
 
-    fn save_contents_of(&self, running: &Running, deadline: Instant) -> bool {
+    fn save_contents_of(&self, running: &Running, deadline: Instant) -> Contents {
         let surface = running.surface();
-        let saved = save_until(deadline, || {
-            self.layout
-                .save_state((surface, StatePart::Contents), |folder| {
-                    running.save(folder)
-                })
-        });
-        if let Err(error) = &saved {
-            log::warn!(
-                "paneflow-serve: surface {surface} keeps the state it saved before: {error}"
-            );
+        let mut contents = Contents::NotSaved;
+        loop {
+            let saved = save_until(deadline, || {
+                self.layout.save_state(
+                    (surface, StatePart::Contents),
+                    |folder| running.save(folder),
+                    || running.surface.committed(),
+                )
+            });
+            if let Err(error) = saved {
+                log::warn!(
+                    "paneflow-serve: surface {surface} keeps the state it saved before: {error}"
+                );
+                return contents;
+            }
+            contents = Contents::SavedInPart;
+            loop {
+                let left_out = running.left_out();
+                if left_out == LeftOut::Nothing {
+                    return Contents::Saved;
+                }
+                if left_out == LeftOut::UnreadableForLong
+                    || Instant::now() + TRY_AGAIN_AFTER >= deadline
+                {
+                    log::warn!(
+                        "paneflow-serve: surface {surface} is saved without what cannot be read"
+                    );
+                    return contents;
+                }
+                std::thread::sleep(TRY_AGAIN_AFTER);
+                if left_out == LeftOut::ReadableAgain {
+                    break;
+                }
+            }
         }
-        saved.is_ok()
     }
 
     pub(super) fn save_contents(self: &Arc<Self>, surfaces: &[Running]) {
@@ -477,9 +539,11 @@ impl Worker {
             if kept {
                 continue;
             }
-            let saved = self
-                .layout
-                .save_state((surface, StatePart::Session), |folder| now.write(&folder));
+            let saved = self.layout.save_state(
+                (surface, StatePart::Session),
+                |folder| now.write(&folder),
+                || (),
+            );
             match saved {
                 Ok(_) => {
                     self.surfaces.sessions_saved().insert(surface, now);

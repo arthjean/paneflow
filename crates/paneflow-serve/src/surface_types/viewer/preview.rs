@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
@@ -10,6 +12,7 @@ use paneflow_highlights::{LexDocument, language_for_path};
 use pulldown_cmark::{Event, Parser, Tag};
 use unicode_width::UnicodeWidthChar;
 
+use super::keeping::Missing;
 use crate::surface_types::file_open::file_type;
 
 const PAGE_BYTES: usize = 64 * 1024;
@@ -46,19 +49,63 @@ pub(super) fn clean(text: &str, width: usize) -> String {
     visible
 }
 
-pub(super) fn directory(path: &Path, at: u64, rows: usize, cols: usize) -> io::Result<Page> {
+fn reorders_text(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+pub(super) fn name(text: &str, width: usize) -> String {
+    clean(&text.replace(reorders_text, "\u{fffd}"), width)
+}
+
+pub(super) fn unreadable(path: &str, width: usize) -> String {
+    name(&format!("Unreadable, not saved · {path}"), width)
+}
+
+pub(super) fn directory(
+    path: &Path,
+    missing: &Missing,
+    at: u64,
+    rows: usize,
+    cols: usize,
+) -> io::Result<Page> {
     let _local = paneflow_git::shares::refuse_indirect_shares(path).map_err(io::Error::other)?;
     let skip = usize::try_from(at).map_err(io::Error::other)?;
-    let mut entries = std::fs::read_dir(path)?.skip(skip);
+    let told_missing: HashSet<&OsStr> = missing.names().map(OsStr::new).collect();
+    let more = (missing.unnamed() > 0).then(|| {
+        let more = format!("{} more unreadable, not saved", missing.unnamed());
+        clean(&more, cols)
+    });
+    let present = std::fs::read_dir(path)?
+        .filter(|entry| {
+            !entry
+                .as_ref()
+                .is_ok_and(|entry| told_missing.contains(entry.file_name().as_os_str()))
+        })
+        .map(|entry| {
+            let entry = entry?;
+            let told = entry.file_name();
+            let suffix = if entry.file_type()?.is_dir() { "/" } else { "" };
+            Ok(name(&format!("{}{suffix}", told.to_string_lossy()), cols))
+        });
+    let mut entries = missing
+        .names()
+        .map(|path| unreadable(path, cols))
+        .chain(more)
+        .map(Ok)
+        .chain(present)
+        .skip(skip);
     let mut lines = entries
         .by_ref()
         .take(rows)
-        .map(|entry| {
-            let entry = entry?;
-            let name = entry.file_name();
-            let suffix = if entry.file_type()?.is_dir() { "/" } else { "" };
-            Ok(clean(&format!("{}{suffix}", name.to_string_lossy()), cols))
-        })
         .collect::<io::Result<Vec<_>>>()?;
     let next = entries.next().is_some().then_some(at + lines.len() as u64);
     if lines.is_empty() {
