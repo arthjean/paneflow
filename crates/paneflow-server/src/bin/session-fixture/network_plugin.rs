@@ -156,6 +156,13 @@ pub(super) fn run() -> io::Result<()> {
         std::fs::remove_file("network-crash")?;
         return Err(io::Error::other("The fixture was asked to stop."));
     }
+    let _silent = if Path::new("network-silence").exists() {
+        (0..12)
+            .map(|_| TcpStream::connect(&parent.address))
+            .collect::<io::Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     let exe = std::env::current_exe()?;
     if exe.file_stem().and_then(|stem| stem.to_str()) == Some("paneflow-net-tailscale") {
         return tailscale(parent, &start["options"], commands);

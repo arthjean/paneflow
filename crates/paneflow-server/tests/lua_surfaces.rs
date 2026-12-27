@@ -203,6 +203,7 @@ fn lua_paint(listener: &TcpListener, stream_id: u64, text: &str) -> BufReader<Tc
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
         Err(error) => panic!("the Lua drawing channel: {error}"),
     });
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     let mut stream = BufReader::new(stream);
     let mut opening = String::new();
@@ -343,6 +344,63 @@ fn lua_close_runs_once_before_acknowledgement_and_after_a_restore_on_shutdown() 
             }
         }
     }
+}
+
+#[test]
+fn keys_that_cross_the_close_of_a_lua_surface_cost_neither_its_end_nor_its_sibling() {
+    let (home, module) = setup(
+        r#"
+        paneflow.surface_type {
+            name = 'leaver',
+            draw = function(self, frame) frame:print(1, 1, 'ready') end,
+            key = function(self) self:close() end,
+            methods = { read = function() return 'still here' end },
+        }
+    "#,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut helper = lua_helper(home.path(), &module);
+    let mut input = helper.stdin.take().unwrap();
+    let mut send = |frame: Value| writeln!(input, "{frame}").unwrap();
+    send(
+        json!({"type":"hello", "api_revision":4, "api_min_revision":3, "name":"crossing-fixture", "paneflow_version":"test", "state_dir":home.path(), "scratch_dir":home.path(), "data_endpoint":listener.local_addr().unwrap()}),
+    );
+    let mut open = |id: u64| {
+        let block = format!("block-{id}");
+        send(
+            json!({"type":"block.create", "id":id * 10, "timeout_ms":5000, "block_id":block, "session_id":"test", "creator":"leaver", "flavor":"plain"}),
+        );
+        send(
+            json!({"type":"terminal.open", "id":id * 10 + 1, "timeout_ms":5000, "block_id":block, "stream_id":id, "token":"drawing-fixture", "size":{"columns":40,"rows":8,"cell_width":10,"cell_height":20}}),
+        );
+        lua_paint(&listener, id, "ready")
+    };
+    let sibling = open(1);
+    for id in 2..8 {
+        let mut leaver = open(id);
+        for _ in 0..40 {
+            let _ = leaver.get_mut().write_all(&[1, 0, 0, 0, 1, b'x']);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let closed = loop {
+            let (kind, content) = lua_packet(&mut leaver);
+            if kind == 2 {
+                break serde_json::from_slice::<Value>(&content).unwrap();
+            }
+        };
+        assert_eq!(closed["type"], "closed");
+        assert_eq!(closed["payload"]["code"], "ok");
+    }
+    send(
+        json!({"type":"block.call", "id":100, "timeout_ms":5000, "block_id":"block-1", "method":"read", "args":{}}),
+    );
+    send(json!({"type":"shutdown", "grace_ms":5000}));
+    drop(input);
+    let responses = lua_helper_frames(helper);
+    let answer = responses.iter().find(|frame| frame["id"] == 100).unwrap();
+    assert_eq!(answer["result"], "still here", "{answer}");
+    drop(sibling);
 }
 
 #[test]
@@ -535,7 +593,8 @@ fn a_lua_scope_receives_its_description_behind_ordinary_events() {
         paneflow.surface_type {
             name = 'scoped',
             draw = function() end,
-            close = function(self) self:emit('cleanup', {}) end,
+            close = function(self) self:emit('cleanup', { heard = self.cache.heard }) end,
+            on = { focus = function(self) self.cache.heard = (self.cache.heard or 0) + 1 end },
             methods = { inspect = function()
                 local result, reason = paneflow.call('surface.describe')
                 return result or { reason = reason }
@@ -635,6 +694,10 @@ fn a_lua_scope_receives_its_description_behind_ordinary_events() {
         .iter()
         .position(|frame| frame["action"]["payload"]["name"] == "cleanup")
         .unwrap();
+    assert_eq!(
+        frames[cleanup]["action"]["payload"]["payload"],
+        json!({"heard": event_credit})
+    );
     let queued = frames
         .iter()
         .position(|frame| frame["id"] == request_credit)

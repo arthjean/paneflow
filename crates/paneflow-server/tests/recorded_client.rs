@@ -10,6 +10,8 @@ use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::{Map, Value, json};
 
+use crate::network_plugins::{fixture, open_from, packaged_server};
+use crate::one_server::{control, serve};
 use crate::public_api::{Server, call_filling_a_message, start_server_with};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -846,10 +848,8 @@ const EVENTS_THAT_ANSWER_A_MOUSE_GESTURE: &[&str] = &[
 const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
     "events.follow/surface.availability_changed",
     "events.follow/surface.emitted",
-    "events.follow/surface_types_changed",
     "surface.availability_changed/surface.availability_changed",
     "surface.emitted/surface.emitted",
-    "surface_types_changed/surface_types_changed",
 ];
 
 fn event_until(control: &mut Control, heard: &mut Vec<Value>, wanted: &str) -> Value {
@@ -979,6 +979,55 @@ fn report_a_resume_reorder_workspaces_and_overflow_an_event(
     heard
 }
 
+fn declare_plugins_and_enable_the_tailnet_node() -> Vec<Value> {
+    let home = tempfile::tempdir().unwrap();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let config = json!({"default_shell": shell, "shell_integration": false});
+    std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+    let (_package, executable) = packaged_server(true);
+    fixture(home.path());
+    let _server = serve(home.path(), &executable, &[]);
+    drop(control(home.path()));
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let hello = paneflow_wire::client::hello(paneflow_api::history::API_REVISION, 1, None);
+    let Opened::Welcome(mut control) = Control::open(&endpoint, &hello, PATIENCE).unwrap() else {
+        panic!("the server refused a client of the newest revision");
+    };
+    let call = |control: &mut Control, method: &str, params: Value| {
+        let answer = control.call(method, params).unwrap();
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+    };
+    let new = json!({"name": "listening", "cwd": home.path()});
+    call(&mut control, "workspace.create", new);
+    let everything = json!({"event_scope": "all"});
+    call(&mut control, "workspace.attach_all", everything);
+    let log = json!({"method": "events.follow", "params": {}});
+    call(&mut control, "client.follow", log);
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.surface_type{ name = 'blank', draw = function() end }\n",
+    )
+    .unwrap();
+    call(&mut control, "config.reload", json!({}));
+    assert!(open_from(home.path(), "fixture://sign-in").is_err());
+    call(&mut control, "server.tailscale.enable", json!({}));
+    let mut heard: Vec<Value> = Vec::new();
+    for kind in [
+        "plugins_changed",
+        "surface_types_changed",
+        "network_plugins_changed",
+        "tailscale_status_changed",
+    ] {
+        for stream in [kind, "events.follow"] {
+            let told = |event: &Value| event["type"] == stream && event["payload"]["type"] == kind;
+            while !heard.iter().any(told) {
+                event_until(&mut control, &mut heard, stream);
+            }
+        }
+    }
+    heard
+}
+
 #[test]
 fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
     let stage = recorded_stage();
@@ -1005,6 +1054,7 @@ fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
         &stage.server,
         stage.project.path(),
     ));
+    received.extend(declare_plugins_and_enable_the_tailnet_node());
     let mut wrong = BTreeSet::new();
     for event in &received {
         let kind = event["type"].as_str().unwrap();

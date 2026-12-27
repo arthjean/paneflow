@@ -26,7 +26,7 @@ fn run(fixture: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn terminfo_reads_without_initializing_the_paneflow_profile() {
+fn terminfo_and_version_answer_without_initializing_the_paneflow_profile() {
     let fixture = tempfile::tempdir().unwrap();
     let profile = fixture.path().join("paneflow");
     for args in [
@@ -54,9 +54,13 @@ fn terminfo_reads_without_initializing_the_paneflow_profile() {
         assert!(!profile.exists());
     }
 
-    let ordinary = run(fixture.path(), &["--version"]);
+    let version = run(fixture.path(), &["--version"]);
+    assert!(version.status.success(), "{version:?}");
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("paneflow "));
+    assert!(!profile.exists());
+
+    let ordinary = run(fixture.path(), &["--help"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
-    assert!(String::from_utf8_lossy(&ordinary.stdout).starts_with("paneflow "));
     assert!(profile.is_dir());
 }
 

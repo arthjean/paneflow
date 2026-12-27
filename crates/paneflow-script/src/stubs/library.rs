@@ -1,4 +1,4 @@
-pub(super) const NAMESPACES: &[&str] = &["fs", "time", "text", "profile", "match"];
+pub(super) const NAMESPACES: &[&str] = &["fs", "time", "text", "profile", "match", "surface_type"];
 
 pub(super) const STUBS: &str = r#"
 ---A JSON null; encode writes it, and decode returns it with keep_null.
@@ -362,9 +362,9 @@ function paneflow.own_surface() end
 ---@field stop fun(self: paneflow.surface_timer)
 
 ---Declare a terminal-drawn surface while init.lua or a Lua plugin module loads.
----@param spec paneflow.surface_type.spec
----@return boolean
-function paneflow.surface_type(spec) end
+---@class paneflow.surface_type
+---@overload fun(spec: paneflow.surface_type.spec): boolean
+paneflow.surface_type = {}
 
 ---@class paneflow.tui.frame
 ---@field width integer

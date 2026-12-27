@@ -98,7 +98,7 @@ fn apple_diagnostics_report_local_readability_without_altering_files() {
 }
 
 #[test]
-fn apple_diagnostics_refuse_a_paired_remote_window() {
+fn local_controls_refuse_a_paired_remote_window() {
     use std::sync::{Arc, atomic::AtomicBool};
 
     use interprocess::local_socket::traits::Listener as _;
@@ -113,9 +113,9 @@ fn apple_diagnostics_refuse_a_paired_remote_window() {
         Arc::new(AtomicBool::new(false)),
         RemoteAccess::authenticated_app("fixture-device".into()),
     );
-    let listener = bind_owner_only(&endpoint, "paneflow-apple-diagnostics").unwrap();
+    let listener = bind_owner_only(&endpoint, "paneflow-local-controls").unwrap();
     let serving = std::thread::spawn(move || {
-        for _ in 0..3 {
+        for _ in 0..4 {
             let stream = listener.accept().unwrap();
             door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
         }
@@ -139,6 +139,10 @@ fn apple_diagnostics_refuse_a_paired_remote_window() {
     for (method, params) in [
         ("server.apple.privacy_status", json!({})),
         ("server.apple.grant_file_access", json!({"files":[]})),
+        (
+            "session.reconnect",
+            json!({"session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"}),
+        ),
     ] {
         let answer = call(method, params);
         assert_eq!(answer["error"]["code"], "refused", "{method}: {answer}");
@@ -146,7 +150,8 @@ fn apple_diagnostics_refuse_a_paired_remote_window() {
             answer["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Local control")
+                .contains("Local control"),
+            "{method}: {answer}"
         );
     }
     serving.join().unwrap();

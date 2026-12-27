@@ -315,15 +315,11 @@ fn an_unclaimed_binary_and_directory_open_in_the_viewer() {
 }
 
 #[test]
-fn the_previous_api_revision_reports_that_open_needs_an_update() {
+fn the_api_revision_before_open_reports_that_it_needs_an_update() {
     let bench = Bench::start("");
     let endpoint = paneflow_home::host_endpoint_path(bench.home.path());
-    let mut previous = Client::connect_revision(
-        &endpoint,
-        "previous-api",
-        paneflow_api::history::API_REVISION - 1,
-    )
-    .unwrap();
+    let since = paneflow_api::history::History::shipped().method_since("surface.open");
+    let mut previous = Client::connect_revision(&endpoint, "previous-api", since - 1).unwrap();
     let error = previous
         .call(
             "surface.open",
@@ -332,10 +328,13 @@ fn the_previous_api_revision_reports_that_open_needs_an_update() {
         )
         .unwrap_err();
     assert_eq!(error["code"], "revision_too_low", "{error}");
-    assert!(error["message"].as_str().unwrap().contains(&format!(
-        "needs API revision {}",
-        paneflow_api::history::API_REVISION
-    )));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("needs API revision {since}")),
+        "{error}"
+    );
 }
 
 #[test]

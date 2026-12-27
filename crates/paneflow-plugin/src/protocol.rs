@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -433,7 +435,103 @@ pub enum Packet {
     Event(StreamEvent),
 }
 
-pub struct Channel(TcpStream);
+#[cfg(windows)]
+pub(crate) mod farewell {
+    use std::io::{ErrorKind, Read as _};
+    use std::net::{Shutdown, TcpStream};
+    use std::os::windows::io::AsRawSocket as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use super::{DATA_TIMEOUT, Link};
+
+    static UNDER_WAY: Mutex<usize> = Mutex::new(0);
+    static ENDED: Condvar = Condvar::new();
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+
+    const PAUSE: Duration = Duration::from_millis(10);
+
+    struct UnderWay;
+
+    impl UnderWay {
+        fn begin() -> Self {
+            *UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            Self
+        }
+    }
+
+    impl Drop for UnderWay {
+        fn drop(&mut self) {
+            *UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+            ENDED.notify_all();
+        }
+    }
+
+    pub(super) fn start(link: Arc<Link>) -> bool {
+        let under_way = UnderWay::begin();
+        std::thread::Builder::new()
+            .name("paneflow-plugin-farewell".into())
+            .spawn(move || {
+                let deadline = Instant::now() + DATA_TIMEOUT;
+                release_readers(&link, deadline);
+                discard_until_the_end(&link.stream, deadline);
+                let _ = link.stream.shutdown(Shutdown::Both);
+                drop(link);
+                drop(under_way);
+            })
+            .is_ok()
+    }
+
+    fn release_readers(link: &Link, deadline: Instant) {
+        let socket = link.stream.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE;
+        while link.readers.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            unsafe {
+                windows_sys::Win32::System::IO::CancelIoEx(socket, std::ptr::null());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn discard_until_the_end(mut stream: &TcpStream, deadline: Instant) {
+        let mut unwanted = vec![0; 32 * 1024];
+        if stream.set_nonblocking(true).is_err() {
+            return;
+        }
+        while Instant::now() < deadline {
+            match stream.read(&mut unwanted) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    if LEAVING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(PAUSE);
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    pub(crate) fn finish(patience: Duration) {
+        wait(patience);
+        LEAVING.store(true, Ordering::SeqCst);
+        wait(patience);
+    }
+
+    fn wait(patience: Duration) {
+        let under_way = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = ENDED.wait_timeout_while(under_way, patience, |count| *count != 0);
+    }
+}
+
+struct Link {
+    stream: TcpStream,
+    closed: AtomicBool,
+    readers: AtomicUsize,
+}
+
+pub struct Channel(Arc<Link>);
 
 impl Channel {
     pub fn connect(endpoint: SocketAddr, key: &StreamKey) -> io::Result<Self> {
@@ -443,31 +541,58 @@ impl Channel {
         let mut stream = TcpStream::connect_timeout(&endpoint, DATA_TIMEOUT)?;
         stream.set_write_timeout(Some(DATA_TIMEOUT))?;
         write_control(&mut stream, key)?;
-        Ok(Self(stream))
+        Ok(Self::of(stream))
     }
 
     pub fn from_local_stream(stream: TcpStream) -> io::Result<Self> {
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(DATA_TIMEOUT))?;
-        Ok(Self(stream))
+        Ok(Self::of(stream))
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
+        Ok(Self(Arc::clone(&self.0)))
+    }
+
+    fn of(stream: TcpStream) -> Self {
+        Self(Arc::new(Link {
+            stream,
+            closed: AtomicBool::new(false),
+            readers: AtomicUsize::new(0),
+        }))
     }
 
     pub fn recv(&mut self) -> io::Result<Option<Packet>> {
+        self.0.readers.fetch_add(1, Ordering::SeqCst);
+        let packet = if self.is_closed() {
+            Ok(None)
+        } else {
+            self.read()
+        };
+        self.0.readers.fetch_sub(1, Ordering::SeqCst);
+        match packet {
+            Err(_) if self.is_closed() => Ok(None),
+            packet => packet,
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::SeqCst)
+    }
+
+    fn read(&mut self) -> io::Result<Option<Packet>> {
+        let mut stream = &self.0.stream;
         let mut header = [0; 5];
-        if self.0.read(&mut header[..1])? == 0 {
+        if stream.read(&mut header[..1])? == 0 {
             return Ok(None);
         }
-        self.0.read_exact(&mut header[1..])?;
+        stream.read_exact(&mut header[1..])?;
         let count = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
         if count > MAX_FRAME {
             return Err(invalid("oversized data frame"));
         }
         let mut bytes = vec![0; count];
-        self.0.read_exact(&mut bytes)?;
+        stream.read_exact(&mut bytes)?;
         match header[0] {
             1 => Ok(Some(Packet::Bytes(bytes))),
             2 => serde_json::from_slice(&bytes)
@@ -487,7 +612,16 @@ impl Channel {
     }
 
     pub fn close(&self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        if self.0.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(windows)]
+        if self.0.stream.shutdown(std::net::Shutdown::Write).is_ok()
+            && farewell::start(Arc::clone(&self.0))
+        {
+            return;
+        }
+        let _ = self.0.stream.shutdown(std::net::Shutdown::Both);
     }
 
     fn send(&mut self, kind: u8, data: &[u8]) -> io::Result<()> {
@@ -496,8 +630,9 @@ impl Channel {
         }
         let mut header = [kind, 0, 0, 0, 0];
         header[1..].copy_from_slice(&(data.len() as u32).to_be_bytes());
-        self.0.write_all(&header)?;
-        self.0.write_all(data)
+        let mut stream = &self.0.stream;
+        stream.write_all(&header)?;
+        stream.write_all(data)
     }
 }
 
@@ -510,4 +645,98 @@ pub struct Protocol {
     pub block_notice: BlockNotice,
     pub api_action_payload: ApiAction,
     pub api_response_payload: ApiResponse,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn pair() -> (Channel, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (far, _) = listener.accept().unwrap();
+        (Channel::from_local_stream(near).unwrap(), far)
+    }
+
+    #[test]
+    fn input_that_crosses_the_close_never_costs_what_was_written_before_it() {
+        for _ in 0..20 {
+            let (mut channel, mut far) = pair();
+            let mut reader = channel.try_clone().unwrap();
+            let reading = std::thread::spawn(move || while let Ok(Some(_)) = reader.recv() {});
+            channel.bytes(b"last words").unwrap();
+            channel.close();
+            drop(channel);
+            reading.join().unwrap();
+            for _ in 0..5 {
+                let _ = far.write_all(&[1, 0, 0, 0, 1, 7]);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let mut received = Vec::new();
+            far.read_to_end(&mut received).unwrap();
+            assert!(received.ends_with(b"last words"));
+        }
+    }
+
+    #[test]
+    fn a_peer_that_never_stops_sending_is_let_go() {
+        let (mut channel, mut far) = pair();
+        channel.bytes(b"last words").unwrap();
+        channel.close();
+        drop(channel);
+        far.set_write_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        let (told, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let error = loop {
+                if let Err(error) = far.write_all(&[0; 4096]) {
+                    break error;
+                }
+            };
+            told.send(error.kind()).unwrap();
+        });
+        let ended = heard
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the peer is let go");
+        assert!(
+            !matches!(ended, io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock),
+            "{ended}"
+        );
+    }
+
+    #[test]
+    fn closing_a_channel_ends_its_waiting_reader_while_the_other_side_stays_open() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut far, _) = listener.accept().unwrap();
+        let mut channel = Channel::from_local_stream(near).unwrap();
+        let mut reader = channel.try_clone().unwrap();
+        far.write_all(&[1, 0, 0, 0, 1, 7]).unwrap();
+        let (told, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(packet) = reader.recv().unwrap() {
+                told.send(Some(packet)).unwrap();
+            }
+            told.send(None).unwrap();
+        });
+        let patience = Duration::from_secs(30);
+        assert!(matches!(
+            heard.recv_timeout(patience).unwrap(),
+            Some(Packet::Bytes(bytes)) if bytes == [7]
+        ));
+        channel.bytes(b"last words").unwrap();
+        channel.close();
+        assert!(
+            heard
+                .recv_timeout(patience)
+                .expect("the reader ends")
+                .is_none()
+        );
+        let mut received = Vec::new();
+        far.read_to_end(&mut received).unwrap();
+        assert!(received.ends_with(b"last words"));
+    }
 }

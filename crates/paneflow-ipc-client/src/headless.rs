@@ -46,8 +46,10 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
         let space = workspace["space"].as_str().map(str::to_owned);
         let listed = |surface: &Value, tab: Option<(u64, String)>| {
             let definition = &surface["definition"];
-            let terminal = matches!(definition["surface_type"].as_str(), None | Some("terminal"))
-                || array(&definition["ui"]).iter().any(|ui| ui == "terminal");
+            let terminal = matches!(
+                definition["surface_type"].as_str(),
+                None | Some("terminal" | "document")
+            ) || array(&definition["ui"]).iter().any(|ui| ui == "terminal");
             let (tab_id, tab_title) = tab.unzip();
             Some(LayoutSurface {
                 surface_id: surface["id"].as_u64()?,
@@ -298,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_walk_reads_split_trees_and_skips_document_sessions() {
+    fn the_layout_walk_reads_split_trees_and_the_sessions_shown_in_a_terminal() {
         let pane = |id: u64, surface: Value| json!({"kind": "pane", "id": id, "slot": id + 100, "surface": surface});
         let view = json!({"state": {"active_workspace": 1, "workspaces": [
             {"id": 2, "title": "other", "tabs": [{"id": 7, "title": "", "root": null}]},
@@ -307,7 +309,8 @@ mod tests {
                 "title": "probe",
                 "space": "550e8400-e29b-41d4-a716-446655440001",
                 "detached": [{"id": 14, "definition": {"custom_name": "aside", "session": "s-14"}},
-                    {"id": 15, "definition": {"surface_type": "roster", "ui": ["terminal"], "session": "s-15"}}],
+                    {"id": 15, "definition": {"surface_type": "roster", "ui": ["terminal"], "session": "s-15"}},
+                    {"id": 16, "definition": {"surface_type": "gauge", "ui": ["abacus"], "session": "s-16"}}],
                 "tabs": [{
                     "id": 5,
                     "title": "main",
@@ -331,14 +334,15 @@ mod tests {
             .iter()
             .map(|surface| surface.surface_id)
             .collect();
-        assert_eq!(ids, [1, 9, 2, 14, 15]);
+        assert_eq!(ids, [1, 9, 2, 14, 15, 16]);
         assert_eq!(layout.surfaces[3].tab_id, None);
         assert_eq!(layout.surfaces[3].session.as_deref(), Some("s-14"));
         assert_eq!(layout.surfaces[4].session.as_deref(), Some("s-15"));
+        assert_eq!(layout.surfaces[5].session, None);
         let found = &layout.surfaces;
         assert_eq!(found[0].name.as_deref(), Some("tests"));
         assert_eq!(found[0].session.as_deref(), Some("s-1"));
-        assert_eq!(found[1].session, None);
+        assert_eq!(found[1].session.as_deref(), Some("s-9"));
         assert_eq!(found[2].name.as_deref(), Some("caller"));
         assert_eq!(found[2].workspace_index, 1);
         assert_eq!(found[2].workspace_title, "probe");

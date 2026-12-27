@@ -59,6 +59,10 @@ pub trait Block: Send + Sync + 'static {
 
     fn event(&self, _event: Value) {}
 
+    fn receive(&self, event: Value, _taken: Acknowledgement) {
+        self.event(event);
+    }
+
     fn snapshot(&self, _dir: &Path) -> Result<(), String> {
         Ok(())
     }
@@ -81,7 +85,28 @@ pub trait Block: Send + Sync + 'static {
     }
 }
 
+#[cfg(windows)]
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(2);
+
 type Output = Arc<Mutex<io::Stdout>>;
+
+pub struct Acknowledgement {
+    block_id: String,
+    seq: u64,
+    output: Output,
+}
+
+impl Drop for Acknowledgement {
+    fn drop(&mut self) {
+        let _ = write_control(
+            &mut *lock(&self.output),
+            &PluginFrame::Ack {
+                block_id: std::mem::take(&mut self.block_id),
+                seq: self.seq,
+            },
+        );
+    }
+}
 
 #[derive(Clone)]
 pub struct Context {
@@ -182,6 +207,8 @@ fn run_frames(
         }
     }
     runtime.close_all();
+    #[cfg(windows)]
+    crate::protocol::farewell::finish(LAST_WORDS);
     Ok(())
 }
 
@@ -351,10 +378,15 @@ impl Runtime {
                 seq,
                 event,
             } => {
-                if let Ok(block) = self.get(&block_id) {
-                    block.event(event);
+                let block = self.get(&block_id).ok().map(Arc::clone);
+                let taken = Acknowledgement {
+                    block_id,
+                    seq,
+                    output: Arc::clone(&self.output),
+                };
+                if let Some(block) = block {
+                    block.receive(event, taken);
                 }
-                self.send(PluginFrame::Ack { block_id, seq })?;
             }
             HostFrame::DataOpen { id, open, .. } => {
                 let result = self.stream(&open.key.clone(), move |block, channel| {

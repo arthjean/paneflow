@@ -742,9 +742,9 @@ function paneflow.own_surface() end
 ---@field stop fun(self: paneflow.surface_timer)
 
 ---Declare a terminal-drawn surface while init.lua or a Lua plugin module loads.
----@param spec paneflow.surface_type.spec
----@return boolean
-function paneflow.surface_type(spec) end
+---@class paneflow.surface_type
+---@overload fun(spec: paneflow.surface_type.spec): boolean
+paneflow.surface_type = {}
 
 ---@class paneflow.tui.frame
 ---@field width integer
@@ -3677,9 +3677,6 @@ paneflow.surface.split = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.status = function(params) end
-
----@class paneflow.surface_type
-paneflow.surface_type = {}
 
 ---@class paneflow.surface_type.list.params
 

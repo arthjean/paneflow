@@ -34,6 +34,8 @@ const MAX_CALLERS: usize = 1024;
 const ASK: Duration = Duration::from_secs(8);
 const ACCEPT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
+const READING: Duration = Duration::from_millis(5);
+const MAX_UNREAD: usize = 128;
 const RETRIES: usize = 6;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -419,6 +421,7 @@ impl Plugin {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
+        let mut inbox = Inbox::of(listener);
         let mut child = Command::new(program)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -457,7 +460,7 @@ impl Plugin {
             session.send(start)?;
             *active = Some(Arc::clone(&session));
             drop(active);
-            self.pump(&listener, &mut child, &session)
+            self.pump(&mut inbox, &mut child, &session)
         });
         session.stop();
         if self.tailscale.is_some()
@@ -475,43 +478,36 @@ impl Plugin {
         result
     }
 
-    fn pump(
-        &self,
-        listener: &TcpListener,
-        child: &mut Child,
-        session: &Arc<Session>,
-    ) -> io::Result<()> {
+    fn pump(&self, inbox: &mut Inbox, child: &mut Child, session: &Arc<Session>) -> io::Result<()> {
         let report_by = Instant::now() + ASK;
         while !self.stopped.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((stream, _)) => self.receive(session, stream),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if let Some(exit) = child.try_wait()? {
-                        if let Ok((stream, _)) = listener.accept() {
-                            self.receive(session, stream);
-                            continue;
-                        }
-                        return Err(io::Error::other(format!(
-                            "The network plugin exited with {exit}."
-                        )));
-                    }
-                    if Instant::now() >= report_by && !session.reported.load(Ordering::Acquire) {
-                        return Err(io::Error::other(
-                            "The network plugin did not report its state.",
-                        ));
-                    }
-                    std::thread::sleep(POLL);
+            let mut messages = inbox.turn()?;
+            if messages.is_empty()
+                && let Some(exit) = child.try_wait()?
+            {
+                messages = inbox.turn()?;
+                if messages.is_empty() {
+                    return Err(io::Error::other(format!(
+                        "The network plugin exited with {exit}."
+                    )));
                 }
-                Err(error) => return Err(error),
+            }
+            if messages.is_empty() {
+                if Instant::now() >= report_by && !session.reported.load(Ordering::Acquire) {
+                    return Err(io::Error::other(
+                        "The network plugin did not report its state.",
+                    ));
+                }
+                std::thread::sleep(inbox.pause());
+            }
+            for (message, stream) in messages {
+                self.receive(session, message, stream);
             }
         }
         Ok(())
     }
 
-    fn receive(&self, session: &Arc<Session>, stream: TcpStream) {
-        let Ok((message, stream)) = read_message(stream) else {
-            return;
-        };
+    fn receive(&self, session: &Arc<Session>, message: Envelope, stream: TcpStream) {
         if message.token != session.token {
             return;
         }
@@ -714,24 +710,90 @@ enum Message {
     },
 }
 
-fn read_message(mut stream: TcpStream) -> io::Result<(Envelope, TcpStream)> {
-    stream.set_read_timeout(Some(ACCEPT))?;
-    let mut buffer = Vec::new();
-    let mut byte = [0];
-    let deadline = Instant::now() + ACCEPT;
-    while (buffer.len() as u64) < CONTROL_BYTES && Instant::now() < deadline {
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            let envelope = serde_json::from_slice(&buffer).map_err(io::Error::other)?;
-            stream.set_read_timeout(None)?;
-            return Ok((envelope, stream));
+struct Unread {
+    stream: TcpStream,
+    bytes: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Unread {
+    fn read(&mut self) -> io::Result<Option<Envelope>> {
+        let mut byte = [0];
+        while (self.bytes.len() as u64) < CONTROL_BYTES {
+            match self.stream.read(&mut byte) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(_) if byte[0] == b'\n' => {
+                    let envelope = serde_json::from_slice(&self.bytes).map_err(io::Error::other)?;
+                    self.stream.set_nonblocking(false)?;
+                    return Ok(Some(envelope));
+                }
+                Ok(_) => self.bytes.push(byte[0]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && Instant::now() < self.deadline =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        buffer.push(byte[0]);
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid network plugin envelope.",
+        ))
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "Invalid network plugin envelope.",
-    ))
+}
+
+struct Inbox {
+    listener: TcpListener,
+    unread: Vec<Unread>,
+}
+
+impl Inbox {
+    fn of(listener: TcpListener) -> Self {
+        Self {
+            listener,
+            unread: Vec::new(),
+        }
+    }
+
+    fn turn(&mut self) -> io::Result<Vec<(Envelope, TcpStream)>> {
+        for _ in 0..MAX_UNREAD {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if stream.set_nonblocking(true).is_ok() {
+                        self.unread.push(Unread {
+                            stream,
+                            bytes: Vec::new(),
+                            deadline: Instant::now() + ACCEPT,
+                        });
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+        }
+        let mut messages = Vec::new();
+        for mut unread in std::mem::take(&mut self.unread) {
+            match unread.read() {
+                Ok(Some(message)) => messages.push((message, unread.stream)),
+                Ok(None) => self.unread.push(unread),
+                Err(_) => {}
+            }
+        }
+        let excess = self.unread.len().saturating_sub(MAX_UNREAD);
+        self.unread.drain(..excess);
+        Ok(messages)
+    }
+
+    fn pause(&self) -> Duration {
+        if self.unread.is_empty() {
+            POLL
+        } else {
+            READING
+        }
+    }
 }
 
 #[cfg(test)]
@@ -755,5 +817,84 @@ mod tests {
         assert_eq!(scoped.code, reported.code);
         assert_eq!(scoped.status, reported.status);
         assert!(scoped.data.is_none());
+    }
+
+    fn inbox() -> (Inbox, std::net::SocketAddr) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        (Inbox::of(listener), address)
+    }
+
+    fn turns_until(inbox: &mut Inbox, mut done: impl FnMut(&Inbox) -> bool) -> Vec<u64> {
+        let limit = Instant::now() + Duration::from_secs(30);
+        let mut heard = Vec::new();
+        while !done(inbox) && heard.is_empty() {
+            assert!(Instant::now() < limit, "nothing arrived");
+            for (envelope, _) in inbox.turn().unwrap() {
+                let Message::Reply { id, .. } = envelope.action else {
+                    panic!("an unexpected message");
+                };
+                heard.push(id);
+            }
+            std::thread::sleep(READING);
+        }
+        heard
+    }
+
+    fn reply(id: u64) -> Vec<u8> {
+        format!("{{\"token\":\"fixture\",\"type\":\"reply\",\"id\":{id}}}\n").into_bytes()
+    }
+
+    #[test]
+    fn a_message_that_follows_its_connection_later_is_read() {
+        let (mut inbox, address) = inbox();
+        let mut sender = TcpStream::connect(address).unwrap();
+        turns_until(&mut inbox, |inbox| inbox.unread.len() == 1);
+        let line = reply(7);
+        sender.write_all(&line[..9]).unwrap();
+        turns_until(&mut inbox, |inbox| inbox.unread[0].bytes.len() == 9);
+        sender.write_all(&line[9..]).unwrap();
+        assert_eq!(turns_until(&mut inbox, |_| false), [7]);
+    }
+
+    #[test]
+    fn a_silent_connection_waits_beside_the_messages_of_the_others() {
+        let (mut inbox, address) = inbox();
+        let silent = TcpStream::connect(address).unwrap();
+        turns_until(&mut inbox, |inbox| inbox.unread.len() == 1);
+        inbox.unread[0].deadline = Instant::now() + Duration::from_secs(600);
+        let mut senders = Vec::new();
+        for id in 1..=3 {
+            let mut sender = TcpStream::connect(address).unwrap();
+            sender.write_all(&reply(id)).unwrap();
+            senders.push(sender);
+        }
+        let mut heard = Vec::new();
+        while heard.len() < 3 {
+            heard.extend(turns_until(&mut inbox, |_| false));
+        }
+        assert_eq!(heard, [1, 2, 3]);
+        assert_eq!(inbox.unread.len(), 1);
+        inbox.unread[0].deadline = Instant::now();
+        turns_until(&mut inbox, |inbox| inbox.unread.is_empty());
+        drop(silent);
+    }
+
+    #[test]
+    fn a_crowd_of_silent_connections_makes_room_for_the_newest() {
+        let (mut inbox, address) = inbox();
+        let silent: Vec<_> = (0..MAX_UNREAD + 40)
+            .map(|_| {
+                let stream = TcpStream::connect(address).unwrap();
+                inbox.turn().unwrap();
+                stream
+            })
+            .collect();
+        assert!(inbox.unread.len() <= MAX_UNREAD);
+        let mut sender = TcpStream::connect(address).unwrap();
+        sender.write_all(&reply(9)).unwrap();
+        assert_eq!(turns_until(&mut inbox, |_| false), [9]);
+        drop(silent);
     }
 }

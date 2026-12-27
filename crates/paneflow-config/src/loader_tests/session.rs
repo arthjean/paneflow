@@ -424,10 +424,34 @@ fn test_migrate_v2_assigns_durable_identities_and_keeps_the_layout() {
     let LayoutNode::Pane { surfaces } = &children[1] else {
         panic!("expected a pane");
     };
+    assert!(!surfaces[0].is_terminal());
+    let document = surfaces[0]
+        .session
+        .as_ref()
+        .expect("a document is drawn in a session of its own");
+    assert!(surfaces[1].session.is_some());
     assert!(
-        surfaces[0].session.is_none(),
-        "a markdown surface is not a hosted terminal"
+        !sessions.contains(&Some(document.clone())),
+        "the document shares no terminal session"
     );
+}
+
+#[test]
+fn test_only_surfaces_shown_in_a_terminal_get_a_session() {
+    let mut state: SessionState = serde_json::from_str(
+        r#"{"version": 3, "active_workspace": 0, "workspaces": [{
+            "title": "mixed", "cwd": "/tmp", "tabs": [{"layout": {"type": "pane", "surfaces": [
+                {"surface_type": "gauge", "variant": "plain", "ui": ["abacus"]},
+                {"surface_type": "roster", "variant": "plain", "ui": ["terminal"]}
+            ]}}]
+        }]}"#,
+    )
+    .unwrap();
+    assert_eq!(assign_durable_identities(&mut state).sessions, 1);
+    let Some(LayoutNode::Pane { surfaces }) = &state.workspaces[0].tabs[0].layout else {
+        panic!("expected a pane");
+    };
+    assert!(surfaces[0].session.is_none());
     assert!(surfaces[1].session.is_some());
 }
 
@@ -438,7 +462,7 @@ fn test_durable_identities_are_stable_across_repeated_assignment() {
     assert_eq!(state.workspaces[0].tabs[0].name.as_deref(), Some("agents"));
     let first = assign_durable_identities(&mut state);
     assert_eq!(first.workspaces, 2);
-    assert_eq!(first.sessions, 3);
+    assert_eq!(first.sessions, 4);
     let snapshot = state.clone();
 
     let second = assign_durable_identities(&mut state);

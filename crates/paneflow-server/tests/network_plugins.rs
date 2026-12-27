@@ -17,7 +17,7 @@ struct App {
     home: tempfile::TempDir,
 }
 
-fn fixture(home: &Path) -> PathBuf {
+pub(crate) fn fixture(home: &Path) -> PathBuf {
     let plugins = home.join("network-plugins");
     fs::create_dir(&plugins).unwrap();
     let name = format!("paneflow-net-fixture{}", std::env::consts::EXE_SUFFIX);
@@ -73,26 +73,26 @@ impl App {
     }
 
     fn open(&self, address: &str) -> Result<Link, String> {
-        let host = Host {
-            label: "fixture".into(),
-            endpoints: vec![address.into()],
-            ..Host::default()
-        };
-        let (link, _, _) = paneflow_host::remote::connect(
-            &host,
-            self.home.path(),
-            &Questions::unattended(),
-            |endpoint| {
-                Link::open(
-                    endpoint,
-                    LinkHello::new("cli", "network-test", "0"),
-                    |_, _| {},
-                )
-                .map_err(|error| error.to_string())
-            },
-        )?;
-        Ok(link)
+        open_from(self.home.path(), address)
     }
+}
+
+pub(crate) fn open_from(home: &Path, address: &str) -> Result<Link, String> {
+    let host = Host {
+        label: "fixture".into(),
+        endpoints: vec![address.into()],
+        ..Host::default()
+    };
+    let (link, _, _) =
+        paneflow_host::remote::connect(&host, home, &Questions::unattended(), |endpoint| {
+            Link::open(
+                endpoint,
+                LinkHello::new("cli", "network-test", "0"),
+                |_, _| {},
+            )
+            .map_err(|error| error.to_string())
+        })?;
+    Ok(link)
 }
 
 fn wait_for<T>(mut value: impl FnMut() -> Option<T>) -> T {
@@ -256,6 +256,19 @@ fn a_provider_can_return_a_sign_in_link_for_a_local_dial() {
 }
 
 #[test]
+fn silent_local_connections_never_keep_a_network_from_opening() {
+    let far = App::start(|home| {
+        fixture(home);
+    });
+    let near = App::start(|home| {
+        fixture(home);
+        fs::write(home.join("network-silence"), []).unwrap();
+    });
+    let link = near.open(&far.address()).unwrap();
+    link.close();
+}
+
+#[test]
 fn missing_programs_and_unnamed_callers_are_refused_and_a_crash_recovers() {
     let missing = App::start(|_| {});
     assert!(
@@ -336,7 +349,7 @@ fn sign_in_links_are_visible_on_the_local_socket_but_not_to_a_network_caller() {
     );
 }
 
-fn packaged_server(with_provider: bool) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn packaged_server(with_provider: bool) -> (tempfile::TempDir, PathBuf) {
     let package = tempfile::tempdir().unwrap();
     let executable = package
         .path()
@@ -508,14 +521,16 @@ fn tailnet_metadata_reaches_a_subscriber_across_owner_tagged_and_failed_reports(
     });
     for wanted in [owned, tagged] {
         fs::write(&path, wanted.to_string()).unwrap();
-        assert_eq!(
-            app.call("server.tailscale.enable", json!({}))["tailscale"],
-            wanted
+        let answered = app.call("server.tailscale.enable", json!({}))["tailscale"].clone();
+        assert!(
+            answered == wanted || answered["state"] == "starting",
+            "{answered}"
         );
         assert_eq!(
             next_tailnet_report(&events, |status| status["state"] == "running"),
             wanted
         );
+        assert_eq!(app.call("server.status", json!({}))["tailscale"], wanted);
         app.call("server.tailscale.disable", json!({}));
     }
     fs::write(

@@ -3199,17 +3199,17 @@ impl HostApi {
             known.account = super::identity::own_account();
             return Ok(serde_json::json!(known));
         }
-        if matches!(method, SERVER_STOP | "host.shutdown" | "config.reload")
-            && matches!(self.origin, Origin::Remote(_))
+        let descriptor = CATALOG.as_ref().and_then(|catalog| catalog.get(method));
+        if matches!(self.origin, Origin::Remote(_))
+            && (matches!(method, SERVER_STOP | "host.shutdown" | "config.reload")
+                || descriptor.is_some_and(|descriptor| descriptor.spec.local))
         {
             return Err(local_control_required(method));
         }
         if matches!(method, "layout.lease_ids" | "layout.adopt") {
             return Err(retired_on_control(method));
         }
-        if let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method))
-            && descriptor.spec.owner == Owner::Worker
-        {
+        if descriptor.is_some_and(|descriptor| descriptor.spec.owner == Owner::Worker) {
             if method == surface_type::CallSurface::SPEC.name
                 && let Some((method, params)) = host
                     .worker_lane()

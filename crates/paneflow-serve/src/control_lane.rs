@@ -978,6 +978,7 @@ mod tests {
             "unverified" => Principal::Unverified {
                 reason: "the peer exited".into(),
             },
+            "worker" => Principal::Worker,
             other => panic!("the decision table names an unknown principal {other}"),
         }
     }

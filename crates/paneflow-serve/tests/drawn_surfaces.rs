@@ -757,6 +757,24 @@ fn a_type_that_goes_away_says_why_in_the_panel_and_draws_again_in_the_same_sessi
 }
 
 #[test]
+fn a_drawing_that_ends_by_itself_while_its_type_goes_away_draws_again_in_the_same_session() {
+    let bench = Bench::open();
+    let (link, _events) = bench.client();
+    let shown = bench.show(&link, "roster");
+    let session = &shown.session;
+    shows(&link, session, "> Ada");
+    bench.roster.ends_early.store(true, Ordering::Release);
+    bench.withdraw();
+    shows(&link, session, "The roster crashed.");
+    bench.roster.ends_early.store(false, Ordering::Release);
+    bench.offer_again();
+    shows(&link, session, "> Ada");
+    press(&link, session, "down");
+    shows(&link, session, "> Grace");
+    assert_eq!(session_of(&link, shown.surface), *session);
+}
+
+#[test]
 fn a_surface_whose_last_drawing_is_stuck_starts_again_only_once_it_ends_and_says_so() {
     let mut bench = Bench::open();
     let (link, _events) = bench.client();

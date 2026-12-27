@@ -697,6 +697,34 @@ fn a_document_in_front_or_named_takes_no_input() {
 }
 
 #[test]
+fn a_document_saved_by_an_older_version_is_listed_with_its_session_and_read_by_surface() {
+    let home = configured_home(json!({}));
+    let notes = home.path().join("notes.md");
+    std::fs::write(&notes, "# Restart marker\n").unwrap();
+    let layout = json!({"version": 3, "active_workspace": 0, "workspaces": [{
+        "title": "older", "cwd": home.path(), "tabs": [{"layout": {"type": "pane",
+            "surfaces": [{"surface_type": "markdown", "path": notes}]}}]}]});
+    std::fs::write(home.path().join("session.json"), layout.to_string()).unwrap();
+    let _server = ServerProcess::start(home.path());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let listed = ok(home.path(), &["ls", "--json"]);
+        let surfaces = listed["surfaces"].as_array().unwrap();
+        let target = format!("surface:{}", surfaces[0]["surface_id"]);
+        let (code, out, err) = paneflow(home.path(), &["read", &target]);
+        if code == 0 && out.contains("Restart marker") {
+            assert_eq!(surfaces.len(), 1, "{listed}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{listed}: {code} {out}{err}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
     let home = configured_home(json!({}));
     let work = tempfile::tempdir().unwrap();

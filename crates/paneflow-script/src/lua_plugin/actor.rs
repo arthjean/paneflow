@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -12,7 +12,7 @@ use paneflow_plugin::protocol::{
     BlockCreate, Channel, Closed, EndCode, Packet, SURFACE_CALLBACK_WAIT as CALL, StreamEvent,
     TerminalEvent, TerminalOpen, TerminalSize,
 };
-use paneflow_plugin::{Block, CallScope, Context};
+use paneflow_plugin::{Acknowledgement, Block, CallScope, Context};
 use serde_json::{Map, Value, json};
 
 use super::frame::{ENTER, Frame, LEAVE};
@@ -22,7 +22,7 @@ use super::widgets::Field;
 const DRAW: Duration = Duration::from_millis(250);
 const MAX_TIMEOUTS: u8 = 3;
 const REQUEST_WAIT: Duration = Duration::from_secs(11);
-const MAILBOX: usize = 64;
+const PACKETS: usize = 64;
 
 type Reply<T> = SyncSender<Result<T, String>>;
 
@@ -34,7 +34,7 @@ enum Request {
         Option<CallScope>,
         Reply<Value>,
     ),
-    Event(Value),
+    Event(Value, Acknowledgement),
     Save(PathBuf, Reply<()>),
     Attach(TerminalOpen, Channel),
     Packet(u64, Packet),
@@ -43,7 +43,8 @@ enum Request {
 }
 
 pub(super) struct Proxy {
-    queue: SyncSender<Request>,
+    queue: Sender<Request>,
+    packets: SyncSender<()>,
     stop: SyncSender<Option<Reply<()>>>,
 }
 
@@ -54,7 +55,8 @@ impl Proxy {
         block: BlockCreate,
         context: Context,
     ) -> Result<Self, String> {
-        let (queue, messages) = mpsc::sync_channel(MAILBOX);
+        let (queue, messages) = mpsc::channel();
+        let (packets, room) = mpsc::sync_channel(PACKETS);
         let (stop, stops) = mpsc::sync_channel(1);
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -62,7 +64,7 @@ impl Proxy {
             .spawn(move || match Actor::new(source, settings, block, context) {
                 Ok(mut actor) => {
                     if ready.send(Ok(())).is_ok() {
-                        actor.run(&messages, &stops);
+                        actor.run(&messages, &room, &stops);
                     }
                 }
                 Err(error) => {
@@ -73,13 +75,17 @@ impl Proxy {
         result
             .recv_timeout(REQUEST_WAIT)
             .map_err(|_| "the Lua surface did not start".to_string())??;
-        Ok(Self { queue, stop })
+        Ok(Self {
+            queue,
+            packets,
+            stop,
+        })
     }
 
     fn request<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
         let (reply, result) = mpsc::sync_channel(1);
         self.queue
-            .try_send(build(reply))
+            .send(build(reply))
             .map_err(|error| error.to_string())?;
         result
             .recv_timeout(REQUEST_WAIT)
@@ -90,7 +96,7 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         let _ = self.stop.try_send(None);
-        let _ = self.queue.try_send(Request::Wake);
+        let _ = self.queue.send(Request::Wake);
     }
 }
 
@@ -105,8 +111,8 @@ impl Block for Proxy {
         self.request(|reply| Request::Method(method.into(), args, caller, scope, reply))
     }
 
-    fn event(&self, event: Value) {
-        let _ = self.queue.try_send(Request::Event(event));
+    fn receive(&self, event: Value, taken: Acknowledgement) {
+        let _ = self.queue.send(Request::Event(event, taken));
     }
 
     fn snapshot(&self, directory: &Path) -> Result<(), String> {
@@ -118,7 +124,7 @@ impl Block for Proxy {
         self.stop
             .try_send(Some(reply))
             .map_err(|error| error.to_string())?;
-        let _ = self.queue.try_send(Request::Wake);
+        let _ = self.queue.send(Request::Wake);
         result
             .recv_timeout(REQUEST_WAIT)
             .map_err(|_| "the Lua surface did not finish closing".to_string())?
@@ -131,13 +137,14 @@ impl Block for Proxy {
             .map_err(io::Error::other)?;
         let result = (|| {
             while let Some(packet) = channel.recv()? {
+                self.packets.send(()).map_err(io::Error::other)?;
                 self.queue
                     .send(Request::Packet(id, packet))
                     .map_err(io::Error::other)?;
             }
             Ok(())
         })();
-        let _ = self.queue.try_send(Request::Detach(id));
+        let _ = self.queue.send(Request::Detach(id));
         result
     }
 }
@@ -303,10 +310,16 @@ impl Actor {
         Ok(actor)
     }
 
-    fn run(&mut self, messages: &Receiver<Request>, stops: &Receiver<Option<Reply<()>>>) {
+    fn run(
+        &mut self,
+        messages: &Receiver<Request>,
+        room: &Receiver<()>,
+        stops: &Receiver<Option<Reply<()>>>,
+    ) {
         loop {
             if let Ok(reply) = stops.try_recv() {
                 let result = self.finish();
+                messages.try_iter().for_each(drop);
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
                 }
@@ -334,7 +347,12 @@ impl Actor {
                     let _ = self.finish();
                     return;
                 }
-                Ok(request) => self.handle(request),
+                Ok(request) => {
+                    if matches!(request, Request::Packet(..)) {
+                        let _ = room.try_recv();
+                    }
+                    self.handle(request);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
@@ -374,7 +392,7 @@ impl Actor {
             Request::Save(dir, reply) => {
                 let _ = reply.send(self.save(&dir));
             }
-            Request::Event(event) if !self.faulted => {
+            Request::Event(event, _taken) if !self.faulted => {
                 if let Some(name) = event["type"].as_str() {
                     self.event(name, &event["payload"]);
                 }

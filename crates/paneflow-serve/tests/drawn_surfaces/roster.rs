@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use paneflow_api::methods::surface_type::{SurfaceApi, SurfaceMethod, SurfaceType, SurfaceVariant};
+use paneflow_home::held::Folder;
 use paneflow_host::drawn::{Screen, ScreenHandle, ScreenSize};
 use paneflow_serve::canvas::{
     self, Drawing, Event, Flow, Input, Key, Modifiers, MouseButton, Page, Pointer, PointerAction,
@@ -70,6 +71,7 @@ pub struct Roster {
     pub gates: Gates,
     pub starts: Arc<AtomicUsize>,
     pub refuses: Arc<AtomicBool>,
+    pub ends_early: Arc<AtomicBool>,
     pub deadline: Duration,
 }
 
@@ -80,6 +82,7 @@ impl Roster {
             gates: Gates::default(),
             starts: Arc::default(),
             refuses: Arc::default(),
+            ends_early: Arc::default(),
             deadline: Duration::from_secs(30),
         }
     }
@@ -89,6 +92,17 @@ struct Names {
     names: Arc<Mutex<Vec<String>>>,
     screen: Mutex<Option<ScreenHandle>>,
     gates: Gates,
+    ends_early: Arc<AtomicBool>,
+    leaving: Arc<AtomicBool>,
+    returned: Gate,
+}
+
+struct Returning<'a>(&'a Gate);
+
+impl Drop for Returning<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 impl SurfaceDriver for Roster {
@@ -153,6 +167,9 @@ impl SurfaceDriver for Roster {
             names: Arc::new(Mutex::new(names)),
             screen: Mutex::default(),
             gates: self.gates.clone(),
+            ends_early: Arc::clone(&self.ends_early),
+            leaving: Arc::default(),
+            returned: Gate::default(),
         }))
     }
 }
@@ -171,6 +188,8 @@ impl RunningSurface for Names {
     }
 
     fn draw(&self, screen: Screen) -> Result<(), String> {
+        self.returned.shut();
+        let _returning = Returning(&self.returned);
         *self.screen.lock().unwrap_or_else(PoisonError::into_inner) = Some(screen.handle());
         let mut view = View {
             names: Arc::clone(&self.names),
@@ -182,6 +201,7 @@ impl RunningSurface for Names {
             draw: Arc::clone(&self.gates.draw),
             fails: false,
             announces: None,
+            leaving: Arc::clone(&self.leaving),
         };
         canvas::run(&screen, &mut view)?;
         while let Some(announced) = view.announces.take() {
@@ -194,6 +214,20 @@ impl RunningSurface for Names {
             return Err("the names\u{1b}[31m are gone".into());
         }
         Ok(())
+    }
+
+    fn save(&self, _: &Folder) -> Result<bool, ServeError> {
+        if self.ends_early.load(Ordering::Acquire) {
+            self.leaving.store(true, Ordering::Release);
+            if let Ok(screen) = self.screen.lock()
+                && let Some(screen) = &*screen
+            {
+                screen.wake();
+            }
+            self.returned.pass();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(false)
     }
 
     fn stop(&self) {
@@ -211,6 +245,7 @@ struct View {
     draw: Arc<Gate>,
     fails: bool,
     announces: Option<&'static [u8]>,
+    leaving: Arc<AtomicBool>,
 }
 
 impl View {
@@ -307,6 +342,7 @@ impl Drawing for View {
                 self.tint = Color::Rgb(r, g, b);
                 Flow::Draw
             }
+            Event::Woken if self.leaving.load(Ordering::Acquire) => Flow::End,
             Event::Woken => Flow::Draw,
         }
     }

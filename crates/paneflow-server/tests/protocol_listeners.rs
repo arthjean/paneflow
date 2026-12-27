@@ -15,9 +15,24 @@ const SERVER_TRANSPORT: &[&str] = &[
     "crates/paneflow-host/src/server/network.rs",
 ];
 
+const PLUGIN_CHANNELS: &[&str] = &[
+    "crates/paneflow-host/src/server/network_plugins.rs",
+    "crates/paneflow-serve/src/plugins/data.rs",
+];
+
+const LOOPBACK_ONLY: &str = "TcpListener::bind((Ipv4Addr::LOCALHOST, 0))";
+
+const FORWARDS_A_USER_OPENS: &[&str] =
+    &["crates/paneflow-serve/src/surface_types/tunnel/socket.rs"];
+
 const PORT_PROBES: &[&str] = &["crates/paneflow-cli/src/up_cmd.rs"];
 
-const TEST_PROGRAMS: &[&str] = &["crates/paneflow-server/src/bin/paneflow-session-fixture.rs"];
+const TEST_PROGRAMS: &[&str] = &[
+    "crates/paneflow-server/src/bin/paneflow-session-fixture.rs",
+    "crates/paneflow-server/src/bin/session-fixture/network_plugin.rs",
+];
+
+const TEST_FIXTURES: &[&str] = &["crates/paneflow-git/src/fixture/watched_share.rs"];
 
 const TEST_SERVER: &str = "src-app/src/test_server.rs";
 
@@ -87,6 +102,16 @@ fn only_the_server_transport_opens_a_protocol_listener() {
     let mut sources = Vec::new();
     rust_sources(&root.join("crates"), &mut sources);
     rust_sources(&root.join("src-app"), &mut sources);
+    let mut reviewed = [
+        SERVER_TRANSPORT,
+        PLUGIN_CHANNELS,
+        FORWARDS_A_USER_OPENS,
+        PORT_PROBES,
+        TEST_PROGRAMS,
+        TEST_FIXTURES,
+        &[TEST_SERVER],
+    ]
+    .concat();
     let mut offenders = Vec::new();
     let mut listening = Vec::new();
     for path in &sources {
@@ -97,12 +122,20 @@ fn only_the_server_transport_opens_a_protocol_listener() {
             continue;
         }
         let file = relative(&root, path);
-        if SERVER_TRANSPORT.contains(&file.as_str()) {
+        if PLUGIN_CHANNELS.contains(&file.as_str()) {
+            let calls: usize = LISTENER_CALLS
+                .iter()
+                .map(|call| shipping.matches(call).count())
+                .sum();
+            assert_eq!(
+                shipping.matches(LOOPBACK_ONLY).count(),
+                calls,
+                "{file} listens beyond this computer"
+            );
+        }
+        if reviewed.contains(&file.as_str()) {
             listening.push(file);
-        } else if file != TEST_SERVER
-            && !TEST_PROGRAMS.contains(&file.as_str())
-            && !PORT_PROBES.contains(&file.as_str())
-        {
+        } else {
             offenders.push(file);
         }
     }
@@ -111,12 +144,47 @@ fn only_the_server_transport_opens_a_protocol_listener() {
         "these files open a listener outside the server transport: {offenders:?}"
     );
     listening.sort();
-    let mut expected: Vec<String> = SERVER_TRANSPORT.iter().map(ToString::to_string).collect();
-    expected.sort();
+    reviewed.sort_unstable();
     assert_eq!(
-        listening, expected,
-        "a reviewed server transport file no longer listens; drop it from the list"
+        listening, reviewed,
+        "a reviewed file no longer listens; drop it from its list"
     );
+}
+
+#[test]
+fn the_git_fixtures_never_ship() {
+    let root = repository_root();
+    let read = |file: &str| {
+        std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("cannot read {file}: {error}"))
+            .replace("\r\n", "\n")
+    };
+    let library = read("crates/paneflow-git/src/lib.rs");
+    let gate = library
+        .find("#[cfg(any(test, feature = \"test-support\"))]")
+        .expect("the fixtures are gated");
+    assert_eq!(library.matches("pub mod fixture;").count(), 1);
+    assert!(library[gate..].contains("pub mod fixture;"));
+    let mut manifests = vec!["src-app/Cargo.toml".to_owned()];
+    for entry in std::fs::read_dir(root.join("crates")).expect("the crates are listed") {
+        let manifest = entry.expect("directory entry").path().join("Cargo.toml");
+        if manifest.is_file() {
+            manifests.push(relative(&root, &manifest));
+        }
+    }
+    for manifest in manifests {
+        let mut section = String::new();
+        for line in read(&manifest).lines() {
+            if line.starts_with('[') {
+                line.clone_into(&mut section);
+            }
+            assert!(
+                !(line.starts_with("paneflow-git") && line.contains("test-support"))
+                    || section.ends_with("dev-dependencies]"),
+                "{manifest} ships the Git fixtures: {line}"
+            );
+        }
+    }
 }
 
 #[test]

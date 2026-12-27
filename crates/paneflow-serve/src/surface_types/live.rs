@@ -630,17 +630,21 @@ impl Surfaces {
             let drawn = running.surface.draw(screen);
             drop(in_use);
             let closed = line.is_closed();
-            if closed && !shown.next_drawing().is_closed() {
+            let ended = drawn.is_ok()
+                && !closed
+                && self.mark_ended(
+                    surface,
+                    |now| matches!(&now.stage, Stage::Running(now) if now.is(&running)),
+                );
+            let withdrawn = !self.still_runs(surface, &running) && !self.has_ended(surface);
+            if (closed || withdrawn) && !shown.next_drawing().is_closed() {
                 continue;
             }
             drawn?;
             if let Some(worker) = self.worker.get().and_then(Weak::upgrade) {
                 if closed {
                     worker.settle_surfaces();
-                } else if self.mark_ended(
-                    surface,
-                    |now| matches!(&now.stage, Stage::Running(now) if now.is(&running)),
-                ) {
+                } else if ended {
                     worker.close_ended_surface(surface);
                 }
             }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use mlua::{Lua, Table, Value as LuaValue};
+use mlua::{Function, Lua, Table, Value as LuaValue};
 use paneflow_api::methods::config::Severity;
 use serde_json::Value;
 
@@ -355,15 +355,12 @@ fn lua_declaration(
 }
 
 pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
-    let table = lua.create_table()?;
-    let metatable = lua.create_table()?;
-    metatable.set(
-        "__call",
-        lua.create_function(|lua, (_table, value): (Table, LuaValue)| declare(lua, value))?,
-    )?;
-    table.set_metatable(Some(metatable))?;
-    paneflow.set("plugin", table)?;
-    paneflow.set("surface_type", lua.create_function(inline_surface)?)?;
+    let plugin =
+        lua.create_function(|lua, (_table, value): (Table, LuaValue)| declare(lua, value))?;
+    paneflow.set("plugin", callable(lua, plugin)?)?;
+    let surface_type =
+        lua.create_function(|lua, (_table, spec): (Table, Table)| inline_surface(lua, spec))?;
+    paneflow.set("surface_type", callable(lua, surface_type)?)?;
     if shared(lua)?.serving {
         crate::lua_plugin::install_tui(
             lua,
@@ -372,6 +369,14 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn callable(lua: &Lua, call: Function) -> mlua::Result<Table> {
+    let metatable = lua.create_table()?;
+    metatable.set("__call", call)?;
+    let table = lua.create_table()?;
+    table.set_metatable(Some(metatable))?;
+    Ok(table)
 }
 
 fn inline_surface(lua: &Lua, spec: Table) -> mlua::Result<bool> {
