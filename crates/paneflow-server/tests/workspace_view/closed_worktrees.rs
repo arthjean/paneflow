@@ -67,7 +67,25 @@ impl Bench {
         let (owner, path) = bench.recorded().expect("the worktree is recorded");
         assert_eq!(owner, "feature");
         bench.path = path;
+        bench.program_runs();
         bench
+    }
+
+    fn program_runs(&self) {
+        let read = json!({"session": self.session, "lines": 100});
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let shown = self.link.call("surface.read", read.clone(), PATIENCE);
+            if shown.as_ref().is_ok_and(|read| {
+                read["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("fixture idle"))
+            }) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{shown:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn recorded(&self) -> Option<(String, PathBuf)> {
@@ -233,6 +251,158 @@ fn a_server_that_stops_before_the_time_ends_removes_the_worktree_when_it_starts_
         let _server = restart_server(bench.home.path());
         bench.is_removed();
     }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+enum UsedBy {
+    ProgramInIt,
+    ProgramInOneOfItsFolders,
+    FileOpenForOthersToDelete,
+    OneOfItsProgramsRunning,
+}
+
+#[cfg(windows)]
+enum Using {
+    Program(std::process::Child),
+    File(#[expect(dead_code, reason = "held open")] std::fs::File),
+}
+
+#[cfg(windows)]
+impl Using {
+    fn start(how: UsedBy, worktree: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const SHARED_FOR_DELETION_ONLY: u32 = 4;
+        let inside = worktree.join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(worktree.join(".gitignore"), "inside/\n").unwrap();
+        let (program, folder) = match how {
+            UsedBy::FileOpenForOthersToDelete => {
+                let file = inside.join("open");
+                std::fs::write(&file, "x\n").unwrap();
+                let mut opening = std::fs::OpenOptions::new();
+                opening.read(true).share_mode(SHARED_FOR_DELETION_ONLY);
+                return Self::File(opening.open(file).unwrap());
+            }
+            UsedBy::ProgramInIt => (PathBuf::from(fixture()), worktree.to_path_buf()),
+            UsedBy::ProgramInOneOfItsFolders => (PathBuf::from(fixture()), inside),
+            UsedBy::OneOfItsProgramsRunning => {
+                let program = inside.join("built.exe");
+                std::fs::copy(fixture(), &program).unwrap();
+                (program, std::env::temp_dir())
+            }
+        };
+        let started = Command::new(program)
+            .arg("idle")
+            .current_dir(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn();
+        Self::Program(started.unwrap())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Using {
+    fn drop(&mut self) {
+        if let Self::Program(program) = self {
+            let _ = program.kill();
+            let _ = program.wait();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_closed_worktree_in_use_is_saved_once_and_removed_once_nothing_uses_it() {
+    for how in [
+        UsedBy::ProgramInIt,
+        UsedBy::ProgramInOneOfItsFolders,
+        UsedBy::FileOpenForOthersToDelete,
+        UsedBy::OneOfItsProgramsRunning,
+    ] {
+        let mut bench = Bench::start();
+        std::fs::write(bench.path.join("draft.txt"), "unsaved\n").unwrap();
+        let using = Using::start(how, &bench.path);
+        bench.close(&bench.link, bench.feature, 0);
+        let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
+        while bench.snapshots().is_empty() {
+            assert!(Instant::now() < deadline, "{how:?}: no removal starts");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for restarts in [false, true] {
+            if restarts {
+                bench.server.kill();
+                bench.server = restart_server(bench.home.path());
+                bench.link = open_link(&bench.server, "app").0;
+            }
+            std::thread::sleep(Duration::from_secs(8));
+            assert_eq!(bench.recorded(), None, "{how:?}, restarts: {restarts}");
+            assert_eq!(bench.snapshots().len(), 1, "{how:?}, restarts: {restarts}");
+            assert!(bench.path.is_dir(), "{how:?}, restarts: {restarts}");
+        }
+        drop(using);
+        bench.is_removed();
+        let snapshots = bench.snapshots();
+        assert_eq!(snapshots.len(), 1, "{how:?}");
+        let draft = format!("{}:draft.txt", snapshots[0]);
+        assert_eq!(git(&bench.repo(), &["show", &draft]), "unsaved\n");
+    }
+}
+
+#[test]
+fn a_closed_worktree_whose_removal_is_refused_for_a_moment_is_removed_afterwards() {
+    let bench = Bench::start();
+    std::fs::write(bench.path.join("draft.txt"), "unsaved\n").unwrap();
+    let path = bench.path.to_str().unwrap();
+    git(&bench.repo(), &["worktree", "lock", path]);
+    bench.close(&bench.link, bench.feature, 0);
+    let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
+    while bench.snapshots().is_empty() {
+        assert!(Instant::now() < deadline, "no removal starts");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    git(&bench.repo(), &["worktree", "unlock", path]);
+    let deadline = Instant::now() + PATIENCE;
+    while bench.path.exists() {
+        assert_eq!(bench.recorded(), None);
+        assert!(Instant::now() < deadline, "the folder is never removed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bench.snapshots().len(), 1);
+}
+
+#[test]
+fn a_worktree_listed_again_after_refused_removals_forgets_what_they_saved() {
+    let bench = Bench::start();
+    std::fs::write(bench.path.join("draft.txt"), "unsaved\n").unwrap();
+    let path = bench.path.to_str().unwrap();
+    git(&bench.repo(), &["worktree", "lock", path]);
+    bench.close(&bench.link, bench.feature, 0);
+    let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
+    while bench.recorded().is_none() {
+        assert!(Instant::now() < deadline, "no workspace lists it");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bench.snapshots().len(), 1);
+
+    std::fs::remove_file(bench.path.join("draft.txt")).unwrap();
+    std::fs::write(bench.path.join("later.txt"), "later\n").unwrap();
+    git(&bench.repo(), &["worktree", "unlock", path]);
+    create_workspace(&bench.link, "last", Some(idle()));
+    bench.close(&bench.link, bench.stays, 0);
+    bench.is_removed();
+
+    let snapshots = bench.snapshots();
+    assert_eq!(snapshots.len(), 2);
+    let saved: Vec<String> = snapshots
+        .iter()
+        .map(|snapshot| git(&bench.repo(), &["ls-tree", "--name-only", snapshot]))
+        .collect();
+    let after = saved.iter().find(|files| files.contains("later.txt"));
+    let after = after.expect("the later work is saved");
+    assert!(!after.contains("draft.txt"), "{saved:?}");
 }
 
 fn ignore_a_secret_in(folder: &Path) {

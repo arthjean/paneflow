@@ -1,6 +1,9 @@
 use std::{ffi::OsStr, io, path::Path};
 
-use paneflow_home::{FolderIdentity, held::Folder};
+use paneflow_home::{
+    FolderIdentity,
+    held::{Folder, InUse},
+};
 
 pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
     Folder::delete_whole_at(folder, last)
@@ -12,6 +15,18 @@ pub(crate) fn delete_known_folder(
     known: &FolderIdentity,
 ) -> io::Result<()> {
     Folder::delete_whole_known(folder, last, known)
+}
+
+#[derive(Debug)]
+pub(crate) struct NotRemoved {
+    pub(crate) why: String,
+    pub(crate) in_use: Option<InUse>,
+}
+
+impl From<String> for NotRemoved {
+    fn from(why: String) -> Self {
+        Self { why, in_use: None }
+    }
 }
 
 #[cfg(test)]

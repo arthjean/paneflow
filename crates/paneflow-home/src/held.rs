@@ -32,6 +32,48 @@ pub enum Held {
 struct At {
     path: PathBuf,
     error: io::Error,
+    in_use: Option<Use>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Open,
+    #[cfg(windows)]
+    Running,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InUse {
+    path: PathBuf,
+    how: Use,
+}
+
+impl InUse {
+    pub fn told_by(error: &io::Error) -> Option<Self> {
+        let at = error.get_ref()?.downcast_ref::<At>()?;
+        at.in_use.map(|how| Self {
+            path: at.path.clone(),
+            how,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(windows)]
+    pub fn open_again(&self) -> io::Result<()> {
+        let opened = windows::open_to_delete(&self.path).and_then(|()| match self.how {
+            Use::Open => Ok(()),
+            Use::Running => windows::open_to_change(&self.path),
+        });
+        opened.map_err(|error| failed(&self.path, &error))
+    }
+
+    #[cfg(unix)]
+    pub fn open_again(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl fmt::Display for At {
@@ -164,6 +206,10 @@ fn replaced(path: &Path) -> io::Error {
 }
 
 fn failed(path: &Path, error: &io::Error) -> io::Error {
+    failed_with(path, error, is_in_use(error).then_some(Use::Open))
+}
+
+fn failed_with(path: &Path, error: &io::Error, in_use: Option<Use>) -> io::Error {
     let kind = if is_in_use(error) {
         io::ErrorKind::ResourceBusy
     } else {
@@ -178,6 +224,7 @@ fn failed(path: &Path, error: &io::Error) -> io::Error {
         At {
             path: path.to_path_buf(),
             error,
+            in_use,
         },
     )
 }
@@ -512,6 +559,107 @@ mod tests {
 
         assert_eq!(steps.borrow().last(), Some(&last));
         assert!(!real.join("top/above/folder").exists());
+    }
+
+    #[cfg(windows)]
+    fn lasts(place: &InUse) -> bool {
+        place
+            .open_again()
+            .is_err_and(|error| error.kind() == io::ErrorKind::ResourceBusy)
+    }
+
+    #[cfg(windows)]
+    fn refused_deletion_of(folder: &Path) -> io::Error {
+        Folder::delete_whole_at(folder, None).unwrap_err()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_open_elsewhere_is_in_use_until_it_is_closed_whatever_it_shares() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const READ: u32 = 1;
+        const WRITE: u32 = 2;
+        const DELETE: u32 = 4;
+        for shared in [0, READ, WRITE, READ | WRITE, DELETE, WRITE | DELETE] {
+            let (_dir, real) = real_folder();
+            let folder = real.join("used");
+            std::fs::create_dir(&folder).unwrap();
+            let file = folder.join("open");
+            std::fs::write(&file, "").unwrap();
+            let open = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(shared)
+                .open(&file)
+                .unwrap();
+
+            let place = InUse::told_by(&refused_deletion_of(&folder)).unwrap();
+
+            assert_eq!(place.path, file, "{shared}");
+            assert!(lasts(&place), "{shared}");
+            drop(open);
+            assert!(!lasts(&place), "{shared}");
+            Folder::delete_whole_at(&folder, None).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_in_use_until_it_ends() {
+        let (_dir, real) = real_folder();
+        let folder = real.join("used");
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("program.exe");
+        let system = std::env::var("SystemRoot").unwrap();
+        std::fs::copy(Path::new(&system).join("System32/cmd.exe"), &program).unwrap();
+        let mut running = std::process::Command::new(&program)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .current_dir(&system)
+            .spawn()
+            .unwrap();
+
+        let place = InUse::told_by(&refused_deletion_of(&folder));
+        let lasted = place.as_ref().is_some_and(lasts);
+        running.kill().unwrap();
+        running.wait().unwrap();
+
+        let place = place.expect("a running program is in use");
+        assert_eq!(place.path, program);
+        assert!(lasted);
+        Folder::delete_whole_at(&folder, None).unwrap();
+        assert!(!lasts(&place));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_without_the_right_to_delete_it_is_not_in_use() {
+        let (_dir, real) = real_folder();
+        let folder = real.join("used");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("refused");
+        std::fs::write(&file, "").unwrap();
+        let rights = |args: &[&OsStr]| {
+            let done = std::process::Command::new("icacls").args(args).output();
+            assert!(done.unwrap().status.success());
+        };
+        let folder_shown = PathBuf::from(folder.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let file_shown = folder_shown.join("refused");
+        rights(&[
+            file_shown.as_os_str(),
+            "/deny".as_ref(),
+            "*S-1-1-0:(D)".as_ref(),
+        ]);
+        rights(&[
+            folder_shown.as_os_str(),
+            "/deny".as_ref(),
+            "*S-1-1-0:(DC)".as_ref(),
+        ]);
+
+        let error = refused_deletion_of(&folder);
+
+        rights(&[folder_shown.as_os_str(), "/reset".as_ref(), "/t".as_ref()]);
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert_eq!(InUse::told_by(&error), None);
     }
 
     fn wide_folder(real: &Path) -> PathBuf {

@@ -368,6 +368,38 @@ fn a_folder_swapped_for_a_link_to_a_share_while_paneflow_waits_is_never_visited(
 }
 
 #[test]
+fn a_place_in_use_swapped_for_a_link_to_a_share_is_never_visited() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let share = WatchedShare::open();
+    if !share.this_computer_serves_it() {
+        eprintln!("skipped: this computer does not serve its own shares");
+        return;
+    }
+    let bench = bench_outside_the_profile_that_file_indexers_follow();
+    let pane = bench.at("pane");
+    let on_the_share = PathBuf::from(share.path().replace('/', r"\"));
+    let used = pane.join("used");
+    let file = used.join(on_the_share.file_name().unwrap());
+    std::fs::create_dir_all(&used).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let mut opening = std::fs::OpenOptions::new();
+    let opened = opening.read(true).share_mode(0).open(&file);
+    let real = used.canonicalize().unwrap();
+    let refused = paneflow_home::held::Folder::delete_whole_at(&real, None).unwrap_err();
+    let place = paneflow_home::held::InUse::told_by(&refused).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    assert!(worktree::is_still_in_use(&place));
+
+    drop(opened);
+    std::fs::rename(&used, bench.at("aside")).unwrap();
+    link_folder(on_the_share.parent().unwrap(), &used);
+    let mut still_in_use = true;
+    let visits = share.visits_during(|| still_in_use = worktree::is_still_in_use(&place));
+
+    assert_eq!((visits, still_in_use), (0, false));
+}
+
+#[test]
 fn a_repository_reached_through_a_pane_still_answers() {
     let bench = Bench::new();
     let repo = bench.repo("elsewhere");

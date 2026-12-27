@@ -1325,7 +1325,7 @@ impl LayoutAuthority {
                     ..
                 } = &mut *core;
                 match closed_worktrees.next(model) {
-                    Next::Due(closed) => return Some(closed),
+                    Next::Due(closed) => return Some(*closed),
                     Next::In(wait) => wait,
                 }
             };

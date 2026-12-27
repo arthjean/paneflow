@@ -17,8 +17,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
-    ERROR_NOT_SUPPORTED, HANDLE, NTSTATUS, RtlNtStatusToDosError, UNICODE_STRING,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+    ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, HANDLE, NTSTATUS, RtlNtStatusToDosError,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -27,10 +28,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
-    SetFileInformationByHandle,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
+    FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
+    FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
@@ -54,6 +55,8 @@ const NEW_NAME_OFFSET: usize = std::mem::offset_of!(FILE_RENAME_INFORMATION, Fil
 const THE_FOLDER_IT_IS_IN: HANDLE = std::ptr::null_mut();
 
 const TO_LIST: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+const TO_DELETE: u32 = DELETE | TO_LIST;
 
 const SHARED_WITH_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
@@ -90,6 +93,22 @@ struct Opening {
     options: u32,
 }
 
+fn open_itself(path: &Path, access: u32, share: u32) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+pub(super) fn open_to_delete(path: &Path) -> io::Result<()> {
+    open_itself(path, TO_DELETE, SHARED_WITH_ALL).map(drop)
+}
+
+pub(super) fn open_to_change(path: &Path) -> io::Result<()> {
+    open_itself(path, FILE_WRITE_DATA, SHARED_WITH_ALL).map(drop)
+}
+
 impl Folder {
     pub fn at(path: &Path) -> io::Result<Self> {
         Self::opened_where_it_says(path, TO_LIST, SHARED_BUT_NEVER_MOVED)?
@@ -105,7 +124,7 @@ impl Folder {
         last: Option<&OsStr>,
         is_the_one: impl FnOnce(&File) -> io::Result<bool>,
     ) -> io::Result<()> {
-        let opened = match Self::opened_where_it_says(path, DELETE | TO_LIST, SHARED_WITH_ALL) {
+        let opened = match Self::opened_where_it_says(path, TO_DELETE, SHARED_WITH_ALL) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
@@ -117,12 +136,7 @@ impl Folder {
     }
 
     fn opened_where_it_says(path: &Path, access: u32, share: u32) -> io::Result<Option<Self>> {
-        let handle = std::fs::OpenOptions::new()
-            .access_mode(access)
-            .share_mode(share)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)
-            .map_err(|error| failed(path, &error))?;
+        let handle = open_itself(path, access, share).map_err(|error| failed(path, &error))?;
         let opened = Self {
             handle,
             path: path.to_path_buf(),
@@ -512,7 +526,7 @@ impl Folder {
         self.only_a_real_folder(
             name,
             &Opening {
-                access: DELETE | TO_LIST,
+                access: TO_DELETE,
                 share: SHARED_WITH_ALL,
                 disposition: FILE_OPEN,
                 options: FILE_OPEN_FOR_BACKUP_INTENT,
@@ -560,7 +574,7 @@ impl Folder {
             let handle = current.folder.open(
                 &name,
                 &Opening {
-                    access: DELETE | TO_LIST,
+                    access: TO_DELETE,
                     share: SHARED_WITH_ALL,
                     disposition: FILE_OPEN,
                     options: FILE_OPEN_FOR_BACKUP_INTENT,
@@ -849,6 +863,9 @@ fn delete(handle: &File, path: &Path) -> io::Result<()> {
     let Err(error) = dispose(handle, FileDispositionInfoEx, &info) else {
         return Ok(());
     };
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) {
+        return Err(super::failed_with(path, &error, Some(super::Use::Running)));
+    }
     if is_unsupported(&error) {
         dispose(
             handle,

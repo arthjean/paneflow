@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use paneflow_config::schema::{ManagedWorktreeDef, SessionId};
 use paneflow_git::worktree::{self, ManagedWorktree, TeardownPolicy};
 use paneflow_home::FolderIdentity;
+use paneflow_home::held::InUse;
 use paneflow_layout::{State, Surface, Workspace, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,9 @@ use crate::structural::{load_config, record_unlisted_worktree};
 const HOST_CLIENT: &str = "paneflow-serve-worktrees";
 const SHORTEST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
+const SHORTEST_RETRY: Duration = Duration::from_secs(1);
+const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
+const REFUSALS_TO_TRY_AGAIN: usize = 3;
 const LEDGER_CAP: u64 = 1 << 20;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -51,6 +55,10 @@ pub(crate) struct Closed {
     programs: Vec<SessionId>,
     pause: Duration,
     not_before: Instant,
+    in_use: Option<InUse>,
+    retry_pause: Duration,
+    retry_at: Instant,
+    refusals: usize,
 }
 
 impl Closed {
@@ -61,6 +69,10 @@ impl Closed {
             programs,
             pause: SHORTEST_PAUSE,
             not_before: Instant::now(),
+            in_use: None,
+            retry_pause: SHORTEST_RETRY,
+            retry_at: Instant::now(),
+            refusals: 0,
         }
     }
 
@@ -84,6 +96,33 @@ impl Closed {
             branch: self.entry.record.branch.clone(),
             teardown: TeardownPolicy::from_record(&self.entry.record.teardown),
         }
+    }
+
+    fn wait_longer(&mut self) {
+        self.not_before = Instant::now() + self.pause;
+        self.pause = (self.pause * 2).min(LONGEST_PAUSE);
+    }
+
+    fn found_in_use(&mut self, place: InUse) {
+        self.in_use = Some(place);
+        self.refusals = 0;
+        self.retry_later();
+    }
+
+    fn refused(&mut self) {
+        self.in_use = None;
+        self.refusals += 1;
+        self.retry_later();
+    }
+
+    fn retry_later(&mut self) {
+        self.retry_at = Instant::now() + self.retry_pause;
+        self.retry_pause = (self.retry_pause * 2).min(LONGEST_RETRY);
+    }
+
+    fn waits_to_retry(&self) -> bool {
+        Instant::now() < self.retry_at
+            || self.in_use.as_ref().is_some_and(worktree::is_still_in_use)
     }
 
     fn folder(&self) -> Option<FolderIdentity> {
@@ -111,7 +150,7 @@ pub(crate) struct ClosedWorktrees {
 }
 
 pub(crate) enum Next {
-    Due(Closed),
+    Due(Box<Closed>),
     In(Option<Duration>),
 }
 
@@ -225,7 +264,7 @@ impl ClosedWorktrees {
             !held && (closed.entry.remove || !state.workspaces.is_empty())
         });
         match free.min_by_key(|closed| closed.not_before) {
-            Some(closed) if closed.not_before <= now => Next::Due(closed.clone()),
+            Some(closed) if closed.not_before <= now => Next::Due(Box::new(closed.clone())),
             soonest => Next::In(soonest.map(|closed| closed.not_before - now)),
         }
     }
@@ -243,8 +282,17 @@ impl ClosedWorktrees {
                 let known = &mut self.waiting[index];
                 self.unsaved |= keep && known.entry.remove;
                 known.entry.remove &= !keep;
-                known.not_before = Instant::now() + known.pause;
-                known.pause = (known.pause * 2).min(LONGEST_PAUSE);
+                known.wait_longer();
+            }
+            Outcome::InUse(place) => {
+                let known = &mut self.waiting[index];
+                known.found_in_use(place);
+                known.wait_longer();
+            }
+            Outcome::Refused => {
+                let known = &mut self.waiting[index];
+                known.refused();
+                known.wait_longer();
             }
         }
     }
@@ -253,6 +301,8 @@ impl ClosedWorktrees {
 pub(crate) enum Outcome {
     Removed,
     Later { keep: bool },
+    InUse(InUse),
+    Refused,
 }
 
 pub(crate) fn start(worker: &Arc<Worker>) {
@@ -319,12 +369,21 @@ fn remove_or_hand_over(worker: &Arc<Worker>, closed: &Closed) -> Outcome {
         && !worker.layout.may_have_lost_a_part()
         && load_config(worker).worktrees.auto_remove_enabled()
     {
-        let outcome = worktree::teardown_known(closed.managed(), closed.folder());
+        if closed.waits_to_retry() {
+            return later;
+        }
+        let mut outcome = worktree::teardown_known(closed.managed(), closed.folder());
         for message in &outcome.messages {
             log::warn!("paneflow-serve: {message}");
         }
         if outcome.kept.is_empty() {
             return Outcome::Removed;
+        }
+        if let Some(place) = outcome.in_use.pop() {
+            return Outcome::InUse(place);
+        }
+        if closed.refusals < REFUSALS_TO_TRY_AGAIN {
+            return Outcome::Refused;
         }
     }
     match heir(&worker.layout.current_state(), closed) {
@@ -334,6 +393,10 @@ fn remove_or_hand_over(worker: &Arc<Worker>, closed: &Closed) -> Outcome {
 }
 
 fn hand_over(worker: &Arc<Worker>, closed: &Closed, workspace: WorkspaceId) -> Outcome {
+    let managed = closed.managed();
+    if let Err(error) = worktree::forget_what_was_saved(&managed.repo_root, &managed.path) {
+        log::warn!("paneflow-serve: {error}");
+    }
     record_unlisted_worktree(worker, workspace, &closed.entry.record);
     Outcome::Later { keep: false }
 }
@@ -360,4 +423,47 @@ fn live_programs(core: &crate::core::Core) -> Result<Vec<(SessionId, String)>, S
         .filter(|row| row.live)
         .map(|row| (row.session, row.cwd))
         .collect())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn a_place_that_looks_free_after_each_refused_removal_is_tried_less_and_less_often() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut opening = std::fs::OpenOptions::new();
+        let open = opening.read(true).share_mode(0).open(&file).unwrap();
+        let refused = paneflow_home::held::Folder::delete_whole_at(&folder, None).unwrap_err();
+        drop(open);
+        let place = InUse::told_by(&refused).unwrap();
+        assert!(!worktree::is_still_in_use(&place));
+
+        let record = ManagedWorktreeDef {
+            path: folder.display().to_string(),
+            repo_root: String::new(),
+            branch: String::new(),
+            teardown: String::new(),
+        };
+        let mut closed = Closed::new(Entry::new(record, true), Vec::new());
+        assert!(!closed.waits_to_retry());
+        let mut pauses = Vec::new();
+        for _ in 0..12 {
+            closed.found_in_use(place.clone());
+            pauses.push(closed.retry_at.saturating_duration_since(Instant::now()));
+        }
+
+        assert!(closed.waits_to_retry());
+        assert!(pauses[..8].windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(pauses.iter().all(|pause| *pause <= LONGEST_RETRY));
+        assert!(pauses[11] > LONGEST_RETRY / 2);
+        closed.retry_at = Instant::now();
+        assert!(!closed.waits_to_retry());
+    }
 }

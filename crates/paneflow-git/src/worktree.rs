@@ -9,6 +9,7 @@ use paneflow_home::FolderIdentity;
 use crate::beside::CheckedOut;
 use crate::command::{ANSWER_IN_ENGLISH, GitProfile, REACH_DEEP_FOLDERS, git};
 use crate::confinement::{links_that_lead_out, refuse_a_way_out};
+use crate::deletion::NotRemoved;
 use crate::hardening::{
     FilteredFiles, give_the_sparse_checkout_of, refuse_files_of_withheld_filters,
 };
@@ -332,6 +333,11 @@ impl Checkout<'_> {
         answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
     }
 
+    fn first_commit_or_later(&self) -> Result<Option<String>, String> {
+        let args = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        found(self.git(GitProfile::Probe, &args), &args)
+    }
+
     fn head_to_save(&self) -> Result<String, String> {
         self.head().map_err(|error| match self.branch() {
             Ok(Some(branch)) => format!(
@@ -601,15 +607,7 @@ fn snapshot_worktree(
             kept_out: &kept_out,
         },
     )?;
-    let list = ["ls-tree", "-r", "--full-tree", "-z", &head];
-    let committed = crate::command::run(
-        checkout.git(GitProfile::Probe, &list),
-        ADD_DEADLINE,
-        LISTING_STDOUT_CAP,
-    )
-    .map_err(|error| error.of("git ls-tree"))?;
-    succeeded(&committed, "git ls-tree")?;
-    let committed = parse_listing(&committed.stdout)?;
+    let committed = files_of(&checkout, &head)?;
     let read_index =
         || IndexSnapshot::take(worktree_path, std::time::Instant::now() + ADD_DEADLINE);
     let indexed = read_index()?;
@@ -637,6 +635,18 @@ fn snapshot_worktree(
     seed.refuse_new_repositories_in(worktree_path, &stored)?;
     let tree = index.tree()?;
     drop(index);
+    let before = SavedBefore::of(repo_root, &checkout, recorded_path, &head)?;
+    let tree = match &before {
+        Some(before) => {
+            let whole = before.with(&stored);
+            if whole == stored {
+                tree
+            } else {
+                SnapshotIndex::holding(&checkout, &whole)?.tree()?
+            }
+        }
+        None => tree,
+    };
     let tracks = |index: &IndexSnapshot| -> Vec<_> {
         let tracked = index.entries().iter();
         tracked
@@ -676,7 +686,6 @@ fn snapshot_worktree(
     if nothing_to_save {
         return Ok(None);
     }
-    let taken_at = unix_now();
     let named_after = branch.as_deref().map_or_else(
         || {
             let folder = recorded_path.file_name().unwrap_or_default();
@@ -686,41 +695,59 @@ fn snapshot_worktree(
     );
     let mut label = branch_slug_or_default(&named_after);
     label.truncate(LONGEST_SNAPSHOT_LABEL);
-    let message = format!(
-        "Paneflow snapshot of {}\n\nPaneflow-Path: {}\nPaneflow-Branch: {}\nPaneflow-Head: {head}\nPaneflow-Taken-At: {taken_at}\n",
-        branch.as_deref().unwrap_or("detached HEAD"),
-        recorded_path.display(),
-        branch.as_deref().unwrap_or(""),
-    );
-    let commit_tree = |args: &[&str]| {
-        let args = [SNAPSHOT_IDENTITY, &["commit-tree"], args].concat();
-        run_git(repo_root, &args, GIT_DEADLINE)
+    let taken = |taken_at: u64| -> Result<String, String> {
+        let date = format!("{taken_at} +0000");
+        let commit_holding = |tree: &str, parents: &[&str], message: &str| {
+            let parents = parents.iter().flat_map(|parent| ["-p", parent]);
+            let args: Vec<&str> = SNAPSHOT_IDENTITY
+                .iter()
+                .copied()
+                .chain(["commit-tree", tree])
+                .chain(parents)
+                .chain(["-m", message])
+                .collect();
+            let mut command = git(GitProfile::UserAction, &args);
+            command
+                .current_dir(repo_root)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date);
+            answer(command, &args, GIT_DEADLINE)
+        };
+        let staged_commit = if staged == head_tree && set_aside.is_empty() && left_behind.is_empty()
+        {
+            None
+        } else {
+            let mut kept = left_behind.clone();
+            while kept.len() > PARENTS_AT_ONCE {
+                let together: Vec<String> = kept.drain(..PARENTS_AT_ONCE).collect();
+                let together: Vec<&str> = together.iter().map(String::as_str).collect();
+                kept.push(commit_holding(&head_tree, &together, LEFT_BEHIND)?);
+            }
+            kept.insert(0, head.clone());
+            let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+            Some(commit_holding(&staged, &kept, STAGED_CHANGES)?)
+        };
+        let parents: Vec<&str> = [&head]
+            .into_iter()
+            .chain(&staged_commit)
+            .chain(&set_aside)
+            .map(String::as_str)
+            .collect();
+        let message = format!(
+            "Paneflow snapshot of {}\n\nPaneflow-Path: {}\nPaneflow-Branch: {}\nPaneflow-Head: {head}\nPaneflow-Taken-At: {taken_at}\n",
+            branch.as_deref().unwrap_or("detached HEAD"),
+            recorded_path.display(),
+            branch.as_deref().unwrap_or(""),
+        );
+        commit_holding(&tree, &parents, &message)
     };
-    let holding = |tree: &str, parents: &[String], message: &str| {
-        let parents = parents.iter().flat_map(|parent| ["-p", parent]);
-        let args: Vec<&str> = [tree].into_iter().chain(parents).collect();
-        commit_tree(&[&args[..], &["-m", message]].concat())
-    };
-    let staged_commit = if staged == head_tree && set_aside.is_empty() && left_behind.is_empty() {
-        None
-    } else {
-        let mut kept = left_behind;
-        while kept.len() > PARENTS_AT_ONCE {
-            let together: Vec<String> = kept.drain(..PARENTS_AT_ONCE).collect();
-            kept.push(holding(&head_tree, &together, LEFT_BEHIND)?);
-        }
-        kept.insert(0, head.clone());
-        Some(holding(&staged, &kept, STAGED_CHANGES)?)
-    };
-    let mut args = vec![tree.as_str(), "-p", &head];
-    if let Some(staged_commit) = &staged_commit {
-        args.extend(["-p", staged_commit]);
+    if let Some(earlier) = before.and_then(|before| before.snapshot)
+        && taken(earlier.taken_at)? == earlier.commit
+    {
+        return Ok(Some(earlier));
     }
-    for commit in &set_aside {
-        args.extend(["-p", commit]);
-    }
-    args.extend(["-m", &message]);
-    let commit = commit_tree(&args)?;
+    let taken_at = unix_now();
+    let commit = taken(taken_at)?;
     let reference = record_snapshot(repo_root, &format!("{label}-{taken_at}"), &commit)?;
     Ok(Some(Snapshot {
         reference,
@@ -987,11 +1014,11 @@ fn write_files_a_sparse_checkout_skips(checkout: &Path, snapshot: &Snapshot) -> 
     succeeded(&out, "git checkout-index")
 }
 
-pub fn retry_while_held(
+pub fn retry_while_held<E>(
     attempts: usize,
     delay: Duration,
-    mut remove: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
+    mut remove: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     let attempts = attempts.max(1);
     let mut outcome = remove();
     for _ in 1..attempts {
@@ -1029,14 +1056,14 @@ pub fn snapshot_and_remove(
     repo_root: &Path,
     worktree_path: &Path,
 ) -> Result<Option<Snapshot>, String> {
-    snapshot_and_remove_known(repo_root, worktree_path, None)
+    snapshot_and_remove_known(repo_root, worktree_path, None).map_err(|kept| kept.why)
 }
 
 fn snapshot_and_remove_known(
     repo_root: &Path,
     worktree_path: &Path,
     known: Option<&FolderIdentity>,
-) -> Result<Option<Snapshot>, String> {
+) -> Result<Option<Snapshot>, NotRemoved> {
     registered_git_dir(repo_root, worktree_path)?;
     let hold = work_tree::hold(repo_root, worktree_path)?;
     let checkout = KnownFolder::at(worktree_path)?.known_as(known, worktree_path)?;
@@ -1046,7 +1073,8 @@ fn snapshot_and_remove_known(
         return Err(format!(
             "{} was not created by Paneflow - remove it with git worktree remove",
             worktree_path.display()
-        ));
+        )
+        .into());
     }
     let left_out = links_out_of(&hold)?;
     refuse_a_removal_that_loses_work(&hold, &left_out)?;
@@ -1067,7 +1095,8 @@ fn snapshot_and_remove_known(
             return Err(format!(
                 "the links in {} changed while Paneflow saved it",
                 worktree_path.display()
-            ));
+            )
+            .into());
         }
         snapshot
     };
@@ -1078,10 +1107,126 @@ fn snapshot_and_remove_known(
             left_out.join(", ")
         );
     }
+    note_what_is_saved(held_repo, held_path, snapshot.as_ref())?;
     remove_checkout(&hold, held_repo, &checkout)?;
     let _ = prune(held_repo);
     remove_empty_repo_dir(repo_root, worktree_path);
     Ok(snapshot)
+}
+
+fn note_what_is_saved(
+    repo_root: &Path,
+    worktree_path: &Path,
+    snapshot: Option<&Snapshot>,
+) -> Result<(), String> {
+    let checkout = Checkout {
+        path: worktree_path,
+        git_dir: registered_git_dir(repo_root, worktree_path)?,
+    };
+    let note = checkout.git_dir.join(SAVED_BEFORE_REMOVAL_FILE);
+    let saved = match snapshot {
+        Some(snapshot) => Some(snapshot.commit.clone()),
+        None => checkout.first_commit_or_later()?,
+    };
+    let Some(saved) = saved else {
+        return forget_note(&note);
+    };
+    std::fs::write(&note, saved)
+        .map_err(|error| format!("cannot write {}: {error}", note.display()))
+}
+
+fn forget_note(note: &Path) -> Result<(), String> {
+    match std::fs::remove_file(note) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot delete {}: {error}", note.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn forget_what_was_saved(repo_root: &Path, worktree_path: &Path) -> Result<(), String> {
+    if !pointers::may_exist(worktree_path) {
+        return Ok(());
+    }
+    let hold = work_tree::hold(repo_root, worktree_path)?;
+    let git_dir = registered_git_dir(hold.repository(), hold.work_tree())?;
+    forget_note(&git_dir.join(SAVED_BEFORE_REMOVAL_FILE))
+}
+
+pub fn is_still_in_use(place: &paneflow_home::held::InUse) -> bool {
+    pointers::refuse_a_way_to_a_share(place.path()).is_ok()
+        && pointers::look(place.path(), |_| place.open_again())
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ResourceBusy)
+}
+
+struct SavedBefore {
+    files: Files,
+    snapshot: Option<Snapshot>,
+}
+
+impl SavedBefore {
+    fn of(
+        repo_root: &Path,
+        checkout: &Checkout<'_>,
+        recorded_path: &Path,
+        head: &str,
+    ) -> Result<Option<Self>, String> {
+        let note = checkout.git_dir.join(SAVED_BEFORE_REMOVAL_FILE);
+        let Some(saved) = pointers::read(&note)? else {
+            return Ok(None);
+        };
+        let saved = saved.trim();
+        let snapshot = if saved == head {
+            None
+        } else {
+            let known = list_snapshots(repo_root)?.into_iter().find(|snapshot| {
+                snapshot.commit == saved && snapshot.head == head && snapshot.path == recorded_path
+            });
+            if known.is_none() {
+                return Ok(None);
+            }
+            known
+        };
+        Ok(Some(Self {
+            files: files_of(checkout, saved)?,
+            snapshot,
+        }))
+    }
+
+    fn with(&self, present: &Files) -> Files {
+        let mut whole = present.clone();
+        for (path, listed) in &self.files {
+            let is_a_folder_now = || {
+                let inside = [path.as_slice(), b"/"].concat();
+                present
+                    .range(inside.clone()..)
+                    .next()
+                    .is_some_and(|(found, _)| found.starts_with(&inside))
+            };
+            let is_inside_a_file_now = || {
+                path.iter()
+                    .enumerate()
+                    .filter(|(_, byte)| **byte == b'/')
+                    .any(|(end, _)| present.contains_key(&path[..end]))
+            };
+            if !present.contains_key(path) && !is_a_folder_now() && !is_inside_a_file_now() {
+                whole.insert(path.clone(), listed.clone());
+            }
+        }
+        whole
+    }
+}
+
+fn files_of(checkout: &Checkout<'_>, commit: &str) -> Result<Files, String> {
+    let list = ["ls-tree", "-r", "--full-tree", "-z", commit];
+    let listed = crate::command::run(
+        checkout.git(GitProfile::Probe, &list),
+        ADD_DEADLINE,
+        LISTING_STDOUT_CAP,
+    )
+    .map_err(|error| error.of("git ls-tree"))?;
+    succeeded(&listed, "git ls-tree")?;
+    parse_listing(&listed.stdout)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1124,7 +1269,7 @@ fn remove_held_checkout(
 ) -> Result<(), String> {
     let checkout = KnownFolder::at(worktree_path)?;
     let git_dir = git_dir_to_delete(hold, repo_root, removal)?;
-    delete_checkout(&checkout, &git_dir)
+    delete_checkout(&checkout, &git_dir).map_err(|kept| kept.why)
 }
 
 fn git_dir_to_delete(
@@ -1160,10 +1305,13 @@ fn git_dir_to_delete(
     Ok(git_dir)
 }
 
-fn delete_checkout(checkout: &KnownFolder, git_dir: &Path) -> Result<(), String> {
+fn delete_checkout(checkout: &KnownFolder, git_dir: &Path) -> Result<(), NotRemoved> {
     let failed = |error: std::io::Error| {
         let shown = crate::repo::strip_verbatim_prefix(checkout.real.clone());
-        format!("{} could not be deleted: {error}", shown.display())
+        NotRemoved {
+            why: format!("{} could not be deleted: {error}", shown.display()),
+            in_use: paneflow_home::held::InUse::told_by(&error),
+        }
     };
     let last = Some(OsStr::new(".git"));
     crate::deletion::delete_known_folder(&checkout.real, last, &checkout.identity)
@@ -1228,7 +1376,7 @@ fn remove_checkout(
     hold: &WorkTreeHold,
     repo_root: &Path,
     checkout: &KnownFolder,
-) -> Result<(), String> {
+) -> Result<(), NotRemoved> {
     let git_dir = git_dir_to_delete(hold, repo_root, Removal::Forced)?;
     retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
         let deleted = delete_checkout(checkout, &git_dir);
@@ -2120,22 +2268,25 @@ pub struct Teardown {
     pub removed: Vec<PathBuf>,
     pub kept: Vec<ManagedWorktree>,
     pub messages: Vec<String>,
+    pub in_use: Vec<paneflow_home::held::InUse>,
 }
 
 pub fn teardown_all(worktrees: Vec<ManagedWorktree>) -> Teardown {
-    teardown_with(worktrees, |wt| snapshot_and_remove(&wt.repo_root, &wt.path))
+    teardown_with(worktrees, |wt| {
+        snapshot_and_remove_known(&wt.repo_root, &wt.path, None)
+    })
 }
 
 pub fn teardown_known(worktree: ManagedWorktree, known: Option<FolderIdentity>) -> Teardown {
     teardown_with(vec![worktree], |wt| {
-        let known = known.ok_or("another folder took its place")?;
+        let known = known.ok_or_else(|| "another folder took its place".to_string())?;
         snapshot_and_remove_known(&wt.repo_root, &wt.path, Some(&known))
     })
 }
 
 fn teardown_with(
     worktrees: Vec<ManagedWorktree>,
-    remove: impl Fn(&ManagedWorktree) -> Result<Option<Snapshot>, String>,
+    remove: impl Fn(&ManagedWorktree) -> Result<Option<Snapshot>, NotRemoved>,
 ) -> Teardown {
     let mut outcome = Teardown::default();
     for wt in worktrees {
@@ -2159,8 +2310,11 @@ fn teardown_with(
                 );
                 outcome.removed.push(wt.path);
             }
-            Err(e) => {
-                outcome.messages.push(kept_worktree_message(&wt.path, &e));
+            Err(kept) => {
+                outcome
+                    .messages
+                    .push(kept_worktree_message(&wt.path, &kept.why));
+                outcome.in_use.extend(kept.in_use);
                 outcome.kept.push(wt);
             }
         }
@@ -2202,6 +2356,7 @@ pub fn close_teardown(
 }
 
 pub(crate) const HOW_TO_CLEAR_IT: &str = "To clear it, save what you need from that folder and delete the folder. If 'git worktree list' still shows it, run 'git worktree unlock <path>' with that path if it is locked, then 'git worktree prune'";
+const SAVED_BEFORE_REMOVAL_FILE: &str = "paneflow-saved";
 pub(crate) const OWNER_MARKER_FILE: &str = "paneflow-owner";
 pub(crate) const NOT_A_REGISTERED_WORKTREE: &str =
     "exists but is not a registered worktree; remove it first";
@@ -3622,6 +3777,144 @@ mod tests {
             !repo_dir.exists(),
             "the per-repository directory goes with its last worktree"
         );
+    }
+
+    struct KeptFromDeletion {
+        #[cfg(windows)]
+        _file: std::fs::File,
+        #[cfg(unix)]
+        folder: PathBuf,
+    }
+
+    impl KeptFromDeletion {
+        fn inside(folder: &Path) -> Self {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                const SHARED_FOR_DELETION_ONLY: u32 = 4;
+                let mut opening = std::fs::OpenOptions::new();
+                opening.read(true).share_mode(SHARED_FOR_DELETION_ONLY);
+                Self {
+                    _file: opening.open(folder.join("file")).expect("held"),
+                }
+            }
+            #[cfg(unix)]
+            {
+                set_mode(folder, 0o500);
+                Self {
+                    folder: folder.to_path_buf(),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for KeptFromDeletion {
+        fn drop(&mut self) {
+            set_mode(&self.folder, 0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    fn set_mode(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn repeated_removals_save_the_same_work_once_and_the_last_snapshot_holds_all_of_it() {
+        let work = WorkInProgress::on_its_branch();
+        std::fs::create_dir(work.path.join("held")).unwrap();
+        std::fs::write(work.path.join(".gitignore"), "held/\n").unwrap();
+        std::fs::write(work.path.join("held/file"), "held\n").unwrap();
+        for at in 0..20 {
+            std::fs::write(work.path.join(format!("draft-{at}")), "draft\n").unwrap();
+        }
+        let refused = || {
+            let held = KeptFromDeletion::inside(&work.path.join("held"));
+            snapshot_and_remove(&work.repo_root, &work.path).expect_err("a file is held");
+            drop(held);
+            list_snapshots(&work.repo_root).expect("list")
+        };
+
+        let first = refused();
+        assert_eq!(first.len(), 1);
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(1_100));
+            assert_eq!(refused(), first);
+        }
+        std::fs::write(work.path.join("later.txt"), "later\n").unwrap();
+        std::thread::sleep(Duration::from_millis(1_100));
+        assert_eq!(refused().len(), 2);
+
+        let last = work.remove();
+        assert_eq!(list_snapshots(&work.repo_root).expect("list").len(), 2);
+        assert_eq!(
+            restore_snapshot(&work.repo_root, &last),
+            Ok(work.path.clone())
+        );
+        work.is_whole("the last snapshot is restored");
+        for at in 0..20 {
+            assert!(work.path.join(format!("draft-{at}")).is_file(), "{at}");
+        }
+        assert!(work.path.join("later.txt").is_file());
+    }
+
+    #[test]
+    fn a_file_deleted_after_a_worktree_is_used_again_stays_out_of_its_next_snapshot() {
+        let work = WorkInProgress::on_its_branch();
+        std::fs::create_dir(work.path.join("held")).unwrap();
+        std::fs::write(work.path.join(".gitignore"), "held/\n").unwrap();
+        std::fs::write(work.path.join("held/file"), "held\n").unwrap();
+        let held = KeptFromDeletion::inside(&work.path.join("held"));
+        snapshot_and_remove(&work.repo_root, &work.path).expect_err("a file is held");
+        drop(held);
+
+        forget_what_was_saved(&work.repo_root, &work.path).unwrap();
+        let _ = std::fs::remove_file(work.path.join("notes.txt"));
+        std::fs::write(work.path.join("later.txt"), "later\n").unwrap();
+        let snapshot = work.remove();
+
+        let list = ["ls-tree", "-r", "--name-only", &snapshot.commit];
+        let listed = crate::fixture::run(&work.repo_root, &list);
+        assert!(listed.contains("later.txt"), "{listed}");
+        assert!(!listed.contains("notes.txt"), "{listed}");
+    }
+
+    #[test]
+    fn a_clean_worktree_on_a_branch_without_a_commit_is_removed() {
+        let work = WorkInProgress::on_its_branch();
+        crate::fixture::run(&work.path, &["reset", "-q", "--hard"]);
+        crate::fixture::run(&work.path, &["clean", "-q", "-fd"]);
+        crate::fixture::run(&work.path, &["switch", "-q", "--orphan", "empty"]);
+        let reflog = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "logs/HEAD",
+        ];
+        let reflog = crate::fixture::run(&work.path, &reflog);
+        std::fs::remove_file(reflog.trim()).unwrap();
+
+        assert_eq!(snapshot_and_remove(&work.repo_root, &work.path), Ok(None));
+        assert!(!work.path.exists());
+    }
+
+    #[test]
+    fn a_clean_worktree_removed_in_two_times_leaves_no_snapshot_of_missing_files() {
+        let work = WorkInProgress::on_its_branch();
+        std::fs::create_dir(work.path.join("held")).unwrap();
+        std::fs::write(work.path.join(".gitignore"), "held/\n").unwrap();
+        std::fs::write(work.path.join("held/file"), "held\n").unwrap();
+        crate::fixture::run(&work.path, &["add", "-A"]);
+        crate::fixture::run(&work.path, &["commit", "-q", "--no-verify", "-m", "all"]);
+        let held = KeptFromDeletion::inside(&work.path.join("held"));
+        snapshot_and_remove(&work.repo_root, &work.path).expect_err("a file is held");
+        drop(held);
+
+        assert_eq!(snapshot_and_remove(&work.repo_root, &work.path), Ok(None));
+        assert!(!work.path.exists());
+        assert_eq!(list_snapshots(&work.repo_root), Ok(Vec::new()));
     }
 
     struct WorkInProgress {
