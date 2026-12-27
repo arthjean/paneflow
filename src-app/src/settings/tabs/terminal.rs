@@ -1,7 +1,6 @@
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, div, prelude::*, px,
-    svg,
+    AnyElement, ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -18,19 +17,6 @@ use crate::{PaneFlowApp, TerminalDropdown};
 
 const ADD_ICON: &str = "icons/settings/add-01.svg";
 const REMOVE_ICON: &str = "icons/settings/remove-01.svg";
-const TICK_ICON: &str = "icons/settings/tick-02.svg";
-const CHEVRON_DOWN: &str = "icons/settings/arrow-down-01.svg";
-const CHEVRON_UP: &str = "icons/settings/arrow-up-01.svg";
-const CHEVRON: f32 = 14.;
-const SWATCH: f32 = 32.;
-const SWATCH_RING: f32 = 2.;
-const SWATCH_RING_GAP: f32 = 2.;
-const SWATCH_RADIUS: f32 = 6.;
-const SWATCH_GAP: f32 = 4.;
-const SWATCH_PREVIEW: f32 = 14.;
-const SCHEME_HEIGHT: f32 = 28.;
-const SCHEME_PADDING_X: f32 = 10.;
-const SCHEME_RADIUS: f32 = 6.;
 
 const CURSOR_SHAPES: [(&str, CursorShapeConfig); 6] = [
     ("Vintage (_▂)", CursorShapeConfig::Vintage),
@@ -66,11 +52,6 @@ const FONT_WEIGHT_OPTIONS: [(&str, &str); 11] = [
     ("Extra-bold", "extra_bold"),
     ("Black", "black"),
     ("Extra-black", "extra_black"),
-];
-
-const CURSOR_COLOR_SWATCHES: [u32; 16] = [
-    0x007aff, 0x0a84ff, 0x5aa6ff, 0x57d5c4, 0x57d992, 0xffd166, 0xff6f6a, 0xc79bff, 0x3f4451,
-    0xf0f3f7, 0x4c6fff, 0x315ecf, 0x40c878, 0xf89850, 0xf87878, 0xd8d0d0,
 ];
 
 pub(crate) const MINIMUM_CONTRAST_STEPS: [(&str, Option<f32>); 6] = [
@@ -150,25 +131,6 @@ pub(crate) fn font_search_accepts(key_char: &str) -> bool {
     !key_char.is_empty() && !key_char.chars().any(char::is_control)
 }
 
-fn hex_string_from_u32(hex: u32) -> String {
-    format!("#{hex:06X}")
-}
-
-fn hsla_from_u32(hex: u32) -> Hsla {
-    Hsla::from(gpui::rgb(hex))
-}
-
-fn hex_string_from_hsla(color: Hsla) -> String {
-    let rgba = Rgba::from(color);
-    let channel = |value: f32| -> u8 { (value.clamp(0.0, 1.0) * 255.0).round() as u8 };
-    format!(
-        "#{:02X}{:02X}{:02X}",
-        channel(rgba.r),
-        channel(rgba.g),
-        channel(rgba.b)
-    )
-}
-
 impl PaneFlowApp {
     pub(crate) fn render_terminal_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let config = &self.cached_config;
@@ -180,12 +142,6 @@ impl PaneFlowApp {
         let integrated_glyphs = terminal.resolved_integrated_glyphs();
         let color_emoji = terminal.resolved_color_emoji();
         let scrollbar = terminal.resolved_scrollbar_visible();
-        let configured_cursor_color = terminal.normalized_cursor_color();
-        let theme_cursor_hex = hex_string_from_hsla(crate::theme::active_palette().cursor);
-        let cursor_color_hex = configured_cursor_color
-            .clone()
-            .unwrap_or_else(|| theme_cursor_hex.clone());
-        let cursor_uses_theme = configured_cursor_color.is_none();
         let current_font =
             crate::terminal::element::resolve_font_family(config.font_family.as_deref());
         let font_weight_key =
@@ -317,16 +273,6 @@ impl PaneFlowApp {
                     true,
                     ink,
                     ui,
-                    cx,
-                ),
-            )
-            .row(
-                &search::CURSOR_COLOR,
-                self.terminal_cursor_color_row(
-                    cursor_color_hex,
-                    cursor_uses_theme,
-                    theme_cursor_hex,
-                    ink,
                     cx,
                 ),
             )
@@ -568,182 +514,6 @@ impl PaneFlowApp {
             Some(trigger.into_any_element()),
         )
         .into_any_element()
-    }
-
-    fn terminal_cursor_color_row(
-        &self,
-        current_hex: String,
-        uses_theme: bool,
-        theme_hex: String,
-        ink: Ink,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let is_open = self.terminal_dropdown == Some(TerminalDropdown::CursorColor);
-        let current_color = crate::terminal::view::hsla_from_hex_color(&current_hex)
-            .unwrap_or_else(|| hsla_from_u32(0x007aff));
-        let theme_color = crate::terminal::view::hsla_from_hex_color(&theme_hex)
-            .unwrap_or_else(|| hsla_from_u32(0x007aff));
-
-        let summary = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(SWATCH_PREVIEW))
-                    .rounded(px(4.))
-                    .bg(current_color),
-            )
-            .child(
-                div()
-                    .font_family(kit::mono_family())
-                    .text_size(px(kit::SIZE_SM))
-                    .line_height(px(kit::LINE_SM))
-                    .text_color(ink.primary)
-                    .child(if uses_theme {
-                        "Color scheme".to_string()
-                    } else {
-                        current_hex.clone()
-                    }),
-            )
-            .child(
-                svg()
-                    .size(px(CHEVRON))
-                    .flex_none()
-                    .path(if is_open { CHEVRON_UP } else { CHEVRON_DOWN })
-                    .text_color(ink.tertiary),
-            );
-
-        let head = div()
-            .id("term-cursor-color-row")
-            .accessible_control(gpui::accesskit::Role::ComboBox, search::CURSOR_COLOR.title)
-            .aria_expanded(is_open)
-            .cursor(CursorStyle::PointingHand)
-            .on_press(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.font_dropdown_open = false;
-                this.font_search.clear();
-                this.terminal_dropdown = if is_open {
-                    None
-                } else {
-                    Some(TerminalDropdown::CursorColor)
-                };
-                this.settings_focus.focus(window, cx);
-                cx.notify();
-            }))
-            .child(kit::row(
-                ink,
-                None,
-                Text::new(search::CURSOR_COLOR.title),
-                Some(summary.into_any_element()),
-            ));
-
-        let mut row = div().flex().flex_col().child(head);
-        if !is_open {
-            return row.into_any_element();
-        }
-
-        let mut swatches = div().flex().flex_row().flex_wrap().gap(px(SWATCH_GAP));
-        for (index, &hex) in CURSOR_COLOR_SWATCHES.iter().enumerate() {
-            let hex_string = hex_string_from_u32(hex);
-            let selected = !uses_theme && hex_string == current_hex;
-            let value = hex_string.clone();
-            swatches = swatches.child(
-                div()
-                    .id(("term-cursor-color", index))
-                    .flex_none()
-                    .size(px(SWATCH))
-                    .p(px(SWATCH_RING_GAP))
-                    .rounded(px(SWATCH_RADIUS + SWATCH_RING_GAP + SWATCH_RING))
-                    .border_2()
-                    .border_color(if selected {
-                        ink.primary
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .cursor(CursorStyle::PointingHand)
-                    .when(!selected, |swatch| {
-                        swatch.hover(move |style| style.border_color(ink.tertiary))
-                    })
-                    .accessible_control(gpui::accesskit::Role::RadioButton, hex_string.clone())
-                    .aria_toggled(if selected {
-                        gpui::accesskit::Toggled::True
-                    } else {
-                        gpui::accesskit::Toggled::False
-                    })
-                    .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.persist_setting(
-                            true,
-                            "cursor_color",
-                            Value::String(value.clone()),
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .size_full()
-                            .rounded(px(SWATCH_RADIUS))
-                            .bg(hsla_from_u32(hex)),
-                    ),
-            );
-        }
-
-        let scheme = div()
-            .id("term-cursor-color-theme")
-            .flex_none()
-            .h(px(SCHEME_HEIGHT))
-            .pl(px(SCHEME_PADDING_X - 2.))
-            .pr(px(SCHEME_PADDING_X))
-            .rounded(px(SCHEME_RADIUS))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .bg(ink.well)
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |style| style.bg(ink.well_hover))
-            .active(move |style| style.bg(ink.well_pressed))
-            .accessible_control(gpui::accesskit::Role::Button, "Use color scheme color")
-            .on_activate(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.persist_setting(true, "cursor_color", Value::Null, cx);
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(SWATCH_PREVIEW))
-                    .rounded(px(4.))
-                    .bg(theme_color),
-            )
-            .child(
-                div()
-                    .text_size(px(kit::SIZE_SM))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(ink.primary)
-                    .child("Use color scheme color"),
-            )
-            .when(uses_theme, |button| {
-                button.child(
-                    svg()
-                        .size(px(CHEVRON))
-                        .flex_none()
-                        .path(TICK_ICON)
-                        .text_color(ink.primary),
-                )
-            });
-
-        row = row.child(kit::rule(ink)).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .px(px(kit::ROW_INSET))
-                .py(px(14.))
-                .child(swatches)
-                .child(div().flex().child(scheme)),
-        );
-        row.into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]

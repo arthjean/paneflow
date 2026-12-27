@@ -82,10 +82,6 @@ pub(crate) const CURSOR_SHADER: SettingCopy = SettingCopy {
     title: "Cursor shader",
     description: "Play a short effect when the terminal cursor jumps.",
 };
-pub(crate) const CURSOR_COLOR: SettingCopy = SettingCopy {
-    title: "Cursor color",
-    description: "Overrides the cursor color from the active color scheme.",
-};
 pub(crate) const FONT_FAMILY: SettingCopy = SettingCopy {
     title: "Font family",
     description: "Choose the monospace font used by every terminal. Hot-reloads.",
@@ -291,7 +287,6 @@ const APPEARANCE_COPIES: &[&SettingCopy] = &[
 const TERMINAL_COPIES: &[&SettingCopy] = &[
     &CURSOR_SHAPE,
     &CURSOR_SHADER,
-    &CURSOR_COLOR,
     &FONT_FAMILY,
     &FONT_SIZE,
     &LINE_HEIGHT,

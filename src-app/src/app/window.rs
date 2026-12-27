@@ -83,7 +83,6 @@ impl ThemeMode {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum TerminalDropdown {
     CursorShape,
-    CursorColor,
     CursorShader,
     FontWeight,
 }
