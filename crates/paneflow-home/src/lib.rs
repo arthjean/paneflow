@@ -20,7 +20,7 @@ mod rights;
 mod sandboxed;
 mod write;
 
-pub use claims::{ClaimError, Claimant, FolderClaim, claim_folders, claim_folders_placed_by};
+pub use claims::{ClaimError, Claimant, FolderClaim, claim_folders_placed_by};
 #[cfg(target_os = "linux")]
 pub use endpoint::runtime_dirs_of_this_user;
 pub use endpoint::{

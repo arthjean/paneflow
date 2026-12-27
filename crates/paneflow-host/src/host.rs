@@ -1057,7 +1057,7 @@ impl SessionHost {
 
     pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {
         Self::refuse_while_a_sandboxed_pane_is_open_in(folder, &self.lock_sessions())?;
-        let _no_pane_starts_there = paneflow_home::claim_folders(
+        let _no_pane_starts_there = crate::folder_claims::claim_folders(
             &self.home,
             paneflow_home::Claimant::GitAction,
             &[folder.to_path_buf()],
@@ -1097,7 +1097,7 @@ impl SessionHost {
             }
             let elsewhere = launch
                 .sandbox_folder
-                .is_some_and(|opened| !paneflow_home::folders_overlap(folder, &opened));
+                .is_some_and(|opened| !crate::folder_claims::folders_overlap(folder, &opened));
             if !elsewhere {
                 return Err(HostError::InvalidRequest(sandboxed_pane_is_open_in(folder)));
             }

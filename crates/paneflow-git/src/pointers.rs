@@ -324,7 +324,23 @@ fn server_and_share(path: &Path) -> Option<OsString> {
 }
 
 pub(crate) fn is_on_a_share(path: &Path) -> bool {
-    names_a_share(&path.to_string_lossy()) || crate::work_tree::is_on_a_network_drive(path)
+    !is_the_null_device(path)
+        && (names_a_share(&path.to_string_lossy()) || crate::work_tree::is_on_a_network_drive(path))
+}
+
+pub(crate) fn is_the_null_device(path: &Path) -> bool {
+    if path == Path::new("/dev/null") {
+        return true;
+    }
+    let is_named = |name: &std::ffi::OsStr| name.eq_ignore_ascii_case("nul");
+    let is_a_device = |path: &Path| {
+        let named = path.to_string_lossy().replace('/', r"\");
+        let device = [r"\\.\", r"\\?\"]
+            .iter()
+            .find_map(|prefix| named.strip_prefix(prefix));
+        device.is_some_and(|device| device.eq_ignore_ascii_case("nul"))
+    };
+    cfg!(windows) && (path.file_name().is_some_and(is_named) || is_a_device(path))
 }
 
 pub(crate) fn is_openly_on_a_share(path: &Path) -> bool {

@@ -37,7 +37,14 @@ pub(super) fn claim_as_a_pane(home: &Path, folder: &Path) -> paneflow_home::Fold
         folder_sid: None,
     };
     let folder = folder.canonicalize().unwrap();
-    paneflow_home::claim_folders(home, pane, &[folder], Duration::ZERO).unwrap()
+    paneflow_home::claim_folders_placed_by(
+        paneflow_home::FolderPlace::of,
+        home,
+        pane,
+        &[folder],
+        Duration::ZERO,
+    )
+    .unwrap()
 }
 
 fn everything_in(folder: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -220,14 +227,13 @@ fn the_settings_and_filters_of_the_user_shape_a_worktree_made_beside_a_pane() {
     std::fs::write(&conditional, "[core]\n\tautocrlf = true\n").unwrap();
     let global = bench.at("global");
     let conditional = conditional.display().to_string().replace('\\', "/");
-    std::fs::write(
-        &global,
-        format!(
-            "[filter \"mine\"]\n\tsmudge = \"sed s/stored/shown/\"\n\
+    let filtered_by = |program: &str| {
+        let settings = format!(
+            "[filter \"mine\"]\n\tsmudge = \"{program}\"\n\
              [includeIf \"gitdir:**/repo/.git\"]\n\tpath = {conditional}\n"
-        ),
-    )
-    .unwrap();
+        );
+        std::fs::write(&global, settings).unwrap();
+    };
     let named = (
         "GIT_CONFIG_GLOBAL".to_string(),
         global.display().to_string(),
@@ -236,11 +242,18 @@ fn the_settings_and_filters_of_the_user_shape_a_worktree_made_beside_a_pane() {
     crate::directory_env::publish(vec![(plain, vec![named])]);
     let _pane = open_a_pane_in(&bench, &repo);
 
+    filtered_by("sh tools/x.sh");
+    let refusal = worktree::create_branch_checkout(&repo, "feat/x", None).unwrap_err();
+    for part in ["your own Git settings", "Settings, Worktrees", "notes.md"] {
+        assert!(refusal.contains(part), "{refusal}");
+    }
+
+    filtered_by("tr a-z A-Z");
     let made = worktree::create_branch_checkout(&repo, "feat/x", None).unwrap();
 
     let read = |name: &str| std::fs::read_to_string(made.path.join(name)).unwrap();
     assert_eq!(read("a.txt"), "a\r\n");
-    assert_eq!(read("notes.md").trim_end(), "shown");
+    assert_eq!(read("notes.md").trim_end(), "STORED");
 }
 
 #[test]

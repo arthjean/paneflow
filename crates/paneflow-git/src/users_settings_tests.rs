@@ -295,3 +295,264 @@ fn a_restricted_repository_on_a_share_is_refused_with_the_reason() {
         assert!(refusal.contains("is not on a local drive"), "{refusal}");
     }
 }
+
+#[test]
+fn a_repository_opened_on_a_share_is_held_and_changed_while_a_pane_is_elsewhere() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let _root = scoped_root(bench.at("worktrees"));
+    let local = bench.repo("repo");
+    bench.plant_commands_in(&local.join(".git"));
+    std::fs::create_dir(bench.at("pane")).unwrap();
+    bench.give_to_a_sandbox(&bench.at("pane"));
+    let shared = as_a_share(&local);
+    let trusted = format!("%(prefix)/{shared}");
+    let trust = ["config", "--global", "safe.directory", &trusted];
+    fixture::run(&local, &trust);
+    let repo = PathBuf::from(shared.replace('/', "\\"));
+
+    let made = worktree::create_branch_checkout(&repo, "made", None).unwrap();
+    assert!(made.path.join("a.txt").is_file());
+    assert_eq!(worktree::list_worktrees(&repo).unwrap().len(), 2);
+    let hold = crate::work_tree::hold(&repo, &repo).unwrap();
+    assert!(!hold.is_restricted());
+    assert!(hold.git_directory().is_some());
+    drop(hold);
+    list_status(&repo).unwrap();
+    worktree::switch_checkout(&repo, "other", None).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(local.join("a.txt")).unwrap(),
+        "other\n"
+    );
+    let ran = bench.ran();
+    for kept in ["smudge", "hook-file"] {
+        assert!(ran.iter().any(|name| name == kept), "{kept}: {ran:?}");
+    }
+}
+
+#[test]
+fn settings_the_user_keeps_on_a_share_still_apply_when_a_pane_has_a_worktree() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    let pane = bench.at("pane");
+    let checkout = pane.display().to_string();
+    fixture::run(&repo, &["worktree", "add", "-q", "--detach", &checkout]);
+    bench.give_to_a_sandbox(&pane);
+    let kept = bench.at("company");
+    let share = as_a_share(&kept);
+    let marks = bench.at("marks").display().to_string().replace('\\', "/");
+    let hook = format!("#!/bin/sh\ngit config user.name >> '{marks}'\n");
+    write(&kept, "hooks/post-checkout", &hook);
+    let named = "[include]\n\tpath = more\n";
+    write(&kept, "gitconfig", named);
+    let more = format!(
+        "[user]\n\tname = Of the share\n[core]\n\thooksPath = {marks}-hooks\n\texcludesFile = {share}/ignore\n"
+    );
+    write(&kept, "more", &more);
+    write(&bench.at("marks-hooks"), "post-checkout", &hook);
+    write(&kept, "ignore", "private.local\n");
+    write(&repo, "private.local", "x\n");
+    use_settings(
+        &bench,
+        &[("GIT_CONFIG_GLOBAL", format!("{share}/gitconfig"))],
+    );
+
+    assert_eq!(worktree::list_worktrees(&repo).unwrap().len(), 2);
+    worktree::create_branch_checkout(&repo, "made", None).unwrap();
+    let mut ask = git(GitProfile::Probe, ["check-ignore", "private.local"]);
+    ask.current_dir(&repo);
+    let ignored = crate::command::run(ask, Duration::from_secs(30), 1 << 20).unwrap();
+    assert!(ignored.status.success(), "{ignored:?}");
+
+    assert_eq!(
+        std::fs::read_to_string(bench.at("marks")).unwrap(),
+        "Of the share\n"
+    );
+}
+
+#[test]
+fn a_drive_this_computer_shares_with_itself_is_followed_as_the_drive() {
+    let bench = Bench::new();
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    std::fs::create_dir(bench.at("pane")).unwrap();
+    bench.give_to_a_sandbox(&bench.at("pane"));
+    let hooks = as_a_share(&bench.at("pane")) + "/hooks";
+    for name in ["127.0.0.1", "localhost"] {
+        let hooks = hooks.replace("127.0.0.1", name);
+        fixture::run(&repo, &["config", "core.hooksPath", &hooks]);
+        assert!(a_sandbox_reaches(&repo), "{name}");
+    }
+}
+
+#[test]
+fn hooks_the_user_keeps_on_a_share_are_never_looked_at() {
+    let bench = Bench::new();
+    let kept = bench.at("company");
+    std::fs::create_dir(&kept).unwrap();
+    let share = as_a_share(&kept).replace("127.0.0.1", "0--1.ipv6-literal.net");
+    if std::fs::read_dir(&share).is_err() {
+        eprintln!("skipped: this computer does not serve its drives over loopback");
+        return;
+    }
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    std::fs::create_dir(bench.at("pane")).unwrap();
+    bench.give_to_a_sandbox(&bench.at("pane"));
+    let into_the_pane = bench.at("pane").display().to_string().replace('\\', "/");
+    let config = format!("[core]\n\thooksPath = {into_the_pane}\n");
+    write(&kept, "config", &config);
+    fixture::run(&repo, &["config", "core.hooksPath", &share]);
+
+    assert!(!a_sandbox_reaches(&repo), "a file of the share was read");
+    list_status(&repo).unwrap();
+}
+
+fn a_pane_elsewhere(bench: &Bench) {
+    std::fs::create_dir(bench.at("pane")).unwrap();
+    bench.give_to_a_sandbox(&bench.at("pane"));
+}
+
+fn name_of_the_user(repo: &Path, prepare: impl FnOnce(&mut Command)) -> String {
+    let mut ask = git(GitProfile::UserAction, ["config", "user.name"]);
+    ask.current_dir(repo);
+    prepare(&mut ask);
+    let answer = crate::command::run(ask, Duration::from_secs(30), 1 << 20).unwrap();
+    String::from_utf8_lossy(&answer.stdout).trim().to_string()
+}
+
+fn use_and_change(repo: &Path) {
+    list_status(repo).unwrap();
+    diff(repo).unwrap();
+    let made = worktree::create_branch_checkout(repo, "made", None).unwrap();
+    assert!(made.path.join("a.txt").is_file());
+    assert_eq!(worktree::list_worktrees(repo).unwrap().len(), 2);
+}
+
+#[test]
+fn a_repository_whose_git_directory_is_on_a_share_works_while_a_pane_is_elsewhere() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    let kept = bench.at("kept.git");
+    std::fs::rename(repo.join(".git"), &kept).unwrap();
+    write(&repo, ".git", &format!("gitdir: {}\n", as_a_share(&kept)));
+    fixture::run(&repo, &["config", "--global", "safe.directory", "*"]);
+    a_pane_elsewhere(&bench);
+
+    use_and_change(&repo);
+}
+
+#[test]
+fn a_file_of_a_share_the_repository_includes_applies_while_a_pane_is_elsewhere() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    let kept = bench.at("company");
+    write(&kept, "gitconfig", "[user]\n\tname = Of the share\n");
+    let included = as_a_share(&kept) + "/gitconfig";
+    fixture::run(&repo, &["config", "include.path", &included]);
+    a_pane_elsewhere(&bench);
+
+    use_and_change(&repo);
+    assert_eq!(name_of_the_user(&repo, |_| ()), "Of the share");
+}
+
+#[test]
+fn a_home_on_a_share_that_holds_one_settings_file_works_while_a_pane_is_elsewhere() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    let kept = bench.at("company");
+    write(&kept, ".gitconfig", "[user]\n\tname = Of the share\n");
+    a_pane_elsewhere(&bench);
+
+    let name = name_of_the_user(&repo, |ask| {
+        ask.env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", as_a_share(&kept));
+    });
+
+    assert_eq!(name, "Of the share");
+}
+
+fn visits_of_a_share_a_pane_names(
+    share: &WatchedShare,
+    by_the_user: bool,
+    after_every_check: bool,
+    listed: bool,
+) -> usize {
+    let bench = bench_outside_the_profile_that_file_indexers_follow();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, COMMITTED);
+    let pane = bench.at("pane");
+    std::fs::create_dir(&pane).unwrap();
+    let included = pane.join("config").display().to_string().replace('\\', "/");
+    if by_the_user {
+        use_settings_file(&bench, &format!("[include]\n\tpath = {included}\n"));
+    } else {
+        fixture::run(&repo, &["config", "include.path", &included]);
+    }
+    if listed {
+        bench.give_to_a_sandbox(&pane);
+    }
+    let named = share.path();
+    let settings = format!(
+        "[include]\n\tpath = {named}\n[core]\n\texcludesFile = {named}\n\
+         \tattributesFile = {named}\n\thooksPath = {named}\n"
+    );
+    let _pane = PaneAtWork::on(move |moment| match moment {
+        Moment::BeforeTheCheck if after_every_check => {
+            let _ = std::fs::remove_file(pane.join("config"));
+        }
+        _ => write(&pane, "config", &settings),
+    });
+    if !after_every_check {
+        crate::hardening::act_as_a_live_pane(Moment::BeforeGit);
+    }
+    share.visits_during(|| {
+        status(&repo);
+        let _ = worktree::is_clean(&repo);
+        let _ = diff(&repo);
+        let _ = worktree::create_branch_checkout(&repo, "new", None);
+    })
+}
+
+#[test]
+fn settings_led_into_a_pane_open_no_share_the_pane_names() {
+    let share = WatchedShare::open();
+    if !share.this_computer_serves_it() {
+        eprintln!("skipped: this computer does not serve its own shares");
+        return;
+    }
+    for by_the_user in [false, true] {
+        for after_every_check in [false, true] {
+            let visits = |listed| {
+                visits_of_a_share_a_pane_names(&share, by_the_user, after_every_check, listed)
+            };
+            let told = format!("by the user {by_the_user}, late {after_every_check}");
+            assert!(visits(false) > 0, "{told}");
+            assert_eq!(visits(true), 0, "{told}");
+        }
+    }
+}

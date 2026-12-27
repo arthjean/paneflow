@@ -8,7 +8,7 @@ use std::time::Duration;
 use paneflow_process::{BoundedOutput, Launch, NoNetworkShares, ProcError};
 
 use crate::command::{GitProfile, git};
-use crate::pointers::{is_absent, is_on_a_share, is_openly_on_a_share};
+use crate::pointers::{is_absent, is_on_a_share, is_openly_on_a_share, is_the_null_device};
 
 const QUESTION_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(5));
 
@@ -73,30 +73,8 @@ pub(crate) fn refuse_settings_kept_there(command: &Command) -> Result<(), String
         return Ok(());
     }
     let _refused = refused_here()?;
-    let variable = |name: &str| {
-        command
-            .get_envs()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map_or_else(
-                || std::env::var_os(name),
-                |(_, value)| value.map(OsStr::to_os_string),
-            )
-    };
-    let home = home_git_uses(variable);
-    let config_home = variable("XDG_CONFIG_HOME")
-        .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".config")))
-        .map(|folder| folder.join("git"));
-    let below_config_home = |name: &str| config_home.as_ref().map(|folder| folder.join(name));
-    let settings: Vec<PathBuf> = match variable("GIT_CONFIG_GLOBAL") {
-        Some(settings) => vec![settings.into()],
-        None => below_config_home("config")
-            .into_iter()
-            .chain(home.map(|home| home.join(".gitconfig")))
-            .collect(),
-    };
-    let rules = ["ignore", "attributes"].map(below_config_home);
+    let variable = |name: &str| variable_of(command, name);
+    let UsersPlaces { settings, rules } = UsersPlaces::by(variable);
     for file in settings.iter().chain(rules.iter().flatten()) {
         refuse_if_kept_there(file)?;
     }
@@ -116,7 +94,46 @@ pub(crate) fn refuse_settings_kept_there(command: &Command) -> Result<(), String
     }
 }
 
-fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn variable_of(command: &Command, name: &str) -> Option<OsString> {
+    command
+        .get_envs()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or_else(
+            || std::env::var_os(name),
+            |(_, value)| value.map(OsStr::to_os_string),
+        )
+}
+
+pub(crate) struct UsersPlaces {
+    pub settings: Vec<PathBuf>,
+    pub rules: [Option<PathBuf>; 2],
+}
+
+impl UsersPlaces {
+    pub(crate) fn by(variable: impl Fn(&str) -> Option<OsString>) -> Self {
+        let home = home_git_uses(&variable);
+        let config_home = variable("XDG_CONFIG_HOME")
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".config")))
+            .map(|folder| folder.join("git"));
+        let below_config_home = |name: &str| config_home.as_ref().map(|folder| folder.join(name));
+        let settings = match variable("GIT_CONFIG_GLOBAL") {
+            Some(settings) => Some(PathBuf::from(settings))
+                .filter(|settings| !is_the_null_device(settings))
+                .into_iter()
+                .collect(),
+            None => below_config_home("config")
+                .into_iter()
+                .chain(home.map(|home| home.join(".gitconfig")))
+                .collect(),
+        };
+        let rules = ["ignore", "attributes"].map(below_config_home);
+        Self { settings, rules }
+    }
+}
+
+pub(crate) fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let home_of_windows = || {
         let mut home = variable("HOMEDRIVE")?;
         home.push(variable("HOMEPATH")?);
@@ -133,7 +150,7 @@ fn home_git_uses(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
         .or_else(|| variable("USERPROFILE").map(PathBuf::from))
 }
 
-fn system_settings() -> Option<PathBuf> {
+pub(crate) fn system_settings() -> Option<PathBuf> {
     static SYSTEM: OnceLock<Option<PathBuf>> = OnceLock::new();
     SYSTEM
         .get_or_init(|| {
@@ -151,6 +168,9 @@ fn system_settings() -> Option<PathBuf> {
 }
 
 fn may_name_another_file(settings: &Path) -> bool {
+    if is_the_null_device(settings) {
+        return false;
+    }
     match paneflow_home::read_regular_capped(settings, SETTINGS_CAP) {
         Ok(content) => {
             let content = content.to_ascii_lowercase();
@@ -199,7 +219,7 @@ pub(crate) fn refuse_the_file_git_cannot_read(complaint: &[u8]) -> Result<(), St
     file.map_or(Ok(()), |(file, _)| refuse_if_kept_there(Path::new(file)))
 }
 
-fn answer_to(question: Command) -> Result<BoundedOutput, ProcError> {
+pub(crate) fn answer_to(question: Command) -> Result<BoundedOutput, ProcError> {
     crate::command::record_spawn(&question);
     let question = Launch::without_network_shares(question);
     paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)

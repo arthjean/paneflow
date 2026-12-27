@@ -21,6 +21,7 @@ pub mod drawn;
 pub mod endpoint;
 pub mod env;
 pub mod far;
+mod folder_claims;
 pub mod genuine;
 pub mod helpers;
 pub mod host;

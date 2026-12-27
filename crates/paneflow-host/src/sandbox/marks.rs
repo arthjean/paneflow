@@ -57,14 +57,14 @@ fn releasing() -> MutexGuard<'static, Option<PathBuf>> {
 pub(super) fn is_being_released(folder: &Path) -> bool {
     releasing()
         .as_deref()
-        .is_some_and(|released| paneflow_home::folders_overlap(released, folder))
+        .is_some_and(|released| crate::folder_claims::folders_overlap(released, folder))
 }
 
 pub(super) fn wait_for_the_release_of(folder: &Path) {
     let overlaps = |released: &mut Option<PathBuf>| {
         released
             .as_deref()
-            .is_some_and(|released| paneflow_home::folders_overlap(released, folder))
+            .is_some_and(|released| crate::folder_claims::folders_overlap(released, folder))
     };
     drop(
         RELEASED
@@ -220,7 +220,7 @@ fn close_to_the_sandbox(home: &Path, mark: &mut Mark) -> Result<(), String> {
         .map_or(mark.folder.as_path(), Workdir::path)
         .to_path_buf();
     let _release = Release::of(&folder);
-    let _no_pane_starts_there = paneflow_home::claim_folders(
+    let _no_pane_starts_there = crate::folder_claims::claim_folders(
         home,
         paneflow_home::Claimant::GitAction,
         std::slice::from_ref(&folder),
@@ -868,7 +868,7 @@ mod tests {
             session: "s-1",
             folder_sid: Some(&sid),
         };
-        let held = paneflow_home::claim_folders(
+        let held = crate::folder_claims::claim_folders(
             &bench.at("home"),
             pane,
             &[bench.at("app/src")],

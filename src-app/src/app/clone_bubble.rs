@@ -498,12 +498,11 @@ impl PaneFlowApp {
 
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let (progress_tx, progress_rx) = smol::channel::unbounded::<CloneProgress>();
-            let task_destination = destination.clone();
             let task_cancel = cancel.clone();
             let clone_task = smol::unblock(move || {
                 run_clone(
                     &url,
-                    &task_destination,
+                    &destination,
                     &space_env,
                     &task_cancel,
                     move |progress| {
@@ -522,9 +521,6 @@ impl PaneFlowApp {
                 });
             }
             let result = clone_task.await;
-            if result == Err(CloneFailure::Canceled) {
-                smol::unblock(move || remove_partial_clone(&destination)).await;
-            }
             let _ = this.update(cx, |app, cx| app.finish_clone_job(id, result, cx));
         })
         .detach();
@@ -1232,26 +1228,28 @@ impl PaneFlowApp {
     }
 }
 
-fn remove_partial_clone(destination: &std::path::Path) {
+pub(crate) fn remove_partial_clone(destination: &std::path::Path) -> Result<(), String> {
+    let mut reason = String::new();
     for _ in 0..REMOVE_ATTEMPTS {
         if !destination.exists() {
-            return;
+            return Ok(());
         }
         match paneflow_git::confinement::delete_canceled_clone(destination) {
-            Ok(()) => return,
+            Ok(()) => return Ok(()),
             Err(error) => {
                 log::debug!(
-                    "retrying removal of the canceled clone at {}: {error}",
+                    "retrying removal of the partial clone at {}: {error}",
                     destination.display()
                 );
+                reason = error;
                 std::thread::sleep(Duration::from_millis(REMOVE_RETRY_MS));
             }
         }
     }
-    log::warn!(
-        "could not remove the canceled clone at {}",
+    Err(format!(
+        "Paneflow could not delete the incomplete folder {}: {reason}",
         destination.display()
-    );
+    ))
 }
 
 #[cfg(test)]
@@ -1271,8 +1269,8 @@ mod tests {
         let made = project.path().join("clone");
         std::fs::create_dir_all(made.join(".git")).unwrap();
 
-        remove_partial_clone(&link.join("clone"));
-        remove_partial_clone(&made);
+        assert!(remove_partial_clone(&link.join("clone")).is_err());
+        assert_eq!(remove_partial_clone(&made), Ok(()));
 
         assert!(outside.path().join("clone").exists());
         assert!(!made.exists());

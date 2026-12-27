@@ -4,6 +4,7 @@
 mod access_rights;
 mod beside;
 pub mod command;
+mod config_text;
 pub mod confinement;
 pub mod counters;
 mod deletion;
@@ -17,8 +18,10 @@ pub mod directory_env;
 )]
 pub mod fixture;
 pub mod hardening;
+mod leads;
 mod pointers;
 mod private_config;
+mod program_text;
 mod raw_diff;
 pub mod repo;
 mod saved_files;

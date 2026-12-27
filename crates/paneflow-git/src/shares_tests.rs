@@ -140,11 +140,9 @@ const TRAPS: [Trap; 11] = [
         },
         |repo| {
             let program = fixture::command(repo, &["config", "--list"]);
-            let _ = paneflow_process::run_with_timeout(
-                crate::command::launch_where_a_pane_may_write(program, repo).unwrap(),
-                Duration::from_secs(30),
-                1 << 20,
-            );
+            let (launch, _kept) =
+                crate::command::launch_where_a_pane_may_write(program, repo).unwrap();
+            let _ = paneflow_process::run_with_timeout(launch, Duration::from_secs(30), 1 << 20);
         },
     ),
     (

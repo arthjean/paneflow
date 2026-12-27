@@ -3,7 +3,7 @@ use super::*;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
-const RESTRICTED_FOLDER_TOOLTIP: &str = "Restricted: Paneflow ignores this folder's Git hooks, filters, and agent settings, because a sandboxed pane could write it. Trust it in Settings › Worktrees.";
+const RESTRICTED_FOLDER_TOOLTIP: &str = "Restricted: Paneflow ignores this folder's Git hooks, filters, and agent settings, because a sandboxed pane could write it. Close that pane, then trust the folder in Settings › Worktrees.";
 
 impl PaneFlowApp {
     pub(super) fn render_workspace_row(

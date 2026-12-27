@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use paneflow_home::FolderPlace;
@@ -11,9 +12,12 @@ use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
+pub use crate::leads::says_a_filter_was_withheld;
+use crate::leads::{Search, UsersFiles, UsersSettings};
 use crate::pointers::{
-    is_absent, is_on_a_share, is_there, place_named_in, place_of, refuse_if_a_pane_could_hide,
-    refuse_shares_git_would_read, refused_unless_on_a_share, without_line_end,
+    is_absent, is_on_a_share, is_the_null_device, is_there, place_named_in, place_of,
+    refuse_if_a_pane_could_hide, refuse_shares_git_would_read, refused_unless_on_a_share,
+    without_line_end,
 };
 use crate::private_config::{Layout, PrivateConfig, Setting};
 use crate::work_tree::{Hidden, Way};
@@ -27,6 +31,8 @@ const FILE_QUERY_DEADLINE: Duration = Duration::from_secs(60);
 const FILE_QUERY_STDOUT_CAP: u64 = 256 * 1024 * 1024;
 
 pub(crate) const SANDBOX_REACHES_IT: &str = "a sandboxed pane can write this repository";
+
+const WRITE_SUBMODULES: &[&str] = &["checkout", "read-tree", "reset", "restore", "switch"];
 
 const CHECK_IGNORE: &str = "check-ignore";
 
@@ -217,6 +223,101 @@ fn is_a_refspec(value: &str) -> bool {
     }
 }
 
+enum Reach {
+    Itself,
+    Outside {
+        git_dirs: Vec<PathBuf>,
+        work_tree: Option<PathBuf>,
+        followed: Vec<(PathBuf, PathBuf)>,
+    },
+}
+
+struct Around<'a> {
+    command: Option<&'a Command>,
+    of_the_folder: Option<crate::directory_env::Env>,
+}
+
+impl<'a> Around<'a> {
+    fn of(repository: &Repository, command: Option<&'a Command>) -> Self {
+        let of_the_folder = command
+            .is_none()
+            .then(|| crate::directory_env::directory_env(&repository.cwd))
+            .flatten();
+        Self {
+            command,
+            of_the_folder,
+        }
+    }
+
+    fn variable(&self, name: &str) -> Option<OsString> {
+        if let Some(command) = self.command {
+            return crate::shares::variable_of(command, name);
+        }
+        self.of_the_folder
+            .iter()
+            .flat_map(|variables| variables.iter())
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.into())
+            .or_else(|| default_variable(name))
+    }
+
+    fn give_to(&self, question: &mut Command) {
+        for (key, value) in self.command.into_iter().flat_map(Command::get_envs) {
+            match value {
+                Some(value) => question.env(key, value),
+                None => question.env_remove(key),
+            };
+        }
+        for (key, value) in self
+            .of_the_folder
+            .iter()
+            .flat_map(|variables| variables.iter())
+        {
+            question.env(key, value);
+        }
+        question.envs(crate::command::ANSWER_IN_ENGLISH.iter().copied());
+    }
+
+    fn settings_of_the_user(&self) -> UsersFiles {
+        let places = crate::shares::UsersPlaces::by(|name| self.variable(name));
+        let has_no_system = self.variable("GIT_CONFIG_NOSYSTEM").is_some_and(|value| {
+            !["", "0", "false", "no", "off"]
+                .iter()
+                .any(|no| value == *no)
+        });
+        let system = match self.variable("GIT_CONFIG_SYSTEM") {
+            _ if has_no_system => Vec::new(),
+            Some(system) => Some(PathBuf::from(system))
+                .filter(|system| !is_the_null_device(system))
+                .into_iter()
+                .collect(),
+            None => crate::shares::system_settings()
+                .iter()
+                .flat_map(|listed| listed.to_str())
+                .flat_map(str::lines)
+                .map(PathBuf::from)
+                .collect(),
+        };
+        UsersFiles {
+            global: places.settings,
+            system,
+            rules: places.rules.into_iter().flatten().collect(),
+        }
+    }
+}
+
+fn default_variable(name: &str) -> Option<OsString> {
+    crate::shares::variable_of(&git(GitProfile::Probe, ["config"]), name)
+}
+
+fn may_write_submodules(command: &Command) -> bool {
+    let [subcommand, _] = crate::command::subcommand_and_operation(command);
+    subcommand.is_some_and(|subcommand| WRITE_SUBMODULES.contains(&subcommand.as_str()))
+        && !command
+            .get_args()
+            .any(|arg| arg == "--no-recurse-submodules")
+}
+
 struct Repository {
     cwd: PathBuf,
     git_dir: Option<PathBuf>,
@@ -290,44 +391,174 @@ impl Repository {
         })
     }
 
-    fn is_within_reach_of(&self, folders: &[PathBuf]) -> bool {
+    fn judged_among(&self, folders: &[PathBuf], command: Option<&Command>) -> Judged {
         if folders.is_empty() {
-            return false;
+            return Judged::default();
         }
+        let around = Around::of(self, command);
+        let home = crate::shares::home_git_uses(|name| around.variable(name));
+        let reach = self.reach_of(folders);
+        let (git_dirs, work_tree) = match &reach {
+            Reach::Itself => (Vec::new(), None),
+            Reach::Outside {
+                git_dirs,
+                work_tree,
+                ..
+            } => (git_dirs.clone(), work_tree.clone()),
+        };
+        let bases: Vec<PathBuf> = match &reach {
+            Reach::Itself => Vec::new(),
+            Reach::Outside { .. } => {
+                let started_in = std::iter::once(&self.cwd).chain(&work_tree);
+                let mut bases: Vec<PathBuf> = started_in.chain(&git_dirs).cloned().collect();
+                bases.sort();
+                bases.dedup();
+                bases
+            }
+        };
+        let makes_a_git_directory = command.is_some_and(|command| {
+            let [subcommand, _] = crate::command::subcommand_and_operation(command);
+            subcommand.as_deref() == Some("worktree")
+        });
+        let holds_here = |condition: &str| self.is_included_when(condition, &around);
+        let holds = |condition: &str| makes_a_git_directory || holds_here(condition);
+        let variable = |name: &str| {
+            let value = around.variable(name)?;
+            Some(value.to_string_lossy().into_owned())
+        };
+        let mut own = Search::of(folders, bases, home, &holds, &variable);
+        if let Reach::Outside { followed, .. } = &reach {
+            own.starts_from(followed);
+        }
+        let mut because = match reach {
+            Reach::Itself => Some(SANDBOX_REACHES_IT.to_string()),
+            Reach::Outside { .. } => own
+                .in_the_repository(&git_dirs)
+                .err()
+                .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}")),
+        };
+        let files = around.settings_of_the_user();
+        let mut search = own.when(&holds_here);
+        let users = search.in_the_settings_of_the_user(&files);
+        let users = users.unwrap_or_else(|error| UsersSettings {
+            failure: Some(error),
+            ..UsersSettings::default()
+        });
+        if let Some(lead) = &users.lead {
+            because.get_or_insert_with(|| {
+                format!("a sandboxed pane can write your Git settings through {lead}")
+            });
+        }
+        if because.is_none()
+            && command.is_some_and(may_write_submodules)
+            && search.updates_submodules()
+        {
+            because = own
+                .in_the_submodules_of(&git_dirs, work_tree)
+                .err()
+                .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}"));
+        }
+        Judged {
+            reached: because.map(|because| Reached {
+                because,
+                users: users.clone(),
+            }),
+            users,
+        }
+    }
+
+    fn is_included_when(&self, condition: &str, around: &Around<'_>) -> bool {
+        const IN_A_REPOSITORY: &str = "gitdir:**";
+        let ask = || -> Result<Vec<u8>, String> {
+            let folder = crate::snapshot::PrivateFolder::for_settings()?;
+            let kept = |text: &str| folder.keep(text.as_bytes());
+            let mut text = String::new();
+            for (condition, name) in [(IN_A_REPOSITORY, "found"), (condition, "holds")] {
+                let marker = kept(&format!("[paneflow]\n\t{name} = true\n"))?;
+                text += &crate::config_text::Entry {
+                    key: format!("includeif.{condition}.path"),
+                    value: Some(marker.display().to_string()),
+                }
+                .written();
+            }
+            let mut question = git(GitProfile::Probe, ["config", "--includes", "--name-only"]);
+            question
+                .arg("--file")
+                .arg(kept(&text)?)
+                .args(["--get-regexp", r"^paneflow\."]);
+            around.give_to(&mut question);
+            question
+                .current_dir(&self.cwd)
+                .env("GIT_CONFIG_GLOBAL", crate::command::no_repository())
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            if let Some(git_dir) = &self.git_dir {
+                question.env("GIT_DIR", git_dir);
+            }
+            crate::command::record_spawn(&question);
+            paneflow_process::run_with_timeout(
+                question,
+                CONFIG_QUERY_DEADLINE,
+                CONFIG_QUERY_STDOUT_CAP,
+            )
+            .map(|answer| answer.stdout)
+            .map_err(|error| error.to_string())
+        };
+        ask().map_or(true, |answer| {
+            let answer = String::from_utf8_lossy(&answer);
+            let has = |name: &str| answer.lines().any(|line| line.trim_end() == name);
+            has("paneflow.holds") || !has("paneflow.found")
+        })
+    }
+
+    fn reach_of(&self, folders: &[PathBuf]) -> Reach {
         let folders: Vec<FolderPlace> = folders.iter().map(|folder| place_of(folder)).collect();
+        let followed = std::cell::RefCell::new(Vec::<(PathBuf, PathBuf)>::new());
         let is_reached = |path: &PathBuf| {
+            let is_known = |(known, _): &(PathBuf, PathBuf)| known.as_os_str() == path.as_os_str();
+            if followed.borrow().iter().any(is_known) {
+                return false;
+            }
             let way = Way::to(path);
-            way.hidden.is_some()
-                || way
-                    .places()
-                    .iter()
-                    .any(|place| folders.iter().any(|folder| folder.holds(place)))
+            let is_in_a_folder =
+                |place: &FolderPlace| folders.iter().any(|folder| folder.holds(place));
+            if way.hidden.is_some() || way.places().iter().any(is_in_a_folder) {
+                return true;
+            }
+            followed.borrow_mut().push((path.clone(), way.real));
+            false
         };
         if is_reached(&self.cwd) {
-            return true;
+            return Reach::Itself;
         }
-        let mut read_by_git = Vec::new();
-        let mut work_tree = self.work_tree.clone();
+        let mut git_dirs = Vec::new();
+        let mut roots = Vec::new();
         match &self.git_dir {
-            Some(git_dir) => read_by_git.extend(with_common_dir(git_dir.clone())),
+            Some(git_dir) => git_dirs.extend(with_common_dir(git_dir.clone())),
             None => {
-                let roots = self.discovered_roots();
+                roots = self.discovered_roots();
                 for root in &roots {
-                    read_by_git.push(root.clone());
-                    read_by_git.extend(with_common_dir(root.join(".git")));
+                    git_dirs.extend(with_common_dir(root.join(".git")));
                     if let Some(named) = crate::worktree::named_in_the_git_file_of(root) {
-                        read_by_git.extend(with_common_dir(root.join(named)));
+                        git_dirs.extend(with_common_dir(root.join(named)));
                     }
                 }
-                work_tree = work_tree.or_else(|| roots.into_iter().next());
             }
         }
-        read_by_git.extend(work_tree.clone());
-        read_by_git.iter().any(is_reached)
-            || work_tree.is_some_and(|work_tree| {
-                let work_tree = place_of(&real_path(&work_tree));
-                folders.iter().any(|folder| work_tree.holds(folder))
-            })
+        let work_tree = self.work_tree.clone().or_else(|| roots.first().cloned());
+        let holds_a_folder = |work_tree: &PathBuf| {
+            let work_tree = place_of(&real_path(work_tree));
+            folders.iter().any(|folder| work_tree.holds(folder))
+        };
+        let read_by_git = git_dirs.iter().chain(&roots).chain(&work_tree);
+        if read_by_git.into_iter().any(is_reached) || work_tree.as_ref().is_some_and(holds_a_folder)
+        {
+            return Reach::Itself;
+        }
+        Reach::Outside {
+            git_dirs,
+            work_tree,
+            followed: followed.into_inner(),
+        }
     }
 
     fn at(folder: &Path) -> Self {
@@ -480,7 +711,10 @@ fn accepted(
         return Ok(None);
     };
     refuse_shares_git_would_read(&located).map_err(|reason| reached.refusal(reason))?;
-    let configured = Configured::read(&located, reached)?;
+    let mut configured = Configured::read(&located, reached)?;
+    configured
+        .filters
+        .extend(reached.users.filters.iter().cloned());
     located
         .accepts(&configured)
         .map_err(|reason| reached.refusal(reason))?;
@@ -528,7 +762,7 @@ fn named_directory(command: &Command, key: &str, option: &str, cwd: &Path) -> Op
     from_env.or_else(from_args).map(|dir| cwd.join(dir))
 }
 
-fn with_common_dir(git_dir: PathBuf) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn with_common_dir(git_dir: PathBuf) -> impl Iterator<Item = PathBuf> {
     let common_dir = crate::repo::common_dir_named_in(&git_dir);
     std::iter::once(git_dir).chain(common_dir)
 }
@@ -539,6 +773,7 @@ fn real_path(path: &Path) -> PathBuf {
 
 struct Reached {
     because: String,
+    users: UsersSettings,
 }
 
 impl Reached {
@@ -547,8 +782,38 @@ impl Reached {
     }
 }
 
+#[must_use = "the settings Git was given are removed with it"]
+pub struct SettingsKept {
+    _copies: Option<Arc<crate::snapshot::PrivateFolder>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Judged {
+    reached: Option<Reached>,
+    users: UsersSettings,
+}
+
+impl Judged {
+    pub(crate) fn is_reached(&self) -> bool {
+        self.reached.is_some()
+    }
+
+    pub(crate) fn keep_panes_out_of_the_settings_of(
+        &self,
+        command: &mut Command,
+    ) -> Result<SettingsKept, String> {
+        if let Some(failure) = &self.users.failure {
+            return Err(failure.clone());
+        }
+        self.users.give_to(command);
+        Ok(SettingsKept {
+            _copies: self.users.copies.clone(),
+        })
+    }
+}
+
 pub fn is_restricted(cwd: &Path, folders: &[PathBuf]) -> bool {
-    !folders.is_empty() && Repository::at(cwd).is_within_reach_of(folders)
+    Repository::at(cwd).judged_among(folders, None).is_reached()
 }
 
 pub(crate) fn a_sandbox_reaches(folder: &Path) -> bool {
@@ -556,24 +821,45 @@ pub(crate) fn a_sandbox_reaches(folder: &Path) -> bool {
 }
 
 fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
-    let because = match paneflow_home::sandboxed_folders_in(&home()?) {
-        Ok(folders) if repository.is_within_reach_of(&folders) => SANDBOX_REACHES_IT.to_string(),
-        Ok(_) => return None,
+    judged(repository, None).reached
+}
+
+pub(crate) fn judged_for(command: &Command, folder: &Path) -> Judged {
+    judged(&Repository::at(folder), Some(command))
+}
+
+fn judged(repository: &Repository, command: Option<&Command>) -> Judged {
+    let Some(home) = home() else {
+        return Judged::default();
+    };
+    match paneflow_home::sandboxed_folders_in(&home) {
+        Ok(folders) => repository.judged_among(&folders, command),
         Err(error) => {
             log::warn!("git: {error}");
-            format!("Paneflow has to assume that {SANDBOX_REACHES_IT} ({error})")
+            let because = format!("Paneflow has to assume that {SANDBOX_REACHES_IT} ({error})");
+            Judged {
+                reached: Some(Reached {
+                    because,
+                    users: UsersSettings::default(),
+                }),
+                users: UsersSettings::default(),
+            }
         }
-    };
-    Some(Reached { because })
+    }
 }
 
 pub(crate) struct Withheld {
+    because: String,
     private: Option<PrivateConfig>,
     _claim: Option<paneflow_home::FolderClaim>,
     _refused: crate::shares::SharesRefused,
 }
 
 impl Withheld {
+    pub(crate) fn because(&self) -> &str {
+        &self.because
+    }
+
     pub(crate) fn finish(self, output: &mut paneflow_process::BoundedOutput) {
         if let Some(private) = self.private {
             private.finish(output);
@@ -583,29 +869,43 @@ impl Withheld {
 
 pub(crate) fn withhold_repository_commands(
     command: &mut Command,
-) -> Result<Option<Withheld>, ProcError> {
+) -> Result<(Option<Withheld>, SettingsKept), ProcError> {
     let repository = Repository::named_by(command);
-    let Some(reached) = reached_from_a_sandbox(&repository) else {
-        return Ok(None);
-    };
+    let judged = judged(&repository, Some(command));
+    let kept = judged
+        .keep_panes_out_of_the_settings_of(command)
+        .map_err(ProcError::Refused)?;
+    let withheld = judged
+        .reached
+        .map(|reached| withheld_from(command, &repository, reached))
+        .transpose()?;
+    Ok((withheld, kept))
+}
+
+fn withheld_from(
+    command: &mut Command,
+    repository: &Repository,
+    reached: Reached,
+) -> Result<Withheld, ProcError> {
     let only_reads = is_probe(command);
     let refused = |reason: String| reached.refusal(reason);
     let shares = crate::shares::refused_here().map_err(refused)?;
     repository.refuse_a_share().map_err(refused)?;
     let Some(located) = repository.located(only_reads).map_err(refused)? else {
         command.env("GIT_DIR", crate::command::no_repository());
-        return Ok(Some(Withheld {
+        return Ok(Withheld {
+            because: reached.because,
             private: None,
             _claim: None,
             _refused: shares,
-        }));
+        });
     };
     let claim = if only_reads {
         None
     } else {
         Some(crate::work_tree::claim_to_write_in(&located).map_err(refused)?)
     };
-    let Some((found_again, configured)) = accepted(&repository, &reached, only_reads)?
+    let Some((found_again, configured)) = accepted(repository, &reached, only_reads)?
         .filter(|(found_again, _)| *found_again == located)
     else {
         return Err(reached.refusal("it changed while Paneflow checked it"));
@@ -668,11 +968,12 @@ pub(crate) fn withhold_repository_commands(
     }
     crate::command::push_config(command, settings);
     crate::command::withhold_lazy_fetch(command);
-    Ok(Some(Withheld {
+    Ok(Withheld {
+        because: reached.because,
         private: Some(private),
         _claim: claim,
         _refused: shares,
-    }))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -698,7 +999,7 @@ pub(crate) fn refuse_files_of_withheld_filters(
         repository.git_dir = Some(git_dir.to_path_buf());
         repository.work_tree = Some(folder.to_path_buf());
     } else if let Some(root) = repository.discovered_roots().into_iter().next() {
-        repository.cwd = root;
+        repository.cwd = crate::repo::strip_verbatim_prefix(root);
     }
     let Some(reached) = reached_from_a_sandbox(&repository) else {
         return Ok(());
@@ -716,9 +1017,9 @@ pub(crate) fn refuse_files_of_withheld_filters(
 pub(crate) fn refuse_withheld_filters_in_a_new_checkout(
     private_git_dir: &Path,
     commit: &str,
-    withheld: &BTreeSet<String>,
+    known: &KnownRepository,
 ) -> Result<(), String> {
-    if withheld.is_empty() {
+    if known.withheld_filters.is_empty() {
         return Ok(());
     }
     let repository = Repository {
@@ -726,11 +1027,8 @@ pub(crate) fn refuse_withheld_filters_in_a_new_checkout(
         git_dir: Some(private_git_dir.to_path_buf()),
         work_tree: None,
     };
-    let reached = Reached {
-        because: SANDBOX_REACHES_IT.to_string(),
-    };
     let files = FilteredFiles::WrittenByANewCheckoutOf(commit);
-    refuse_a_file_of(&repository, files, withheld, &reached)
+    refuse_a_file_of(&repository, files, &known.withheld_filters, &known.reached)
 }
 
 fn refuse_a_file_of(
@@ -749,6 +1047,13 @@ fn refuse_a_file_of(
     })?;
     match named {
         None => Ok(()),
+        Some((file, driver)) if reached.users.filters.contains(&driver) => Err(reached
+            .refusal(format!(
+                "your own Git settings set the filter \"{driver}\", which {file} uses. Paneflow does \
+                 not run that filter while a sandboxed pane could change it, and the file would be \
+                 wrong without it. Close that pane, then trust its folder in Settings, Worktrees"
+            ))
+            .to_string()),
         Some((file, driver)) => Err(reached
             .refusal(format!(
                 "its own configuration sets the filter \"{driver}\", which {file} uses. Paneflow does not run that filter, and the file would be wrong without it. Run git in a terminal if you trust this repository"
@@ -994,13 +1299,20 @@ pub(crate) struct KnownRepository {
     pub settings_of_the_user: Vec<Setting>,
     pub rules: Vec<(&'static str, Vec<u8>)>,
     pub withheld_filters: BTreeSet<String>,
+    reached: Reached,
 }
 
 pub(crate) fn known_repository(folder: &Path) -> Result<KnownRepository, String> {
+    let repository = Repository::at(folder);
+    let users = judged(&repository, None).users;
+    if let Some(failure) = users.failure {
+        return Err(failure);
+    }
     let reached = Reached {
         because: SANDBOX_REACHES_IT.to_string(),
+        users,
     };
-    let (located, configured) = accepted(&Repository::at(folder), &reached, false)
+    let (located, configured) = accepted(&repository, &reached, false)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("{} is not a git repository", folder.display()))?;
     let rules = read_rules(&configured, &located, &reached).map_err(|error| error.to_string())?;
@@ -1011,6 +1323,7 @@ pub(crate) fn known_repository(folder: &Path) -> Result<KnownRepository, String>
         settings: configured.settings,
         rules,
         withheld_filters: configured.filters,
+        reached,
     })
 }
 
@@ -1032,7 +1345,7 @@ fn read_rules(
 }
 
 fn rules_in(named: &str, located: &Located) -> Result<Vec<u8>, String> {
-    if named.is_empty() {
+    if named.is_empty() || is_the_null_device(Path::new(named)) {
         return Ok(Vec::new());
     }
     if named.starts_with([':', '%']) {
@@ -1094,6 +1407,7 @@ impl Configured {
             .env("GIT_DIR", &located.git_dir)
             .env("GIT_WORK_TREE", &located.git_dir);
         crate::directory_env::apply(&mut query);
+        reached.users.give_to(&mut query);
         Self::parse(&Self::listed_by(query, reached)?).map_err(|reason| reached.refusal(reason))
     }
 
@@ -1196,6 +1510,7 @@ fn settings_of_the_user(located: &Located, reached: &Reached) -> Result<Vec<Sett
                 .env("GIT_DIR", &located.git_dir)
                 .env("GIT_COMMON_DIR", &apart);
             crate::directory_env::apply(&mut query);
+            reached.users.give_to(&mut query);
             crate::shares::refuse_settings_kept_there(&query)
                 .map_err(|reason| reached.refusal(reason))?;
             Configured::listed_by(query, reached)
@@ -1231,7 +1546,7 @@ fn is_true(value: &str) -> bool {
         || value.parse::<i64>().is_ok_and(|number| number != 0)
 }
 
-fn is_harmless(key: &str, value: Option<&str>) -> bool {
+pub(crate) fn is_harmless(key: &str, value: Option<&str>) -> bool {
     let of_a_name = || {
         let (section, rest) = key.split_once('.')?;
         let (_, setting) = rest.rsplit_once('.')?;

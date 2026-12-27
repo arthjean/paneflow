@@ -171,7 +171,7 @@ impl SandboxPlan {
         wrapped: &Wrapped,
         folder: &Path,
     ) -> Result<paneflow_home::FolderClaim, paneflow_home::ClaimError> {
-        paneflow_home::claim_folders(
+        crate::folder_claims::claim_folders(
             &self.home,
             paneflow_home::Claimant::SandboxedPane {
                 session: &self.session,
@@ -180,6 +180,21 @@ impl SandboxPlan {
             &[folder.to_path_buf()],
             GIT_ACTION_PATIENCE,
         )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn claim_for_a_test(
+        &self,
+        folder: &Path,
+    ) -> Result<paneflow_home::FolderClaim, paneflow_home::ClaimError> {
+        let wrapped = Wrapped {
+            program: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            folder: folder.to_path_buf(),
+            folder_sid: None,
+        };
+        self.claim(&wrapped, folder)
     }
 
     fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {

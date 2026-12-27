@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use paneflow_process::{Launch, NoNetworkShares};
 
-use crate::hardening::Withheld;
+use crate::hardening::{SettingsKept, Withheld};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitProfile {
@@ -299,22 +299,36 @@ fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_p
 
 fn withhold_commands_named_by_the_repository(
     command: &mut Command,
-) -> Result<Option<Withheld>, paneflow_process::ProcError> {
-    let withheld = crate::hardening::withhold_repository_commands(command)?;
+) -> Result<(Option<Withheld>, SettingsKept), paneflow_process::ProcError> {
+    let (withheld, kept) = crate::hardening::withhold_repository_commands(command)?;
     if withheld.is_none() {
         neutralize_repository_filters(command)?;
     }
     #[cfg(test)]
     crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeGit);
-    Ok(withheld)
+    Ok((withheld, kept))
 }
 
-pub fn launch_where_a_pane_may_write(command: Command, folder: &Path) -> Result<Launch, String> {
-    if crate::hardening::a_sandbox_reaches(folder) {
-        without_network_shares(command)
+pub fn keep_panes_out_of_the_settings_of(command: &mut Command) -> Result<SettingsKept, String> {
+    let folder = match command.get_current_dir() {
+        Some(folder) => folder.to_path_buf(),
+        None => std::env::current_dir().map_err(|error| error.to_string())?,
+    };
+    crate::hardening::judged_for(command, &folder).keep_panes_out_of_the_settings_of(command)
+}
+
+pub fn launch_where_a_pane_may_write(
+    mut command: Command,
+    folder: &Path,
+) -> Result<(Launch, SettingsKept), String> {
+    let judged = crate::hardening::judged_for(&command, folder);
+    let kept = judged.keep_panes_out_of_the_settings_of(&mut command)?;
+    let launch = if judged.is_reached() {
+        without_network_shares(command)?
     } else {
-        Ok(command.into())
-    }
+        command.into()
+    };
+    Ok((launch, kept))
 }
 
 fn without_network_shares(command: Command) -> Result<Launch, String> {
@@ -407,7 +421,7 @@ fn launch(
         without_network_shares(command).map_err(|reason| {
             paneflow_process::ProcError::Refused(format!(
                 "{}, and {reason}",
-                crate::hardening::SANDBOX_REACHES_IT
+                withheld.map_or(crate::hardening::SANDBOX_REACHES_IT, Withheld::because)
             ))
         })
     } else {
@@ -729,7 +743,7 @@ pub fn run(
     stdout_cap: u64,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
+    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_keeping_stderr_tail(command, deadline, stdout_cap)
@@ -742,7 +756,7 @@ pub fn run_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
+    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_keeping_stdout_head(command, deadline, stdout_cap)
@@ -756,7 +770,7 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
+    let (withheld, _kept) = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(

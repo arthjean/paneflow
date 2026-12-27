@@ -197,11 +197,7 @@ fn add_undoing(
         refuse_a_taken_branch(repo, name)?;
     }
     let private = Rc::new(PrivateRepository::new(repo, &common, &known, &start)?);
-    refuse_withheld_filters_in_a_new_checkout(
-        &private.git_dir,
-        &start.commit,
-        &known.withheld_filters,
-    )?;
+    refuse_withheld_filters_in_a_new_checkout(&private.git_dir, &start.commit, &known)?;
     let checkout = hold.work_tree();
     let entry = private.register(checkout, checked_out, &start)?;
     let written = Written {

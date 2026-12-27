@@ -17,6 +17,12 @@ const EVENTS: [&str; 3] = [
 #[path = "beside_tests.rs"]
 mod beside;
 
+#[path = "programs_in_settings_tests.rs"]
+mod programs_in_settings_tests;
+
+#[path = "led_into_a_pane_tests.rs"]
+mod led_into_a_pane;
+
 #[cfg(windows)]
 #[path = "shares_tests.rs"]
 mod shares;
@@ -1143,7 +1149,14 @@ fn an_open_sandboxed_pane_stops_every_action_on_the_files_it_can_reach() {
             folder_sid: None,
         };
         let folder = folder.canonicalize().unwrap();
-        paneflow_home::claim_folders(&bench.home(), claimant, &[folder], Duration::ZERO).unwrap()
+        paneflow_home::claim_folders_placed_by(
+            paneflow_home::FolderPlace::of,
+            &bench.home(),
+            claimant,
+            &[folder],
+            Duration::ZERO,
+        )
+        .unwrap()
     };
 
     let pane = open_a_pane_in(&checkout);
@@ -2068,7 +2081,8 @@ fn assert_a_link_is_seen_in(bench: &Bench, pane: &Path, spelled: &Path) {
         assert!(refused.contains("leads out of"), "{shown}: {refused}");
     }
     let _root = scoped_root(spelled.join("plain"));
-    let open = paneflow_home::claim_folders(
+    let open = paneflow_home::claim_folders_placed_by(
+        paneflow_home::FolderPlace::of,
         &bench.home(),
         SandboxedPane {
             session: "s-1",

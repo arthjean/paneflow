@@ -507,6 +507,79 @@ pub(crate) fn private_scratch_folder(kind: &str) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+const COPIES_OF_SETTINGS: &str = "settings_copy";
+
+const LOCK_OF_A_FOLDER: &str = "lock";
+
+const TIME_TO_LOCK_A_FOLDER: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+pub(crate) struct PrivateFolder {
+    folder: PathBuf,
+    kept: AtomicU64,
+    lock: Option<std::fs::File>,
+}
+
+impl PrivateFolder {
+    pub(crate) fn for_settings() -> Result<Self, String> {
+        sweep_abandoned_copies(&scratch_dir()?);
+        let folder = private_scratch_folder(COPIES_OF_SETTINGS).map_err(cannot_copy)?;
+        let mut kept = Self {
+            folder,
+            kept: AtomicU64::new(0),
+            lock: None,
+        };
+        let lock = std::fs::File::create(kept.folder.join(LOCK_OF_A_FOLDER));
+        let lock = lock.map_err(cannot_copy)?;
+        lock.lock().map_err(cannot_copy)?;
+        kept.lock = Some(lock);
+        Ok(kept)
+    }
+
+    pub(crate) fn keep(&self, contents: &[u8]) -> Result<PathBuf, String> {
+        let number = self.kept.fetch_add(1, Ordering::Relaxed);
+        let file = self.folder.join(number.to_string());
+        write_private_file(&file, contents).map_err(cannot_copy)?;
+        Ok(file)
+    }
+}
+
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        self.lock = None;
+        if let Err(error) = std::fs::remove_dir_all(&self.folder) {
+            log::warn!("git: cannot remove {}: {error}", self.folder.display());
+        }
+    }
+}
+
+fn cannot_copy(error: impl std::fmt::Display) -> String {
+    format!("Paneflow cannot copy your Git settings: {error}")
+}
+
+fn sweep_abandoned_copies(dir: &Path) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let is_old = name.to_str().is_some_and(|name| {
+            name.starts_with(COPIES_OF_SETTINGS)
+                && created_seconds(name).is_some_and(|created| {
+                    now.saturating_sub(created) >= TIME_TO_LOCK_A_FOLDER.as_secs()
+                })
+        });
+        let folder = entry.path();
+        let is_in_use = || {
+            std::fs::File::open(folder.join(LOCK_OF_A_FOLDER))
+                .is_ok_and(|lock| lock.try_lock().is_err())
+        };
+        if is_old && !is_in_use() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    }
+}
+
 pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
@@ -526,6 +599,7 @@ fn scratch_dir() -> Result<PathBuf, String> {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         sweep_stale(&dir, now);
+        sweep_abandoned_copies(&dir);
         Ok(dir)
     })
     .clone()
@@ -590,9 +664,12 @@ pub(crate) fn sweep_stale(dir: &Path, now: u64) {
         return;
     };
     for entry in listing.flatten() {
-        let stale = entry
-            .file_name()
-            .to_str()
+        let name = entry.file_name();
+        let name = name.to_str();
+        if name.is_some_and(|name| name.starts_with(COPIES_OF_SETTINGS)) {
+            continue;
+        }
+        let stale = name
             .and_then(created_seconds)
             .is_none_or(|created| now.saturating_sub(created) > STALE_SCRATCH_AGE.as_secs());
         let path = entry.path();

@@ -123,15 +123,6 @@ fn forget(record: &Path, lock_path: &Path) {
     let _ = std::fs::remove_file(lock_path);
 }
 
-pub fn claim_folders(
-    home: &Path,
-    claimant: Claimant<'_>,
-    folders: &[PathBuf],
-    patience: Duration,
-) -> Result<FolderClaim, ClaimError> {
-    claim_folders_placed_by(FolderPlace::of, home, claimant, folders, patience)
-}
-
 pub fn claim_folders_placed_by(
     place_of: impl Fn(&Path) -> FolderPlace,
     home: &Path,
@@ -393,7 +384,8 @@ mod tests {
     }
 
     fn claim(home: &Path, claimant: Claimant<'_>, folder: &str) -> Result<FolderClaim, ClaimError> {
-        claim_folders(home, claimant, &[home.join(folder)], Duration::ZERO)
+        let folders = [home.join(folder)];
+        claim_folders_placed_by(FolderPlace::of, home, claimant, &folders, Duration::ZERO)
     }
 
     fn is_held(claimed: &Result<FolderClaim, ClaimError>) -> bool {

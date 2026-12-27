@@ -309,11 +309,13 @@ fn clone_command(
 }
 
 fn run_clone_command(
-    command: std::process::Command,
+    mut command: std::process::Command,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(CloneProgress) + Send + 'static,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     let mut carry = Vec::new();
+    let _kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)
+        .map_err(paneflow_process::ProcError::Refused)?;
     if command.get_program() == "git" {
         crate::git_command::record_spawn(&command);
     }
@@ -354,7 +356,50 @@ pub(crate) fn run_clone(
 ) -> Result<(), CloneFailure> {
     let hold =
         paneflow_git::work_tree::hold(destination, destination).map_err(CloneFailure::Failed)?;
-    let destination = hold.work_tree();
+    let is_new = std::fs::create_dir(hold.work_tree()).is_ok();
+    let result = clone_into(hold.work_tree(), target, space_env, cancel, on_progress);
+    drop(hold);
+    let Err(stopped) = result else {
+        return Ok(());
+    };
+    if !is_new {
+        return Err(stopped.failure);
+    }
+    if !stopped.is_unwanted {
+        let _ = std::fs::remove_dir(destination);
+        return Err(stopped.failure);
+    }
+    let Err(left) = super::clone_bubble::remove_partial_clone(destination) else {
+        return Err(stopped.failure);
+    };
+    let reason = match stopped.failure {
+        CloneFailure::Canceled => "Clone canceled",
+        CloneFailure::Failed(ref reason) => reason.trim_end_matches('.'),
+    };
+    Err(CloneFailure::Failed(format!("{reason}. {left}")))
+}
+
+struct StoppedClone {
+    failure: CloneFailure,
+    is_unwanted: bool,
+}
+
+impl StoppedClone {
+    fn failed(reason: String) -> Self {
+        Self {
+            failure: CloneFailure::Failed(reason),
+            is_unwanted: false,
+        }
+    }
+}
+
+fn clone_into(
+    destination: &Path,
+    target: &str,
+    space_env: &[(String, String)],
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(CloneProgress) + Send + Clone + 'static,
+) -> Result<(), StoppedClone> {
     let tool = clone_tool_for(target);
     let mut result = run_clone_command(
         clone_command(tool, target, destination, space_env),
@@ -371,15 +416,22 @@ pub(crate) fn run_clone(
     }
     let output = match result {
         Ok(output) => output,
-        Err(paneflow_process::ProcError::Canceled) => return Err(CloneFailure::Canceled),
-        Err(error) => return Err(CloneFailure::Failed(error.to_string())),
+        Err(paneflow_process::ProcError::Canceled) => {
+            return Err(StoppedClone {
+                failure: CloneFailure::Canceled,
+                is_unwanted: true,
+            });
+        }
+        Err(error) => return Err(StoppedClone::failed(error.to_string())),
     };
     if output.status.success() {
         return Ok(());
     }
-    Err(CloneFailure::Failed(clone_failure_message(
-        &String::from_utf8_lossy(&output.stderr),
-    )))
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(StoppedClone {
+        is_unwanted: paneflow_git::hardening::says_a_filter_was_withheld(&stderr),
+        ..StoppedClone::failed(clone_failure_message(&stderr))
+    })
 }
 
 pub(crate) fn clone_failure_message(stderr: &str) -> String {
@@ -1093,6 +1145,157 @@ mod tests {
             git_target_for("git@github.com:arthjean/paneflow.git"),
             "git@github.com:arthjean/paneflow.git"
         );
+    }
+
+    #[test]
+    fn a_failed_clone_removes_what_it_made_and_nothing_that_was_there() {
+        let bench = tempfile::tempdir().unwrap();
+        let at = |name: &str| bench.path().join(name);
+        let source = at("source");
+        let files = [(".gitattributes", "*.txt filter=mine\n"), ("a.txt", "a\n")];
+        paneflow_git::fixture::committed_repo(&source, &files);
+        for folder in ["home", "pane"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
+        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
+        let program = at("pane/tool").display().to_string().replace('\\', "/");
+        let settings = format!("[filter \"mine\"]\n\tsmudge = {program}\n");
+        std::fs::write(at("settings"), settings).unwrap();
+        let settings = at("settings").display().to_string();
+        let space_env = [("GIT_CONFIG_GLOBAL".to_string(), settings)];
+        let clone = |destination: &Path, is_canceled: bool| {
+            let cancel = AtomicBool::new(is_canceled);
+            let source = source.to_str().unwrap();
+            run_clone(source, destination, &space_env, &cancel, |_| {})
+        };
+
+        for _ in 0..2 {
+            let failure = clone(&at("clone"), false).unwrap_err();
+            let CloneFailure::Failed(reason) = &failure else {
+                panic!("{failure:?}");
+            };
+            assert!(
+                reason.starts_with("Paneflow does not run a filter"),
+                "{reason}"
+            );
+            assert!(reason.contains("Settings, Worktrees"), "{reason}");
+            assert!(!at("clone").exists());
+        }
+        assert_eq!(clone(&at("clone"), true), Err(CloneFailure::Canceled));
+        assert!(!at("clone").exists());
+
+        std::fs::create_dir(at("mine")).unwrap();
+        for is_canceled in [false, true] {
+            assert!(clone(&at("mine"), is_canceled).is_err());
+            assert!(at("mine").is_dir());
+        }
+        std::fs::write(at("mine/notes"), "kept").unwrap();
+        assert!(clone(&at("mine"), false).is_err());
+        assert!(at("mine/notes").is_file());
+    }
+
+    #[test]
+    fn a_clone_whose_checkout_ends_with_an_error_is_kept() {
+        let bench = tempfile::tempdir().unwrap();
+        let at = |name: &str| bench.path().join(name);
+        paneflow_git::fixture::committed_repo(&at("source"), &[("a.txt", "a\n")]);
+        let clone = |source: &str, settings: &str| {
+            std::fs::write(at("settings"), settings).unwrap();
+            let settings = at("settings").display().to_string();
+            let space_env = [("GIT_CONFIG_GLOBAL".to_string(), settings)];
+            let cancel = AtomicBool::new(false);
+            let source = at(source).display().to_string();
+            run_clone(&source, &at("clone"), &space_env, &cancel, |_| {})
+        };
+
+        std::fs::create_dir(at("hooks")).unwrap();
+        let hook = at("hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let hooks = at("hooks").display().to_string().replace('\\', "/");
+        let failure = clone("source", &format!("[core]\n\thooksPath = {hooks}\n"));
+        assert!(
+            matches!(failure, Err(CloneFailure::Failed(_))),
+            "{failure:?}"
+        );
+        assert!(at("clone/a.txt").is_file());
+        std::fs::remove_dir_all(at("clone")).unwrap();
+
+        assert!(clone("missing", "").is_err());
+        assert!(!at("clone").exists());
+
+        #[cfg(windows)]
+        {
+            let source = at("source");
+            let blob = paneflow_git::fixture::run(&source, &["rev-parse", "HEAD:a.txt"]);
+            let entry = format!("100644,{},name:c.txt", blob.trim());
+            let add = ["-c", "core.protectNTFS=false", "update-index", "--add"];
+            let add = [&add[..], &["--cacheinfo", &entry]].concat();
+            paneflow_git::fixture::run(&source, &add);
+            paneflow_git::fixture::run(&source, &["commit", "-qm", "a name"]);
+            let failure = clone("source", "");
+            assert!(
+                matches!(failure, Err(CloneFailure::Failed(_))),
+                "{failure:?}"
+            );
+            assert!(at("clone/.git/HEAD").is_file());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_clone_a_locked_file_keeps_is_named() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ_AND_WRITE: u32 = 3;
+        let bench = tempfile::tempdir().unwrap();
+        let at = |name: &str| bench.path().join(name);
+        let files = [(".gitattributes", "*.txt filter=mine\n"), ("a.txt", "a\n")];
+        paneflow_git::fixture::committed_repo(&at("source"), &files);
+        for folder in ["home", "pane"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
+        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
+        let program = at("pane/tool").display().to_string().replace('\\', "/");
+        let settings = format!("[filter \"mine\"]\n\tsmudge = {program}\n");
+        std::fs::write(at("settings"), settings).unwrap();
+        let settings = at("settings").display().to_string();
+        let space_env = [("GIT_CONFIG_GLOBAL".to_string(), settings)];
+
+        let file = at("clone/.git/description");
+        let locks = std::thread::spawn(move || {
+            loop {
+                let mut open = std::fs::File::options();
+                open.read(true).share_mode(FILE_SHARE_READ_AND_WRITE);
+                match open.open(&file) {
+                    Ok(locked) => return locked,
+                    Err(_) => std::thread::yield_now(),
+                }
+            }
+        });
+        let source = at("source").display().to_string();
+        let cancel = AtomicBool::new(false);
+        let failure = run_clone(&source, &at("clone"), &space_env, &cancel, |_| {});
+        let locked = locks.join().unwrap();
+
+        let Err(CloneFailure::Failed(reason)) = failure else {
+            panic!("{failure:?}");
+        };
+        assert!(
+            reason.starts_with("Paneflow does not run a filter"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(&at("clone").display().to_string()),
+            "{reason}"
+        );
+        assert!(at("clone").exists());
+        drop(locked);
     }
 
     #[test]
