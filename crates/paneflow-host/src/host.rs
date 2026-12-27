@@ -356,6 +356,7 @@ pub(crate) enum Barrier {
     RestartPersist,
     ChildNotStarted,
     ChildStarting,
+    StartAwaited,
     CallerUndecided,
     LaunchCommit,
     ProgramAdmitted,
@@ -3037,6 +3038,8 @@ impl SessionHost {
                 }
             }
         }
+        #[cfg(test)]
+        self.barrier(Barrier::StartAwaited);
         let startup_wait = respond_by.saturating_duration_since(Instant::now());
         match handle.wait(startup_wait) {
             LaunchWait::Ready(runtime) | LaunchWait::Recovery(runtime) => {
@@ -3341,7 +3344,9 @@ impl SessionHost {
             guard.runtime = with_launch_binding(guard.runtime.take(), binding);
             guard.process = process;
             guard.process_session = runtime.process_session();
-            guard.lifecycle = if cancelled.is_some() {
+            guard.lifecycle = if let Some(ended) = confirmed_exit(&runtime) {
+                lifecycle_after_stop(&ended)
+            } else if cancelled.is_some() {
                 SessionLifecycle::Unverified {
                     reason: "the cancelled launch is being stopped".into(),
                 }

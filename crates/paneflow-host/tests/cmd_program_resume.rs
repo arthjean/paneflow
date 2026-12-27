@@ -395,6 +395,11 @@ impl Bench {
 impl Drop for Bench {
     fn drop(&mut self) {
         if let Some(mut process) = self.host.take() {
+            let endpoint = paneflow_host::endpoint::host_endpoint_path(&self.home);
+            let hello = ClientHello::local("cmd-program-resume-test");
+            if let Ok(mut host) = HostClient::connect(&endpoint, &hello) {
+                let _ = host.call("host.shutdown", serde_json::json!({"force": true}));
+            }
             let _ = process.kill();
             let _ = process.wait();
         }
@@ -800,6 +805,7 @@ fn a_restore_logs_the_program_and_its_rule_never_the_command() {
     let argv = bench.trusted_argv();
     let trusted_record = bench.lose_with_record(&trusted, &argv);
     restart_with_record(&bench, &trusted, trusted_record);
+    bench.dump();
     let missing = bench.create_cmd();
     let missing_record = bench.lose_with_record(&missing, &["paneflow-missing-program", "x"]);
     restart_with_record(&bench, &missing, missing_record);
@@ -1062,4 +1068,83 @@ fn a_restart_whose_shell_does_not_start_leaves_the_program_for_the_next_server()
     bench.restore(&session);
     let (dump, _) = bench.dump();
     assert_exact_dump(&dump, &bench.trusted_argv());
+}
+
+fn windowed_copy(program: &Path, copy: &Path) {
+    const HEADER_AT: usize = 0x3c;
+    const SUBSYSTEM_AFTER_HEADER: usize = 0x5c;
+    const WINDOWED: u8 = 2;
+    const CONSOLE: u8 = 3;
+    let mut image = std::fs::read(program).unwrap();
+    let header = u32::from_le_bytes(image[HEADER_AT..HEADER_AT + 4].try_into().unwrap()) as usize;
+    assert_eq!(image[header + SUBSYSTEM_AFTER_HEADER], CONSOLE);
+    image[header + SUBSYSTEM_AFTER_HEADER] = WINDOWED;
+    std::fs::write(copy, image).unwrap();
+}
+
+fn open_at_the_root(bench: &Bench, program: &Path, args: &[&str]) {
+    let created = bench
+        .client()
+        .create(&CreateSession {
+            shell: Some(program.display().to_string()),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: Some(bench.work.display().to_string()),
+            ..CreateSession::default()
+        })
+        .unwrap();
+    let name = paneflow_peer::pane_job_name(
+        created.manifest.session.as_str(),
+        created.manifest.generation.get(),
+    );
+    wait_for("the program let go by the server", || {
+        paneflow_peer::PaneJob::open(&name)
+            .unwrap()
+            .is_none_or(|job| !job.ends_its_programs().unwrap())
+            .then_some(())
+    });
+}
+
+#[test]
+fn a_program_in_a_pane_cannot_leave_its_job() {
+    let bench = Bench::new();
+    let program = Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture"));
+    open_at_the_root(&bench, program, &["leave-job", "answer"]);
+    let answer = wait_for("the answer of the program", || {
+        std::fs::read_to_string(bench.work.join("answer"))
+            .ok()
+            .filter(|answer| !answer.is_empty())
+    });
+    assert_eq!(answer, "refused Some(5)");
+}
+
+#[test]
+fn a_windowed_program_at_the_root_of_a_pane_outlives_a_killed_server() {
+    let mut bench = Bench::new();
+    let program = bench.tools.join("windowed.exe");
+    windowed_copy(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &program,
+    );
+    open_at_the_root(&bench, &program, &["answer-file", "request", "answer"]);
+
+    bench.kill_host();
+    std::fs::write(bench.work.join("request"), "").unwrap();
+    wait_for("the answer of the program", || {
+        bench.work.join("answer").exists().then_some(())
+    });
+}
+
+#[test]
+fn a_program_at_the_root_of_a_pane_finishes_its_save_when_the_server_is_killed() {
+    let mut bench = Bench::new();
+    let program = Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture"));
+    open_at_the_root(&bench, program, &["save-on-close", "ready", "saved"]);
+    wait_for("the program waiting for the close", || {
+        bench.work.join("ready").exists().then_some(())
+    });
+
+    bench.kill_host();
+    wait_for("the save of the program", || {
+        bench.work.join("saved").exists().then_some(())
+    });
 }

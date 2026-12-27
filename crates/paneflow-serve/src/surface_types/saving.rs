@@ -297,6 +297,17 @@ impl Surfaces {
         }
     }
 
+    fn background_saves(&self) -> std::sync::MutexGuard<'_, Vec<std::thread::JoinHandle<()>>> {
+        self.background_saves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_background_saves(&self) -> bool {
+        !self.background_saves().is_empty()
+    }
+
     fn save_later(&self, surface: u64) {
         if let Some(instance) = self.live().get_mut(&surface) {
             instance.save_at = Some(Instant::now() + RETRY_AFTER);
@@ -306,6 +317,7 @@ impl Surfaces {
 
 impl Worker {
     pub(crate) fn save_what_changed(self: &Arc<Self>) {
+        crate::threads::reap(&mut self.surfaces.background_saves());
         for (running, changed) in self.surfaces.to_save_now() {
             let worker = Arc::clone(self);
             let surface = running.surface();
@@ -335,9 +347,12 @@ impl Worker {
                         Contents::NotSaved => worker.surfaces.save_later(running.surface()),
                     }
                 });
-            if let Err(error) = spawned {
-                log::warn!("paneflow-serve: surface {surface} is saved later: {error}");
-                self.surfaces.save_later(surface);
+            match spawned {
+                Ok(save) => self.surfaces.background_saves().push(save),
+                Err(error) => {
+                    log::warn!("paneflow-serve: surface {surface} is saved later: {error}");
+                    self.surfaces.save_later(surface);
+                }
             }
         }
         if self.surfaces.saving_sessions.swap(true, Ordering::AcqRel) {
@@ -371,12 +386,20 @@ impl Worker {
                     .saving_sessions
                     .store(false, Ordering::Release);
             });
-        if let Err(error) = spawned {
-            self.surfaces
-                .saving_sessions
-                .store(false, Ordering::Release);
-            log::warn!("paneflow-serve: the terminals are saved later: {error}");
+        match spawned {
+            Ok(save) => self.surfaces.background_saves().push(save),
+            Err(error) => {
+                self.surfaces
+                    .saving_sessions
+                    .store(false, Ordering::Release);
+                log::warn!("paneflow-serve: the terminals are saved later: {error}");
+            }
         }
+    }
+
+    pub(crate) fn end_background_saves(&self) {
+        let saves = std::mem::take(&mut *self.surfaces.background_saves());
+        crate::threads::join_until(saves, Instant::now() + LAST_SAVE);
     }
 
     fn save_contents_of(&self, running: &Running, deadline: Instant) -> Contents {
@@ -484,7 +507,7 @@ impl Worker {
         contents.wait();
     }
 
-    fn take_the_turn_to_save_sessions(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn take_the_turn_to_save_sessions(&self) -> std::sync::MutexGuard<'_, ()> {
         self.surfaces
             .session_saves
             .lock()

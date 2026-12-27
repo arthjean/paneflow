@@ -12,7 +12,7 @@ use paneflow_host::host::{RestoreEnd, RestoreTicket};
 use super::availability::{Outage, TRIES, next_try};
 use super::{RemoteBlock, Surfaces, Worker};
 
-pub(super) struct FailedRestore {
+pub(super) struct UnfinishedRestore {
     session: SessionId,
     availability: Availability,
 }
@@ -51,23 +51,23 @@ struct Waiting {
 }
 
 impl Surfaces {
-    fn failed_restores(&self) -> MutexGuard<'_, HashMap<u64, FailedRestore>> {
-        self.failed_restores
+    fn unfinished_restores(&self) -> MutexGuard<'_, HashMap<u64, UnfinishedRestore>> {
+        self.unfinished_restores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn failed_restore(&self, surface: u64) -> Option<Availability> {
-        self.failed_restores()
+    pub(super) fn unfinished_restore(&self, surface: u64) -> Option<Availability> {
+        self.unfinished_restores()
             .get(&surface)
-            .map(|failed| failed.availability.clone())
+            .map(|unfinished| unfinished.availability.clone())
     }
 
     pub(super) fn show_unread(&self, surface: u64, session: SessionId, error: &str) {
         let availability = unread(error);
-        self.failed_restores().insert(
+        self.unfinished_restores().insert(
             surface,
-            FailedRestore {
+            UnfinishedRestore {
                 session,
                 availability,
             },
@@ -75,7 +75,7 @@ impl Surfaces {
     }
 
     pub(crate) fn started_again(&self, surface: u64) -> bool {
-        self.failed_restores().remove(&surface).is_some()
+        self.unfinished_restores().remove(&surface).is_some()
     }
 }
 
@@ -255,16 +255,28 @@ impl Worker {
     }
 
     pub(super) fn came_back(self: &Arc<Self>, surface: u64, session: SessionId) {
-        self.no_longer_fails(surface);
         let is_shown = self
             .layout
             .terminals()
             .contains(&(surface, session.clone()));
-        if let Some(restored) = self.surfaces.restored.get()
-            && is_shown
-        {
-            self.start_restoring(*restored, surface, session, &Arc::new(()));
+        let is_remote = self.is_a_remote_terminal(&session);
+        if !is_remote {
+            self.no_longer_waits(surface);
         }
+        let starts = is_shown
+            && self.surfaces.restored.get().is_some_and(|restored| {
+                self.start_restoring(*restored, surface, session, &Arc::new(()))
+            });
+        if is_remote && !starts {
+            self.no_longer_waits(surface);
+        }
+    }
+
+    fn is_a_remote_terminal(&self, session: &SessionId) -> bool {
+        self.core
+            .host()
+            .inspect(session)
+            .is_ok_and(|known| known.manifest.launch.host.is_some())
     }
 
     pub(crate) fn retry_saved_remote_with(
@@ -277,7 +289,7 @@ impl Worker {
         };
         let needs_answer = self
             .surfaces
-            .failed_restore(surface)
+            .unfinished_restore(surface)
             .is_some_and(|availability| availability.reason == REMOTE_CONNECTION_NEEDS_ANSWER);
         if !needs_answer || !self.core.host().authorize_saved_reconnect(session, asker) {
             return false;
@@ -292,10 +304,10 @@ impl Worker {
         surface: u64,
         session: SessionId,
         over: &Arc<T>,
-    ) {
+    ) -> bool {
         let host = self.core.host();
         let Ok(known) = host.inspect(&session) else {
-            return;
+            return false;
         };
         let wanted = match restored {
             Restored::Everything => true,
@@ -303,14 +315,24 @@ impl Worker {
             Restored::Nothing => false,
         };
         if known.owned || known.live || !wanted {
-            return;
+            return false;
         }
         if let Some(folder) = self.layout.folder_of_its_conversation(surface) {
             host.restart_in(&session, &folder);
         }
         let Some(ticket) = host.expect_restore(&session) else {
-            return;
+            return false;
         };
+        if known.manifest.launch.host.is_some() {
+            self.surfaces.unfinished_restores().insert(
+                surface,
+                UnfinishedRestore {
+                    session: session.clone(),
+                    availability: Availability::starting(),
+                },
+            );
+            self.show_availability();
+        }
         let mut waiting = Waiting {
             surface,
             session: session.clone(),
@@ -327,20 +349,25 @@ impl Worker {
         if let Err(error) = spawned {
             log::warn!("paneflow-serve: session {session} waits for its window: {error}");
             host.end_restore(&ticket);
+            if known.manifest.launch.host.is_some() {
+                self.no_longer_waits(surface);
+            }
+            return false;
         }
+        true
     }
 
     fn restore(self: &Arc<Self>, waiting: &mut Waiting) {
         while let Some(at) = self.restore_one(waiting) {
             let pause = at.duration_since(SystemTime::now()).unwrap_or_default();
             if !self.core.host().still_awaited_after(&waiting.ticket, pause) {
-                self.no_longer_fails(waiting.surface);
+                self.no_longer_waits(waiting.surface);
                 return;
             }
         }
     }
 
-    fn no_longer_fails(&self, surface: u64) {
+    fn no_longer_waits(&self, surface: u64) {
         if self.surfaces.started_again(surface) {
             self.show_availability();
         }
@@ -353,20 +380,20 @@ impl Worker {
             Ok(RestoreEnd::Started) => {
                 host.end_restore(ticket);
                 self.layout.continue_conversation(surface, session);
-                self.no_longer_fails(surface);
+                self.no_longer_waits(surface);
                 return None;
             }
             Ok(RestoreEnd::Withdrawn) => {
-                self.no_longer_fails(surface);
+                self.no_longer_waits(surface);
                 return None;
             }
             Err(error) => error,
         };
         if host.saved_remote_needs_answer(session) {
             host.end_restore(ticket);
-            self.surfaces.failed_restores().insert(
+            self.surfaces.unfinished_restores().insert(
                 surface,
-                FailedRestore {
+                UnfinishedRestore {
                     session: session.clone(),
                     availability: Availability::unavailable(
                         REMOTE_CONNECTION_NEEDS_ANSWER,
@@ -389,9 +416,9 @@ impl Worker {
                 format!("The terminal could not start again: {error}. Restart it to try once more.")
             }
         };
-        self.surfaces.failed_restores().insert(
+        self.surfaces.unfinished_restores().insert(
             surface,
-            FailedRestore {
+            UnfinishedRestore {
                 session: session.clone(),
                 availability: Outage {
                     reason: RESTORE_FAILED.into(),
@@ -411,7 +438,7 @@ impl Worker {
     pub(crate) fn forget_restores_that_started(&self) {
         let failed: Vec<(u64, SessionId)> = self
             .surfaces
-            .failed_restores()
+            .unfinished_restores()
             .iter()
             .map(|(surface, failed)| (*surface, failed.session.clone()))
             .collect();

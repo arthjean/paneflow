@@ -5,14 +5,18 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, HANDLE,
-    LocalFree,
+    LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, LookupAccountSidW, RevertToSelf, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    IMAGE_SUBSYSTEM_WINDOWS_CUI, ReadProcessMemory,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT,
@@ -26,8 +30,9 @@ use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, Impersonate
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    OpenThreadToken, PEB, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_VM_READ, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 use crate::job_changes::JobChanges;
@@ -330,6 +335,93 @@ fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
     Ok(())
 }
 
+pub fn wait_until_started(pid: u32) -> io::Result<()> {
+    const CHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+    let process = open_process(
+        pid,
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | PROCESS_SYNCHRONIZE,
+    )?;
+    let environment = environment_block(&process)?;
+    while !is_initialized(&process, environment)? {
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            break;
+        }
+        std::thread::sleep(CHECK_EVERY);
+    }
+    Ok(())
+}
+
+fn uses_a_console(pid: u32) -> io::Result<bool> {
+    const SUBSYSTEM_AT: usize = 0x128;
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
+    let subsystem: u32 = read_remote(
+        &process,
+        environment_block(&process)?
+            .cast::<u8>()
+            .wrapping_add(SUBSYSTEM_AT),
+    )?;
+    Ok(subsystem == u32::from(IMAGE_SUBSYSTEM_WINDOWS_CUI))
+}
+
+fn environment_block(process: &OwnedHandle) -> io::Result<*const PEB> {
+    let mut info: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            ProcessBasicInformation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status < 0 || info.PebBaseAddress.is_null() {
+        return Err(io::Error::other(format!(
+            "NtQueryInformationProcess failed: {status:#x}"
+        )));
+    }
+    Ok(info.PebBaseAddress)
+}
+
+fn is_initialized(process: &OwnedHandle, environment: *const PEB) -> io::Result<bool> {
+    const CROSS_PROCESS_FLAGS_AT: usize = 0x50;
+    const PROCESS_INITIALIZING: u32 = 2;
+    let loader: usize = read_remote(
+        process,
+        environment
+            .cast::<u8>()
+            .wrapping_add(std::mem::offset_of!(PEB, Ldr)),
+    )?;
+    let flags: u32 = read_remote(
+        process,
+        environment
+            .cast::<u8>()
+            .wrapping_add(CROSS_PROCESS_FLAGS_AT),
+    )?;
+    Ok(loader != 0 && flags & PROCESS_INITIALIZING == 0)
+}
+
+fn read_remote<T: Copy + Default>(process: &OwnedHandle, address: *const u8) -> io::Result<T> {
+    let mut value = T::default();
+    let mut read = 0;
+    let size = std::mem::size_of::<T>();
+    let done = unsafe {
+        ReadProcessMemory(
+            process.as_raw_handle(),
+            address.cast(),
+            (&raw mut value).cast(),
+            size,
+            &mut read,
+        )
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if read != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(value)
+}
+
 #[derive(Debug)]
 pub struct PaneJob {
     job: OwnedHandle,
@@ -341,8 +433,38 @@ impl PaneJob {
         Self::limited(pid, name, 0)
     }
 
+    pub fn contain_a_starting_program(pid: u32, name: Option<&str>) -> io::Result<Self> {
+        let limits = if uses_a_console(pid).unwrap_or(false) {
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        } else {
+            0
+        };
+        Self::limited(pid, name, limits)
+    }
+
     pub fn contain_until_this_process_ends(pid: u32) -> io::Result<Self> {
         Self::limited(pid, None, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    pub fn ends_its_programs(&self) -> io::Result<bool> {
+        Ok(self.limits()? & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
+    }
+
+    fn limits(&self) -> io::Result<JOB_OBJECT_LIMIT> {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let queried = unsafe {
+            QueryInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if queried == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(limits.BasicLimitInformation.LimitFlags)
     }
 
     pub fn let_programs_outlive_this_process(&self) -> io::Result<()> {
@@ -657,6 +779,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -668,16 +791,16 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
     use windows_sys::Win32::System::JobObjects::{
         JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
-        QueryInformationJobObject,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS,
-        PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
     };
 
     static NEXT_PIPE: AtomicU32 = AtomicU32::new(0);
@@ -904,19 +1027,8 @@ mod tests {
         let pid = child.0.id();
         let started = crate::process_start_time(pid).unwrap();
         let job = PaneJob::contain(pid, None).unwrap();
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        let queried = unsafe {
-            QueryInformationJobObject(
-                job.job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&raw mut limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(queried, 0, "{}", io::Error::last_os_error());
         assert_eq!(
-            limits.BasicLimitInformation.LimitFlags
+            job.limits().unwrap()
                 & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK),
             0
         );
@@ -949,6 +1061,42 @@ mod tests {
             counts = job.process_counts().unwrap();
         }
         assert_eq!(counts, (1, 0), "the job releases its exited process");
+    }
+
+    #[test]
+    fn a_program_ends_with_its_job_only_while_it_has_not_started() {
+        let suspended = |program: &str| {
+            Sleeper(
+                Command::new(program)
+                    .creation_flags(CREATE_SUSPENDED)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let mut never_ran = suspended("cmd.exe");
+        let pid = never_ran.0.id();
+        let process =
+            open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ).unwrap();
+        let environment = environment_block(&process).unwrap();
+        assert!(!is_initialized(&process, environment).unwrap());
+        drop(PaneJob::contain_a_starting_program(pid, None).unwrap());
+        never_ran.0.wait().unwrap();
+
+        let windowed = suspended("wscript.exe");
+        let job = PaneJob::contain_a_starting_program(windowed.0.id(), None).unwrap();
+        assert!(!job.ends_its_programs().unwrap());
+        drop(windowed);
+
+        let mut running = sleeper();
+        let job = PaneJob::contain_a_starting_program(running.0.id(), None).unwrap();
+        assert_eq!(job.limits().unwrap(), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        wait_until_started(running.0.id()).unwrap();
+        job.let_programs_outlive_this_process().unwrap();
+        assert_eq!(job.limits().unwrap(), 0);
+        assert!(running.0.try_wait().unwrap().is_none());
     }
 
     #[test]

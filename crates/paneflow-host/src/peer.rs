@@ -60,10 +60,16 @@ impl PaneContainment {
             let contained = if sandboxed {
                 paneflow_peer::PaneJob::contain_until_this_process_ends(pid)
             } else {
-                paneflow_peer::PaneJob::contain(pid, name.as_deref())
+                paneflow_peer::PaneJob::contain_a_starting_program(pid, name.as_deref())
             };
             let job = match contained {
-                Ok(job) => Some(std::sync::Arc::new(job)),
+                Ok(job) => {
+                    let job = std::sync::Arc::new(job);
+                    if !sandboxed {
+                        let_go_once_started(pid, &job);
+                    }
+                    Some(job)
+                }
                 Err(error) => {
                     if !JOB_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         log::warn!(
@@ -83,6 +89,30 @@ impl PaneContainment {
             let _ = (session, generation, sandboxed);
             Self::default()
         }
+    }
+}
+
+#[cfg(windows)]
+fn let_go_once_started(pid: u32, job: &std::sync::Arc<paneflow_peer::PaneJob>) {
+    let let_go = move |job: &paneflow_peer::PaneJob| {
+        if let Err(error) = job.let_programs_outlive_this_process() {
+            log::warn!(
+                "paneflow-host: the programs of pane process {pid} end with this server: {error}"
+            );
+        }
+    };
+    let starting = std::sync::Arc::clone(job);
+    let watched = std::thread::Builder::new()
+        .name("paneflow-host-pane-start".into())
+        .spawn(move || {
+            if let Err(error) = paneflow_peer::wait_until_started(pid) {
+                log::debug!("paneflow-host: the start of pane process {pid} is not seen: {error}");
+            }
+            let_go(&starting);
+        });
+    if let Err(error) = watched {
+        log::warn!("paneflow-host: the start of pane process {pid} is not watched: {error}");
+        let_go(job);
     }
 }
 

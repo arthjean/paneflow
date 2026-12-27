@@ -44,7 +44,7 @@ pub use start_time::process_session;
 pub use start_time::{parent_process, process_start_time};
 pub use tcp::{HiddenProcess, TcpPeers, is_address_of_this_machine, read_tcp_peers};
 #[cfg(windows)]
-pub use windows::{PaneJob, pane_job_name, process_runs_as_this_user};
+pub use windows::{PaneJob, pane_job_name, process_runs_as_this_user, wait_until_started};
 
 #[cfg(target_os = "linux")]
 type Anchor = std::os::fd::OwnedFd;

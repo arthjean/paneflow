@@ -7,7 +7,7 @@ mod network_plugin;
 #[path = "session-fixture/surface_plugin.rs"]
 mod surface_plugin;
 
-const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|answer-file <request> <answer>|save-on-close <ready> <saved>|leave-job <answer>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -92,6 +92,9 @@ fn main() -> ExitCode {
         "blocked-stdin" => blocked_stdin(),
         "listen" => listen(args.get(1)),
         "await-file" => await_file(&args[1..]),
+        "answer-file" => answer_file(&args[1..]),
+        "save-on-close" => save_on_close(&args[1..]),
+        "leave-job" => leave_job(&args[1..]),
         "descendants" => descendants(
             arg_u64(&args, 1).unwrap_or(1),
             arg_u64(&args, 2).unwrap_or(30_000),
@@ -718,6 +721,74 @@ fn await_file(args: &[String]) -> Result<(), u8> {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+fn answer_file(args: &[String]) -> Result<(), u8> {
+    let [request, answer] = args else {
+        return Err(2);
+    };
+    await_file(std::slice::from_ref(request))?;
+    std::fs::write(answer, "answered").map_err(|_| 3)
+}
+
+#[cfg(windows)]
+fn save_on_close(args: &[String]) -> Result<(), u8> {
+    use std::sync::OnceLock;
+    const CTRL_CLOSE_EVENT: u32 = 2;
+    type Handler = unsafe extern "system" fn(u32) -> i32;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
+    }
+    static SAVED: OnceLock<std::path::PathBuf> = OnceLock::new();
+    unsafe extern "system" fn save(event: u32) -> i32 {
+        if event != CTRL_CLOSE_EVENT {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        i32::from(
+            SAVED
+                .get()
+                .is_some_and(|saved| std::fs::write(saved, "saved").is_ok()),
+        )
+    }
+    let [ready, saved] = args else {
+        return Err(2);
+    };
+    SAVED.set(saved.into()).map_err(|_| 3)?;
+    if unsafe { SetConsoleCtrlHandler(Some(save), 1) } == 0 {
+        return Err(4);
+    }
+    std::fs::write(ready, "ready").map_err(|_| 5)?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(windows)]
+fn leave_job(args: &[String]) -> Result<(), u8> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let answer = args.first().ok_or(2_u8)?;
+    let said = match Command::new("cmd.exe")
+        .args(["/D", "/C", "exit"])
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+        .status()
+    {
+        Ok(_) => "left".to_owned(),
+        Err(error) => format!("refused {:?}", error.raw_os_error()),
+    };
+    std::fs::write(answer, said).map_err(|_| 3)
+}
+
+#[cfg(not(windows))]
+fn leave_job(_: &[String]) -> Result<(), u8> {
+    Err(2)
+}
+
+#[cfg(not(windows))]
+fn save_on_close(_: &[String]) -> Result<(), u8> {
+    Err(2)
 }
 
 fn descendant_sleep() -> Result<(), u8> {

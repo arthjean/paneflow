@@ -540,6 +540,16 @@ impl Shared {
             .clone()
     }
 
+    fn doubt_unless_ended(&self, reason: &str) {
+        let exit = self
+            .exit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if exit.is_none() {
+            self.set_unverified(Some(reason.into()));
+        }
+    }
+
     fn set_unverified(&self, reason: Option<String>) {
         *self
             .unverified
@@ -583,8 +593,7 @@ impl LaunchHandle {
         match self.startup_rx.recv_timeout(budget) {
             Ok(Ok(process)) => {
                 if self.shared.stop_requested.load(Ordering::Acquire) {
-                    self.shared
-                        .set_unverified(Some(LATE_LAUNCH_CANCELLED.into()));
+                    self.shared.doubt_unless_ended(LATE_LAUNCH_CANCELLED);
                 }
                 let runtime = SessionRuntime {
                     tx: self.tx,

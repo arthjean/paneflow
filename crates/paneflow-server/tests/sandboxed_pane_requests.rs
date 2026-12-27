@@ -2945,11 +2945,20 @@ fn a_copy_into_the_folder_of_a_sandboxed_pane_that_swaps_folders_stays_in_it() {
     assert!(swaps > 0);
     assert_eq!(files_in(&target), untouched);
 
-    std::fs::remove_dir_all(into.join("t")).unwrap();
+    let copied = into.join("t");
+    if let Err(error) = std::fs::remove_dir_all(&copied) {
+        let the_swapping_removed_it = error.kind() == std::io::ErrorKind::NotFound;
+        assert!(the_swapping_removed_it, "{error}");
+    }
     let (end, report) = copy(12);
     assert_eq!(end, EndCode::Ok);
     let report: Value = serde_json::from_slice(&report).unwrap();
     assert_eq!(report["placed"], 304, "{report}");
+    let mut there = files_in(&copied);
+    assert_eq!(there.remove(&copied.join("sub")), Some(Vec::new()));
+    assert_eq!(there.len(), 302);
+    assert!(there.values().all(|contents| contents == b"copy"));
+    assert_eq!(files_in(&target), untouched);
 }
 
 #[test]

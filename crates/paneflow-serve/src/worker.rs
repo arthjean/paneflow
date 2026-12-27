@@ -113,6 +113,7 @@ impl RunningWorker {
         self.worker
             .lock_usage()
             .flush(std::time::Instant::now(), true);
+        self.worker.end_background_saves();
         let _ = std::fs::remove_file(paneflow_home::serve_instance_record_path_in(
             &self.worker.home,
         ));
@@ -719,6 +720,42 @@ mod tests {
         assert!(waiter.is_finished(), "the request wakes the waiting thread");
         waiter.join().expect("the waiter returns");
         running.stop();
+    }
+
+    #[test]
+    fn a_stopped_worker_leaves_no_save_running() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = Arc::clone(running.worker());
+        let released = Arc::downgrade(&worker);
+        let near_the_end_of_the_stop = worker.lock_usage();
+        let stop = std::thread::spawn(move || running.stop());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !worker.layout.is_closed() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the layout never closed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let turn = worker.take_the_turn_to_save_sessions();
+        worker.save_what_changed();
+        drop(near_the_end_of_the_stop);
+        while worker.surfaces.has_background_saves() && !stop.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !worker.surfaces.has_background_saves(),
+            "the stop left a save without waiting for it"
+        );
+        assert!(!stop.is_finished(), "a save still runs after the stop");
+        drop(turn);
+        drop(worker);
+        stop.join().expect("the worker stops");
+        assert!(
+            released.upgrade().is_none(),
+            "a save still holds the worker"
+        );
     }
 
     fn snapshot_broadcasts(worker: &Worker) -> u64 {

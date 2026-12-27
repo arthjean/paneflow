@@ -44,6 +44,14 @@ Win32 key records, which reach every program. The upstream fix
 ([#20953](https://github.com/microsoft/terminal/pull/20953)) is not in 1.25.
 `cargo nextest run --locked -p paneflow-host --lib pty::` covers these cases.
 
+`OpenConsole.exe` ends once its last client does. When the server dies, it sends
+the close event to its clients once, and a program that has not finished joining
+the console misses it and stays, hidden, with its console. The job of an
+ordinary pane therefore ends its first program with the server until Windows has
+initialized that program (`wait_until_started`), and no longer after that: the
+program then gets the event, can save, or live on if it is windowed. A program
+the shell is still starting when the server is killed can stay.
+
 The upstream sources are [microsoft/terminal](https://github.com/microsoft/terminal),
 particularly `src/host/_stream.cpp` (`WriteCharsVT`) and
 `src/winconpty/winconpty.cpp` (the adjacent OpenConsole host).

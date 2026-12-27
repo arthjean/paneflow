@@ -306,6 +306,47 @@ fn a_stop_waits_for_a_pane_that_is_still_starting() {
 }
 
 #[test]
+fn a_stop_during_the_start_of_a_program_that_ended_by_itself_is_confirmed() {
+    let served = Served::start();
+    let (gate, opened) = served.hold_at(Barrier::StartAwaited);
+    let mut request = shell_request(80, 24);
+    #[cfg(windows)]
+    request.args.extend(["/C".into(), "exit".into()]);
+    #[cfg(unix)]
+    request.args.extend(["-c".into(), "exit".into()]);
+    let creating = Arc::clone(&served.host);
+    let launch = std::thread::spawn(move || creating.create(request));
+    gate.await_held();
+    assert!(wait_until(PATIENCE, || served.host.list(None).iter().any(
+        |row| matches!(row.manifest.lifecycle, SessionLifecycle::Exited { .. })
+    )));
+    let stop = served.stop_in_background();
+    assert!(wait_until(PATIENCE, || served
+        .host
+        .lock_sessions()
+        .values()
+        .all(|record| record
+            .launch
+            .as_ref()
+            .is_none_or(|launch| launch.cancelled.is_some()))
+        && served.host.is_shutting_down()));
+    drop(opened);
+    let stopped = stop.join().unwrap();
+    assert!(
+        stopped
+            .as_ref()
+            .is_ok_and(|reply| reply["stopping"] == true),
+        "{stopped:?}"
+    );
+    let ended = launch.join().unwrap().unwrap();
+    assert!(
+        matches!(ended.manifest.lifecycle, SessionLifecycle::Exited { .. }),
+        "{ended:?}"
+    );
+    served.assert_stopped_and_saved();
+}
+
+#[test]
 fn an_idle_stop_counts_a_pane_that_is_still_starting() {
     let served = Served::start();
     for session in served.host.owned_sessions() {

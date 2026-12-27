@@ -45,8 +45,8 @@ use live::Instance;
 pub(crate) use live::Running;
 pub use live::SurfaceHandle;
 pub use paneflow_host::worker_lane::SurfaceStream;
-use restores::FailedRestore;
 pub use restores::Restored;
+use restores::UnfinishedRestore;
 use saving::{SavedSession, UnreadSession};
 
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
@@ -280,7 +280,7 @@ pub struct Surfaces {
     present: Arc<Present>,
     pub(crate) callers: Callers,
     streaming: Arc<AtomicUsize>,
-    failed_restores: Mutex<HashMap<u64, FailedRestore>>,
+    unfinished_restores: Mutex<HashMap<u64, UnfinishedRestore>>,
     remote_outages: Mutex<HashMap<u64, Availability>>,
     remote_blocks: Mutex<HashMap<u64, RemoteBlock>>,
     remote_streams: Mutex<HashMap<u64, streams::OpenStreams>>,
@@ -289,6 +289,7 @@ pub struct Surfaces {
     unread_sessions: Mutex<HashMap<u64, UnreadSession>>,
     saving_sessions: AtomicBool,
     session_saves: Mutex<()>,
+    background_saves: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 struct RemoteBlock {

@@ -145,8 +145,8 @@ impl Surfaces {
     }
 
     fn availability_with(&self, surface: u64, type_name: Option<&str>) -> Option<Availability> {
-        if let Some(failed) = self.failed_restore(surface) {
-            return Some(failed);
+        if let Some(unfinished) = self.unfinished_restore(surface) {
+            return Some(unfinished);
         }
         if let Some(outage) = self
             .remote_outages

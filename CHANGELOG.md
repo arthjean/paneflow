@@ -93,6 +93,8 @@ notes are available on the [GitHub Releases](https://github.com/arthjean/paneflo
 
 ### Fixed
 
+- **A shell no longer stays behind when the server ends without warning.** On Windows, a shell still starting when the server was killed or crashed stayed, hidden, with its `OpenConsole.exe`. It now ends with the server.
+- **A terminal that ends while its launch is cancelled no longer blocks `paneflow server stop`.** The server kept saying it could not confirm that the session had stopped.
 - **On Windows, text printed after an image lands below it.** Paneflow now ships ConPTY 1.25, the Windows console host, and running terminals move to it when the server restarts. A program that reads keys also gets the answer when it asks whether the terminal shows images.
 - **Deleting a folder Paneflow has just stopped watching no longer hangs on Windows.** If a file changed there at the moment the watch ended, the deletion and the watch could wait for each other forever.
 - **A program started after its shell ended still belongs to its pane.** When a shell ended and left a launcher running, Paneflow lost the program that launcher started next: the pane counted as ended while the program ran, and another could take its place. On Windows the program now keeps the pane until it ends or you close the pane. On Linux and macOS this holds when the launcher stays open long enough for Paneflow to see the program. A program that detached itself through a launcher Paneflow never saw is left running, as before.

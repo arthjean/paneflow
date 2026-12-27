@@ -3101,6 +3101,11 @@ impl LayoutAuthority {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock_store().is_none()
+    }
+
     fn lock_store(&self) -> MutexGuard<'_, Option<StateStore>> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }

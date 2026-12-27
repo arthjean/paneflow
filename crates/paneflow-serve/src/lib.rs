@@ -58,6 +58,7 @@ pub mod surface_types;
 pub mod sweep;
 #[cfg(test)]
 mod test_host;
+mod threads;
 pub mod typing;
 pub mod usage;
 pub mod worker;

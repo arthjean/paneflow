@@ -36,7 +36,6 @@ pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub const ERR_ACTION_FAILED: i64 = -32050;
 pub const ERR_ACTION_TIMEOUT: i64 = -32051;
 const LOAD_POLL: Duration = Duration::from_millis(200);
-const JOIN_POLL: Duration = Duration::from_millis(10);
 
 struct LogSink;
 
@@ -755,7 +754,7 @@ impl ConfigRuntime {
             active.reads += 1;
             active.hash = configuration_hash(&self.home, &active.required);
             active.rebuild(worker, settings);
-            reap(&mut active.retiring);
+            crate::threads::reap(&mut active.retiring);
         }
         self.signal(Signal::Rescan);
         self.announce(worker);
@@ -973,27 +972,9 @@ impl ConfigRuntime {
             threads.append(&mut active.retiring);
         }
         let deadline = Instant::now() + within;
-        for thread in threads.into_iter().chain(watcher) {
-            while !thread.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(JOIN_POLL);
-            }
-            if thread.is_finished() {
-                let _ = thread.join();
-            }
-        }
+        threads.extend(watcher);
+        crate::threads::join_until(threads, deadline);
     }
-}
-
-fn reap(threads: &mut Vec<JoinHandle<()>>) {
-    let mut kept = Vec::new();
-    for thread in threads.drain(..) {
-        if thread.is_finished() {
-            let _ = thread.join();
-        } else {
-            kept.push(thread);
-        }
-    }
-    *threads = kept;
 }
 
 pub fn describe_problem(problem: &ConfigProblem) -> String {

@@ -84,6 +84,21 @@ fn the_window_reconnects_the_saved_terminal_after_a_near_restart() {
     check_private_reconnect(true);
 }
 
+struct NearServer(std::process::Child);
+
+impl NearServer {
+    fn ends_well(mut self) {
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+
+impl Drop for NearServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn check_private_reconnect(restart: bool) {
     let (near, far, bin) = (
         configured_home(json!({})),
@@ -101,7 +116,7 @@ fn check_private_reconnect(restart: bool) {
         if restore {
             command.arg("--restore");
         }
-        command
+        let started = command
             .env("PATH", &path)
             .env("PANEFLOW_TEST_SSH_CONTROLLER", crate::paneflow_executable())
             .env("PANEFLOW_TEST_SSH_REMOTE", far.path())
@@ -109,7 +124,8 @@ fn check_private_reconnect(restart: bool) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap()
+            .unwrap();
+        NearServer(started)
     };
     let mut near_child = start_near(false);
     let endpoint = paneflow_home::host_endpoint_path(near.path());
@@ -179,7 +195,7 @@ fn check_private_reconnect(restart: bool) {
     std::fs::write(bin.path().join("cut"), "").unwrap();
     if restart {
         window.call("server.stop", json!({}), SETTLE).unwrap();
-        assert!(near_child.wait().unwrap().success());
+        near_child.ends_well();
         near_child = start_near(true);
     }
     let count = |name| std::fs::read(bin.path().join(name)).map_or(0, |marks| marks.len());
@@ -216,6 +232,10 @@ fn check_private_reconnect(restart: bool) {
     );
     let question = asked.recv_timeout(SETTLE).unwrap();
     assert_eq!(question["spec"]["kind"], "secret");
+    let waiting = window
+        .call("surface.describe", json!({"surface_id": surface}), SETTLE)
+        .unwrap();
+    assert!(!waiting["surface"]["availability"].is_null(), "{waiting}");
     assert_eq!(
         window
             .call("session.reconnect", json!({"session": session}), SETTLE)
@@ -243,7 +263,7 @@ fn check_private_reconnect(restart: bool) {
     window.close();
     external.close();
     near_server.stop();
-    assert!(near_child.wait().unwrap().success());
+    near_child.ends_well();
 }
 
 fn await_fact(name: &str, mut check: impl FnMut() -> bool) {
