@@ -7,6 +7,7 @@ use gpui::{App, WindowId};
 use crate::windows_app_identity::PANEFLOW_WINDOWS_AUMID;
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
 mod linux;
 
 const TAG_PREFIX: &str = "paneflow";

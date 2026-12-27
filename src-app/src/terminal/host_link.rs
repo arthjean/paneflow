@@ -2982,7 +2982,7 @@ mod tests {
                 .iter()
                 .flat_map(|ws| ws.tabs.iter())
                 .flat_map(paneflow_layout::Tab::panes)
-                .flat_map(|pane| pane.surfaces.iter())
+                .map(|pane| &pane.surface)
                 .filter_map(|surface| surface.definition.session.clone())
                 .collect()
         };
