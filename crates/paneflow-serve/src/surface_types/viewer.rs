@@ -18,7 +18,7 @@ use paneflow_api::methods::surface_type::{
 use paneflow_api::methods::terminal_files::{Dropped, ItemToSend};
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_files::{
-    Budget, Destination, Plan, ROOM_LEFT_FREE, RetainedFile, RetainedFolder, Staged, Totals,
+    Budget, Destination, Plan, ROOM_LEFT_FREE, Reason, RetainedFile, RetainedFolder, Staged, Totals,
 };
 use paneflow_home::held::Folder;
 use paneflow_host::drawn::{Screen, ScreenEvent, ScreenHandle, ScreenSize, Waited};
@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use super::{RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceHandle, SurfaceStream};
 use crate::registry::ServeError;
+use crate::surface_states::NotSaved;
 
 const STATE: &str = "viewer.json";
 const UPLOAD: &str = "content";
@@ -671,45 +672,52 @@ impl RunningSurface for Running {
         Ok(())
     }
 
-    fn save(&self, folder: &Folder) -> Result<bool, ServeError> {
+    fn save(&self, folder: &Folder) -> Result<bool, NotSaved> {
         let (mut saved, upload) = {
             let view = lock(&self.view);
             (view.saved.clone(), view.upload.clone())
         };
         if let Some(upload) = upload {
-            let output = folder
-                .new_private_file(OsStr::new(UPLOAD))
-                .map_err(show_error)?;
+            let output = folder.new_private_file(OsStr::new(UPLOAD))?;
             match &upload.content {
                 ReceivedContent::File { file, .. } => {
                     let mut file = lock(file);
-                    file.seek(SeekFrom::Start(0)).map_err(show_error)?;
-                    io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file())
-                        .map_err(show_error)?;
+                    file.seek(SeekFrom::Start(0))?;
+                    io::copy(&mut (&mut *file).take(MAX_DROP), &mut output.file())?;
                 }
                 ReceivedContent::Inline(bytes) => {
-                    output.file().write_all(bytes).map_err(show_error)?;
+                    output.file().write_all(bytes)?;
                 }
                 ReceivedContent::Folder(retained) => {
-                    let share = self.budget.share().map_err(show_error)?;
+                    let share = self
+                        .budget
+                        .share()
+                        .map_err(|error| NotSaved::ForNow(error.to_string()))?;
                     let plan =
                         Plan::new(std::slice::from_ref(&retained.path), true, share, &|| true)
-                            .map_err(show_error)?;
+                            .map_err(|problem| match problem.reason {
+                                Reason::BadName | Reason::BadPath | Reason::Unsupported => {
+                                    NotSaved::Refused(problem.message)
+                                }
+                                _ => NotSaved::ForNow(problem.message),
+                            })?;
                     if plan.totals().size > MAX_DROP {
-                        return Err(show_error("The saved viewer content is too large."));
+                        return Err(show_error("The saved viewer content is too large.").into());
                     }
-                    plan.pack(output.file()).map_err(show_error)?;
+                    if plan.pack(output.file())? > 0 {
+                        return Err(NotSaved::ForNow(
+                            "a file of the received folder cannot be read".into(),
+                        ));
+                    }
                     saved.received_folder_size = Some(plan.totals().size);
                 }
             }
         }
         let data = serde_json::to_vec(&saved).map_err(show_error)?;
         if data.len() as u64 > MAX_SAVED {
-            return Err(show_error("The viewer snapshot is too large."));
+            return Err(show_error("The viewer snapshot is too large.").into());
         }
-        folder
-            .new_file(OsStr::new(STATE), &data)
-            .map_err(show_error)?;
+        folder.new_file(OsStr::new(STATE), &data)?;
         Ok(true)
     }
 

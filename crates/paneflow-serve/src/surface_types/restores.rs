@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -7,7 +6,8 @@ use paneflow_api::methods::availability::{
     Availability, REMOTE_CONNECTION_NEEDS_ANSWER, RESTORE_FAILED,
 };
 use paneflow_config::schema::SessionId;
-use paneflow_host::{HostError, far::FarVariant};
+use paneflow_host::far::FarVariant;
+use paneflow_host::host::{RestoreEnd, RestoreTicket};
 
 use super::availability::{Outage, TRIES, next_try};
 use super::{RemoteBlock, Surfaces, Worker};
@@ -46,6 +46,7 @@ pub(super) fn unread(error: &str) -> Availability {
 struct Waiting {
     surface: u64,
     session: SessionId,
+    ticket: RestoreTicket,
     failures: u32,
 }
 
@@ -254,9 +255,7 @@ impl Worker {
     }
 
     pub(super) fn came_back(self: &Arc<Self>, surface: u64, session: SessionId) {
-        if self.surfaces.started_again(surface) {
-            self.show_availability();
-        }
+        self.no_longer_fails(surface);
         let is_shown = self
             .layout
             .terminals()
@@ -309,10 +308,13 @@ impl Worker {
         if let Some(folder) = self.layout.folder_of_its_conversation(surface) {
             host.restart_in(&session, &folder);
         }
-        host.expect_restore(&session, true);
+        let Some(ticket) = host.expect_restore(&session) else {
+            return;
+        };
         let mut waiting = Waiting {
             surface,
             session: session.clone(),
+            ticket: ticket.clone(),
             failures: 0,
         };
         let (worker, over) = (Arc::clone(self), Arc::clone(over));
@@ -324,50 +326,44 @@ impl Worker {
             });
         if let Err(error) = spawned {
             log::warn!("paneflow-serve: session {session} waits for its window: {error}");
-            host.expect_restore(&session, false);
+            host.end_restore(&ticket);
         }
     }
 
     fn restore(self: &Arc<Self>, waiting: &mut Waiting) {
         while let Some(at) = self.restore_one(waiting) {
             let pause = at.duration_since(SystemTime::now()).unwrap_or_default();
-            if self.stops_within(pause) {
+            if !self.core.host().still_awaited_after(&waiting.ticket, pause) {
+                self.no_longer_fails(waiting.surface);
                 return;
             }
         }
     }
 
-    fn stops_within(&self, pause: Duration) -> bool {
-        let gate = self
-            .shutdown_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _gate = self
-            .shutdown_requested
-            .wait_timeout_while(gate, pause, |()| !self.shutdown.load(Ordering::Acquire))
-            .unwrap_or_else(PoisonError::into_inner);
-        self.shutdown.load(Ordering::Acquire)
+    fn no_longer_fails(&self, surface: u64) {
+        if self.surfaces.started_again(surface) {
+            self.show_availability();
+        }
     }
 
     fn restore_one(self: &Arc<Self>, waiting: &mut Waiting) -> Option<SystemTime> {
         let (surface, host) = (waiting.surface, self.core.host());
-        let session = &waiting.session;
-        let error = match host.restore_session(session, paneflow_host::bootstrap::restore_wait()) {
-            Ok(()) => {
-                host.expect_restore(session, false);
+        let (session, ticket) = (&waiting.session, &waiting.ticket);
+        let error = match host.restore_session(ticket, paneflow_host::bootstrap::restore_wait()) {
+            Ok(RestoreEnd::Started) => {
+                host.end_restore(ticket);
                 self.layout.continue_conversation(surface, session);
-                if self.surfaces.started_again(surface) {
-                    self.show_availability();
-                }
+                self.no_longer_fails(surface);
                 return None;
             }
-            Err(HostError::ShuttingDown | HostError::SessionNotFound(_)) => {
-                host.expect_restore(session, false);
+            Ok(RestoreEnd::Withdrawn) => {
+                self.no_longer_fails(surface);
                 return None;
             }
             Err(error) => error,
         };
         if host.saved_remote_needs_answer(session) {
+            host.end_restore(ticket);
             self.surfaces.failed_restores().insert(
                 surface,
                 FailedRestore {
@@ -378,7 +374,6 @@ impl Worker {
                     ),
                 },
             );
-            host.expect_restore(session, false);
             self.show_availability();
             return None;
         }
@@ -407,7 +402,7 @@ impl Worker {
             },
         );
         if at.is_none() {
-            host.expect_restore(session, false);
+            host.end_restore(ticket);
         }
         self.show_availability();
         at

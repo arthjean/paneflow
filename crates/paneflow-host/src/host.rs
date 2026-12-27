@@ -42,7 +42,7 @@ mod types;
 pub use announcement_book::{Announced, Take};
 pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
-pub use saved_sessions::SessionLook;
+pub use saved_sessions::{RestoreEnd, RestoreTicket, SessionLook};
 pub use spawn_env::*;
 pub use staging::*;
 pub(crate) use terminal_reads::SizeCause;
@@ -157,6 +157,7 @@ struct PendingLaunch {
     child: LaunchChild,
     replaced_leader: Option<paneflow_peer::PaneLeader>,
     late_restore: bool,
+    replaces_restore: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,8 +197,14 @@ struct SessionRecord {
     drawn: Option<crate::drawn::DrawnProgram>,
     resume_attempt: Option<ResumeAttemptReport>,
     far: Option<Arc<crate::far::Far>>,
-    awaits_restore: bool,
+    awaits_restore: Option<OperationId>,
+    stays_stopped: bool,
     remote_close_queued: bool,
+}
+
+enum ReadText {
+    BeforeItsEnd(SessionText),
+    Settled(SessionText),
 }
 
 impl SessionRecord {
@@ -220,7 +227,8 @@ impl SessionRecord {
             drawn: None,
             resume_attempt: None,
             far: None,
-            awaits_restore: false,
+            awaits_restore: None,
+            stays_stopped: false,
             remote_close_queued: false,
         }
     }
@@ -254,8 +262,12 @@ impl SessionRecord {
         self.runtime.as_deref().is_some_and(SessionRuntime::is_live)
     }
 
+    fn waits_to_start(&self) -> bool {
+        self.awaits_restore.is_some() && self.launch.is_none() && !self.is_live()
+    }
+
     fn is_starting(&self) -> bool {
-        self.launch.is_some() || (self.awaits_restore && self.runtime.is_none())
+        self.launch.is_some() || self.waits_to_start()
     }
 
     fn awaits_completed_record(&self) -> Option<SessionGeneration> {
@@ -1199,7 +1211,7 @@ impl SessionHost {
         let live = record.is_live();
         let owned = manifest.host_instance == self.identity.host_instance;
         let durability_error = record.durability.unsaved_reason();
-        let queued = record.awaits_restore && !live && record.launch.is_none();
+        let queued = !live && record.waits_to_start();
         if queued {
             manifest.lifecycle = SessionLifecycle::Starting;
         }
@@ -1731,7 +1743,7 @@ impl SessionHost {
         let asked_from = self
             .sandbox_inherited_from(caller)
             .map(|inherited| PathBuf::from(inherited.folder_request()));
-        self.restart_staying_in(session, generation, resume, asked_from, None)
+        self.restart_staying_in(session, generation, resume, asked_from, None, None)
     }
 
     pub fn use_sandbox_helper(&self, helper: PathBuf) {
@@ -2369,6 +2381,7 @@ impl SessionHost {
                 child: LaunchChild::NotStarted,
                 replaced_leader: None,
                 late_restore: false,
+                replaces_restore: false,
             });
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
@@ -2540,7 +2553,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
     ) -> Result<SessionSummary, HostError> {
-        self.restart_staying_in(session, generation, resume, None, None)
+        self.restart_staying_in(session, generation, resume, None, None, None)
     }
 
     fn restart_staying_in(
@@ -2550,6 +2563,7 @@ impl SessionHost {
         resume: Option<&ResumeRequest>,
         asked_from: Option<PathBuf>,
         far: Option<Arc<crate::far::Far>>,
+        restore: Option<&RestoreTicket>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
@@ -2576,6 +2590,7 @@ impl SessionHost {
                     requested,
                 });
             }
+            saved_sessions::refuse_withdrawn(record, restore)?;
             self.refuse_replacement(session, record, &current, far.as_deref())?;
             current
         };
@@ -2658,12 +2673,14 @@ impl SessionHost {
                             requested: prior.generation,
                         });
                     }
+                    saved_sessions::refuse_withdrawn(record, restore)?;
                     self.refuse_replacement(session, record, &current, far.as_deref())
                 },
             )?;
             let record = sessions
                 .get_mut(session)
                 .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
+            record.stays_stopped = false;
             let manifest = Arc::clone(&record.manifest);
             let mut guard = manifest
                 .lock()
@@ -2826,6 +2843,7 @@ impl SessionHost {
                 child: LaunchChild::NotStarted,
                 replaced_leader,
                 late_restore: false,
+                replaces_restore: restore.is_none(),
             });
             record.durability.clear_error();
             self.persistence.reserve_final(&record.durability);
@@ -3358,7 +3376,14 @@ impl SessionHost {
                 *queued = None;
             }
             drop(queued);
-            let early_start = record.launch.take().and_then(|launch| launch.early_start);
+            let launch = record.launch.take();
+            if launch
+                .as_ref()
+                .is_some_and(|launch| launch.replaces_restore)
+            {
+                record.awaits_restore = None;
+            }
+            let early_start = launch.and_then(|launch| launch.early_start);
             (
                 cancelled,
                 early_start,
@@ -3611,6 +3636,8 @@ impl SessionHost {
                 control.forget_launch_screen(session);
             }
             if let Some(launch) = record.launch.as_mut() {
+                record.awaits_restore = None;
+                record.stays_stopped = true;
                 launch.cancelled = Some(match launch.cancelled {
                     Some(SavedPrograms::Discard) => SavedPrograms::Discard,
                     Some(SavedPrograms::Keep) | None => programs,
@@ -3642,7 +3669,8 @@ impl SessionHost {
                     };
                     guard.updated_at_ms = now_ms();
                 }
-                if record.runtime.is_none() {
+                let only_waited_to_start = record.awaits_restore.take().is_some();
+                if record.runtime.is_none() && !only_waited_to_start {
                     if matches!(guard.lifecycle, SessionLifecycle::Unverified { .. })
                         && guard.host_instance == *self.instance()
                         && guard.process.as_ref().is_some_and(|process| {
@@ -3657,10 +3685,14 @@ impl SessionHost {
                         return Err(HostError::ProcessUnverified(session.clone()));
                     }
                 }
+                record.stays_stopped = true;
                 programs.settle(&mut guard, &durability);
                 drop(guard);
+                self.launch_slots.notify_all();
                 return Ok((manifest, durability));
             };
+            record.awaits_restore = None;
+            record.stays_stopped = true;
             drop(guard);
             (manifest, runtime, durability)
         };
@@ -3885,7 +3917,9 @@ impl SessionHost {
                     HostError::SessionNotLive(_)
                     | HostError::Runtime(RuntimeError::NotLive | RuntimeError::Gone),
                 ) if self.final_text_settled(session, deadline) => {}
-                answer => return answer,
+                Ok(ReadText::BeforeItsEnd(_)) if self.final_text_settled(session, deadline) => {}
+                Ok(ReadText::BeforeItsEnd(text) | ReadText::Settled(text)) => return Ok(text),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -3919,7 +3953,7 @@ impl SessionHost {
             })
     }
 
-    fn text_now(&self, session: &SessionId) -> Result<SessionText, HostError> {
+    fn text_now(&self, session: &SessionId) -> Result<ReadText, HostError> {
         let (runtime, final_output, queued) = {
             let sessions = self.lock_sessions();
             let record = sessions
@@ -3945,11 +3979,17 @@ impl SessionHost {
         if let Some(runtime) = runtime {
             match runtime.text() {
                 Ok(text) => {
-                    return Ok(SessionText {
+                    let has_ended = runtime.exit().is_some();
+                    let read = SessionText {
                         text,
                         live: true,
                         available: true,
                         complete: false,
+                    };
+                    return Ok(if has_ended {
+                        ReadText::BeforeItsEnd(read)
+                    } else {
+                        ReadText::Settled(read)
                     });
                 }
                 Err(RuntimeError::NotLive | RuntimeError::Gone) if final_output.is_some() => {}
@@ -3966,12 +4006,12 @@ impl SessionHost {
                 None => crate::cold_text::read(&self.home, session),
             })
             .flatten();
-        Ok(SessionText {
+        Ok(ReadText::Settled(SessionText {
             available: text.is_some(),
             text: text.unwrap_or_default(),
             live: false,
             complete: final_output.complete,
-        })
+        }))
     }
 
     pub fn data_source(
@@ -4582,6 +4622,13 @@ impl SessionHost {
         outcome
     }
 
+    fn keep_serving(&self) {
+        let sessions = self.lock_sessions();
+        self.shutting_down.store(false, Ordering::Release);
+        drop(sessions);
+        self.launch_slots.notify_all();
+    }
+
     fn stop_for_shutdown(
         &self,
         session: &SessionId,
@@ -4620,7 +4667,7 @@ impl SessionHost {
         preserve_remote: bool,
     ) -> Result<ShutdownReport, HostError> {
         let owned = {
-            let mut sessions = self.lock_sessions();
+            let sessions = self.lock_sessions();
             if self.is_shutting_down() {
                 return Err(HostError::ShuttingDown);
             }
@@ -4633,9 +4680,8 @@ impl SessionHost {
             admits(owned.len())?;
             self.shutting_down.store(true, Ordering::Release);
             self.shutdown_attempts.fetch_add(1, Ordering::AcqRel);
-            for record in sessions.values_mut() {
-                record.awaits_restore = false;
-                if preserve_remote && let Some(far) = &record.far {
+            if preserve_remote {
+                for far in sessions.values().filter_map(|record| record.far.as_ref()) {
                     far.leave();
                 }
             }
@@ -4712,14 +4758,17 @@ impl SessionHost {
                 }),
         );
         if !unresolved.is_empty() {
-            self.shutting_down.store(false, Ordering::Release);
+            self.keep_serving();
             return Err(HostError::SessionsUnresolved {
                 sessions: unresolved,
             });
         }
         let remaining: Vec<UnresolvedSession> = self
-            .owned_sessions()
-            .into_iter()
+            .lock_sessions()
+            .values()
+            .filter(|record| record.owns_process())
+            .map(|record| self.summary_of(record))
+            .filter(|summary| summary.owned)
             .map(|summary| UnresolvedSession {
                 reason: unresolved
                     .iter()
@@ -4732,23 +4781,24 @@ impl SessionHost {
         if remaining.is_empty() {
             self.machines.wait_for_closed_terminals(deadline);
             if let Err(error) = self.wait_for_completed_records(deadline) {
-                self.shutting_down.store(false, Ordering::Release);
+                self.keep_serving();
                 return Err(error);
             }
             self.enter_shutdown_step(Some("writing the last session records".into()));
             let budget = deadline.saturating_duration_since(Instant::now());
             match self.persistence.drain(budget) {
                 Ok(()) => {
+                    self.withdraw_restores();
                     self.enter_shutdown_step(Some("closing the server".into()));
                     Ok(ShutdownReport { ended, unresolved })
                 }
                 Err(failures) => {
-                    self.shutting_down.store(false, Ordering::Release);
+                    self.keep_serving();
                     Err(unrecorded_end(&failures))
                 }
             }
         } else {
-            self.shutting_down.store(false, Ordering::Release);
+            self.keep_serving();
             Err(HostError::SessionsUnresolved {
                 sessions: remaining,
             })
@@ -5540,5 +5590,7 @@ pub(crate) mod resume_restart_tests;
 mod resume_tests;
 #[cfg(test)]
 mod shutdown_tests;
+#[cfg(test)]
+mod stopped_restore_tests;
 #[cfg(test)]
 mod tests;

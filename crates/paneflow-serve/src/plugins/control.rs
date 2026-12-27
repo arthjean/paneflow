@@ -9,8 +9,8 @@ use paneflow_host::departure::Departure;
 use paneflow_plugin::protocol::{
     API_MAX, API_MIN, ApiAction, ApiResponse, BlockNotice, CONTROL_PENDING_EVENTS,
     CONTROL_PENDING_REQUESTS, DATA_REVISION, DELEGATION_REVISION, Hello, HostFrame, MAX_FRAME,
-    OWN_SURFACE_PROJECTION, PluginFrame, ReplyError, SCOPED_REPLY_SEQ, SURFACE_CALLBACK_WAIT,
-    TicketResult, Welcome, read_control,
+    OWN_SURFACE_PROJECTION, PluginFrame, ReplyError, SCOPED_REPLY_SEQ, STORAGE_ERROR,
+    SURFACE_CALLBACK_WAIT, TicketResult, Welcome, read_control,
 };
 use paneflow_process::{PipedSession, StdioSession};
 use paneflow_script::plugins::Declaration;
@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::event_log::{Delivery, Filter, SurfaceRenames};
 use crate::registry::ServeError;
 use crate::server::Worker;
+use crate::surface_states::NotSaved;
 use crate::surface_types::{SurfaceCaller, SurfaceHandle};
 
 use super::action::{CreatorTarget, Invocation, SurfaceAction};
@@ -103,8 +104,43 @@ impl ScopedWindow {
     }
 }
 
+enum Unanswered {
+    Storage(String),
+    Refused(ServeError),
+}
+
+impl From<ServeError> for Unanswered {
+    fn from(error: ServeError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<String> for Unanswered {
+    fn from(message: String) -> Self {
+        Self::Refused(ServeError::internal(message))
+    }
+}
+
+impl From<Unanswered> for ServeError {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Storage(message) => Self::internal(message),
+            Unanswered::Refused(error) => error,
+        }
+    }
+}
+
+impl From<Unanswered> for NotSaved {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Storage(message) => Self::ForNow(message),
+            Unanswered::Refused(error) => error.into(),
+        }
+    }
+}
+
 struct Pending {
-    ready: SyncSender<Result<Value, String>>,
+    ready: SyncSender<Result<Value, Unanswered>>,
     block: Option<String>,
     began: Instant,
     scope: Option<CallScope>,
@@ -329,10 +365,24 @@ impl Connection {
 
     pub fn request_with_caller(
         &self,
-        mut frame: Value,
+        frame: Value,
         timeout: Duration,
         caller: Option<SurfaceCaller>,
     ) -> Result<Value, ServeError> {
+        Ok(self.ask(frame, timeout, caller)?)
+    }
+
+    pub fn save(&self, frame: Value, timeout: Duration) -> Result<(), NotSaved> {
+        self.ask(frame, timeout, None)?;
+        Ok(())
+    }
+
+    fn ask(
+        &self,
+        mut frame: Value,
+        timeout: Duration,
+        caller: Option<SurfaceCaller>,
+    ) -> Result<Value, Unanswered> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (ready, reply) = mpsc::sync_channel(1);
         let watch_departure = self.scoped && caller.is_some();
@@ -340,10 +390,10 @@ impl Connection {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(reason) = &state.closed {
-                return Err(ServeError::internal(reason.message.clone()));
+                return Err(reason.message.clone().into());
             }
             if state.pending.len() >= MAX_PENDING {
-                return Err(ServeError::internal("too many plugin requests are pending"));
+                return Err(String::from("too many plugin requests are pending").into());
             }
             if let Some(window) = state.scoped_window.as_mut() {
                 window.request(id)?;
@@ -396,29 +446,35 @@ impl Connection {
         frame["timeout_ms"] = json!(timeout.as_millis());
         let sent = self.send(&frame);
         let submitted = sent.is_ok();
-        let reply = sent.and_then(|()| match reply.recv_timeout(timeout) {
-            Ok(reply) => reply,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err("the plugin stopped".into()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                {
-                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(pending) = state.pending.remove(&id)
-                        && let Some(block) = pending.block
-                        && state.stalled.len() < MAX_PENDING
-                    {
-                        state.stalled.insert(id, (block, pending.began));
+        let reply =
+            sent.map_err(Unanswered::from)
+                .and_then(|()| match reply.recv_timeout(timeout) {
+                    Ok(reply) => reply,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        Err(String::from("the plugin stopped").into())
                     }
-                }
-                let _ = self.send(&json!({"type": "cancel", "id": id, "cause": "abandoned"}));
-                Err("the plugin did not answer before the deadline".into())
-            }
-        });
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        {
+                            let mut state =
+                                self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            if let Some(pending) = state.pending.remove(&id)
+                                && let Some(block) = pending.block
+                                && state.stalled.len() < MAX_PENDING
+                            {
+                                state.stalled.insert(id, (block, pending.began));
+                            }
+                        }
+                        let _ =
+                            self.send(&json!({"type": "cancel", "id": id, "cause": "abandoned"}));
+                        Err(String::from("the plugin did not answer before the deadline").into())
+                    }
+                });
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.pending.remove(&id);
         if !submitted && let Some(window) = state.scoped_window.as_mut() {
             window.requests.remove(&id);
         }
-        reply.map_err(ServeError::internal)
+        reply
     }
 
     pub fn track(&self, id: String, handle: SurfaceHandle) -> Result<(), ServeError> {
@@ -1165,7 +1221,12 @@ impl Connection {
                             let message = error["message"]
                                 .as_str()
                                 .unwrap_or("the plugin refused the request");
-                            Err(format!("{code}: {message}"))
+                            let refusal = format!("{code}: {message}");
+                            Err(if code == STORAGE_ERROR {
+                                Unanswered::Storage(refusal)
+                            } else {
+                                refusal.into()
+                            })
                         } else {
                             Ok(frame.get("result").cloned().unwrap_or(Value::Null))
                         };
@@ -1276,7 +1337,7 @@ impl Connection {
             let _ = welcome.send(Err(reason.message.clone()));
         }
         for (_, pending) in state.pending.drain() {
-            let _ = pending.ready.send(Err(reason.message.clone()));
+            let _ = pending.ready.send(Err(reason.message.clone().into()));
         }
         state.scoped_window = None;
         state.closed = Some(reason);

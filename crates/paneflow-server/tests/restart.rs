@@ -320,6 +320,55 @@ fn a_terminal_between_two_tries_reads_as_starting_until_it_is_given_up() {
 }
 
 #[test]
+fn a_terminal_stopped_between_two_tries_is_not_tried_again() {
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, surface) = workspace(&link, home.path());
+    let session = session(&link, surface);
+    server.live(&session);
+    link.close();
+    server.stop();
+    let id = serde_json::from_value(json!(session)).unwrap();
+    let manifest = manifest_path(home.path(), &id);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    record["launch"]["shell"] = json!(home.path().join("no-such-shell"));
+    std::fs::write(&manifest, record.to_string()).unwrap();
+
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    let link = server.link();
+    until("a second try is announced", || {
+        described(&link, surface)["availability"]["retry_at"]
+            .is_string()
+            .then_some(())
+    });
+    let stopped = call(&link, "session.stop", json!({"session": session}));
+    assert_eq!(stopped["live"], false, "{stopped}");
+    let generation = server.row(&session).manifest.generation;
+    until("no other try is announced", || {
+        described(&link, surface)["availability"]
+            .is_null()
+            .then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    let listed = call(&link, "session.list", json!({}));
+    let listed = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session"] == session.as_str())
+        .unwrap();
+    assert!(
+        listed["live"] == false && listed["lifecycle"]["state"] == "failed",
+        "{listed}"
+    );
+    assert_eq!(server.row(&session).manifest.generation, generation);
+    assert!(described(&link, surface)["availability"].is_null());
+    link.close();
+    server.stop();
+}
+
+#[test]
 fn a_terminal_that_cannot_start_is_tried_twice_then_waits_for_the_user() {
     let home = configured(&json!({}));
     let tools = tempfile::tempdir().unwrap();
@@ -955,6 +1004,11 @@ fn a_saved_copy_that_cannot_be_read_yet_is_neither_replaced_nor_lost() {
                 .unwrap_err()
                 .to_string();
             assert!(refused.contains("record.json"), "{refused}");
+            let not_stopped = link
+                .call("session.stop", json!({"session": id}), PATIENCE)
+                .unwrap_err()
+                .to_string();
+            assert!(not_stopped.contains("record.json"), "{not_stopped}");
         } else {
             server.live(&id);
             call(&link, "layout.attach", json!({"client": "window"}));

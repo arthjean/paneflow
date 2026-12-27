@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -6,10 +7,12 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CellSize, HostError, MAX_PENDING_LAUNCHES, ResumeRequest, SessionAppearance, SessionHost,
-    SessionRecord, pending_launches,
+    CellSize, HostError, MAX_PENDING_LAUNCHES, OperationId, ResumeRequest, SessionAppearance,
+    SessionHost, SessionRecord, pending_launches,
 };
-use crate::manifest::{ManifestError, SessionManifest, manifest_path, now_ms, read_manifest};
+use crate::manifest::{
+    ManifestError, SessionLifecycle, SessionManifest, manifest_path, now_ms, read_manifest,
+};
 use crate::persistence::WriteClass;
 use crate::process::{ProcessIdentity, ProcessVerdict};
 
@@ -21,6 +24,34 @@ pub struct SessionLook {
     pub appearance: Option<SessionAppearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<CellSize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreTicket {
+    session: SessionId,
+    operation: OperationId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreEnd {
+    Started,
+    Withdrawn,
+}
+
+impl SessionRecord {
+    fn waits_for(&self, ticket: &RestoreTicket) -> bool {
+        self.awaits_restore == Some(ticket.operation)
+    }
+}
+
+pub(super) fn refuse_withdrawn(
+    record: &SessionRecord,
+    restore: Option<&RestoreTicket>,
+) -> Result<(), HostError> {
+    match restore.filter(|ticket| !record.waits_for(ticket)) {
+        Some(withdrawn) => Err(HostError::SessionNotLive(withdrawn.session.clone())),
+        None => Ok(()),
+    }
 }
 
 fn without_the_last_run(manifest: SessionManifest) -> SessionManifest {
@@ -44,7 +75,7 @@ impl SessionHost {
     pub fn record_to_save(&self, session: &SessionId) -> Option<(SessionManifest, SessionLook)> {
         let sessions = self.lock_sessions();
         let record = sessions.get(session)?;
-        if record.launch.is_some() || record.awaits_restore {
+        if record.launch.is_some() || record.awaits_restore.is_some() {
             return None;
         }
         let manifest = record
@@ -140,11 +171,47 @@ impl SessionHost {
         }
     }
 
-    pub fn expect_restore(&self, session: &SessionId, expected: bool) {
-        if let Some(record) = self.lock_sessions().get_mut(session) {
-            record.awaits_restore = expected;
+    pub fn expect_restore(&self, session: &SessionId) -> Option<RestoreTicket> {
+        let mut sessions = self.lock_sessions();
+        let record = sessions
+            .get_mut(session)
+            .filter(|record| !record.is_live() && !record.is_starting() && !record.stays_stopped)?;
+        let operation = self.next_operation();
+        record.awaits_restore = Some(operation);
+        Some(RestoreTicket {
+            session: session.clone(),
+            operation,
+        })
+    }
+
+    pub fn end_restore(&self, ticket: &RestoreTicket) {
+        if let Some(record) = self
+            .lock_sessions()
+            .get_mut(&ticket.session)
+            .filter(|record| record.waits_for(ticket))
+        {
+            record.awaits_restore = None;
         }
         self.launch_slots.notify_all();
+    }
+
+    pub fn withdraw_restores(&self) {
+        for record in self.lock_sessions().values_mut() {
+            record.awaits_restore = None;
+        }
+        self.launch_slots.notify_all();
+    }
+
+    pub fn still_awaited_after(&self, ticket: &RestoreTicket, pause: Duration) -> bool {
+        let (_sessions, waited) = self
+            .launch_slots
+            .wait_timeout_while(self.lock_sessions(), pause, |sessions| {
+                sessions
+                    .get(&ticket.session)
+                    .is_some_and(|record| record.waits_for(ticket))
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        waited.timed_out()
     }
 
     pub(super) fn admit_late_restore(&self, session: &SessionId, generation: SessionGeneration) {
@@ -168,20 +235,80 @@ impl SessionHost {
 
     fn restart_when_a_slot_is_free(
         &self,
-        session: &SessionId,
+        ticket: &RestoreTicket,
         generation: SessionGeneration,
         resume: Option<&ResumeRequest>,
         far: Option<Arc<crate::far::Far>>,
     ) -> Result<super::SessionSummary, HostError> {
         loop {
-            match self.restart_staying_in(session, Some(generation), resume, None, far.clone()) {
+            let restarted = self.restart_staying_in(
+                &ticket.session,
+                Some(generation),
+                resume,
+                None,
+                far.clone(),
+                Some(ticket),
+            );
+            match restarted {
                 Err(HostError::Busy(_)) => {}
                 outcome => return outcome,
             }
         }
     }
 
-    pub fn restore_session(&self, session: &SessionId, wait: Duration) -> Result<(), HostError> {
+    pub fn restore_session(
+        &self,
+        ticket: &RestoreTicket,
+        wait: Duration,
+    ) -> Result<RestoreEnd, HostError> {
+        while self.awaited_by_a_serving_host(ticket) {
+            let restored = self.start_restored(ticket, wait);
+            if !self.still_awaited_after(ticket, Duration::ZERO) {
+                break;
+            }
+            match restored {
+                Ok(generation) if !self.has_run(&ticket.session, generation) => {}
+                Err(HostError::ShuttingDown) => {}
+                restored => return restored.map(|_| RestoreEnd::Started),
+            }
+        }
+        Ok(RestoreEnd::Withdrawn)
+    }
+
+    fn awaited_by_a_serving_host(&self, ticket: &RestoreTicket) -> bool {
+        let is_awaited = |sessions: &BTreeMap<SessionId, SessionRecord>| {
+            sessions
+                .get(&ticket.session)
+                .is_some_and(|record| record.waits_for(ticket))
+        };
+        let sessions = self
+            .launch_slots
+            .wait_while(self.lock_sessions(), |sessions| {
+                self.is_shutting_down() && is_awaited(sessions)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        is_awaited(&sessions)
+    }
+
+    fn has_run(&self, session: &SessionId, generation: SessionGeneration) -> bool {
+        self.lock_sessions().get(session).is_some_and(|record| {
+            let manifest = record
+                .manifest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            record.is_live()
+                || (record.launch.is_none()
+                    && manifest.generation >= generation
+                    && !matches!(manifest.lifecycle, SessionLifecycle::Failed { .. }))
+        })
+    }
+
+    fn start_restored(
+        &self,
+        ticket: &RestoreTicket,
+        wait: Duration,
+    ) -> Result<SessionGeneration, HostError> {
+        let session = &ticket.session;
         let (manifest, runs) = {
             let sessions = self.lock_sessions();
             let record = sessions
@@ -226,7 +353,7 @@ impl SessionHost {
                     })
                     .flatten();
             let starting = self.restart_when_a_slot_is_free(
-                session,
+                ticket,
                 manifest.generation,
                 resume.as_ref(),
                 far.clone(),
@@ -244,14 +371,14 @@ impl SessionHost {
                     generation
                 }
                 Err(HostError::SessionLive(_) | HostError::GenerationMismatch { .. }) => {
-                    return Ok(());
+                    return Ok(manifest.generation.next());
                 }
                 Err(error) => return Err(error),
             }
         };
         match self.wait_for_restored_session(session, expected, Instant::now() + wait) {
-            Err(HostError::GenerationMismatch { .. }) => Ok(()),
-            outcome => outcome,
+            Ok(()) | Err(HostError::GenerationMismatch { .. }) => Ok(expected),
+            Err(error) => Err(error),
         }
     }
 

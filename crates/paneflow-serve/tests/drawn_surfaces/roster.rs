@@ -10,6 +10,7 @@ use paneflow_serve::canvas::{
     self, Drawing, Event, Flow, Input, Key, Modifiers, MouseButton, Page, Pointer, PointerAction,
 };
 use paneflow_serve::registry::ServeError;
+use paneflow_serve::surface_states::NotSaved;
 use paneflow_serve::surface_types::{RunningSurface, Starting, SurfaceDriver};
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
@@ -216,7 +217,7 @@ impl RunningSurface for Names {
         Ok(())
     }
 
-    fn save(&self, _: &Folder) -> Result<bool, ServeError> {
+    fn save(&self, _: &Folder) -> Result<bool, NotSaved> {
         if self.ends_early.load(Ordering::Acquire) {
             self.leaving.store(true, Ordering::Release);
             if let Ok(screen) = self.screen.lock()

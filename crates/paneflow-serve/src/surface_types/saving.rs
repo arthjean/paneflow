@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,26 @@ fn save_until(
                 std::thread::sleep(TRY_AGAIN_AFTER);
             }
             saved => return saved,
+        }
+    }
+}
+
+struct ContentSaves {
+    saved: Receiver<()>,
+    waiting: usize,
+    deadline: Instant,
+}
+
+impl ContentSaves {
+    fn wait(self) {
+        for left in (1..=self.waiting).rev() {
+            let patience = self.deadline.saturating_duration_since(Instant::now());
+            if self.saved.recv_timeout(patience).is_err() {
+                log::warn!(
+                    "paneflow-serve: {left} surfaces were not saved within {LAST_SAVE:?}; they keep the state they saved before"
+                );
+                return;
+            }
         }
     }
 }
@@ -291,9 +311,14 @@ impl Worker {
                 let turn = worker.take_the_turn_to_save_sessions();
                 if !worker.is_stopping() {
                     worker.read_the_copies_left_unread();
-                    worker.save_the_sessions(SavedSession::eq, Instant::now(), || {
+                    let unsaved = worker.save_the_sessions(SavedSession::eq, || {
                         worker.is_stopping() || worker.core.host().is_shutting_down()
                     });
+                    for (surface, error) in unsaved {
+                        log::debug!(
+                            "paneflow-serve: the terminal of surface {surface} is saved later: {error}"
+                        );
+                    }
                     worker.layout.forget_the_states_of_closed_surfaces();
                 }
                 drop(turn);
@@ -315,9 +340,7 @@ impl Worker {
         let saved = save_until(deadline, || {
             self.layout
                 .save_state((surface, StatePart::Contents), |folder| {
-                    running
-                        .save(folder)
-                        .map_err(|error| NotSaved::Refused(error.message))
+                    running.save(folder)
                 })
         });
         if let Err(error) = &saved {
@@ -329,7 +352,15 @@ impl Worker {
     }
 
     pub(super) fn save_contents(self: &Arc<Self>, surfaces: &[Running]) {
-        let deadline = Instant::now() + LAST_SAVE;
+        self.start_saving_contents(surfaces, Instant::now() + LAST_SAVE)
+            .wait();
+    }
+
+    fn start_saving_contents(
+        self: &Arc<Self>,
+        surfaces: &[Running],
+        deadline: Instant,
+    ) -> ContentSaves {
         let (done, saved) = channel();
         let mut waiting = 0;
         for running in surfaces {
@@ -345,14 +376,10 @@ impl Worker {
                 Err(error) => log::warn!("paneflow-serve: a surface is not saved: {error}"),
             }
         }
-        for left in (1..=waiting).rev() {
-            let patience = deadline.saturating_duration_since(Instant::now());
-            if saved.recv_timeout(patience).is_err() {
-                log::warn!(
-                    "paneflow-serve: {left} surfaces were not saved within {LAST_SAVE:?}; they keep the state they saved before"
-                );
-                return;
-            }
+        ContentSaves {
+            saved,
+            waiting,
+            deadline,
         }
     }
 
@@ -367,13 +394,27 @@ impl Worker {
                 Stage::Starting | Stage::Unavailable(_) | Stage::Ended => None,
             })
             .collect();
-        self.save_contents(&running);
-        let _turn = self.take_the_turn_to_save_sessions();
-        self.save_the_sessions(
-            SavedSession::starts_like,
-            Instant::now() + LAST_SAVE,
-            || false,
-        );
+        let deadline = Instant::now() + LAST_SAVE;
+        let contents = self.start_saving_contents(&running, deadline);
+        let turn = self.take_the_turn_to_save_sessions();
+        let unsaved = loop {
+            let unsaved = self.save_the_sessions(SavedSession::starts_like, || false);
+            if !unsaved
+                .iter()
+                .any(|(_, error)| matches!(error, NotSaved::ForNow(_)))
+                || Instant::now() + TRY_AGAIN_AFTER >= deadline
+            {
+                break unsaved;
+            }
+            std::thread::sleep(TRY_AGAIN_AFTER);
+        };
+        drop(turn);
+        for (surface, error) in unsaved {
+            log::warn!(
+                "paneflow-serve: the terminal of surface {surface} keeps the state it saved before: {error}"
+            );
+        }
+        contents.wait();
     }
 
     fn take_the_turn_to_save_sessions(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -410,9 +451,9 @@ impl Worker {
     fn save_the_sessions(
         &self,
         is_saved: impl Fn(&SavedSession, &SavedSession) -> bool,
-        deadline: Instant,
         ends_with_the_server: impl Fn() -> bool,
-    ) {
+    ) -> Vec<(u64, NotSaved)> {
+        let mut unsaved = Vec::new();
         let shown: Vec<(u64, SessionId)> = self.layout.terminals();
         self.surfaces
             .sessions_saved()
@@ -425,7 +466,7 @@ impl Worker {
                 continue;
             };
             if ends_with_the_server() {
-                return;
+                return unsaved;
             }
             let now = SavedSession { record, look };
             let kept = self
@@ -436,21 +477,16 @@ impl Worker {
             if kept {
                 continue;
             }
-            let saved = save_until(deadline, || {
-                self.layout
-                    .save_state((surface, StatePart::Session), |folder| now.write(&folder))
-            });
+            let saved = self
+                .layout
+                .save_state((surface, StatePart::Session), |folder| now.write(&folder));
             match saved {
                 Ok(_) => {
                     self.surfaces.sessions_saved().insert(surface, now);
                 }
-                Err(error) if self.is_stopping() => log::warn!(
-                    "paneflow-serve: the terminal of surface {surface} keeps the state it saved before: {error}"
-                ),
-                Err(error) => log::debug!(
-                    "paneflow-serve: the terminal of surface {surface} is saved later: {error}"
-                ),
+                Err(error) => unsaved.push((surface, error)),
             }
         }
+        unsaved
     }
 }

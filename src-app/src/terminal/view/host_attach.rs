@@ -1854,7 +1854,7 @@ mod tests {
 
         let server = TestServer::start_after(&home, |host| {
             if !withhold_copy {
-                host.expect_restore(&session, true);
+                host.expect_restore(&session).unwrap();
                 assert!(host.inspect(&session).unwrap().pending_launch);
             }
         });

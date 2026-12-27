@@ -140,6 +140,12 @@ for text in sys.stdin:
         action(block, "checkpoint", {})
     elif kind == "ping":
         pass
+    elif kind == "block.snapshot" and state.joinpath("unsaved").exists():
+        state.joinpath("asked").write_text(block)
+        send({"type": "reply", "id": message["id"], "error": {
+            "code": state.joinpath("unsaved").read_text(), "message": "the count is not saved",
+        }})
+        continue
     elif kind == "block.snapshot":
         Path(message["dir"], "count").write_text(str(blocks[block]))
     elif kind == "block.close":

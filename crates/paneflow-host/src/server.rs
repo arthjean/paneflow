@@ -1275,6 +1275,12 @@ fn place_to_start<'a>(
     Some((surface, lane))
 }
 
+fn not_known_yet(host: &SessionHost, session: &SessionId) -> Result<(), HostError> {
+    host.worker_lane()
+        .and_then(|lane| lane.why_not_known_yet(session))
+        .map_or(Ok(()), Err)
+}
+
 fn param_session(params: &Value) -> Result<SessionId, DispatchError> {
     let raw = params
         .get("session")
@@ -1431,11 +1437,8 @@ fn dispatch(
         "session.inspect" => {
             let session = param_session(params)?;
             let known = host.inspect(&session).or_else(|_| {
-                let lane = host.worker_lane();
-                match lane.and_then(|lane| lane.why_not_known_yet(&session)) {
-                    Some(not_yet) => Err(not_yet),
-                    None => host.inspect(&session),
-                }
+                not_known_yet(host, &session)?;
+                host.inspect(&session)
             })?;
             Ok(to_value(&known))
         }
@@ -1457,7 +1460,13 @@ fn dispatch(
         "session.stop" => {
             let session = param_session(params)?;
             let generation = param_generation(params)?;
-            Ok(to_value(&host.stop(&session, generation)?))
+            let stopped = host.stop(&session, generation).or_else(|refusal| {
+                if matches!(refusal, HostError::SessionNotFound(_)) {
+                    not_known_yet(host, &session)?;
+                }
+                Err(refusal)
+            })?;
+            Ok(to_value(&stopped))
         }
         "session.restart" => {
             let session = param_session(params)?;

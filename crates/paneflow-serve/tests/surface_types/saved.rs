@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use paneflow_home::held::Folder;
+use paneflow_serve::surface_states::NotSaved;
 use paneflow_serve::surface_types::Restored;
 
 use super::*;
@@ -18,10 +19,19 @@ struct Ledger {
     slow: Option<Duration>,
     writes_for: Duration,
     given: Arc<Mutex<Vec<Option<PathBuf>>>>,
+    unsaved: Arc<Mutex<Unsaved>>,
     name: &'static str,
 }
 
+#[derive(Default)]
+struct Unsaved {
+    error: Option<NotSaved>,
+    left: usize,
+    tries: usize,
+}
+
 struct Entries {
+    unsaved: Arc<Mutex<Unsaved>>,
     lines: Mutex<Vec<String>>,
     handle: SurfaceHandle,
     cut: Option<usize>,
@@ -120,6 +130,7 @@ impl SurfaceDriver for Ledger {
             None => Vec::new(),
         };
         Ok(Arc::new(Entries {
+            unsaved: Arc::clone(&self.unsaved),
             lines: Mutex::new(lines),
             handle: starting.handle,
             cut: self.cut,
@@ -138,7 +149,17 @@ impl RunningSurface for Entries {
         Ok(json!(*lines))
     }
 
-    fn save(&self, folder: &Folder) -> Result<bool, ServeError> {
+    fn save(&self, folder: &Folder) -> Result<bool, NotSaved> {
+        {
+            let mut unsaved = self.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+            unsaved.tries += 1;
+            if unsaved.left > 0
+                && let Some(error) = unsaved.error.clone()
+            {
+                unsaved.left -= 1;
+                return Err(error);
+            }
+        }
         let lines = self
             .lines
             .lock()
@@ -160,7 +181,7 @@ impl RunningSurface for Entries {
                 .new_folder(OsStr::new("pages"))?
                 .new_file(OsStr::new("lines"), lines.join("\n").as_bytes())
         };
-        write().map_err(|error| ServeError::internal(error.to_string()))?;
+        write()?;
         std::thread::sleep(self.writes_for);
         cut(2);
         Ok(true)
@@ -356,6 +377,117 @@ fn what_a_stopping_server_cannot_save_at_first_is_saved_once_it_can() {
         }
         server.stop();
     }
+}
+
+#[test]
+fn a_stopping_server_asks_again_after_a_storage_error_and_not_after_a_refusal() {
+    let full = || NotSaved::ForNow("the disk is full".into());
+    let refused = || NotSaved::Refused("the ledger is closed".into());
+    for (error, left, tries, kept) in [
+        (full(), 3, Some(4), json!(["one", "two"])),
+        (refused(), 1, Some(1), json!(["one"])),
+        (full(), usize::MAX, None, json!(["one"])),
+    ] {
+        let home = new_home();
+        let ledger = Ledger::named("ledger");
+        let server = open(home.path(), &[&ledger]);
+        let mut asked = client(home.path());
+        let (_, terminal) = terminal(home.path(), &mut asked);
+        let surface = beside(&mut asked, terminal, "ledger.plain");
+        lines(&mut asked, surface, Some("one"));
+        soon("the first line is saved", || {
+            !files_of(home.path(), surface).is_empty()
+        });
+        *ledger.unsaved.lock().unwrap() = Unsaved {
+            error: Some(error.clone()),
+            left: usize::MAX,
+            tries: 0,
+        };
+        lines(&mut asked, surface, Some("two"));
+        soon("the second line is not saved", || {
+            ledger.unsaved.lock().unwrap().tries > 0
+        });
+        drop(asked);
+        *ledger.unsaved.lock().unwrap() = Unsaved {
+            error: Some(error.clone()),
+            left,
+            tries: 0,
+        };
+        server.stop();
+        let tried = ledger.unsaved.lock().unwrap().tries;
+        assert!(
+            tries.is_none_or(|tries| tries == tried),
+            "{error:?}: {tried}"
+        );
+        ledger.unsaved.lock().unwrap().left = 0;
+        let server = open(home.path(), &[&ledger]);
+        let mut asked = client(home.path());
+        assert_eq!(lines(&mut asked, surface, None), kept, "{error:?}");
+        drop(asked);
+        server.stop();
+    }
+}
+
+#[test]
+fn a_terminal_stopped_before_the_restoration_begins_is_not_started() {
+    let home = new_home();
+    let server = open(home.path(), &[]);
+    let mut asked = client(home.path());
+    let (_, first) = terminal(home.path(), &mut asked);
+    running(&mut asked, first);
+    drop(asked);
+    server.host().request_shutdown(true).unwrap();
+    server.stop();
+
+    let server = support::open(home.path()).unwrap();
+    let [ended] = &server.host().list(None)[..] else {
+        panic!("one terminal comes back");
+    };
+    let (session, generation) = (ended.manifest.session.clone(), ended.manifest.generation);
+    let mut asked = client(home.path());
+    ok(&mut asked, "session.stop", json!({"session": session}));
+    server
+        .worker()
+        .restore_sessions(Restored::Everything, || ());
+    let row = server.host().inspect(&session).unwrap();
+    assert!(!row.live && !row.pending_launch, "{row:?}");
+    assert_eq!(row.manifest.generation, generation);
+    drop(asked);
+    server.stop();
+}
+
+#[test]
+fn a_terminal_is_recorded_when_the_contents_use_up_the_time_of_the_stop() {
+    let home = new_home();
+    let ledger = Ledger {
+        writes_for: Duration::from_secs(7),
+        ..Ledger::named("ledger")
+    };
+    let server = open(home.path(), &[&ledger]);
+    let in_the_way = paneflow_home::surface_states_dir_in(home.path());
+    std::fs::write(&in_the_way, "").unwrap();
+    let mut asked = client(home.path());
+    let (_, first) = terminal(home.path(), &mut asked);
+    running(&mut asked, first);
+    let surface = beside(&mut asked, first, "ledger.plain");
+    lines(&mut asked, surface, Some("one"));
+    drop(asked);
+    assert!(in_the_way.is_file());
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        soon("the way is free", || {
+            std::fs::remove_file(&in_the_way).is_ok()
+        });
+    });
+    server.stop();
+    freed.join().unwrap();
+    assert_eq!(ledger.unsaved.lock().unwrap().tries, 1);
+    let of_the_terminal = format!("{first}/session/");
+    let saved = saved_files(home.path());
+    assert!(
+        saved.iter().any(|file| file.starts_with(&of_the_terminal)),
+        "{saved:?}"
+    );
 }
 
 #[test]

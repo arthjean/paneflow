@@ -106,7 +106,10 @@ pub trait RunningSurface: Send + Sync {
         Err("this surface draws nothing".into())
     }
 
-    fn save(&self, _folder: &paneflow_home::held::Folder) -> Result<bool, ServeError> {
+    fn save(
+        &self,
+        _folder: &paneflow_home::held::Folder,
+    ) -> Result<bool, crate::surface_states::NotSaved> {
         Ok(false)
     }
 

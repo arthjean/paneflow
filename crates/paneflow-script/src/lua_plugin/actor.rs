@@ -12,7 +12,7 @@ use paneflow_plugin::protocol::{
     BlockCreate, Channel, Closed, EndCode, Packet, SURFACE_CALLBACK_WAIT as CALL, StreamEvent,
     TerminalEvent, TerminalOpen, TerminalSize,
 };
-use paneflow_plugin::{Acknowledgement, Block, CallScope, Context};
+use paneflow_plugin::{Acknowledgement, Block, CallScope, Context, SnapshotError};
 use serde_json::{Map, Value, json};
 
 use super::frame::{ENTER, Frame, LEAVE};
@@ -24,7 +24,7 @@ const MAX_TIMEOUTS: u8 = 3;
 const REQUEST_WAIT: Duration = Duration::from_secs(11);
 const PACKETS: usize = 64;
 
-type Reply<T> = SyncSender<Result<T, String>>;
+type Reply<T, E = String> = SyncSender<Result<T, E>>;
 
 enum Request {
     Method(
@@ -35,7 +35,7 @@ enum Request {
         Reply<Value>,
     ),
     Event(Value, Acknowledgement),
-    Save(PathBuf, Reply<()>),
+    Save(PathBuf, Reply<(), SnapshotError>),
     Attach(TerminalOpen, Channel),
     Packet(u64, Packet),
     Detach(u64),
@@ -82,7 +82,10 @@ impl Proxy {
         })
     }
 
-    fn request<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
+    fn request<T, E: From<String>>(
+        &self,
+        build: impl FnOnce(Reply<T, E>) -> Request,
+    ) -> Result<T, E> {
         let (reply, result) = mpsc::sync_channel(1);
         self.queue
             .send(build(reply))
@@ -115,7 +118,7 @@ impl Block for Proxy {
         let _ = self.queue.send(Request::Event(event, taken));
     }
 
-    fn snapshot(&self, directory: &Path) -> Result<(), String> {
+    fn snapshot(&self, directory: &Path) -> Result<(), SnapshotError> {
         self.request(|reply| Request::Save(directory.to_path_buf(), reply))
     }
 
@@ -504,14 +507,14 @@ impl Actor {
         crate::json::to_json(&self.vm.lua, &payload)
     }
 
-    fn save(&self, dir: &Path) -> Result<(), String> {
+    fn save(&self, dir: &Path) -> Result<(), SnapshotError> {
         let state = self
             .this
             .raw_get::<LuaValue>("state")
             .map_err(|error| error.to_string())?;
         let state = crate::json::to_json(&self.vm.lua, &state)?;
         let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
-        std::fs::write(dir.join("state.json"), bytes).map_err(|error| error.to_string())
+        Ok(std::fs::write(dir.join("state.json"), bytes)?)
     }
 
     fn event(&mut self, name: &str, payload: &Value) {

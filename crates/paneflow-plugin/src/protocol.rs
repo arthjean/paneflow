@@ -399,6 +399,9 @@ pub struct ApiResponse {
     pub error: Option<String>,
 }
 
+pub const PLUGIN_ERROR: &str = "plugin_error";
+pub const STORAGE_ERROR: &str = "storage_error";
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct ReplyError {
     pub code: String,

@@ -10,9 +10,46 @@ use serde_json::{Map, Value, json};
 use crate::delegation::{CallScope, Delegation};
 use crate::protocol::{
     API_MAX, BlockCreate, Channel, Closed, Creator, DATA_REVISION, DELEGATION_REVISION, DataOpen,
-    EndCode, Hello, HostFrame, PluginFrame, ReplyError, StreamEvent, StreamKey, TerminalOpen,
-    Welcome, read_control, write_control,
+    EndCode, Hello, HostFrame, PLUGIN_ERROR, PluginFrame, ReplyError, STORAGE_ERROR, StreamEvent,
+    StreamKey, TerminalOpen, Welcome, read_control, write_control,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotError {
+    Storage(String),
+    Refused(String),
+}
+
+impl From<io::Error> for SnapshotError {
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+impl From<String> for SnapshotError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+impl From<SnapshotError> for ReplyError {
+    fn from(error: SnapshotError) -> Self {
+        let (code, message) = match error {
+            SnapshotError::Storage(message) => (STORAGE_ERROR, message),
+            SnapshotError::Refused(message) => (PLUGIN_ERROR, message),
+        };
+        Self {
+            code: code.into(),
+            message,
+        }
+    }
+}
+
+impl From<String> for ReplyError {
+    fn from(message: String) -> Self {
+        SnapshotError::from(message).into()
+    }
+}
 
 pub trait Plugin {
     fn initialize(&mut self, _hello: &Hello) -> Result<(), String> {
@@ -63,7 +100,7 @@ pub trait Block: Send + Sync + 'static {
         self.event(event);
     }
 
-    fn snapshot(&self, _dir: &Path) -> Result<(), String> {
+    fn snapshot(&self, _dir: &Path) -> Result<(), SnapshotError> {
         Ok(())
     }
 
@@ -250,16 +287,10 @@ impl Runtime {
         write_control(&mut *output, &frame)
     }
 
-    fn reply(&self, id: u64, result: Result<Value, String>) -> io::Result<()> {
+    fn reply(&self, id: u64, result: Result<Value, impl Into<ReplyError>>) -> io::Result<()> {
         let (result, error) = match result {
             Ok(value) => (Some(value), None),
-            Err(message) => (
-                None,
-                Some(ReplyError {
-                    code: "plugin_error".into(),
-                    message,
-                }),
-            ),
+            Err(error) => (None, Some(error.into())),
         };
         self.send(PluginFrame::Reply { id, result, error })
     }
@@ -363,6 +394,7 @@ impl Runtime {
             } => self.reply(
                 id,
                 self.get(&block_id)
+                    .map_err(SnapshotError::from)
                     .and_then(|block| block.snapshot(&dir))
                     .map(|()| Value::Null),
             )?,
@@ -400,7 +432,7 @@ impl Runtime {
                 });
                 self.reply(id, result)?;
             }
-            HostFrame::Ping { id, .. } => self.reply(id, Ok(Value::Null))?,
+            HostFrame::Ping { id, .. } => self.reply(id, Ok::<_, ReplyError>(Value::Null))?,
             HostFrame::Shutdown { .. } => {
                 self.send(PluginFrame::Stopping)?;
                 return Ok(false);

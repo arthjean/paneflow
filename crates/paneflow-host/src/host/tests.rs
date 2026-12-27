@@ -1386,7 +1386,7 @@ fn a_session_that_waits_for_its_restoration_answers_that_it_is_starting() {
         .map(Option::unwrap)
     };
 
-    host.expect_restore(&session, true);
+    let ticket = host.expect_restore(&session).unwrap();
     assert!(host.inspect(&session).unwrap().pending_launch);
     for refusal in refusals() {
         assert!(
@@ -1395,7 +1395,7 @@ fn a_session_that_waits_for_its_restoration_answers_that_it_is_starting() {
         );
     }
 
-    host.expect_restore(&session, false);
+    host.end_restore(&ticket);
     assert!(!host.inspect(&session).unwrap().pending_launch);
     for refusal in refusals() {
         assert!(
@@ -1737,7 +1737,7 @@ fn a_restart_after_an_upgrade_replaces_the_persisted_helper_directory_of_the_old
     assert_eq!(path, vec![current, user_dir]);
 }
 
-fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
+pub(super) fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
     let session = SessionId::new();
     let manifest = SessionManifest {
         schema: MANIFEST_SCHEMA_VERSION,
@@ -2122,6 +2122,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
             child: LaunchChild::Starting,
             replaced_leader: None,
             late_restore: false,
+            replaces_restore: false,
         });
     }
     host.fail_launch_owner_spawn.store(true, Ordering::Release);
@@ -2205,6 +2206,7 @@ fn hold_unresolved_launches(host: &SessionHost, count: usize) -> Vec<(SessionId,
                 child: LaunchChild::Starting,
                 replaced_leader: None,
                 late_restore: false,
+                replaces_restore: false,
             });
             sessions.insert(session.clone(), record);
             (session, operation)

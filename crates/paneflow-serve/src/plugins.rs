@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::ServeError;
 use crate::server::Worker;
+use crate::surface_states::NotSaved;
 use crate::surface_types::{RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceStream};
 
 use control::{CALL_TIMEOUT, Connection, fields};
@@ -337,8 +338,8 @@ impl RunningSurface for Block {
         Ok(true)
     }
 
-    fn save(&self, folder: &paneflow_home::held::Folder) -> Result<bool, ServeError> {
-        self.connection.request(
+    fn save(&self, folder: &paneflow_home::held::Folder) -> Result<bool, NotSaved> {
+        self.connection.save(
             json!({
                 "type": "block.snapshot",
                 "block_id": self.id,
@@ -346,10 +347,7 @@ impl RunningSurface for Block {
             }),
             CALL_TIMEOUT,
         )?;
-        folder
-            .names()
-            .map(|names| !names.is_empty())
-            .map_err(|error| ServeError::internal(error.to_string()))
+        Ok(!folder.names()?.is_empty())
     }
 
     fn stream(&self, stream: SurfaceStream) {

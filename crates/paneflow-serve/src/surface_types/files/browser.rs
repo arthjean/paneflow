@@ -23,6 +23,7 @@ use super::{RunningSurface, ServeError, Service, Starting, refused};
 use crate::canvas::{
     self, Drawing, Event, Flow, Input, Key, Modifiers, MouseButton, Page, PointerAction,
 };
+use crate::surface_states::NotSaved;
 use crate::surface_types::{SurfaceHandle, SurfaceStream};
 use listing::{Listing, Saved};
 
@@ -572,12 +573,10 @@ impl RunningSurface for Browser {
         result
     }
 
-    fn save(&self, folder: &Folder) -> Result<bool, ServeError> {
+    fn save(&self, folder: &Folder) -> Result<bool, NotSaved> {
         let bytes = serde_json::to_vec(&lock(&self.state.rows).saved)
-            .map_err(|error| ServeError::internal(error.to_string()))?;
-        folder
-            .new_private_file_holding(OsStr::new(STATE_FILE), &bytes)
-            .map_err(|error| ServeError::internal(error.to_string()))?;
+            .map_err(|error| NotSaved::Refused(error.to_string()))?;
+        folder.new_private_file_holding(OsStr::new(STATE_FILE), &bytes)?;
         Ok(true)
     }
 

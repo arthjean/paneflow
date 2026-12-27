@@ -520,12 +520,7 @@ fn text_that_starts_like_an_image_is_read_and_a_damaged_image_is_reported() {
     }
 }
 
-#[test]
-fn a_streamed_folder_is_rendered_and_restored_by_the_viewer() {
-    let mut bench = Bench::open();
-    let mut client = bench.client();
-    bench.workspace(&mut client);
-    let made = pane(&mut client, "viewer.file", None);
+fn drop_a_folder(bench: &Bench, client: &mut Client, made: &Value) {
     let id = made["surface_id"].as_u64().unwrap();
     let source = tempfile::tempdir().unwrap();
     let root = source.path().join("drop folder");
@@ -535,23 +530,120 @@ fn a_streamed_folder_is_rendered_and_restored_by_the_viewer() {
     let archive =
         paneflow_files::Plan::new(&[root], true, budget.share().unwrap(), &|| true).unwrap();
     let pending = ok(
-        &mut client,
+        client,
         "surface.call",
         json!({"surface_id": id, "method": "drop", "args": {
             "items": [{"kind": "directory", "name": "drop folder", "size": archive.totals().size}]
         }}),
     );
     let reference = pending["send"][0]["ref"].as_str().unwrap();
-    let issued = ticket(&mut client, id, reference);
+    let issued = ticket(client, id, reference);
     let stream = open_stream(&*bench.endpoint(), issued).unwrap();
     archive.pack(&mut &stream).unwrap();
     stream.finish_writing();
     assert_eq!(stream.wait_for_the_end(), EndCode::Ok);
-    visible(&mut client, &made, "streamed folder marker.txt");
+    visible(client, made, "streamed folder marker.txt");
+}
+
+#[test]
+fn a_streamed_folder_is_rendered_and_restored_by_the_viewer() {
+    let mut bench = Bench::open();
+    let mut client = bench.client();
+    bench.workspace(&mut client);
+    let made = pane(&mut client, "viewer.file", None);
+    drop_a_folder(&bench, &mut client, &made);
 
     std::mem::drop(client);
     bench.restart();
     visible(&mut bench.client(), &made, "streamed folder marker.txt");
+}
+
+fn found_under(folder: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|entry| {
+            if entry.file_name() == name {
+                return Some(entry.path());
+            }
+            found_under(&entry.path(), name)
+        })
+}
+
+#[cfg(windows)]
+fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(file)
+        .unwrap();
+    move || std::mem::drop(held)
+}
+
+#[cfg(unix)]
+fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let file = file.to_path_buf();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    move || std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap()
+}
+
+fn moved_away(folder: &Path) -> impl FnOnce() + Send + 'static {
+    let folder = folder.to_path_buf();
+    let away = folder.with_file_name("away");
+    std::fs::rename(&folder, &away).unwrap();
+    move || {
+        let _ = std::fs::rename(away, folder);
+    }
+}
+
+#[test]
+fn a_received_folder_that_cannot_be_read_for_a_moment_is_saved_by_a_stopping_server() {
+    for moves in [true, false] {
+        let mut bench = Bench::open();
+        let mut client = bench.client();
+        bench.workspace(&mut client);
+        let made = pane(&mut client, "viewer.file", None);
+        drop_a_folder(&bench, &mut client, &made);
+        std::mem::drop(client);
+        let contents = paneflow_home::surface_states_dir_in(bench.home.path())
+            .join(made["surface_id"].to_string())
+            .join("contents");
+        let versions = || -> Vec<_> {
+            let listed = std::fs::read_dir(&contents).into_iter().flatten().flatten();
+            listed.map(|version| version.file_name()).collect()
+        };
+        let until = Instant::now() + WAIT;
+        while found_under(&contents, "viewer.json").is_none() || versions().len() != 1 {
+            assert!(Instant::now() < until, "the drop is never saved");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let before = versions();
+        let folder = found_under(bench.home.path(), "drop folder").unwrap();
+        let release: Box<dyn FnOnce() + Send> = if moves {
+            Box::new(moved_away(&folder))
+        } else {
+            Box::new(made_unreadable(&folder.join("streamed folder marker.txt")))
+        };
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            release();
+        });
+        bench.server.take().unwrap().stop();
+        freed.join().unwrap();
+        assert_ne!(versions(), before, "moved away: {moves}");
+        let server = support::open(bench.home.path()).unwrap();
+        server
+            .worker()
+            .restore_sessions(Restored::DrawnByTheServer, || ());
+        bench.server = Some(server);
+        let shown = visible(&mut bench.client(), &made, "streamed folder marker.txt");
+        assert!(shown.starts_with("drop folder"), "{shown}");
+    }
 }
 
 #[test]

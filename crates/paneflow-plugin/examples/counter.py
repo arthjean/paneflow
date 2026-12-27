@@ -192,5 +192,7 @@ for line in sys.stdin:
             open_stream(frame, data)
         send({"type": "reply", "id": frame["id"], "result": None})
     except (OSError, ValueError, KeyError) as error:
+        storage = kind == "block.snapshot" and isinstance(error, OSError)
         send({"type": "reply", "id": frame["id"],
-              "error": {"code": "plugin_error", "message": str(error)}})
+              "error": {"code": "storage_error" if storage else "plugin_error",
+                        "message": str(error)}})

@@ -438,6 +438,7 @@ impl Worker {
     }
 
     pub fn request_shutdown(&self) {
+        self.core.host().withdraw_restores();
         let _gate = self
             .shutdown_gate
             .lock()

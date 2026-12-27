@@ -277,6 +277,9 @@ fn lua_close_runs_once_before_acknowledgement_and_after_a_restore_on_shutdown() 
     send(
         json!({"type":"block.snapshot", "id":3, "timeout_ms":5000, "block_id":"one", "dir":saved}),
     );
+    send(
+        json!({"type":"block.snapshot", "id":10, "timeout_ms":5000, "block_id":"one", "dir":saved.join("missing")}),
+    );
     send(json!({"type":"block.close", "id":4, "timeout_ms":5000, "block_id":"one"}));
     send(json!({"type":"block.close", "id":7, "timeout_ms":5000, "block_id":"one"}));
     send(
@@ -318,6 +321,8 @@ fn lua_close_runs_once_before_acknowledgement_and_after_a_restore_on_shutdown() 
             .find(|frame| frame["type"] == "reply" && frame["id"] == id)
             .unwrap_or_else(|| panic!("missing reply {id}: {responses:?}"))
     };
+    assert!(reply(3).get("error").is_none());
+    assert_eq!(reply(10)["error"]["code"], "storage_error");
     assert!(reply(7).get("error").is_none());
     assert!(
         reply(9)["error"]["message"]

@@ -1564,5 +1564,9 @@
     ],
     "title": "Protocol",
     "type": "object"
+  },
+  "snapshot_errors": {
+    "plugin_error": "the block refuses; the host keeps the previous snapshot",
+    "storage_error": "the folder could not be written; the host may ask again with a new folder"
   }
 }

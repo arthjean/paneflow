@@ -509,6 +509,50 @@ fn configured(home: &Path) -> (support::Server, Client, u64, u64) {
 }
 
 #[test]
+fn a_stopping_server_asks_a_plugin_again_only_when_its_storage_failed() {
+    for (code, kept) in [("storage_error", 6), ("plugin_error", 4)] {
+        let (home, executable, fixture) = setup();
+        std::fs::write(
+            home.path().join("init.lua"),
+            config("counter", &executable, &fixture, 1),
+        )
+        .unwrap();
+        let (server, mut client, _, surface) = configured(home.path());
+        let state = home.path().join("plugins/counter/state");
+        let (unsaved, asked) = (state.join("unsaved"), state.join("asked"));
+        assert_eq!(count(&mut client, surface, 4), 4);
+        until("the first count is saved", || {
+            !saved::files_of(home.path(), surface).is_empty()
+        });
+        std::fs::write(&unsaved, code).unwrap();
+        assert_eq!(count(&mut client, surface, 2), 6);
+        fixture_text(&asked);
+        until("the request is over", || {
+            std::fs::remove_file(&asked).is_ok()
+        });
+        drop(client);
+        let freed = std::thread::spawn(move || {
+            fixture_text(&asked);
+            until("the storage works again", || {
+                std::fs::remove_file(&unsaved).is_ok()
+            });
+        });
+        server.stop();
+        freed.join().unwrap();
+
+        let server = support::open(home.path()).unwrap();
+        server
+            .worker()
+            .restore_sessions(Restored::Everything, || ());
+        let mut client = saved::client(home.path());
+        assert_eq!(loaded(&mut client)["problems"], json!([]));
+        assert_eq!(count(&mut client, surface, 0), kept, "{code}");
+        drop(client);
+        server.stop();
+    }
+}
+
+#[test]
 fn a_crashed_plugin_reports_its_retry_and_restores_its_surface() {
     let (home, executable, fixture) = setup();
     std::fs::write(

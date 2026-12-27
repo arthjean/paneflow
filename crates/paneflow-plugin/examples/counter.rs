@@ -9,7 +9,7 @@ use paneflow_plugin::protocol::{
     BlockCreate, BlockNotice, Channel, Closed, Creator, CreatorApi, DataOpen, EndCode, Flavor,
     Hello, OpenClaim, Packet, StreamEvent, TerminalEvent, TerminalOpen,
 };
-use paneflow_plugin::{Block, Context, Plugin};
+use paneflow_plugin::{Block, Context, Plugin, SnapshotError};
 use serde_json::{Value, json};
 
 struct CounterPlugin;
@@ -97,12 +97,11 @@ impl Block for Counter {
         }
     }
 
-    fn snapshot(&self, dir: &Path) -> Result<(), String> {
-        std::fs::write(
+    fn snapshot(&self, dir: &Path) -> Result<(), SnapshotError> {
+        Ok(std::fs::write(
             dir.join("count"),
             self.count.load(Ordering::Relaxed).to_string(),
-        )
-        .map_err(|error| error.to_string())
+        )?)
     }
 
     fn data(&self, open: DataOpen, mut channel: Channel) -> io::Result<()> {

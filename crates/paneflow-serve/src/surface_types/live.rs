@@ -23,7 +23,7 @@ use super::{Registered, RunningSurface, Starting, SurfaceCaller, SurfaceOrigin, 
 use crate::layout_authority::{ConnectionId, WantedSurface};
 use crate::registry::ServeError;
 use crate::server::Worker;
-use crate::surface_states::StatePart;
+use crate::surface_states::{NotSaved, StatePart};
 
 pub(super) enum Stage {
     Starting,
@@ -123,8 +123,10 @@ impl Running {
         self.presence.surface()
     }
 
-    pub(super) fn save(&self, folder: Arc<Folder>) -> Result<bool, ServeError> {
-        self.ask(&self.saves, "a save", move |surface| surface.save(&folder))
+    pub(super) fn save(&self, folder: Arc<Folder>) -> Result<bool, NotSaved> {
+        self.ask(&self.saves, "a save", move |surface| {
+            Ok(surface.save(&folder))
+        })?
     }
 
     fn is(&self, other: &Self) -> bool {

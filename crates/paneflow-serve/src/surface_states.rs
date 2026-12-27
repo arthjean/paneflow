@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use paneflow_home::held::{Folder, Held};
 use serde::{Deserialize, Serialize};
 
+use crate::registry::ServeError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatePart {
@@ -57,6 +59,12 @@ impl From<String> for NotSaved {
 impl From<io::Error> for NotSaved {
     fn from(error: io::Error) -> Self {
         Self::ForNow(error.to_string())
+    }
+}
+
+impl From<ServeError> for NotSaved {
+    fn from(error: ServeError) -> Self {
+        Self::Refused(error.message)
     }
 }
 
