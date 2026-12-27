@@ -68,7 +68,12 @@ impl PaneDir {
             use std::os::unix::fs::DirBuilderExt as _;
             exclusive.mode(0o700);
         }
-        exclusive.create(dir).map_err(|error| {
+        let already_exists = |created: &io::Result<()>| matches!(created, Err(error) if error.kind() == io::ErrorKind::AlreadyExists);
+        let mut created = exclusive.create(dir);
+        while already_exists(&created) && std::fs::remove_dir(dir).is_ok() {
+            created = exclusive.create(dir);
+        }
+        created.map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 io::Error::new(
                     error.kind(),
@@ -779,6 +784,17 @@ mod tests {
         }
         let stuck = paneflow_home::pane_endpoint_path(home.path(), "stuck");
         assert_eq!(greeting(&stuck), "pane");
+    }
+
+    #[test]
+    fn an_empty_directory_made_just_before_a_pane_opens_never_stops_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = paneflow_home::pane_dir_in(home.path(), "a-session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let holder = PaneDir::create(&dir).unwrap();
+        assert!(dir.is_dir());
+        drop(holder);
+        assert!(!dir.exists());
     }
 
     #[test]

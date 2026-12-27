@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::left_behind::{Trace, programs_left_by, this_boot};
+use crate::left_behind::{Trace, programs_left_by, real_panes_in, this_boot};
 use crate::{
     EarlierPrograms, FolderPlace, LeftBehind, create_private_dir_all, open_lock_file,
     read_regular_capped,
@@ -32,6 +32,8 @@ const BOOT_MARK: &str = "boot:";
 
 const EARLIER_MARK: &str = "earlier:";
 
+const CLOSED_PANES_MARK: &str = "closed-panes:";
+
 const REGISTRY_PATIENCE: Duration = Duration::from_secs(5);
 
 const RETRY_DELAY: Duration = Duration::from_millis(50);
@@ -53,7 +55,7 @@ impl Claimant<'_> {
         }
     }
 
-    fn trace(self) -> Option<Trace> {
+    fn trace(self, home: &Path) -> Option<Trace> {
         match self {
             Self::SandboxedPane {
                 session,
@@ -62,6 +64,9 @@ impl Claimant<'_> {
                 session: session.into(),
                 folder_sid: folder_sid.map(str::to_owned),
                 earlier: EarlierPrograms::all_running_now(),
+                closed_panes: cfg!(target_os = "macos")
+                    .then(|| real_panes_in(home).ok())
+                    .flatten(),
             }),
             Self::GitAction => None,
         }
@@ -208,7 +213,7 @@ fn claim_now(
     }
     let record = dir.join(format!("{}.{}", new_name(), claimant.kind()));
     let lock_path = lock_path_of(&record);
-    let trace = claimant.trace();
+    let trace = claimant.trace(home);
     let text = rendered(trace.as_ref(), folders)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -257,6 +262,7 @@ struct Held {
     folder_sid: Option<String>,
     boot: Option<String>,
     earlier: EarlierPrograms,
+    closed_panes: Option<PathBuf>,
 }
 
 impl Held {
@@ -271,6 +277,8 @@ impl Held {
                 held.boot = Some(boot.into());
             } else if let Some(earlier) = entry.strip_prefix(EARLIER_MARK) {
                 held.earlier = EarlierPrograms::parse(earlier);
+            } else if let Some(panes) = entry.strip_prefix(CLOSED_PANES_MARK) {
+                held.closed_panes = Some(panes.into());
             } else {
                 held.folders.push(entry.into());
             }
@@ -288,6 +296,7 @@ impl Held {
             session: self.session?,
             folder_sid: self.folder_sid,
             earlier: self.earlier,
+            closed_panes: self.closed_panes,
         })
     }
 }
@@ -323,6 +332,14 @@ fn rendered(trace: Option<&Trace>, folders: &[PathBuf]) -> io::Result<String> {
             (FOLDER_SID_MARK, trace.folder_sid.clone()),
             (BOOT_MARK, this_boot()),
             (EARLIER_MARK, Some(trace.earlier.to_string())),
+            (
+                CLOSED_PANES_MARK,
+                trace
+                    .closed_panes
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .map(str::to_owned),
+            ),
         ];
         for (mark, value) in marks {
             if let Some(value) = value {
@@ -423,7 +440,7 @@ mod tests {
         };
         for (name, claimant) in [("1-1-1.pane", pane), ("1-1-2.action", Claimant::GitAction)] {
             let record = dir.join(name);
-            let trace = claimant.trace();
+            let trace = claimant.trace(home.path());
             let held = rendered(trace.as_ref(), &[home.path().join("repo")]).unwrap();
             std::fs::write(&record, held).unwrap();
             std::fs::write(lock_path_of(&record), "").unwrap();
@@ -449,13 +466,50 @@ mod tests {
             session: "s-1",
             folder_sid: Some("S-1-9-1347-2-1"),
         };
-        let trace = pane.trace();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(crate::panes_dir_in(home.path())).unwrap();
+        let trace = pane.trace(home.path());
         let recorded = rendered(trace.as_ref(), &[PathBuf::from("repo")]).unwrap();
         let now = this_boot().unwrap();
         let earlier = recorded.replace(&format!("{BOOT_MARK}{now}"), "boot:earlier");
 
         assert_eq!(Held::parse(&recorded).into_trace_of_this_boot(), trace);
         assert_eq!(Held::parse(&earlier).into_trace_of_this_boot(), None);
+    }
+
+    #[test]
+    fn a_record_names_the_real_panes_it_closed_even_once_the_home_leads_elsewhere() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("linked");
+        let lead_to = |name: &str| {
+            let real = scratch.path().join(name);
+            std::fs::create_dir_all(crate::panes_dir_in(&real)).unwrap();
+            crate::links::link_directory(&real, &home).unwrap();
+            real_panes_in(&home).unwrap()
+        };
+        let then = lead_to("before");
+        let trace = Trace {
+            session: "s-1".into(),
+            folder_sid: None,
+            earlier: EarlierPrograms::default(),
+            closed_panes: Some(then.clone()),
+        };
+        let recorded = rendered(Some(&trace), &[PathBuf::from("repo")]).unwrap();
+        crate::links::unlink_directory(&home).unwrap();
+        let now = lead_to("after");
+
+        let held = Held::parse(&recorded);
+        assert_eq!(held.folders, [PathBuf::from("repo")]);
+        let read = held.into_trace_of_this_boot().unwrap();
+        assert_eq!(read.closed_panes, Some(then));
+        assert_ne!(read.closed_panes, Some(now));
+        let of_an_earlier_version = Trace {
+            closed_panes: None,
+            ..trace
+        };
+        let recorded = rendered(Some(&of_an_earlier_version), &[]).unwrap();
+        let read = Held::parse(&recorded).into_trace_of_this_boot().unwrap();
+        assert_eq!(read.closed_panes, None);
     }
 
     #[cfg(windows)]
@@ -540,7 +594,11 @@ mod tests {
             session: "s-1",
             folder_sid: Some("S-1-9-1347-2-1"),
         };
-        let recorded = rendered(pane.trace().as_ref(), &[home.path().join("repo")]).unwrap();
+        let recorded = rendered(
+            pane.trace(home.path()).as_ref(),
+            &[home.path().join("repo")],
+        )
+        .unwrap();
         let done = AtomicBool::new(false);
         let claimed: Vec<_> = std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().unwrap().get() {

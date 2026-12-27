@@ -10,6 +10,8 @@ mod marks;
 mod neighbors;
 #[cfg(windows)]
 mod objects;
+#[cfg(any(target_os = "macos", test))]
+mod seatbelt;
 #[cfg(windows)]
 mod windows;
 mod workdir;

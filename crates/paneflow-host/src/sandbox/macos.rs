@@ -1,91 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::workdir::worktree_holding;
+use super::seatbelt::profile;
 use super::{SandboxPlan, Wrapped};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 const PREFLIGHT_PROGRAM: &str = "/usr/bin/true";
-
-fn quoted(path: &Path) -> String {
-    let mut out = String::from("\"");
-    for character in path.display().to_string().chars() {
-        if matches!(character, '"' | '\\') {
-            out.push('\\');
-        }
-        out.push(character);
-    }
-    out.push('"');
-    out
-}
-
-fn spellings(path: &Path) -> Vec<PathBuf> {
-    let mut forms = vec![path.to_path_buf()];
-    let canonical = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent).ok().map(|dir| dir.join(name)),
-        _ => None,
-    };
-    if let Some(canonical) = canonical.filter(|canonical| canonical != path) {
-        forms.push(canonical);
-    }
-    forms
-}
-
-pub fn profile(plan: &SandboxPlan) -> String {
-    let mut rules = vec!["(version 1)".to_string(), "(allow default)".to_string()];
-    let panes = paneflow_home::panes_dir_in(&plan.home);
-    for form in spellings(&panes) {
-        rules.push(format!(
-            "(deny network-outbound (remote unix-socket (subpath {})))",
-            quoted(&form)
-        ));
-    }
-    for form in spellings(&plan.pane_dir) {
-        rules.push(format!(
-            "(allow network-outbound (remote unix-socket (subpath {})))",
-            quoted(&form)
-        ));
-    }
-    for endpoint in &plan.shared_endpoints {
-        for form in spellings(endpoint) {
-            rules.push(format!(
-                "(deny network-outbound (remote unix-socket (path-literal {})))",
-                quoted(&form)
-            ));
-        }
-    }
-    for form in spellings(&plan.home) {
-        rules.push(format!("(deny file-write* (subpath {}))", quoted(&form)));
-    }
-    let mut writable = spellings(&plan.pane_dir);
-    writable.extend(spellings(&plan.session_data_dir));
-    if worktree_holding(&plan.home, &plan.cwd).is_some() {
-        writable.push(plan.cwd.clone());
-    }
-    for dir in writable {
-        rules.push(format!("(allow file-write* (subpath {}))", quoted(&dir)));
-    }
-    let mut fixed: Vec<PathBuf> = Vec::new();
-    let anchors = plan
-        .shared_endpoints
-        .iter()
-        .chain(std::iter::once(&plan.home));
-    for form in anchors.flat_map(|anchor| spellings(anchor)) {
-        for path in form.ancestors().filter(|path| path.parent().is_some()) {
-            if !fixed.iter().any(|known| known == path) {
-                fixed.push(path.to_path_buf());
-            }
-        }
-    }
-    for path in fixed {
-        rules.push(format!("(deny file-write* (literal {}))", quoted(&path)));
-    }
-    for operation in ["signal", "process-info*"] {
-        rules.push(format!("(deny {operation})"));
-        rules.push(format!("(allow {operation} (target same-sandbox))"));
-    }
-    rules.join("\n")
-}
 
 fn preflight(sandbox_exec: &Path, profile: &str) -> Result<(), String> {
     let output = std::process::Command::new(sandbox_exec)
@@ -140,7 +60,9 @@ fn wrap_with(
 
 #[cfg(test)]
 mod tests {
+    use super::super::seatbelt::quoted;
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn the_profile_denies_the_shared_sockets_and_other_panes_but_allows_its_own() {
@@ -303,6 +225,67 @@ mod tests {
             output.status.success(),
             "the runtime directory stays writable: {output:?}"
         );
+    }
+
+    #[test]
+    fn a_pane_writes_in_its_own_folder_but_never_puts_anything_in_its_place() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().canonicalize().unwrap();
+        let plan = plan_in(&home);
+        let own = plan.pane_dir.clone();
+        std::fs::create_dir_all(&own).unwrap();
+        let profile = profile(&plan);
+        let folder = own.display();
+        let written = sandboxed(
+            &profile,
+            &format!("mkdir '{folder}/d' && rmdir '{folder}/d'"),
+        );
+        assert!(written.status.success(), "{written:?}");
+        for script in [
+            format!("rmdir '{folder}'"),
+            format!("mv '{folder}' '{folder}/../moved'"),
+            format!("mv '{folder}' /tmp/moved-out-of-the-home"),
+        ] {
+            let refused = sandboxed(&profile, &script);
+            assert!(!refused.status.success(), "{script}: {refused:?}");
+            assert!(own.is_dir(), "{script}");
+        }
+        std::fs::remove_dir(&own).unwrap();
+        for script in [
+            format!("mkdir '{folder}'"),
+            format!("ln -s /tmp '{folder}'"),
+            format!(": > '{folder}'"),
+        ] {
+            let refused = sandboxed(&profile, &script);
+            assert!(!refused.status.success(), "{script}: {refused:?}");
+            assert!(own.symlink_metadata().is_err(), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_pane_of_a_linked_home_writes_only_in_its_own_folder_of_the_real_home() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let real = root.join("disk").join("home");
+        std::fs::create_dir_all(&real).unwrap();
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let plan = plan_in(&linked);
+        let profile = profile(&plan);
+        std::fs::create_dir_all(&plan.pane_dir).unwrap();
+        let neighbor = paneflow_home::pane_dir_in(&real, "s-2");
+        std::fs::create_dir_all(&neighbor).unwrap();
+        for home in [&real, &linked] {
+            let own = paneflow_home::pane_dir_in(home, "s-1").join("written");
+            let allowed = sandboxed(&profile, &format!(": > '{}'", own.display()));
+            assert!(allowed.status.success(), "{own:?}: {allowed:?}");
+            let neighbor = paneflow_home::pane_dir_in(home, "s-2").join("written");
+            for closed in [home.join("written"), neighbor] {
+                let refused = sandboxed(&profile, &format!(": > '{}'", closed.display()));
+                assert!(!refused.status.success(), "{closed:?}: {refused:?}");
+                assert!(!closed.exists(), "{closed:?}");
+            }
+        }
     }
 
     #[test]

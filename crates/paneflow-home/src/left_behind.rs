@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "macos", test))]
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,7 +29,7 @@ impl fmt::Display for LeftBehind {
         if *hidden {
             write!(
                 f,
-                "Paneflow cannot tell whether a program that hides from it belongs to a sandboxed pane that is no longer open in {folder}: {name} (process {pid})"
+                "Paneflow cannot tell whether a running program belongs to a sandboxed pane that is no longer open in {folder}: {name} (process {pid})"
             )?;
         } else {
             write!(
@@ -44,6 +46,7 @@ pub(crate) struct Trace {
     pub(crate) session: String,
     pub(crate) folder_sid: Option<String>,
     pub(crate) earlier: EarlierPrograms,
+    pub(crate) closed_panes: Option<PathBuf>,
 }
 
 const MOST_EARLIER_PROGRAMS: usize = 4096;
@@ -149,6 +152,10 @@ struct Listing {
     ended: Vec<u32>,
 }
 
+pub(crate) fn real_panes_in(home: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(crate::panes_dir_in(home))
+}
+
 pub(crate) fn programs_left_by(home: &Path, traces: &[&Trace]) -> io::Result<Vec<Option<Program>>> {
     if traces.is_empty() {
         return Ok(Vec::new());
@@ -165,6 +172,7 @@ pub fn program_of_a_sandboxed_folder(
         session: String::new(),
         folder_sid: Some(folder_sid.into()),
         earlier: earlier.clone(),
+        closed_panes: None,
     };
     Ok(programs_left_by(home, &[&trace])?.pop().flatten())
 }
@@ -182,6 +190,120 @@ fn settled(mut look: impl FnMut() -> io::Result<Listing>) -> io::Result<Vec<Opti
         ended_before = ended;
     }
     Err(too_busy())
+}
+
+#[cfg(any(target_os = "macos", test))]
+trait Sandboxes {
+    fn is_sandboxed(&self, pid: u32) -> io::Result<bool>;
+
+    fn may_write(&self, pid: u32, folder: &Path) -> io::Result<bool>;
+
+    fn has_ended(&self, pid: u32) -> bool;
+
+    fn name_of(&self, pid: u32) -> String;
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct PaneFolder {
+    path: PathBuf,
+    closed_panes: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, PartialEq)]
+enum Belongs {
+    No,
+    Perhaps,
+    Yes,
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct PaneFolders<'a> {
+    panes: &'a Path,
+    of_each_trace: &'a [PaneFolder],
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl PaneFolders<'_> {
+    fn refuse_unless_answered(&self, system: &impl Sandboxes) -> io::Result<()> {
+        let folders = self.of_each_trace.iter().map(|folder| &*folder.path);
+        for folder in folders.chain([self.panes]) {
+            if !system.may_write(std::process::id(), folder)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "macOS does not tell Paneflow which programs may write in {}",
+                        folder.display()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn ties_of(&self, system: &impl Sandboxes, pid: u32) -> io::Result<Vec<Belongs>> {
+        if !system.is_sandboxed(pid)? {
+            return Ok(vec![Belongs::No; self.of_each_trace.len()]);
+        }
+        let writes_in_every_pane = system.may_write(pid, self.panes)?;
+        let tie = |folder: &PaneFolder| {
+            Ok(if !system.may_write(pid, &folder.path)? {
+                Belongs::No
+            } else if !writes_in_every_pane {
+                Belongs::Yes
+            } else if folder.closed_panes.as_deref() == Some(self.panes) {
+                Belongs::No
+            } else {
+                Belongs::Perhaps
+            })
+        };
+        self.of_each_trace.iter().map(tie).collect()
+    }
+
+    fn look_among(
+        &self,
+        system: &impl Sandboxes,
+        pids: Vec<u32>,
+        unrelated: &mut HashSet<u32>,
+    ) -> io::Result<Listing> {
+        self.refuse_unless_answered(system)?;
+        let mut programs: Vec<Option<Program>> = vec![None; self.of_each_trace.len()];
+        let mut ended = Vec::new();
+        for pid in pids {
+            if unrelated.contains(&pid) {
+                continue;
+            }
+            let ties = match self.ties_of(system, pid) {
+                Ok(ties) => ties,
+                Err(_) if system.has_ended(pid) => {
+                    ended.push(pid);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if ties.iter().any(|tie| *tie != Belongs::No) {
+                for (program, tie) in programs.iter_mut().zip(ties) {
+                    let is_better = match tie {
+                        Belongs::No => false,
+                        Belongs::Perhaps => program.is_none(),
+                        Belongs::Yes => program.as_ref().is_none_or(|known| known.hidden),
+                    };
+                    if is_better {
+                        *program = Some(Program {
+                            pid,
+                            name: system.name_of(pid),
+                            hidden: tie == Belongs::Perhaps,
+                        });
+                    }
+                }
+            } else if system.has_ended(pid) {
+                ended.push(pid);
+            } else {
+                unrelated.insert(pid);
+            }
+        }
+        Ok(Listing { programs, ended })
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -276,18 +398,26 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{Lifetime, Listing, Program, Trace, settled};
+    use super::{
+        Lifetime, Listing, MOST_LISTINGS, PaneFolder, PaneFolders, Program, Sandboxes, Trace,
+        real_panes_in, settled,
+    };
+    use std::collections::HashSet;
     use std::ffi::{CString, c_char, c_int};
     use std::io;
     use std::os::unix::ffi::OsStrExt as _;
-    use std::path::Path;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+    use std::path::{Path, PathBuf};
 
     const PROCESSES_OF_A_USER: u32 = 4;
     const NO_FILTER: c_int = 0;
     const FILTER_BY_PATH: c_int = 1;
     const SPARE_PIDS: usize = 256;
+    const LEAVES_THROUGH_EXIT: u32 = 4;
 
     unsafe extern "C" {
+        static SANDBOX_CHECK_NO_REPORT: c_int;
+
         fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
     }
 
@@ -299,41 +429,72 @@ mod system {
         }
     }
 
-    fn is_sandboxed(pid: libc::pid_t) -> io::Result<bool> {
-        Ok(answer(unsafe { sandbox_check(pid, std::ptr::null(), NO_FILTER) })? != 0)
+    struct Seatbelt;
+
+    impl Sandboxes for Seatbelt {
+        fn is_sandboxed(&self, pid: u32) -> io::Result<bool> {
+            let status = unsafe { sandbox_check(pid as libc::pid_t, std::ptr::null(), NO_FILTER) };
+            Ok(answer(status)? != 0)
+        }
+
+        fn may_write(&self, pid: u32, folder: &Path) -> io::Result<bool> {
+            let folder = CString::new(folder.as_os_str().as_bytes())?;
+            let status = unsafe {
+                sandbox_check(
+                    pid as libc::pid_t,
+                    c"file-write-data".as_ptr(),
+                    FILTER_BY_PATH | SANDBOX_CHECK_NO_REPORT,
+                    folder.as_ptr(),
+                )
+            };
+            Ok(answer(status)? == 0)
+        }
+
+        fn has_ended(&self, pid: u32) -> bool {
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = size_of::<libc::proc_bsdinfo>() as c_int;
+            let written = unsafe {
+                libc::proc_pidinfo(
+                    pid as c_int,
+                    libc::PROC_PIDTBSDINFO,
+                    1,
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            if written == size {
+                info.pbi_status == libc::SZOMB || info.pbi_flags & LEAVES_THROUGH_EXIT != 0
+            } else {
+                io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            }
+        }
+
+        fn name_of(&self, pid: u32) -> String {
+            let mut name = [0_u8; 256];
+            let length = unsafe {
+                libc::proc_name(pid as c_int, name.as_mut_ptr().cast(), name.len() as u32)
+            };
+            let length = usize::try_from(length).unwrap_or(0).min(name.len());
+            String::from_utf8_lossy(&name[..length]).into_owned()
+        }
     }
 
-    fn may_write(pid: libc::pid_t, path: &CString) -> io::Result<bool> {
-        let operation = c"file-write-data".as_ptr();
-        let status = unsafe { sandbox_check(pid, operation, FILTER_BY_PATH, path.as_ptr()) };
-        Ok(answer(status)? == 0)
-    }
-
-    fn waits_to_be_reaped(pid: libc::pid_t) -> bool {
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = size_of::<libc::proc_bsdinfo>() as c_int;
-        let written = unsafe {
-            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size)
-        };
-        written == size && info.pbi_status == libc::SZOMB
-    }
-
-    fn pids_of_this_user() -> io::Result<Vec<libc::pid_t>> {
+    fn pids_of_this_user() -> io::Result<Vec<u32>> {
         let user = unsafe { libc::geteuid() };
-        let list = |pids: *mut libc::pid_t, bytes: usize| {
+        let list = |pids: *mut u32, bytes: usize| {
             let written = unsafe {
                 libc::proc_listpids(PROCESSES_OF_A_USER, user, pids.cast(), bytes as c_int)
             };
             usize::try_from(written)
                 .ok()
                 .filter(|written| *written > 0)
-                .map(|written| written / size_of::<libc::pid_t>())
+                .map(|written| written / size_of::<u32>())
                 .ok_or_else(io::Error::last_os_error)
         };
         let mut room = list(std::ptr::null_mut(), 0)? + SPARE_PIDS;
         loop {
             let mut pids = vec![0; room];
-            let found = list(pids.as_mut_ptr(), room * size_of::<libc::pid_t>())?;
+            let found = list(pids.as_mut_ptr(), room * size_of::<u32>())?;
             if found < room {
                 pids.truncate(found);
                 pids.retain(|pid| *pid > 0);
@@ -343,11 +504,60 @@ mod system {
         }
     }
 
-    fn name_of(pid: libc::pid_t) -> String {
-        let mut name = [0_u8; 256];
-        let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-        let length = usize::try_from(length).unwrap_or(0).min(name.len());
-        String::from_utf8_lossy(&name[..length]).into_owned()
+    #[derive(PartialEq, Eq)]
+    struct Identity {
+        device: u64,
+        inode: u64,
+    }
+
+    impl Identity {
+        fn of(folder: &Path) -> io::Result<Option<Self>> {
+            match std::fs::symlink_metadata(folder) {
+                Ok(found) if found.is_dir() => Ok(Some(Self {
+                    device: found.dev(),
+                    inode: found.ino(),
+                })),
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("{} is not a folder, so delete it", folder.display()),
+                )),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    struct Present {
+        folder: PathBuf,
+        identity: Option<Identity>,
+        made_here: bool,
+    }
+
+    impl Present {
+        fn make(folder: PathBuf) -> io::Result<Self> {
+            let made_here = match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(error) => return Err(error),
+            };
+            Ok(Self {
+                identity: Identity::of(&folder)?,
+                folder,
+                made_here,
+            })
+        }
+
+        fn stayed(&self) -> io::Result<bool> {
+            Ok(self.identity.is_some() && Identity::of(&self.folder)? == self.identity)
+        }
+    }
+
+    impl Drop for Present {
+        fn drop(&mut self) {
+            if self.made_here && self.stayed().unwrap_or(false) {
+                let _ = std::fs::remove_dir(&self.folder);
+            }
+        }
     }
 
     pub(super) fn running_programs() -> Vec<Lifetime> {
@@ -362,47 +572,55 @@ mod system {
         home: &Path,
         traces: &[&Trace],
     ) -> io::Result<Vec<Option<Program>>> {
-        settled(|| look_for_programs(home, traces))
-    }
-
-    fn look_for_programs(home: &Path, traces: &[&Trace]) -> io::Result<Listing> {
         let home = std::fs::canonicalize(home)?;
-        let only_that_pane_writes = traces
+        crate::create_private_dir_all(&crate::panes_dir_in(&home))?;
+        let panes = real_panes_in(&home)?;
+        let of_each_trace: Vec<_> = traces
             .iter()
             .map(|trace| {
-                let dir = crate::pane_dir_in(&home, &trace.session);
-                CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::from)
+                let named = crate::pane_dir_in(&home, &trace.session);
+                PaneFolder {
+                    path: panes.join(named.file_name().unwrap_or_default()),
+                    closed_panes: trace.closed_panes.clone(),
+                }
             })
-            .collect::<io::Result<Vec<_>>>()?;
-        let mut programs = vec![None; traces.len()];
-        let mut ended = Vec::new();
-        for pid in pids_of_this_user()? {
-            let checked = is_sandboxed(pid).and_then(|sandboxed| {
-                if !sandboxed {
-                    return Ok(());
-                }
-                for (program, path) in programs.iter_mut().zip(&only_that_pane_writes) {
-                    if program.is_none() && may_write(pid, path)? {
-                        *program = Some(Program {
-                            pid: pid as u32,
-                            name: name_of(pid),
-                            hidden: false,
-                        });
-                    }
-                }
-                Ok(())
-            });
-            match checked {
-                Ok(()) => {}
-                Err(error)
-                    if error.raw_os_error() == Some(libc::ESRCH) || waits_to_be_reaped(pid) =>
-                {
-                    ended.push(pid as u32);
-                }
-                Err(error) => return Err(error),
+            .collect();
+        let folders = PaneFolders {
+            panes: &panes,
+            of_each_trace: &of_each_trace,
+        };
+        let mut unrelated = HashSet::new();
+        settled(|| look_while_every_folder_stays(&folders, &mut unrelated))
+    }
+
+    fn look_while_every_folder_stays(
+        folders: &PaneFolders<'_>,
+        unrelated: &mut HashSet<u32>,
+    ) -> io::Result<Listing> {
+        for _ in 0..MOST_LISTINGS {
+            let present = folders
+                .of_each_trace
+                .iter()
+                .map(|folder| Present::make(folder.path.clone()))
+                .collect::<io::Result<Vec<_>>>()?;
+            let mut newly_unrelated = unrelated.clone();
+            let looked = folders.look_among(&Seatbelt, pids_of_this_user()?, &mut newly_unrelated);
+            let mut stayed = true;
+            for folder in &present {
+                stayed &= folder.stayed()?;
+            }
+            if stayed {
+                *unrelated = newly_unrelated;
+                return looked;
             }
         }
-        Ok(Listing { programs, ended })
+        Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!(
+                "the folders in {} are replaced while Paneflow checks them",
+                folders.panes.display()
+            ),
+        ))
     }
 
     pub fn this_boot() -> Option<String> {
@@ -1092,6 +1310,134 @@ mod tests {
         assert_eq!(left.unwrap_err().kind(), io::ErrorKind::ResourceBusy);
     }
 
+    const PANES: &str = "/home/panes";
+    const PANE: &str = "/home/panes/of-the-pane";
+    const OTHER_PANE: &str = "/home/panes/of-another-pane";
+
+    struct SimulatedMac {
+        existing: Vec<&'static str>,
+        sandboxed: Vec<(u32, Vec<&'static str>)>,
+        unsandboxed: Vec<u32>,
+    }
+
+    impl SimulatedMac {
+        fn with(sandboxed: Vec<(u32, Vec<&'static str>)>) -> Self {
+            Self {
+                existing: vec![PANES, PANE, OTHER_PANE],
+                sandboxed,
+                unsandboxed: vec![std::process::id(), 2],
+            }
+        }
+
+        fn look(&self, unrelated: &mut HashSet<u32>) -> io::Result<Listing> {
+            self.look_for_panes(Some(PANES), unrelated)
+        }
+
+        fn look_for_panes(
+            &self,
+            closed_panes: Option<&str>,
+            unrelated: &mut HashSet<u32>,
+        ) -> io::Result<Listing> {
+            let folders = PaneFolders {
+                panes: Path::new(PANES),
+                of_each_trace: &[PANE, OTHER_PANE].map(|path| PaneFolder {
+                    path: path.into(),
+                    closed_panes: closed_panes.map(PathBuf::from),
+                }),
+            };
+            folders.look_among(self, vec![2, 3, 4], unrelated)
+        }
+    }
+
+    impl Sandboxes for SimulatedMac {
+        fn is_sandboxed(&self, pid: u32) -> io::Result<bool> {
+            Ok(!self.unsandboxed.contains(&pid))
+        }
+
+        fn may_write(&self, pid: u32, folder: &Path) -> io::Result<bool> {
+            let exists = self.existing.iter().any(|known| Path::new(known) == folder);
+            let allowed = self.unsandboxed.contains(&pid)
+                || self.sandboxed.iter().any(|(sandboxed, writable)| {
+                    *sandboxed == pid && writable.iter().any(|known| Path::new(known) == folder)
+                });
+            Ok(exists && allowed)
+        }
+
+        fn has_ended(&self, pid: u32) -> bool {
+            !self.unsandboxed.contains(&pid)
+                && !self
+                    .sandboxed
+                    .iter()
+                    .any(|(sandboxed, _)| *sandboxed == pid)
+        }
+
+        fn name_of(&self, _: u32) -> String {
+            "tool".into()
+        }
+    }
+
+    #[test]
+    fn only_a_sandbox_that_opens_no_folder_but_the_one_of_the_pane_belongs_to_it() {
+        let mac = SimulatedMac::with(vec![(3, vec![PANES, PANE, OTHER_PANE]), (4, vec![PANE])]);
+        let mut unrelated = HashSet::new();
+        let Listing { programs, ended } = mac.look(&mut unrelated).unwrap();
+        assert_eq!(programs, listing(&[Some(4), None], &[]).programs);
+        assert!(ended.is_empty());
+        assert_eq!(unrelated, HashSet::from([2, 3]));
+    }
+
+    #[test]
+    fn a_sandbox_open_to_every_pane_is_ruled_out_only_by_a_pane_that_closed_these_very_ones() {
+        let everywhere = vec![PANES, PANE, OTHER_PANE];
+        let mac = SimulatedMac::with(vec![(3, everywhere), (4, vec![PANE])]);
+        for closed_panes in [None, Some("/home-before-its-move/panes")] {
+            let mut unrelated = HashSet::new();
+            let looked = mac.look_for_panes(closed_panes, &mut unrelated);
+            let Listing { programs, .. } = looked.unwrap();
+            let found: Vec<_> = programs
+                .iter()
+                .flatten()
+                .map(|program| (program.pid, program.hidden))
+                .collect();
+            assert_eq!(found, [(4, false), (3, true)], "{closed_panes:?}");
+            assert_eq!(unrelated, HashSet::from([2]));
+            let message = LeftBehind {
+                folder: "/repo".into(),
+                program: programs[1].clone().unwrap(),
+            }
+            .to_string();
+            assert!(message.contains("cannot tell whether"), "{message}");
+            assert!(message.contains("tool (process 3)"), "{message}");
+            assert!(message.contains("restart the computer"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_that_reads_as_closed_to_every_program_leaves_the_answer_unknown() {
+        for missing in [PANES, PANE, OTHER_PANE] {
+            let mut mac = SimulatedMac::with(vec![(3, vec![]), (4, vec![PANE])]);
+            mac.existing.retain(|existing| *existing != missing);
+            let looked = mac.look(&mut HashSet::new());
+            assert!(looked.is_err(), "{missing}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_ended_before_its_turn_is_never_taken_for_an_unrelated_one() {
+        let mac = SimulatedMac::with(vec![(4, vec![])]);
+        let mut unrelated = HashSet::new();
+        let Listing { programs, ended } = mac.look(&mut unrelated).unwrap();
+        assert_eq!(programs, [None, None]);
+        assert_eq!(ended, [3]);
+        assert_eq!(unrelated, HashSet::from([2, 4]));
+        assert!(
+            mac.look(&mut HashSet::from([2, 3, 4]))
+                .unwrap()
+                .ended
+                .is_empty()
+        );
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Shows {
         Everything,
@@ -1284,11 +1630,12 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn trace(session: &str) -> Trace {
+    fn trace(home: &Path, session: &str) -> Trace {
         Trace {
             session: session.into(),
             folder_sid: None,
             earlier: EarlierPrograms::default(),
+            closed_panes: Some(crate::panes_dir_in(&home.canonicalize().unwrap())),
         }
     }
 
@@ -1307,7 +1654,7 @@ mod tests {
             .args(["-p", &profile, "/bin/sleep", "120"])
             .spawn()
             .unwrap();
-        let (own, other) = (trace("s-1"), trace("s-2"));
+        let (own, other) = (trace(&home, "s-1"), trace(&home, "s-2"));
         let left = || programs_left_by(scratch.path(), &[&own, &other]).unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         let found = loop {
@@ -1330,6 +1677,63 @@ mod tests {
         program.wait().unwrap();
         assert_eq!(left(), [None, None]);
         assert!(this_boot().is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    struct Confined(std::process::Child);
+
+    #[cfg(target_os = "macos")]
+    impl Confined {
+        fn run(folder: &Path, rules: &str) -> Self {
+            let ready = folder.join("ready");
+            let child = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &format!("(version 1)(allow default){rules}")])
+                .args(["/bin/sh", "-c", ": > \"$0\"; exec /bin/sleep 120"])
+                .arg(&ready)
+                .spawn()
+                .unwrap();
+            let confined = Self(child);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !ready.exists() {
+                assert!(std::time::Instant::now() < deadline, "it never starts");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            confined
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Confined {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandbox_of_another_origin_never_counts_and_the_search_leaves_no_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let _unrelated = Confined::run(
+            elsewhere.path(),
+            "(deny file-write* (literal \"/nonexistent\"))",
+        );
+        let left = programs_left_by(home.path(), &[&trace(home.path(), "s-1")]).unwrap();
+        assert_eq!(left, [None]);
+        assert!(!crate::pane_dir_in(home.path(), "s-1").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_in_the_place_of_the_folder_of_a_pane_leaves_the_answer_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = crate::pane_dir_in(home.path(), "s-1");
+        std::fs::create_dir_all(crate::panes_dir_in(home.path())).unwrap();
+        std::os::unix::fs::symlink(home.path(), &folder).unwrap();
+        let refused = programs_left_by(home.path(), &[&trace(home.path(), "s-1")]).unwrap_err();
+        assert!(refused.to_string().contains("delete it"), "{refused}");
+        assert!(folder.is_symlink());
     }
 
     #[cfg(windows)]
@@ -1580,6 +1984,7 @@ mod tests {
             session: "s-hidden".into(),
             folder_sid: None,
             earlier: EarlierPrograms::all_running_now(),
+            closed_panes: None,
         };
         let mut program = std::process::Command::new("ping.exe")
             .args(["-n", "120", "127.0.0.1"])
@@ -1672,6 +2077,7 @@ mod tests {
                 session: "s-closed".into(),
                 folder_sid: None,
                 earlier: earlier.clone(),
+                closed_panes: None,
             };
             let left = programs_left_by(Path::new("unused"), &[&trace]).unwrap();
             left[0]
@@ -1741,11 +2147,13 @@ mod tests {
             session: "s-relay".into(),
             folder_sid: None,
             earlier: EarlierPrograms::default(),
+            closed_panes: None,
         };
         let other = Trace {
             session: "s-other".into(),
             folder_sid: None,
             earlier: EarlierPrograms::default(),
+            closed_panes: None,
         };
         let left = || programs_left_by(folder.path(), &[&own, &other]);
         start_relay_in(folder.path(), &own.session);
