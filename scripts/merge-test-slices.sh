@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "usage: scripts/merge-test-slices.sh <directory of the downloaded windows-tests-* artifacts> <output directory>" >&2
+if [ "$#" -ne 3 ]; then
+  echo "usage: scripts/merge-test-slices.sh <artifact prefix, such as windows-tests> <directory of the downloaded artifacts> <output directory>" >&2
   exit 2
 fi
 
@@ -18,7 +18,7 @@ if [ -z "$python" ]; then
   exit 1
 fi
 
-exec "$python" - "$1" "$2" <<'PY'
+exec "$python" - "$1" "$2" "$3" <<'PY'
 import collections
 import json
 import pathlib
@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 
 SHOWN = 20
 COUNTS = ("tests", "skipped", "failures", "errors")
-downloads, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+prefix, downloads, output = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 output.mkdir(parents=True, exist_ok=True)
 problems = []
 
@@ -39,7 +39,7 @@ def named(problem, tests):
     problems.append(f"{len(tests)} test(s) {problem}:{shown}{more}")
 
 
-reports = sorted(downloads.glob("windows-tests-results-*/junit.xml"))
+reports = sorted(downloads.glob(f"{prefix}-results-*/junit.xml"))
 merged = ET.Element("testsuites", name="nextest-run")
 totals = collections.Counter()
 suites = {}
@@ -67,7 +67,7 @@ if reports:
 else:
     problems.append("no slice left a report, so no test result can be read")
 
-listing = downloads / "windows-tests-list" / "tests.json"
+listing = downloads / f"{prefix}-list" / "tests.json"
 expected = set()
 if listing.is_file():
     shutil.copyfile(listing, output / "tests.json")

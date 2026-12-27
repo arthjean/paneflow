@@ -1,0 +1,56 @@
+name: Archive the workspace tests
+description: >-
+  Compile every test of the workspace once on Linux or macOS, then publish the
+  nextest archive that play-test-slice runs and the list of tests that
+  check-test-slices compares with what ran. The debug binaries read the
+  embedded helpers from the checkout, so the helpers travel with the archive.
+
+inputs:
+  name:
+    description: Prefix of the published artifacts, such as linux-x86_64-tests
+    required: true
+  target:
+    description: Target triple given to Cargo, or empty for a build without --target
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      with:
+        tool: cargo-nextest@0.9.146
+
+    - name: cargo nextest archive --workspace
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        mkdir -p target/archived-tests
+        cargo nextest archive --workspace --locked --profile ci ${TARGET:+--target "$TARGET"} \
+          --archive-file target/archived-tests/tests.tar.zst
+
+    - name: List the archived tests
+      shell: bash
+      run: >-
+        cargo nextest list --archive-file target/archived-tests/tests.tar.zst --workspace-remap . --profile ci
+        --message-format json > target/archived-tests/tests.json
+
+    - name: Upload the test archive and the helpers its debug binaries read from disk
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-archive
+        path: |
+          target/archived-tests/tests.tar.zst
+          crates/paneflow-bootstrap/target/embed/bin/
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
+
+    - name: Upload the test list
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-list
+        path: target/archived-tests/tests.json
+        if-no-files-found: error
+        retention-days: 3

@@ -1,0 +1,53 @@
+name: Check the jobs and test slices of one platform
+description: >-
+  Fail unless every job the platform check needs succeeded and every listed
+  test ran in exactly one slice, then publish the merged results. The checkout
+  must hold the scripts directory.
+
+inputs:
+  jobs:
+    description: The needs context of the calling job, as JSON
+    required: true
+  name:
+    description: Prefix of the test list and result artifacts of the platform
+    required: true
+  results:
+    description: Name of the artifact that receives the merged report and the test list
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Every job succeeded
+      shell: bash
+      env:
+        JOBS: ${{ inputs.jobs }}
+      run: scripts/require-jobs-success.sh
+
+    - name: Download the test list and the results of every slice
+      if: ${{ !cancelled() }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}-{list,results-*}
+        path: test-slices
+
+    - name: Every listed test ran in exactly one slice
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: scripts/merge-test-slices.sh "$NAME" test-slices test-results
+
+    - name: Report failing and flaky tests
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: scripts/ci-test-report.sh test-results/junit.xml
+
+    - name: Upload test results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.results }}
+        path: test-results/
+        if-no-files-found: ignore
+        retention-days: 14

@@ -2069,23 +2069,50 @@ test_slices_cases() {
   test_slice "$dir/unlisted" 1 first
 
   expect "slices that play the whole list pass" 0 "every one of the 3 listed tests ran in exactly one of 2 slices" \
-    "$merge" "$dir/whole" "$dir/whole-merged"
+    "$merge" windows-tests "$dir/whole" "$dir/whole-merged"
   expect "the merged report counts the tests of every slice" 0 "nextest report: 5 tests, 0 failed" \
     "$ROOT/scripts/ci-test-report.sh" "$dir/whole-merged/junit.xml"
   expect "the merged report holds one suite for each test binary" 0 "^1$" \
     grep -o -c '<testsuite name="crate::integration"' "$dir/whole-merged/junit.xml"
   expect "a slice without a report names the tests nobody played" 1 "1 test\(s\) of the list ran in no slice:%0Acrate::integration second" \
-    "$merge" "$dir/short" "$dir/short-merged"
+    "$merge" windows-tests "$dir/short" "$dir/short-merged"
   expect "the results of the other slices stay published" 0 "" \
     grep -Fq 'name="third"' "$dir/short-merged/junit.xml"
   expect "the full test list is published when a slice is lost" 0 "" \
     grep -Fq '"second"' "$dir/short-merged/tests.json"
   expect "a test played by two slices fails" 1 "1 test\(s\) ran in more than one slice:%0Acrate::integration first" \
-    "$merge" "$dir/twice" "$dir/twice-merged"
+    "$merge" windows-tests "$dir/twice" "$dir/twice-merged"
   expect "a list without any report fails" 1 "no slice left a report" \
-    "$merge" "$dir/silent" "$dir/silent-merged"
+    "$merge" windows-tests "$dir/silent" "$dir/silent-merged"
   expect "reports without a list fail" 1 "left no list of tests" \
-    "$merge" "$dir/unlisted" "$dir/unlisted-merged"
+    "$merge" windows-tests "$dir/unlisted" "$dir/unlisted-merged"
+  expect "the slices of another platform do not count" 1 "no slice left a report" \
+    "$merge" macos-tests "$dir/whole" "$dir/other-merged"
+}
+
+required_jobs_cases() {
+  local check="$ROOT/scripts/require-jobs-success.sh"
+  expect "a platform check whose jobs all succeeded passes" 0 "\* macos_tests: success" \
+    env JOBS='{"orchestrate":{"result":"success","outputs":{"rust":"true"}},"macos_tests":{"result":"success","outputs":{}}}' "$check"
+  local result
+  for result in failure cancelled skipped; do
+    expect "a platform check with a $result job fails" 1 "::error::macos_tests is $result, so this check is incomplete" \
+      env JOBS="{\"macos_tests\":{\"result\":\"$result\"},\"macos_release\":{\"result\":\"success\"}}" "$check"
+  done
+  expect "a platform check that names no job fails" 2 "JOBS must hold the needs context" env JOBS='{}' "$check"
+  expect "a platform check without its jobs fails" 2 "JOBS must hold the needs context" env JOBS= "$check"
+}
+
+bwrap_sandbox_cases() {
+  local bin="$WORK/bwrap-bin"
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\necho "${FAKE_RESTRICTION:?}"\n' > "$bin/sysctl"
+  printf '#!/usr/bin/env bash\n[ -z "${FAKE_REFUSAL:-}" ] || { echo "$FAKE_REFUSAL" >&2; exit 1; }\n' > "$bin/bwrap"
+  chmod +x "$bin/sysctl" "$bin/bwrap"
+  expect "a runner that lets bwrap create the sandbox passes" 0 "bwrap creates the sandbox of a pane" \
+    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 "$ROOT/scripts/allow-bwrap-sandbox.sh"
+  expect "a runner whose bwrap is refused fails with its reason" 1 "every test of a sandboxed pane would fail: bwrap: setting up uid map: Permission denied" \
+    env PATH="$bin:$PATH" FAKE_RESTRICTION=0 FAKE_REFUSAL="bwrap: setting up uid map: Permission denied" "$ROOT/scripts/allow-bwrap-sandbox.sh"
 }
 
 ci_verdict_checks() {
@@ -2153,6 +2180,8 @@ cache_budget_cases
 powershell_retry_cases
 crate_licenses_cases
 test_slices_cases
+required_jobs_cases
+bwrap_sandbox_cases
 ci_verdict_cases
 
 if [ "$failures" -ne 0 ]; then

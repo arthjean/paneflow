@@ -1,0 +1,62 @@
+name: Play one slice of the archived tests
+description: >-
+  Run one slice of the archive that archive-tests published, on Linux or
+  macOS, and publish its results. The checkout, the libghostty archives, the
+  system libraries, and the Rust toolchain must already be in place.
+
+inputs:
+  name:
+    description: Prefix of the artifacts that archive-tests published
+    required: true
+  slice:
+    description: Number of the slice to play, from 1
+    required: true
+  slices:
+    description: Number of slices the tests are split into
+    required: true
+  target:
+    description: Target triple the archive was built for, or empty for a build without --target
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      with:
+        tool: cargo-nextest@0.9.146
+
+    - name: Let bwrap create the user namespaces of the sandboxed panes
+      if: runner.os == 'Linux'
+      shell: bash
+      run: scripts/allow-bwrap-sandbox.sh
+
+    - name: Download the test archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}-archive
+        path: .
+
+    - name: Create the folder Cargo gives integration tests, which the archive leaves out
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: mkdir -p "target/${TARGET:+$TARGET/}tmp"
+
+    - name: cargo nextest run (one slice of the archive)
+      shell: bash
+      env:
+        SLICE: ${{ inputs.slice }}/${{ inputs.slices }}
+      run: >-
+        cargo nextest run --archive-file target/archived-tests/tests.tar.zst
+        --extract-to . --extract-overwrite --workspace-remap .
+        --profile ci --partition "slice:$SLICE"
+
+    - name: Upload the results of the slice
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-results-${{ inputs.slice }}
+        path: target/nextest/ci/junit.xml
+        if-no-files-found: ignore
+        retention-days: 3
