@@ -588,7 +588,7 @@ fn made_unreadable(file: &Path) -> impl FnOnce() + Send + 'static {
     use std::os::unix::fs::PermissionsExt as _;
 
     let file = file.to_path_buf();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o0)).unwrap();
     move || std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap()
 }
 
