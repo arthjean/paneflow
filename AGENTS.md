@@ -121,6 +121,7 @@ looks the same in every window. A server restart ends running processes.
   crate's manifest header before editing or updating it.
 - Reuse the profiles in `Cargo.toml`. A profile per run duplicates the build
   tree. Build the main checkout in the default target directory.
+- When Arthur requests local `main`, work directly in the main checkout.
 - On the Windows machine, take one of the permanent worktrees `C:\dev\pf-1`
   to `pf-5` instead of creating one: they are already compiled, and
   each has its own target directory configured. `git worktree list --porcelain`
@@ -140,7 +141,8 @@ looks the same in every window. A server restart ends running processes.
   Keep a commit message to about 15 lines.
 - When porting behavior from a supplied codebase, trace the rendering path and
   its pinned dependencies before implementing the behavior. Preserve the
-  behavior demonstrated by the source.
+  behavior demonstrated by the source. For visual changes, compare the painted
+  layers in the requested state, including local style overrides, with the reference.
 - For scope and design, trust the code and the owner's latest message. Briefs,
   PRDs, and plans record past intent: do not cite their scope cuts as limits.
 - Use branches like `feat/description` and atomic commits like
