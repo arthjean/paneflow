@@ -19,6 +19,7 @@ impl HostApi {
         let target = WriteTarget {
             session: &session,
             generation,
+            remote_generation: None,
         };
         let written = self
             .host

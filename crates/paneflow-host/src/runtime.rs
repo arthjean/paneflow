@@ -18,6 +18,7 @@ use paneflow_terminal_ghostty as ghostty;
 use portable_pty::{CommandBuilder, PtySize};
 
 use crate::drawn::{self, DrawnProgram, ScreenSize};
+use crate::far::receipt::{LostBefore, Report};
 use crate::host::{CellSize, SessionAppearance};
 use crate::image_file::ImageSources;
 use crate::image_relay::ImageRelay;
@@ -141,6 +142,7 @@ pub struct Checkpoint {
     pub runtime_id: u64,
     pub requests: ghostty::RecentRequests,
     pub facts: ghostty::ProgramFacts,
+    pub remote_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +221,30 @@ pub enum RuntimeError {
     Pty(String),
     #[error("pty error: {0}")]
     InputFull(String),
+    #[error(
+        "{0} did not confirm this input, so it may not have arrived; check the terminal before you send it again"
+    )]
+    InputUnconfirmed(String),
+    #[error(
+        "input sent to this terminal before was lost on its way to {label}, so this input was not sent; check the terminal, then send the whole command again. Pieces of a command are refused until one ends with Enter, for {seconds} seconds at most once the connection is back",
+        label = .0,
+        seconds = paneflow_api::methods::terminal::REFUSED_AFTER_A_LOSS_S
+    )]
+    InputAfterALoss(String),
+    #[error(
+        "another command was cut on its way to {label}. This input could be the end of it, so it was not sent. If it is something else, trying again is safe: this is refused for {seconds} seconds at most once the connection is back",
+        label = .0,
+        seconds = paneflow_api::methods::terminal::REFUSED_AFTER_A_LOSS_S
+    )]
+    InputAfterTheLossOfAnother(String),
+    #[error("the program on {0} that this input was meant for has ended, so nothing was sent")]
+    ProgramReplaced(String),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Aim {
+    pub(crate) remote_generation: Option<u64>,
+    pub(crate) report: Report,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -228,6 +254,7 @@ pub struct SpawnError(pub String);
 enum Command {
     SurfaceEvent(
         crate::surface_event::Event,
+        Aim,
         SyncSender<Result<(usize, Option<ghostty::PointerOutcome>), RuntimeError>>,
     ),
     Checkpoint(SyncSender<Result<Checkpoint, RuntimeError>>),
@@ -245,11 +272,13 @@ enum Command {
     MemoryUsage(SyncSender<Result<SessionMemory, RuntimeError>>),
     InputParts(
         Vec<crate::input_parts::Part>,
+        Aim,
         SyncSender<Result<usize, RuntimeError>>,
     ),
     Input(
         Vec<u8>,
         InputOrigin,
+        Aim,
         SyncSender<Result<usize, RuntimeError>>,
     ),
     Resize {
@@ -934,8 +963,9 @@ impl SessionRuntime {
     pub(crate) fn surface_event(
         &self,
         event: crate::surface_event::Event,
+        aim: Aim,
     ) -> Result<(usize, Option<ghostty::PointerOutcome>), RuntimeError> {
-        self.ask(|reply| Command::SurfaceEvent(event, reply))
+        self.ask(|reply| Command::SurfaceEvent(event, aim, reply))
     }
 
     pub fn encode_key(&self, input: ghostty::KeyInput) -> Result<Vec<u8>, RuntimeError> {
@@ -987,7 +1017,16 @@ impl SessionRuntime {
     }
 
     pub fn input_from(&self, bytes: Vec<u8>, origin: InputOrigin) -> Result<usize, RuntimeError> {
-        self.queue_input(bytes, origin)?.wait()
+        self.input_aimed(bytes, origin, Aim::default())
+    }
+
+    pub(crate) fn input_aimed(
+        &self,
+        bytes: Vec<u8>,
+        origin: InputOrigin,
+        aim: Aim,
+    ) -> Result<usize, RuntimeError> {
+        self.queue_aimed(bytes, origin, aim)?.wait()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1000,23 +1039,33 @@ impl SessionRuntime {
         bytes: Vec<u8>,
         origin: InputOrigin,
     ) -> Result<PendingReply<usize>, RuntimeError> {
+        self.queue_aimed(bytes, origin, Aim::default())
+    }
+
+    fn queue_aimed(
+        &self,
+        bytes: Vec<u8>,
+        origin: InputOrigin,
+        aim: Aim,
+    ) -> Result<PendingReply<usize>, RuntimeError> {
         if !self.is_live() {
             return Err(RuntimeError::NotLive);
         }
         let deadline = Instant::now() + REQUEST_DEADLINE;
         self.send_within(deadline, REQUEST_DEADLINE, |reply| {
-            Command::Input(bytes, origin, reply)
+            Command::Input(bytes, origin, aim, reply)
         })
     }
 
     pub(crate) fn input_parts(
         &self,
         parts: Vec<crate::input_parts::Part>,
+        aim: Aim,
     ) -> Result<usize, RuntimeError> {
         if !self.is_live() {
             return Err(RuntimeError::NotLive);
         }
-        self.ask(|reply| Command::InputParts(parts, reply))
+        self.ask(|reply| Command::InputParts(parts, aim, reply))
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell: Option<CellSize>) -> Result<(), RuntimeError> {
@@ -1940,6 +1989,7 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: SyncSender<Message>, shared: A
 struct PtyInput {
     bytes: Vec<u8>,
     far_program: Option<u64>,
+    report: Report,
     at: Instant,
 }
 
@@ -1959,6 +2009,7 @@ impl WrittenTo {
                 at: input.at,
                 by_the_user: is_user_input(&input.bytes),
                 bytes: input.bytes,
+                reports: vec![input.report],
             }),
         }
     }
@@ -2368,9 +2419,13 @@ impl Session {
         }
         if let Some(line) = &self.drawn {
             line.reply(replies);
-        } else if let Err(error) =
-            write_pty(&mut self.writer, &self.shared, self.far.as_deref(), replies)
-        {
+        } else if let Err(error) = write_pty(
+            &mut self.writer,
+            &self.shared,
+            self.far.as_deref(),
+            replies,
+            Report::default(),
+        ) {
             log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
         }
     }
@@ -2670,38 +2725,40 @@ impl Session {
                 };
                 let _ = reply.send(result.map_err(|e| RuntimeError::Engine(e.to_string())));
             }
-            Command::SurfaceEvent(event, reply) => {
+            Command::SurfaceEvent(event, aim, reply) => {
                 let result = event
                     .apply(terminal, self.cols, self.rows, self.cell)
                     .map_err(|error| RuntimeError::Engine(error.to_string()))
                     .and_then(|applied| {
                         let count = if applied.bytes.is_empty() {
+                            aim.report.arrived();
                             0
                         } else {
-                            self.send_input(applied.bytes, InputOrigin::Typed)?
+                            self.send_input(applied.bytes, InputOrigin::Typed, aim)?
                         };
                         Ok((count, applied.outcome))
                     });
                 let _ = reply.send(result);
             }
-            Command::InputParts(parts, reply) => {
+            Command::InputParts(parts, aim, reply) => {
                 let behind_conpty = cfg!(windows) && self.drawn.is_none();
                 let result = crate::input_parts::encode(&parts, terminal, behind_conpty)
                     .map_err(|error| RuntimeError::Engine(error.to_string()))
                     .and_then(|bytes| {
                         if bytes.is_empty() {
+                            aim.report.arrived();
                             Ok(0)
                         } else {
-                            self.send_input(bytes, InputOrigin::Program)
+                            self.send_input(bytes, InputOrigin::Program, aim)
                         }
                     });
                 let _ = reply.send(result);
             }
-            Command::Input(bytes, origin, reply) => {
+            Command::Input(bytes, origin, aim, reply) => {
                 if let Some(delay) = self.test_input_delay {
                     std::thread::sleep(delay);
                 }
-                let _ = reply.send(self.send_input(bytes, origin));
+                let _ = reply.send(self.send_input(bytes, origin, aim));
             }
             Command::Resize {
                 cols,
@@ -2746,6 +2803,7 @@ impl Session {
             size_owner: self.size_owner.clone(),
             appearance: self.appearance.clone(),
             runtime_id: self.shared.runtime_id,
+            remote_generation: self.far.as_deref().map(crate::far::Far::program),
             ..checkpoint
         })
     }
@@ -2832,14 +2890,44 @@ impl Session {
         None
     }
 
-    fn send_input(&mut self, bytes: Vec<u8>, origin: InputOrigin) -> Result<usize, RuntimeError> {
+    fn send_input(
+        &mut self,
+        bytes: Vec<u8>,
+        origin: InputOrigin,
+        mut aim: Aim,
+    ) -> Result<usize, RuntimeError> {
         let typed = is_user_input(&bytes);
+        aim.report = aim.report.carrying(&bytes);
         if self.exit.is_some() || (self.writer.is_none() && self.drawn.is_none()) {
             return Err(RuntimeError::NotLive);
         }
+        if let Some(far) = &self.far {
+            if aim
+                .remote_generation
+                .is_some_and(|meant| meant != far.program())
+            {
+                return Err(RuntimeError::ProgramReplaced(far.label()));
+            }
+            if !aim.report.is_for_a_window()
+                && let Some(lost) = far.refuses_the_rest_of_a_command(&aim.report, &bytes)
+            {
+                return Err(match lost {
+                    LostBefore::ByThisCaller => RuntimeError::InputAfterALoss(far.label()),
+                    LostBefore::ByAnother => RuntimeError::InputAfterTheLossOfAnother(far.label()),
+                });
+            }
+        }
         let count = match &self.drawn {
-            Some(line) => line.input(bytes, origin == InputOrigin::Typed),
-            None => write_pty(&mut self.writer, &self.shared, self.far.as_deref(), bytes),
+            Some(line) => line
+                .input(bytes, origin == InputOrigin::Typed)
+                .inspect(|_| aim.report.arrived()),
+            None => write_pty(
+                &mut self.writer,
+                &self.shared,
+                self.far.as_deref(),
+                bytes,
+                aim.report,
+            ),
         }
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::WouldBlock => RuntimeError::InputFull(error.to_string()),
@@ -3414,10 +3502,10 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::MemoryUsage(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::SurfaceEvent(_, reply) => {
+        Command::SurfaceEvent(_, _, reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::Input(_, _, reply) | Command::InputParts(_, reply) => {
+        Command::Input(_, _, _, reply) | Command::InputParts(_, _, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::CheckpointSize(reply) => {
@@ -3442,6 +3530,7 @@ fn write_pty(
     shared: &Shared,
     far: Option<&crate::far::Far>,
     bytes: Vec<u8>,
+    report: Report,
 ) -> std::io::Result<usize> {
     let Some(sender) = writer.as_ref() else {
         return Err(std::io::Error::new(
@@ -3467,9 +3556,17 @@ fn write_pty(
     }
     shared.input_queued_bytes.fetch_add(len, Ordering::AcqRel);
     shared.queued_inputs.fetch_add(1, Ordering::AcqRel);
+    let (far_program, report) = match far {
+        Some(far) => (Some(far.program()), report),
+        None => {
+            report.arrived();
+            (None, Report::default())
+        }
+    };
     let input = PtyInput {
         bytes,
-        far_program: far.map(crate::far::Far::program),
+        far_program,
+        report,
         at: Instant::now(),
     };
     if sender.send(input).is_err() {
@@ -3520,6 +3617,7 @@ fn checkpoint(
         runtime_id: 0,
         requests: terminal.recent_requests(),
         facts: terminal.program_facts(),
+        remote_generation: None,
     })
 }
 
@@ -4052,7 +4150,8 @@ pub(crate) mod tests {
         let mut writer = Some(tx);
         let typed: Vec<u8> = (b'a'..=b'z').cycle().take(KEYS).collect();
         for key in &typed {
-            write_pty(&mut writer, &shared, None, vec![*key]).expect("the key is accepted");
+            write_pty(&mut writer, &shared, None, vec![*key], Report::default())
+                .expect("the key is accepted");
         }
         assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), KEYS);
         drop(held);
@@ -4069,10 +4168,11 @@ pub(crate) mod tests {
         let (tx, rx) = channel();
         let mut writer = Some(tx);
         for _ in 0..MAX_QUEUED_INPUTS {
-            write_pty(&mut writer, &shared, None, vec![b'a']).expect("the key is accepted");
+            write_pty(&mut writer, &shared, None, vec![b'a'], Report::default())
+                .expect("the key is accepted");
         }
-        let refused =
-            write_pty(&mut writer, &shared, None, vec![b'z']).expect_err("one key too many");
+        let refused = write_pty(&mut writer, &shared, None, vec![b'z'], Report::default())
+            .expect_err("one key too many");
         assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
         let queued = shared.input_queued_bytes.load(Ordering::Acquire);
         assert_eq!(queued, MAX_QUEUED_INPUTS);
@@ -4080,19 +4180,32 @@ pub(crate) mod tests {
         shared.queued_inputs.store(0, Ordering::Release);
 
         let room = MAX_INPUT_QUEUE_BYTES - queued;
-        let refused = write_pty(&mut writer, &shared, None, vec![b'z'; room + 1]);
+        let refused = write_pty(
+            &mut writer,
+            &shared,
+            None,
+            vec![b'z'; room + 1],
+            Report::default(),
+        );
         assert_eq!(
             refused.expect_err("one byte too many").kind(),
             std::io::ErrorKind::WouldBlock
         );
-        write_pty(&mut writer, &shared, None, vec![b'a'; room]).expect("the paste fits");
+        write_pty(
+            &mut writer,
+            &shared,
+            None,
+            vec![b'a'; room],
+            Report::default(),
+        )
+        .expect("the paste fits");
         assert_eq!(rx.try_iter().count(), 1);
 
         shared.input_queued_bytes.store(0, Ordering::Release);
         shared.queued_inputs.store(0, Ordering::Release);
         drop(rx);
-        let closed =
-            write_pty(&mut writer, &shared, None, vec![b'z']).expect_err("no writer is left");
+        let closed = write_pty(&mut writer, &shared, None, vec![b'z'], Report::default())
+            .expect_err("no writer is left");
         assert_eq!(closed.kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(shared.input_queued_bytes.load(Ordering::Acquire), 0);
         assert_eq!(shared.queued_inputs.load(Ordering::Acquire), 0);
@@ -5402,7 +5515,12 @@ pub(crate) mod tests {
 
     fn deliver(session: &mut Session, bytes: &[u8], origin: InputOrigin) {
         let (reply, accepted) = sync_channel(1);
-        session.handle(Command::Input(bytes.to_vec(), origin, reply));
+        session.handle(Command::Input(
+            bytes.to_vec(),
+            origin,
+            Aim::default(),
+            reply,
+        ));
         assert_eq!(accepted.recv().expect("reply"), Ok(bytes.len()));
     }
 

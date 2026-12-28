@@ -972,6 +972,11 @@ pub struct KeyInCall {
 pub struct SurfaceAttachment {
     pub session: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "For a terminal of another host: the program shown when the input was typed, as the facts of its data stream give it. When another program has replaced it, the input is refused with reason program_replaced"
+    )]
+    pub remote_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1100,6 +1105,7 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[super::terminal::LOST_ON_ITS_WAY, super::terminal::PROGRAM_HAS_ENDED],
         params: ClientKeyParams,
         result: KeyResult,
         examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true, "written": true, "owner": "client:9f1c"})],
@@ -1115,6 +1121,7 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[super::terminal::LOST_ON_ITS_WAY, super::terminal::PROGRAM_HAS_ENDED],
         params: ClientKeysParams,
         result: KeysResult,
         examples: [({"workspace_id": 1, "surface_id": 3, "keys": [{"key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}}, {"key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "release"}, "with_its_press": true}]} => {"answers": [{"written": true}, {}], "clock_ms": 81250})],

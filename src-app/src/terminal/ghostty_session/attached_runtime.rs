@@ -161,6 +161,7 @@ impl QueuedKey {
                 params.surface_id,
                 params.window_id,
                 params.option_as_meta,
+                key.typed.typed_for,
             )
         };
         target(self) == target(other)
@@ -182,8 +183,8 @@ enum KeyInRun {
 enum ControlRequest {
     Key(Box<TypedKey>, Instant),
     Keys(VecDeque<QueuedKey>),
-    Surface(EventParams, BottomReturn, Instant),
-    Input(Vec<u8>, InputOrigin, Instant),
+    Surface(EventParams, BottomReturn, Instant, Option<u64>),
+    Input(Vec<u8>, InputOrigin, Instant, Option<u64>),
     BindRuntime(Option<&'static str>),
     Resize(ResizeCause),
     Appearance(paneflow_host::SessionAppearance),
@@ -235,7 +236,7 @@ impl ControlRequest {
         match self {
             Self::Key(key, _) => pressed(&key.params),
             Self::Surface(params, ..) => pasted(params),
-            Self::Input(_, origin, _) => *origin == InputOrigin::Typed,
+            Self::Input(_, origin, ..) => *origin == InputOrigin::Typed,
             _ => false,
         }
     }
@@ -250,8 +251,8 @@ impl ControlRequest {
 
     fn queued_at(&self) -> Option<Instant> {
         match self {
-            Self::Surface(_, _, queued)
-            | Self::Input(_, _, queued)
+            Self::Surface(_, _, queued, _)
+            | Self::Input(_, _, queued, _)
             | Self::Claim(queued)
             | Self::Touch(queued) => Some(*queued),
             _ => None,
@@ -727,16 +728,22 @@ impl ControlLink {
     }
 
     fn send_input(&self, inner: &SessionInner, bytes: &[u8]) {
-        self.send_input_from(inner, bytes, InputOrigin::Typed);
+        self.send_input_from(inner, bytes, InputOrigin::Typed, None);
     }
 
-    fn send_input_from(&self, inner: &SessionInner, bytes: &[u8], origin: InputOrigin) {
+    fn send_input_from(
+        &self,
+        inner: &SessionInner,
+        bytes: &[u8],
+        origin: InputOrigin,
+        typed_for: Option<u64>,
+    ) {
         if bytes.is_empty() {
             return;
         }
         self.enqueue_input(
             inner,
-            ControlRequest::Input(bytes.to_vec(), origin, Instant::now()),
+            ControlRequest::Input(bytes.to_vec(), origin, Instant::now(), typed_for),
         );
     }
 
@@ -761,15 +768,18 @@ impl ControlLink {
         release_queued_input_bytes(inner, bytes);
         match message {
             RuntimeMessage::Input(bytes) => self.send_input(inner, &bytes),
+            RuntimeMessage::InputFor(shown, bytes) => {
+                self.send_input_from(inner, &bytes, InputOrigin::Typed, Some(shown));
+            }
             RuntimeMessage::ProgramInput(bytes) => {
-                self.send_input_from(inner, &bytes, InputOrigin::Program);
+                self.send_input_from(inner, &bytes, InputOrigin::Program, None);
             }
             RuntimeMessage::KeyInput(key) => {
                 self.enqueue_input(inner, ControlRequest::Key(key, Instant::now()));
             }
-            RuntimeMessage::Surface(params, bottom_return) => self.enqueue_input(
+            RuntimeMessage::Surface(params, bottom_return, typed_for) => self.enqueue_input(
                 inner,
-                ControlRequest::Surface(*params, bottom_return, Instant::now()),
+                ControlRequest::Surface(*params, bottom_return, Instant::now(), typed_for),
             ),
             _ => {}
         }
@@ -1262,10 +1272,14 @@ impl HostControl {
         self.client = None;
     }
 
-    fn surface_attachment(&self) -> paneflow_api::methods::host::SurfaceAttachment {
+    fn surface_attachment(
+        &self,
+        typed_for: Option<u64>,
+    ) -> paneflow_api::methods::host::SurfaceAttachment {
         paneflow_api::methods::host::SurfaceAttachment {
             session: self.attachment.session.to_string(),
             generation: self.attachment.generation.get(),
+            remote_generation: typed_for,
         }
     }
 
@@ -1516,7 +1530,7 @@ impl HostControl {
             self.return_to_bottom(inner, typed_after);
             return;
         }
-        let attachment = self.surface_attachment();
+        let attachment = self.surface_attachment(run[0].key.typed.typed_for);
         let one_key_per_call = self.keys_per_call() == 1;
         let mut clock = self.server_clock;
         let Some(client) = self.lane(inner, link) else {
@@ -1699,8 +1713,9 @@ impl HostControl {
         mut params: EventParams,
         bottom_return: BottomReturn,
         queued: Instant,
+        typed_for: Option<u64>,
     ) {
-        params.attachment = Some(self.surface_attachment());
+        params.attachment = Some(self.surface_attachment(typed_for));
         let pasted = pasted(&params);
         let answer = loop {
             let Some(client) = self.lane(inner, link) else {
@@ -1759,6 +1774,7 @@ impl HostControl {
         bytes: &[u8],
         origin: InputOrigin,
         queued: Instant,
+        typed_for: Option<u64>,
     ) {
         if bytes.is_empty() {
             return;
@@ -1769,7 +1785,7 @@ impl HostControl {
             self.lose_unsent(inner, link, "host", queued, typed, &TYPING_LOST);
             return;
         };
-        match client.input_from(&session, generation, bytes, origin) {
+        match client.input_aimed(&session, generation, bytes, origin, typed_for) {
             Ok(_) if typed => input_delivered(inner),
             Ok(_) => {}
             Err(error) => {
@@ -1777,7 +1793,9 @@ impl HostControl {
                     lock_typing_gap(inner).open(queued, false);
                 }
                 refuse_after_call(inner, "host", &error, typed, &TYPING_LOST);
-                self.note_failure(&error);
+                if !error.names_a_replaced_program() {
+                    self.note_failure(&error);
+                }
             }
         }
     }
@@ -1943,12 +1961,12 @@ impl HostControl {
             self.claim(link, inner, matches!(request, ControlRequest::Claim(_)));
         }
         match request {
-            ControlRequest::Input(bytes, origin, queued) => {
-                self.send_input(inner, link, &bytes, origin, queued);
+            ControlRequest::Input(bytes, origin, queued, typed_for) => {
+                self.send_input(inner, link, &bytes, origin, queued, typed_for);
             }
             ControlRequest::Key(..) | ControlRequest::Keys(_) => {}
-            ControlRequest::Surface(params, bottom_return, queued) => {
-                self.send_surface_event(inner, link, params, bottom_return, queued);
+            ControlRequest::Surface(params, bottom_return, queued, typed_for) => {
+                self.send_surface_event(inner, link, params, bottom_return, queued, typed_for);
             }
             ControlRequest::BindRuntime(runtime_id) => {
                 self.bind_runtime(link, runtime_id);
@@ -2296,6 +2314,7 @@ pub(super) fn run_attached_runtime(
                 if matches!(
                     &message,
                     RuntimeMessage::Input(_)
+                        | RuntimeMessage::InputFor(..)
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
                         | RuntimeMessage::Surface(..)
@@ -2412,6 +2431,7 @@ pub(super) fn run_attached_runtime(
                 facts,
                 asked_for_at,
             })) => {
+                inner.shows_the_remote_generation(facts.remote_generation);
                 if let Some(lost) = facts.lost_inputs {
                     start_from_lost_inputs(&inner, lost);
                 }
@@ -2465,7 +2485,7 @@ pub(super) fn run_attached_runtime(
                 }
             }
             Ok(Some(message)) if message.queued_input_bytes().is_some() => {
-                if let RuntimeMessage::Surface(params, _) = &message
+                if let RuntimeMessage::Surface(params, ..) = &message
                     && let SurfaceEvent::Paste { text, .. } = &params.event
                 {
                     paste_trace.note_paste(text.len());
@@ -3911,6 +3931,8 @@ paneflow.bind('y','broken')
         lose_answers: std::sync::atomic::AtomicBool,
         full_input_queue: std::sync::atomic::AtomicBool,
         hold_own: std::sync::atomic::AtomicBool,
+        program_replaced: std::sync::atomic::AtomicBool,
+        meant_for: Mutex<Vec<(String, serde_json::Value)>>,
         held: Mutex<Option<serde_json::Value>>,
         owns: std::sync::atomic::AtomicUsize,
         resizes: std::sync::atomic::AtomicUsize,
@@ -3978,6 +4000,25 @@ paneflow.bind('y','broken')
                 self.sent.asked.fetch_add(1, Ordering::Relaxed);
             }
             if self.swallow.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if matches!(method, "client.keys" | "session.input" | "surface.event")
+                && self.sent.program_replaced.load(Ordering::Acquire)
+                && let Some(request) = &request
+            {
+                let asked = &request["payload"];
+                let meant_for = match method {
+                    "session.input" => &asked["remote_generation"],
+                    _ => &asked["attachment"]["remote_generation"],
+                };
+                let seen = (method.to_owned(), meant_for.clone());
+                self.sent.meant_for.lock().unwrap().push(seen);
+                self.sent.answer(&serde_json::json!({
+                    "type": "response",
+                    "id": request["id"],
+                    "error": {"code": "conflict", "message": "the program has ended",
+                              "data": {"reason": "program_replaced"}},
+                }));
                 return Ok(());
             }
             if matches!(method, "client.key" | "client.keys")
@@ -4935,8 +4976,69 @@ paneflow.bind('y','broken')
         link.stop.store(true, Ordering::Release);
     }
 
+    #[test]
+    fn input_names_the_program_shown_when_it_was_typed_and_its_refusal_is_shown() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let control = ControlLink::spawn(
+            &tapped.attachment,
+            Arc::clone(&link),
+            Arc::clone(&pane.inner),
+            &RuntimeTimings::default(),
+        )
+        .expect("the control thread");
+        tapped.sent.program_replaced.store(true, Ordering::Release);
+        let paste: EventParams = serde_json::from_value(serde_json::json!({
+            "workspace_id": 1, "surface_id": 1,
+            "event": {"type": "paste", "payload": {"text": "pasted"}}
+        }))
+        .unwrap();
+        type Typing<'a> = &'a dyn Fn() -> GhosttyInputSendResult;
+        let typings: [(&str, &str, Typing<'_>); 3] = [
+            ("client.keys", TYPING_LOST.not_sent, &|| {
+                pane.write_key(pane.type_key(key("a", "", "press")))
+            }),
+            ("session.input", TYPING_LOST.not_sent, &|| {
+                pane.write(b"b".to_vec())
+            }),
+            ("surface.event", PASTE_LOST.not_sent, &|| {
+                pane.write_surface_event(paste.clone(), BottomReturn::NotNeeded)
+            }),
+        ];
+        for (method, notice, typing) in typings {
+            pane.inner.shows_the_remote_generation(Some(4));
+            assert!(typing().is_sent(), "{method}");
+            pane.inner.shows_the_remote_generation(Some(5));
+            for message in pane.inner.mailbox.drain() {
+                control.send_queued_input(&pane.inner, message);
+            }
+            eventually("the refusal was never shown", || {
+                take_events(&mut state, &mut events);
+                !state.pending_host_notices.is_empty()
+            });
+            assert_eq!(state.pending_host_notices, [notice], "{method}");
+            state.pending_host_notices.clear();
+            lock_losses_shown(&pane.inner).clear();
+            lock_typing_gap(&pane.inner).close();
+            let meant_for = std::mem::take(&mut *tapped.sent.meant_for.lock().unwrap());
+            assert_eq!(meant_for, [(method.to_owned(), serde_json::json!(4))]);
+        }
+        link.stop.store(true, Ordering::Release);
+    }
+
     fn typed(text: &str) -> ControlRequest {
-        ControlRequest::Input(text.as_bytes().to_vec(), InputOrigin::Typed, Instant::now())
+        ControlRequest::Input(
+            text.as_bytes().to_vec(),
+            InputOrigin::Typed,
+            Instant::now(),
+            None,
+        )
     }
 
     #[test]
@@ -9143,6 +9245,7 @@ paneflow.bind('y','broken')
                 cwd: Some("/set".into()),
                 progress: progress(40, Duration::ZERO),
                 lost_inputs: None,
+                remote_generation: None,
             }),
             ShownFacts::of("set", "/set", Some(40))
         );

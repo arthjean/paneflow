@@ -292,7 +292,7 @@ pub(crate) fn deliver_text(
         } else {
             text.to_string()
         };
-        pasted_into = Some(host.paste_from(target, body.into_bytes())?);
+        pasted_into = Some(host.paste_from(target, body.into_bytes(), submit)?);
     }
     let submit_mode = match (submit, pasted_into.filter(|_| paste)) {
         (false, _) => Value::Null,
@@ -645,6 +645,7 @@ fn answer(
             let target = WriteTarget {
                 session: &session,
                 generation,
+                remote_generation: None,
             };
             host.input_from(target, bytes, InputOrigin::Program)?;
             Ok(json!({"sent": true}))
@@ -678,6 +679,7 @@ fn answer(
                 WriteTarget {
                     session: &session,
                     generation,
+                    remote_generation: None,
                 },
                 text,
                 paste_param,

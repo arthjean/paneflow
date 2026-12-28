@@ -80,6 +80,31 @@ impl InheritedSandbox {
 pub struct WriteTarget<'a> {
     pub session: &'a SessionId,
     pub generation: Option<SessionGeneration>,
+    pub remote_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputAnswer {
+    WhenQueued,
+    WhenQueuedAfterAnyLoss,
+    WhenArrived,
+    WhenArrivedAsTheLastWrite,
+}
+
+impl InputAnswer {
+    pub(super) fn to(origin: InputOrigin) -> Self {
+        match origin {
+            InputOrigin::Typed => Self::WhenQueued,
+            InputOrigin::Program => Self::WhenArrived,
+        }
+    }
+
+    pub(super) fn to_the_last(origin: InputOrigin) -> Self {
+        match origin {
+            InputOrigin::Typed => Self::WhenQueued,
+            InputOrigin::Program => Self::WhenArrivedAsTheLastWrite,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

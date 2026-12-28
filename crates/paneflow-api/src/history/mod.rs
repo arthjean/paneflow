@@ -1,3 +1,4 @@
+mod aimed_input;
 mod announcements;
 mod answered_pings;
 mod apple_diagnostics;
@@ -60,7 +61,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = pending_launches::REVISION;
+pub const API_REVISION: u32 = aimed_input::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -344,6 +345,7 @@ impl History {
                 apple_diagnostics::revision(),
                 viewer_open::revision(),
                 pending_launches::revision(),
+                aimed_input::revision(),
             ],
         }
     }

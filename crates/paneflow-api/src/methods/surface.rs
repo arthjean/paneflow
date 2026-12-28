@@ -521,6 +521,7 @@ method! {
         reply: Reply::Ready,
         capabilities: true,
         ordered: true,
+        notes: &[super::terminal::LOST_ON_ITS_WAY],
         params: SendTextParams,
         result: SentText,
         examples: [({"surface_id": 7, "text": "cargo test"} => {
@@ -544,6 +545,11 @@ pub struct EventParams {
     pub surface_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<super::host::SurfaceAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "For a surface that is not a terminal: the run this event is meant for, as surface.describe gave it. A later program refuses it with reason program_replaced"
+    )]
+    pub run: Option<String>,
     pub event: SurfaceEvent,
 }
 
@@ -671,6 +677,8 @@ method! {
         reply: Reply::Ready,
         ordered: true,
         notes: &[
+            super::terminal::LOST_ON_ITS_WAY,
+            super::terminal::PROGRAM_HAS_ENDED,
             "The server keeps the selection of each client. A left press, motion with left held, then a release select text when the program does not listen to the mouse, or whenever shift is held. A double click selects a word, a triple click a line, and alt during the drag a rectangle.",
             "The release sends terminal.selection_copied to this client alone, in a surface_event. A click that selects nothing on a link sends terminal.url_clicked instead. The server opens no link and touches no clipboard.",
             "sent is false when nothing went to the program, as for a selection.",

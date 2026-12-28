@@ -136,6 +136,7 @@ impl PendingTerminalInput {
     ) -> EventParams {
         EventParams {
             attachment: None,
+            run: None,
             workspace_id,
             surface_id,
             event: SurfaceEvent::Paste {
@@ -1404,6 +1405,7 @@ mod tests {
     fn test_mouse_input(action: MouseAction) -> EventParams {
         EventParams {
             attachment: None,
+            run: None,
             workspace_id: 1,
             surface_id: 2,
             event: SurfaceEvent::Mouse {
@@ -1421,6 +1423,7 @@ mod tests {
     fn test_focus_input() -> EventParams {
         EventParams {
             attachment: None,
+            run: None,
             workspace_id: 1,
             surface_id: 2,
             event: SurfaceEvent::Focus {

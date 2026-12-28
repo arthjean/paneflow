@@ -2112,6 +2112,57 @@ fn a_session_taken_back_while_its_files_are_deleted_comes_back_from_its_copy() {
 }
 
 #[test]
+fn input_for_a_terminal_that_waits_for_the_disk_is_refused_at_once_and_never_typed_later() {
+    let home = tempfile::tempdir().unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("not-yet"), IMPATIENT_WITH_THE_DISK).unwrap();
+    let release = slow_disk(&host, || {});
+    let started = host.create(shell_request(80, 24)).unwrap();
+    waits_for_the_disk(&started);
+    let session = started.manifest.session;
+    let target = || WriteTarget {
+        session: &session,
+        generation: None,
+        remote_generation: None,
+    };
+    let command = || b"echo too-early\r".to_vec();
+    let refused = [
+        host.input_from(target(), command(), InputOrigin::Typed)
+            .err(),
+        host.input_answered(
+            target(),
+            command(),
+            InputOrigin::Typed,
+            InputAnswer::WhenArrived,
+        )
+        .err(),
+        host.paste_from(target(), command(), true).err(),
+    ];
+    for refusal in refused {
+        assert!(
+            matches!(refusal, Some(HostError::LaunchPending(_))),
+            "{refusal:?}"
+        );
+    }
+    release.send(()).unwrap();
+    assert!(wait_until(PATIENCE, || host
+        .inspect(&session)
+        .unwrap()
+        .live));
+    let written = host.input_answered(
+        target(),
+        b"echo in-time\r".to_vec(),
+        InputOrigin::Typed,
+        InputAnswer::WhenArrived,
+    );
+    written.unwrap();
+    let screen = || host.text(&session).unwrap().text;
+    assert!(wait_until(PATIENCE, || screen().contains("in-time")));
+    assert!(!screen().contains("too-early"));
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
 fn a_session_made_again_under_an_old_name_inherits_nothing_and_loses_nothing() {
     let home = tempfile::tempdir().unwrap();
     let host =

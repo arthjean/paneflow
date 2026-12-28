@@ -606,6 +606,7 @@ impl TerminalView {
         let (workspace_id, surface_id) = self.server_address();
         self.terminal.write_surface_event(EventParams {
             attachment: None,
+            run: None,
             workspace_id,
             surface_id,
             event,

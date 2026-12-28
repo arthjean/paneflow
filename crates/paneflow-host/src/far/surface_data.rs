@@ -146,6 +146,9 @@ fn connect(
     let link = machine
         .surface_clients
         .link(machine, &stream.client_id, workspace, host)?;
+    if let Some(run) = machine.learn_run(surface) {
+        machine.runs.shows(surface, &stream.client_id, run);
+    }
     let ticket = link
         .call(
             "data.connect",

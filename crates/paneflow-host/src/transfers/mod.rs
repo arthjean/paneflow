@@ -845,6 +845,7 @@ fn paste(
             WriteTarget {
                 session: &target.session,
                 generation: Some(target.generation),
+                remote_generation: None,
             },
             vec![Part::Paste(text)],
             asker.origin,

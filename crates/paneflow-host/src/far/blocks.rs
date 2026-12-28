@@ -185,13 +185,25 @@ impl SessionHost {
             ));
         }
         let machine = self.machine_for_block(&saved)?;
-        let described = saved.describe(&machine)?;
+        let described = saved.describe(&machine).map_err(|error| {
+            if error.code == ERR_NOT_FOUND {
+                FarError::new(
+                    ERR_SURFACE_GONE,
+                    format!("this surface was closed on {}", machine.label),
+                )
+            } else {
+                error
+            }
+        })?;
         if !described.surface.live {
             return Err(FarError::unreachable(
                 "the other server has not started the saved surface",
             ));
         }
         machine.live_blocks.fetch_add(1, Ordering::AcqRel);
+        if let Some(run) = described.run {
+            machine.runs.learned(saved.surface, run);
+        }
         let block = FarBlock {
             machine,
             surface: saved.surface,

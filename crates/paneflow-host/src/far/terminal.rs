@@ -12,6 +12,7 @@ use crate::data_stream::parse_message;
 use crate::host::CellSize;
 
 const MAX_TYPED_WAITING: usize = 1024 * 1024;
+const TYPED_AT_ONCE: usize = 32 * 1024;
 const LOST_CONNECTION_EXIT: u32 = 1;
 
 pub(crate) struct FarPty(pub(crate) Arc<Far>);
@@ -101,6 +102,10 @@ impl Far {
             .filter(|loss| loss.program == typed.program && typed.at <= loss.found_at)
         {
             let tell = typed.by_the_user && !std::mem::replace(&mut loss.told, true);
+            let connected = far.machine.is_connected();
+            for report in &typed.reports {
+                outbox.gap.opens_for(report, Instant::now(), connected);
+            }
             drop(outbox);
             if tell {
                 far.tell_lost_input();
@@ -109,9 +114,13 @@ impl Far {
         }
         outbox.typed += typed.bytes.len();
         match outbox.tasks.back_mut() {
-            Some(Task::Input(waiting)) if waiting.program == typed.program => {
+            Some(Task::Input(waiting))
+                if waiting.program == typed.program
+                    && waiting.bytes.len() + typed.bytes.len() <= TYPED_AT_ONCE =>
+            {
                 waiting.bytes.extend_from_slice(&typed.bytes);
                 waiting.by_the_user |= typed.by_the_user;
+                waiting.reports.extend(typed.reports);
             }
             _ => outbox.tasks.push_back(Task::Input(typed)),
         }
@@ -164,13 +173,7 @@ impl FarReader {
 
     fn lose(&mut self) {
         if !lock(&self.far.outbox).ending {
-            let label: String = self
-                .far
-                .machine
-                .label
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect();
+            let label = self.far.label();
             self.ready.extend(
                 format!("\r\n\x1b[0mThe remote terminal on {label} could not be recovered.\r\n")
                     .bytes(),
@@ -222,9 +225,16 @@ impl FarReader {
         let mut reopen = fresh_screen;
         loop {
             let now = Instant::now();
-            if link.is_closed() || lock(&far.outbox).ending {
+            let (ending, input_waits) = {
+                let outbox = lock(&far.outbox);
+                (outbox.ending, outbox.sending || outbox.typed > 0)
+            };
+            if link.is_closed() || ending {
                 far.report_outage(None, false);
                 return false;
+            }
+            if input_waits && !far.machine.questions.went_unanswered() {
+                link.retry_within(super::RECONNECT_FIRST);
             }
             reopen |= now >= until;
             if link.is_connected() && now >= next {

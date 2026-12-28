@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::agent::AgentEvent;
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
-    Acquaintance, CellSize, CreateSession, HostError, PEER_LAUNCH_SETTLE_DEADLINE, Placement,
-    ResumeRequest, SessionAppearance, SessionHost, ShutdownReport, WriteTarget,
+    Acquaintance, CellSize, CreateSession, HostError, InputAnswer, PEER_LAUNCH_SETTLE_DEADLINE,
+    Placement, ResumeRequest, SessionAppearance, SessionHost, ShutdownReport, WriteTarget,
 };
 use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
@@ -35,6 +35,7 @@ use paneflow_api::methods::host::PeerClassifyParams;
 use paneflow_api::methods::program_records::{
     ProgramRecordsResult, ResumeRecordRow, ResumeRecordsResult,
 };
+use paneflow_api::methods::terminal::{INPUT_AFTER_A_LOSS, INPUT_UNCONFIRMED, PROGRAM_REPLACED};
 use paneflow_api::{Decision, Principal, Refusal};
 use paneflow_peer::{Membership, PeerRead};
 
@@ -1231,6 +1232,27 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                 HostError::Runtime(RuntimeError::OutputEvicted { .. }) => ERR_OUTPUT_EVICTED,
                 HostError::Runtime(RuntimeError::Deadline(_)) => ERR_DEADLINE,
                 HostError::Durability(_) => protocol::ERR_DURABILITY,
+                HostError::Runtime(
+                    RuntimeError::InputUnconfirmed(_)
+                    | RuntimeError::InputAfterALoss(_)
+                    | RuntimeError::InputAfterTheLossOfAnother(_)
+                    | RuntimeError::ProgramReplaced(_),
+                ) => {
+                    let reason = match &error {
+                        HostError::Runtime(RuntimeError::InputUnconfirmed(_)) => INPUT_UNCONFIRMED,
+                        HostError::Runtime(
+                            RuntimeError::InputAfterALoss(_)
+                            | RuntimeError::InputAfterTheLossOfAnother(_),
+                        ) => INPUT_AFTER_A_LOSS,
+                        _ => PROGRAM_REPLACED,
+                    };
+                    return error_envelope(
+                        id,
+                        protocol::ERR_CONFLICT,
+                        error.to_string(),
+                        Some(json!({"reason": reason})),
+                    );
+                }
                 HostError::Runtime(_) | HostError::Storage(_) => ERR_INTERNAL,
                 HostError::ResumeRefused(refusal) => {
                     return error_envelope(
@@ -1517,8 +1539,14 @@ fn dispatch(
             let target = WriteTarget {
                 session: &session,
                 generation,
+                remote_generation: param_u64(params, "remote_generation")?,
             };
-            let accepted = host.input_from(target, bytes, origin)?;
+            let answer = if attaches {
+                InputAnswer::WhenQueued
+            } else {
+                InputAnswer::WhenQueuedAfterAnyLoss
+            };
+            let accepted = host.input_answered(target, bytes, origin, answer)?;
             Ok(json!({"accepted_bytes": accepted}))
         }
         "session.runtime.bind" => {
@@ -2919,6 +2947,7 @@ pub(crate) mod tests {
         let target = WriteTarget {
             session: &session,
             generation: Some(generation),
+            remote_generation: None,
         };
         crate::control::deliver_text(&host, target, " ", None, false, false).unwrap();
         assert_eq!(

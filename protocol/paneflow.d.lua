@@ -3275,6 +3275,7 @@ paneflow.surface.announcements = function(params) end
 ---@class paneflow.surface.call.params
 ---@field args? table Checked against the input_schema of the method
 ---@field method string Name of a method of the surface's type, such as send_text
+---@field run? string The run this call is meant for, as surface.describe gave it. When the surface runs a later program, the call is refused with reason program_replaced and nothing runs
 ---@field surface_id integer
 
 ---@class paneflow.surface.call.result
@@ -3339,6 +3340,7 @@ paneflow.surface.create = function(params) end
 
 ---@class paneflow.surface.describe.result
 ---@field api table
+---@field run? string
 ---@field surface table
 
 ---Describe one surface: where it is, its type, and the methods and events it has.
@@ -3385,6 +3387,7 @@ paneflow.surface.disown = function(params) end
 ---@class paneflow.surface.event.params
 ---@field attachment? table
 ---@field event table
+---@field run? string For a surface that is not a terminal: the run this event is meant for, as surface.describe gave it. A later program refuses it with reason program_replaced
 ---@field surface_id integer
 ---@field workspace_id integer
 

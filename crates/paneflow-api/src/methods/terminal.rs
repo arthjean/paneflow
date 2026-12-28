@@ -11,6 +11,8 @@ pub const MAX_CHUNK_BYTES: usize = 0xF_0000;
 pub const DEFAULT_CHUNK_BYTES: usize = 48 * 1024;
 pub const MAX_ANCESTORS: usize = 16;
 
+pub(super) const PROGRAM_HAS_ENDED: &str = "Input that names the program it is meant for, and a call or an event for a surface of another host, is refused with code conflict and reason program_replaced once that program has ended. Nothing was sent. Each client is told once: its next input goes to the program that runs now.";
+pub(super) const LOST_ON_ITS_WAY: &str = "For a terminal of another host, the answer waits until that host has the input. When the link is cut first, the call fails with code conflict and reason input_unconfirmed: the input may have arrived and is not sent again. When what was lost did not end with Enter, the pieces that the same caller sends next are refused with reason input_after_a_loss, up to the one that ends with Enter and for 5 seconds at most once the connection is back, so that the end of a command never runs alone. A refusal never makes that wait longer. A caller that connected after the loss may be the same program, so it is refused within the same limit, unless it is known to run in another pane or on another device. For it, trying again is safe.";
 const TARGET: &str = "Name the terminal with session, or with workspace_id and surface_id.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -414,6 +416,11 @@ pub struct InputParams {
     pub parts: Vec<InputPart>,
 }
 
+pub const INPUT_UNCONFIRMED: &str = "input_unconfirmed";
+pub const REFUSED_AFTER_A_LOSS_S: u64 = 5;
+pub const INPUT_AFTER_A_LOSS: &str = "input_after_a_loss";
+pub const PROGRAM_REPLACED: &str = "program_replaced";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InputResult {
     #[schemars(description = "Bytes the program receives for the whole list")]
@@ -432,6 +439,7 @@ method! {
         notes: &[
             TARGET,
             "One part that is wrong refuses the whole list with bad_request, and nothing is sent.",
+            LOST_ON_ITS_WAY,
         ],
         params: InputParams,
         result: InputResult,

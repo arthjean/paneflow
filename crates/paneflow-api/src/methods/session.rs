@@ -386,6 +386,11 @@ pub struct InputParams {
     pub origin: Option<String>,
     pub scope: Option<WriteScope>,
     pub scope_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "For a terminal of another host: the program shown when the bytes were typed, as the facts of its data stream give it. When another program has replaced it, the bytes are refused with reason program_replaced"
+    )]
+    pub remote_generation: Option<u64>,
 }
 
 method! {
@@ -397,6 +402,9 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
+        notes: &[
+            "For a terminal of another host, the answer comes once the bytes are queued. When they are lost on their way, the next call of the same caller, unless it is a window, is refused with code conflict and reason input_after_a_loss. So are the pieces that follow it, up to one that ends with Enter and for 5 seconds at most once the connection is back. A caller that connected after the loss may be the same program, so it is refused within the same limit, unless it is known to run in another pane or on another device. For it, trying again is safe.",
+        ],
         params: InputParams,
         result: Fields,
         examples: [({"session": "123e4567-e89b-42d3-a456-426614174000", "data": "bHMK"} => {"accepted_bytes": 3})],

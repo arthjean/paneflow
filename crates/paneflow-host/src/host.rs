@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::agent::{AgentBus, AgentEvent, AgentSnapshotEntry, AgentSubscription, TerminalSignals};
 use crate::bootstrap::{OwnerLock, OwnerLockError};
+use crate::far::receipt::{self, Report};
 use crate::manifest::{
     HostedSessionRuntime, MANIFEST_SCHEMA_VERSION, ManifestError, SessionLaunch, SessionLifecycle,
     SessionManifest, now_ms, read_manifest, write_atomically,
@@ -24,8 +25,8 @@ use crate::persistence::{
 };
 use crate::protocol::{HOST_PROTOCOL_VERSION, HostIdentity, InputOrigin, local_engine_identity};
 use crate::runtime::{
-    Checkpoint, CompletedRecord, LaunchCancel, LaunchGate, LaunchWait, OutputSlice, RuntimeError,
-    RuntimeNotice, RuntimeObserver, SessionRuntime, SpawnSpec, StopReport,
+    Aim, Checkpoint, CompletedRecord, LaunchCancel, LaunchGate, LaunchWait, OutputSlice,
+    RuntimeError, RuntimeNotice, RuntimeObserver, SessionRuntime, SpawnSpec, StopReport,
 };
 use crate::timings::HostTimings;
 use paneflow_api::methods::events::TerminalSizeChange;
@@ -4310,6 +4311,42 @@ impl SessionHost {
         self.with_live_runtime(session, generation, |runtime| runtime.encode_key(input))
     }
 
+    fn with_aimed_input<T>(
+        &self,
+        target: WriteTarget<'_>,
+        answer: InputAnswer,
+        op: impl FnOnce(&Arc<SessionRuntime>, Aim) -> Result<T, RuntimeError>,
+    ) -> Result<T, HostError> {
+        let (report, arrival) = match answer {
+            InputAnswer::WhenQueued => (Report::default(), None),
+            InputAnswer::WhenQueuedAfterAnyLoss => (Report::with_the_next_input(), None),
+            InputAnswer::WhenArrived | InputAnswer::WhenArrivedAsTheLastWrite => {
+                let (receipt, arrival) = receipt::pair();
+                (Report::to(receipt), Some(arrival))
+            }
+        };
+        let aim = Aim {
+            remote_generation: target.remote_generation,
+            report,
+        };
+        let done = self.with_writable_runtime(target, |runtime| op(runtime, aim))?;
+        let let_others_go_on = || {
+            if answer == InputAnswer::WhenArrivedAsTheLastWrite
+                && let Some(hold) = paneflow_wire::OrderHold::current()
+            {
+                hold.release();
+            }
+            paneflow_wire::step_aside();
+        };
+        if arrival.is_none_or(|arrival| arrival.wait(let_others_go_on)) {
+            return Ok(done);
+        }
+        let label = self
+            .far_terminal(target.session)
+            .map_or_else(|| "the other server".to_owned(), |far| far.label());
+        Err(RuntimeError::InputUnconfirmed(label).into())
+    }
+
     pub(crate) fn surface_event(
         &self,
         target: WriteTarget<'_>,
@@ -4318,7 +4355,9 @@ impl SessionHost {
     ) -> Result<(usize, Option<paneflow_terminal_ghostty::PointerOutcome>), HostError> {
         let paste = matches!(event, crate::surface_event::Event::Paste { .. });
         let (count, outcome) =
-            self.with_writable_runtime(target, |runtime| runtime.surface_event(event))?;
+            self.with_aimed_input(target, InputAnswer::to_the_last(origin), |runtime, aim| {
+                runtime.surface_event(event, aim)
+            })?;
         if paste && count != 0 && origin == InputOrigin::Typed {
             self.settle_started_attempt(target.session);
         }
@@ -4332,7 +4371,9 @@ impl SessionHost {
         origin: InputOrigin,
     ) -> Result<usize, HostError> {
         let count = self
-            .with_writable_runtime(target, |runtime| runtime.input_parts(parts))
+            .with_aimed_input(target, InputAnswer::to_the_last(origin), |runtime, aim| {
+                runtime.input_parts(parts, aim)
+            })
             .map_err(|error| match error {
                 HostError::Runtime(RuntimeError::InputFull(reason)) => HostError::Busy(reason),
                 other => other,
@@ -4352,6 +4393,7 @@ impl SessionHost {
         let target = WriteTarget {
             session,
             generation,
+            remote_generation: None,
         };
         self.input_from(target, bytes, InputOrigin::Typed)
     }
@@ -4362,8 +4404,19 @@ impl SessionHost {
         bytes: Vec<u8>,
         origin: InputOrigin,
     ) -> Result<usize, HostError> {
-        let written =
-            self.with_writable_runtime(target, |runtime| runtime.input_from(bytes, origin))?;
+        self.input_answered(target, bytes, origin, InputAnswer::to(origin))
+    }
+
+    pub(crate) fn input_answered(
+        &self,
+        target: WriteTarget<'_>,
+        bytes: Vec<u8>,
+        origin: InputOrigin,
+        answer: InputAnswer,
+    ) -> Result<usize, HostError> {
+        let written = self.with_aimed_input(target, answer, |runtime, aim| {
+            runtime.input_aimed(bytes, origin, aim)
+        })?;
         if origin == InputOrigin::Typed {
             self.settle_started_attempt(target.session);
         }
@@ -4374,9 +4427,13 @@ impl SessionHost {
         &self,
         target: WriteTarget<'_>,
         body: Vec<u8>,
+        then_submits: bool,
     ) -> Result<std::sync::Weak<SessionRuntime>, HostError> {
-        self.with_writable_runtime(target, |runtime| {
-            runtime.input_from(body, InputOrigin::Program)?;
+        self.with_aimed_input(target, InputAnswer::WhenArrived, |runtime, mut aim| {
+            if then_submits {
+                aim.report = aim.report.of_a_whole_command();
+            }
+            runtime.input_aimed(body, InputOrigin::Program, aim)?;
             Ok(Arc::downgrade(runtime))
         })
     }
@@ -4386,11 +4443,11 @@ impl SessionHost {
         target: WriteTarget<'_>,
         pasted_into: &std::sync::Weak<SessionRuntime>,
     ) -> Result<(), HostError> {
-        self.with_writable_runtime(target, |runtime| {
+        self.with_aimed_input(target, InputAnswer::WhenArrived, |runtime, aim| {
             if !std::ptr::eq(Arc::as_ptr(runtime), pasted_into.as_ptr()) {
                 return Err(RuntimeError::NotLive);
             }
-            runtime.input_from(b"\r".to_vec(), InputOrigin::Program)?;
+            runtime.input_aimed(b"\r".to_vec(), InputOrigin::Program, aim)?;
             Ok(())
         })
     }

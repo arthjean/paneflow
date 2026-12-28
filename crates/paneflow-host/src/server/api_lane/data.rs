@@ -856,6 +856,8 @@ impl Source {
                 .map(|seen| MissedRequests::after(seen, &checkpoint.requests))
                 .unwrap_or_default();
             bytes.extend(encode(nonce, &missed_message(&missed)));
+        }
+        if self.record.catch_up.is_some() || checkpoint.remote_generation.is_some() {
             bytes.extend(encode(
                 nonce,
                 &facts_message(&CurrentFacts {
@@ -863,6 +865,7 @@ impl Source {
                         .host
                         .far_terminal(&self.record.session)
                         .map(|far| far.lost_inputs()),
+                    remote_generation: checkpoint.remote_generation,
                     ..CurrentFacts::from(&checkpoint.facts)
                 }),
             ));

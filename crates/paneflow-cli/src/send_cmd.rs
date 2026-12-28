@@ -243,7 +243,7 @@ fn send_to(
     if options.force {
         params["force"] = json!(true);
     }
-    match client.call("surface.send_text", params) {
+    match client.try_call("surface.send_text", params) {
         Ok(result) => {
             let mut result = super::reject_legacy_error(result)?;
             if should_wait_for_submit_start(&result) {
@@ -258,7 +258,17 @@ fn send_to(
             }
             Ok(result)
         }
-        Err(e) => Err(CliError::runtime(e)),
+        Err(error) => Err(not_confirmed(error)),
+    }
+}
+
+fn not_confirmed(error: IpcCallError) -> CliError {
+    match error {
+        IpcCallError::TimedOut(late) => CliError {
+            code: super::EXIT_TIMEOUT,
+            message: late,
+        },
+        error => CliError::runtime(error.to_string()),
     }
 }
 
@@ -335,13 +345,13 @@ pub fn key(
     if let Some(action) = action {
         params["action"] = json!(action);
     }
-    match client.call("surface.send_keystroke", params) {
+    match client.try_call("surface.send_keystroke", params) {
         Ok(result) => {
             let result = super::reject_legacy_error(result)?;
             super::print_json(&result)?;
             Ok(EXIT_OK)
         }
-        Err(e) => Err(CliError::runtime(e)),
+        Err(error) => Err(not_confirmed(error)),
     }
 }
 
@@ -409,6 +419,28 @@ mod tests {
                 return Ok(json!({ "sent": true }));
             }
             replies.remove(0)
+        }
+
+        fn try_call(&self, method: &str, params: Value) -> Result<Value, IpcCallError> {
+            self.call(method, params).map_err(|error| match error {
+                error if error.ends_with("(timeout)") => IpcCallError::TimedOut(error),
+                error => IpcCallError::Failed(error),
+            })
+        }
+    }
+
+    #[test]
+    fn a_send_without_an_answer_in_time_exits_as_a_timeout() {
+        for keystroke in [false, true] {
+            let late = "the Paneflow server did not answer within 30000 ms (timeout)";
+            let fake = ScriptedTransport::new(vec![Err(late.to_owned())]);
+            let sent = if keystroke {
+                key(&fake, "12", "a", Reach::OwnWorkspaceFirst, None, None)
+            } else {
+                send(&fake, "12", "hi", opts(false, false, false), None)
+            };
+            let error = sent.unwrap_err();
+            assert_eq!(error.code, crate::EXIT_TIMEOUT, "{}", error.message);
         }
     }
 

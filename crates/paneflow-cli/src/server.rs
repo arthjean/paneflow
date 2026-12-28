@@ -842,6 +842,15 @@ pub(super) fn cli_error(error: &LinkError) -> CliError {
     }
 }
 
+fn not_yet_confirmed(method: &str, mut error: LinkError) -> LinkError {
+    if error.code == TIMED_OUT && paneflow_api::methods::config::INPUT_METHODS.contains(&method) {
+        error.message.push_str(
+            ". What you sent may have arrived or may still arrive: check the terminal before you send it again",
+        );
+    }
+    error
+}
+
 fn deadline_of(method: &str, params: &Value) -> Duration {
     if let Some(timeout) = CONTROL_TIMEOUT.get() {
         return *timeout;
@@ -871,7 +880,9 @@ impl Server {
             );
         }
         let deadline = deadline_of(method, &params);
-        self.link.call(method, params, deadline)
+        self.link
+            .call(method, params, deadline)
+            .map_err(|error| not_yet_confirmed(method, error))
     }
 
     pub(super) fn call(&self, method: &str, params: Value) -> Result<Value, CliError> {
@@ -1060,6 +1071,27 @@ mod tests {
             assert!(prompt.contains("ends everything"));
             assert!(prompt.contains("Only programs that report Program Resume"));
         }
+    }
+
+    #[test]
+    fn input_without_an_answer_in_time_is_never_said_lost() {
+        let late = |method| {
+            not_yet_confirmed(
+                method,
+                LinkError::of_response(&json!({"code": TIMED_OUT, "message": "no answer"})),
+            )
+        };
+        let error = cli_error(&late("terminal.input"));
+        assert_eq!(error.code, EXIT_TIMEOUT);
+        assert!(
+            error.message.contains("may still arrive"),
+            "{}",
+            error.message
+        );
+        assert!(!late("surface.status").message.contains("may still arrive"));
+        let long = json!({"text": "x".repeat(1 << 20)});
+        let bound_of_the_server = Duration::from_secs(20 + 20 + 32);
+        assert!(deadline_of("surface.send_text", &long) > bound_of_the_server);
     }
 
     #[test]

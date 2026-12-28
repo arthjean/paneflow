@@ -1148,6 +1148,47 @@ fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
 }
 
 #[test]
+fn a_link_in_a_long_pause_is_tried_as_soon_as_asked_and_a_longer_wait_changes_nothing() {
+    use paneflow_wire::link::{Link, LinkEvent, LinkHello, ReconnectBackoff};
+    let hour = Duration::from_secs(3600);
+    let server = serve_api(ControlLimits::default(), test_history());
+    let (heard, events) = std::sync::mpsc::channel();
+    let link = Link::open_with_backoff(
+        server.path(),
+        LinkHello::new("app", "test", "1"),
+        ReconnectBackoff::new(hour, hour),
+        move |_, event| {
+            let _ = heard.send(event);
+        },
+    )
+    .unwrap();
+    link.drop_connection_for_test();
+    let deadline = Instant::now() + TIMEOUT;
+    let next = loop {
+        if let Some(next) = link.next_reconnect() {
+            break next;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    link.retry_within(hour * 2);
+    assert_eq!(link.next_reconnect(), Some(next));
+    link.retry_within(hour / 2);
+    link.retry_within(hour / 2);
+    assert_eq!(
+        link.next_reconnect(),
+        Some(next.checked_sub(hour / 2).unwrap())
+    );
+    while events.try_recv().is_ok() {}
+    link.retry_within(Duration::ZERO);
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
+    link.close();
+}
+
+#[test]
 fn connections_that_never_say_hello_make_room_for_the_ones_that_do() {
     let server = serve_api(
         ControlLimits {

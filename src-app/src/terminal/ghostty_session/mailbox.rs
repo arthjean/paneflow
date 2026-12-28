@@ -6,7 +6,8 @@ pub(super) enum RuntimeMessage {
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
     KeyInput(Box<TypedKey>),
-    Surface(Box<EventParams>, BottomReturn),
+    Surface(Box<EventParams>, BottomReturn, Option<u64>),
+    InputFor(u64, Vec<u8>),
     WriteOutput {
         bytes: Vec<u8>,
         reply: SyncSender<()>,
@@ -102,9 +103,11 @@ pub(super) enum RuntimeMessage {
 impl RuntimeMessage {
     pub(super) fn queued_input_bytes(&self) -> Option<usize> {
         match self {
-            Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
+            Self::Input(bytes) | Self::InputFor(_, bytes) | Self::ProgramInput(bytes) => {
+                Some(bytes.len())
+            }
             Self::KeyInput(input) => Some(key_input_bytes(&input.params)),
-            Self::Surface(params, _) => Some(surface_input_bytes(params)),
+            Self::Surface(params, ..) => Some(surface_input_bytes(params)),
             _ => None,
         }
     }

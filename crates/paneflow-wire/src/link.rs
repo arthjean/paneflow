@@ -360,6 +360,7 @@ struct State {
     follows: Vec<(String, Value)>,
     closed: bool,
     generation: u64,
+    paused_at: Option<Instant>,
     retry_at: Option<Instant>,
     retry_now: bool,
 }
@@ -712,6 +713,15 @@ impl Link {
         }
     }
 
+    pub fn retry_within(&self, pause: Duration) {
+        let mut state = lock(&self.inner.state);
+        let sooner = state.paused_at.map(|paused| paused + pause);
+        if state.connection.is_none() && sooner < state.retry_at {
+            state.retry_at = sooner;
+            self.inner.changed.notify_all();
+        }
+    }
+
     pub fn connections(&self) -> u64 {
         lock(&self.inner.state).generation
     }
@@ -941,12 +951,24 @@ impl Link {
             if state.closed {
                 return;
             }
-            state.retry_at = Some(Instant::now() + delay);
-            let (mut state, _) = self
-                .inner
-                .changed
-                .wait_timeout_while(state, delay, |state| !state.closed && !state.retry_now)
-                .unwrap_or_else(PoisonError::into_inner);
+            let paused = Instant::now();
+            state.paused_at = Some(paused);
+            state.retry_at = Some(paused + delay);
+            while !state.closed
+                && !state.retry_now
+                && let Some(left) = state
+                    .retry_at
+                    .and_then(|at| at.checked_duration_since(Instant::now()))
+                    .filter(|left| !left.is_zero())
+            {
+                state = self
+                    .inner
+                    .changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            state.paused_at = None;
             if state.closed {
                 return;
             }

@@ -43,6 +43,24 @@ fn creates_a_worktree(method: &str, params: &Value) -> bool {
     }
 }
 
+pub const INPUT_METHODS: &[&str] = &[
+    "client.key",
+    "client.keys",
+    "session.input",
+    "surface.send_keystroke",
+    "surface.send_text",
+    "terminal.input",
+];
+
+const INPUT_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+const INPUT_BYTES_A_SECOND: usize = 16 * 1024;
+
+fn input_reply_deadline(params: &Value) -> std::time::Duration {
+    let sent = params.to_string().len() / INPUT_BYTES_A_SECOND;
+    INPUT_REPLY_DEADLINE
+        + std::time::Duration::from_secs(u64::try_from(sent).unwrap_or(u64::MAX / 2))
+}
+
 pub fn reply_deadline(
     method: &str,
     params: &Value,
@@ -58,6 +76,8 @@ pub fn reply_deadline(
         WORKTREE_REPLY_DEADLINE
     } else if SLOW_REPLY_METHODS.contains(&method) {
         SLOW_REPLY_DEADLINE
+    } else if INPUT_METHODS.contains(&method) {
+        input_reply_deadline(params)
     } else {
         default
     }

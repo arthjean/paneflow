@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 use crate::one_server::{Server, control, serve, server_executable, stop_child};
 
+mod cut_input;
+
 const PATIENCE: Duration = Duration::from_secs(60);
 
 type Heard = Arc<Mutex<Vec<u8>>>;
@@ -381,6 +383,19 @@ impl Client {
     fn type_in(&mut self, session: &Value, line: &str) {
         let data = base64_of(format!("{line}\r").as_bytes());
         self.call("session.input", json!({"session": session, "data": data}));
+    }
+
+    fn type_until_taken(&mut self, session: &Value, line: &str) {
+        let data = base64_of(format!("{line}\r").as_bytes());
+        let params = json!({"session": session, "data": data});
+        wait_for("the terminal to take a line", || {
+            let answer = self.try_call("session.input", params.clone());
+            if answer["error"]["data"]["reason"] == "input_after_a_loss" {
+                return None;
+            }
+            assert!(answer.get("error").is_none(), "{answer}");
+            Some(())
+        });
     }
 }
 
@@ -1441,7 +1456,8 @@ fn a_far_shell_that_starts_slowly_after_a_restart_keeps_its_near_terminal() {
             "the near terminal gave up: {}",
             client.typed_in(&created)
         );
-        is_live(&far, &remote).then(|| client.type_in(&created["session"], "echo typed-again"));
+        is_live(&far, &remote)
+            .then(|| client.type_until_taken(&created["session"], "echo typed-again"));
         client
             .typed_in(&created)
             .contains("typed-again")
@@ -1480,7 +1496,8 @@ fn a_password_typed_for_a_stopped_far_program_never_reaches_the_shell_that_follo
         &["--restore", "--allow-anonymous", "--extra-listen", &listen],
     );
     wait_for("the near terminal to reach the shell that follows", || {
-        is_live(&far, &remote).then(|| client.type_in(&created["session"], "echo a-new-line"));
+        is_live(&far, &remote)
+            .then(|| client.type_until_taken(&created["session"], "echo a-new-line"));
         client
             .typed_in(&created)
             .contains("a-new-line")
@@ -1522,7 +1539,7 @@ fn everything_that_waited_behind_a_lost_paste_is_lost_with_it_and_told_once() {
     shows(&mut stream, "input_lost");
     offline.store(false, Ordering::Release);
     wait_for("the far shell to take keys again", || {
-        client.type_in(&created["session"], "echo typed-later");
+        client.type_until_taken(&created["session"], "echo typed-later");
         client
             .typed_in(&created)
             .contains("typed-later")

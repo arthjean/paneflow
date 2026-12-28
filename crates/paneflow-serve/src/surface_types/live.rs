@@ -8,10 +8,11 @@ use paneflow_api::methods::availability::{Availability, STILL_ENDING, TYPE_BUSY}
 use paneflow_api::methods::events::{EmittedEvent, EventData, EventIds};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{AvailableAction, SurfaceType};
+use paneflow_api::methods::terminal::PROGRAM_REPLACED;
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_home::held::Folder;
 use paneflow_host::drawn::{DrawnProgram, Screen, ScreenHandle};
-use paneflow_host::protocol::{ERR_BUSY, ERR_DEADLINE};
+use paneflow_host::protocol::{ERR_BUSY, ERR_CONFLICT, ERR_DEADLINE};
 use paneflow_layout::{Op, Surface, SurfaceId};
 use paneflow_wire::bytes::EndCode;
 use serde_json::{Map, Value};
@@ -37,6 +38,7 @@ pub(super) enum Stage {
 #[derive(Clone)]
 pub(crate) struct Running {
     registered: Arc<Registered>,
+    run: Arc<str>,
     pub(super) surface: Arc<dyn RunningSurface>,
     pub(super) streams: OpenStreams,
     calls: Arc<Slots>,
@@ -120,6 +122,20 @@ impl Running {
         );
         settled.store(true, Ordering::Release);
         answer
+    }
+
+    pub(crate) fn check_run(&self, meant: Option<&str>) -> Result<(), ServeError> {
+        if meant.is_none_or(|meant| *meant == *self.run) {
+            return Ok(());
+        }
+        Err(ServeError {
+            code: ERR_CONFLICT,
+            message: format!(
+                "the program of surface {} that this input was meant for has ended, so nothing was sent",
+                self.surface()
+            ),
+            data: Some(serde_json::json!({"reason": PROGRAM_REPLACED})),
+        })
     }
 
     pub(super) fn surface(&self) -> u64 {
@@ -602,6 +618,13 @@ impl Surfaces {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn run_of(&self, surface: u64) -> Option<String> {
+        match &self.live().get(&surface)?.stage {
+            Stage::Running(running) => Some(running.run.to_string()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_ended(&self, surface: u64) -> bool {
         self.live()
             .get(&surface)
@@ -892,6 +915,7 @@ impl Worker {
             })
             .map(|started| Running {
                 registered: Arc::clone(registered),
+                run: uuid::Uuid::new_v4().to_string().into(),
                 surface: started.surface,
                 streams: OpenStreams::default(),
                 calls: Arc::default(),

@@ -614,6 +614,7 @@ impl WorkerLane for ControlLane {
         workspace: u64,
         surface: u64,
         event: &paneflow_api::methods::surface::SurfaceEvent,
+        run: Option<&str>,
     ) -> Option<Result<bool, LaneError>> {
         let worker = self.worker.upgrade()?;
         let (_, type_name) = type_without_a_process(&worker, surface, Some(workspace))?;
@@ -627,7 +628,10 @@ impl WorkerLane for ControlLane {
                 order.release();
             }
             paneflow_wire::step_aside();
-            let request = paneflow_host::far::FarSurfaceRequest::Event(event.clone());
+            let request = paneflow_host::far::FarSurfaceRequest::Event {
+                event: event.clone(),
+                run: run.map(str::to_owned),
+            };
             return Some(
                 block
                     .request(Some(client), request)
@@ -647,8 +651,11 @@ impl WorkerLane for ControlLane {
                 turn.wait_for_its_turn(until)?;
                 match ready_in(&worker, surface, Some(workspace))? {
                     Some((_, running)) => running
-                        .event(event.clone(), until, &|running| {
-                            worker.surfaces.still_runs(surface, running)
+                        .check_run(run)
+                        .and_then(|()| {
+                            running.event(event.clone(), until, &|running| {
+                                worker.surfaces.still_runs(surface, running)
+                            })
                         })
                         .map(Some),
                     None => Ok(None),

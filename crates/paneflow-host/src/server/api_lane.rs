@@ -174,6 +174,7 @@ pub(super) struct Caller {
     present: Option<Arc<Present>>,
     _control: Option<Arc<Peer>>,
     doubt: Option<Doubt>,
+    since: Instant,
 }
 
 struct Doubt {
@@ -239,6 +240,7 @@ impl Caller {
                 present: self.present.clone(),
                 _control: self._control.clone(),
                 doubt: None,
+                since: Instant::now(),
             })
         })
     }
@@ -1801,6 +1803,7 @@ impl HostApi {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         Some(SurfaceTicketIssuer::new(move |reference, subprotocol| {
             let api = api.upgrade().ok_or("the server connection has closed")?;
@@ -2076,6 +2079,10 @@ impl HostApi {
         if params.attachment.is_none() && desk.lane.a_window_draws_the_document(surface_id) {
             return Err(no_matching_surface());
         }
+        let remote_generation = params
+            .attachment
+            .as_ref()
+            .and_then(|attachment| attachment.remote_generation);
         let (session, generation) =
             self.key_target(desk, params.workspace_id, surface_id, params.attachment)?;
         let event = params.key.clone();
@@ -2152,6 +2159,7 @@ impl HostApi {
             let target = WriteTarget {
                 session: &session,
                 generation: Some(generation),
+                remote_generation,
             };
             host.input_from(target, bytes, origin).map_err(failed)?;
         }
@@ -2872,6 +2880,7 @@ impl Service for HostApi {
                 present,
                 _control: Some(access.register(peer)),
                 doubt: None,
+                since: Instant::now(),
             };
         }
         let claim = if app {
@@ -2896,6 +2905,7 @@ impl Service for HostApi {
                 undecided,
                 resolved: std::sync::OnceLock::new(),
             }),
+            since: started,
             principal,
             _control: cfg!(test).then(|| Arc::new(peer.clone())),
             client: name,
@@ -2942,7 +2952,17 @@ impl Service for HostApi {
 
     fn call(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
         let caller = call.principal;
-        self.answer(call).map_err(|error| caller.explain(error))
+        let sender = crate::far::receipt::Sender {
+            client: call.client_id.into(),
+            since: caller.since,
+            is_a_window: caller.principal == Principal::Window,
+            place: self
+                .origin
+                .place(&caller.without_doubt(&self.host).principal),
+        };
+        sender
+            .asks(|| self.answer(call))
+            .map_err(|error| caller.explain(error))
     }
 
     fn client_connected(
@@ -3104,6 +3124,7 @@ impl HostApi {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         Arc::new(move |method, payload| {
             if REFUSED_FROM_A_SCRIPT.contains(&method) {
@@ -3298,6 +3319,7 @@ impl HostApi {
                     asked.workspace_id,
                     asked.surface_id,
                     &asked.event,
+                    asked.run.as_deref(),
                 )
             }) {
                 return answered
@@ -3342,6 +3364,10 @@ impl HostApi {
                     None => missing(),
                 })?;
             let origin = crate::protocol::InputOrigin::of_principal(principal);
+            let remote_generation = asked
+                .attachment
+                .as_ref()
+                .and_then(|attachment| attachment.remote_generation);
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
             if let crate::surface_event::Event::Pointer { grid, hand, .. } = &mut event {
@@ -3351,6 +3377,7 @@ impl HostApi {
             let target = WriteTarget {
                 session: &session,
                 generation: Some(generation),
+                remote_generation,
             };
             let (count, outcome) =
                 host.surface_event(target, event, origin)
@@ -3914,6 +3941,7 @@ mod tests {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         let perform = |action: &str| {
             api.call(Call {
@@ -4042,6 +4070,7 @@ mod tests {
                     present: None,
                     _control: None,
                     doubt: None,
+                    since: Instant::now(),
                 };
                 let mut payload = serde_json::json!({"scope_session": "s-claimed"});
                 if method == "session.create" {
@@ -4120,6 +4149,7 @@ mod tests {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         api.call(Call {
             client_id: "client-list",
@@ -4317,6 +4347,7 @@ mod tests {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         let args = serde_json::json!({"name": "fixture_action"});
         std::thread::scope(|scope| {
@@ -4441,6 +4472,7 @@ mod tests {
                 present: None,
                 _control: None,
                 doubt: None,
+                since: Instant::now(),
             };
             listing_api(&listing.host, origin)
                 .call(Call {
@@ -4564,6 +4596,7 @@ mod tests {
                 present: None,
                 _control: None,
                 doubt: None,
+                since: Instant::now(),
             };
             let answer = listing_api(&listing.host, origin).call(Call {
                 client_id: "stopper",
@@ -4665,6 +4698,7 @@ mod tests {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         let read = |args: Value| {
             api.call(Call {
@@ -4765,6 +4799,7 @@ mod tests {
             present: None,
             _control: None,
             doubt: None,
+            since: Instant::now(),
         };
         let attached_by = std::time::Instant::now() + Duration::from_secs(10);
         while !api

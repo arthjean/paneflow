@@ -209,7 +209,7 @@ const CHANGES: [Change; 10] = [
     }),
     ("typed text", |session| {
         let typed = answer(session, |reply| {
-            Command::Input(b"ls".to_vec(), InputOrigin::Typed, reply)
+            Command::Input(b"ls".to_vec(), InputOrigin::Typed, Aim::default(), reply)
         });
         assert_eq!(typed, 2);
     }),
@@ -219,7 +219,9 @@ const CHANGES: [Change; 10] = [
     }),
     ("text in parts", |session| {
         let parts = vec![crate::input_parts::Part::Text("ls".into())];
-        let sent = answer(session, |reply| Command::InputParts(parts, reply));
+        let sent = answer(session, |reply| {
+            Command::InputParts(parts, Aim::default(), reply)
+        });
         assert_eq!(sent, 2);
     }),
     ("a size", |session| {

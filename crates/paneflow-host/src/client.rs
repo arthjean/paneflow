@@ -112,6 +112,14 @@ impl HostClientError {
         )
     }
 
+    pub fn names_a_replaced_program(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc { data: Some(data), .. }
+                if data["reason"] == paneflow_api::methods::terminal::PROGRAM_REPLACED
+        )
+    }
+
     pub fn unwritten_since_the_surface_moved_to(&self) -> Option<u64> {
         match self {
             Self::Rpc {
@@ -705,12 +713,26 @@ impl HostClient {
         bytes: &[u8],
         origin: InputOrigin,
     ) -> Result<usize, HostClientError> {
+        self.input_aimed(session, generation, bytes, origin, None)
+    }
+
+    pub fn input_aimed(
+        &mut self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        bytes: &[u8],
+        origin: InputOrigin,
+        remote_generation: Option<u64>,
+    ) -> Result<usize, HostClientError> {
         let mut accepted = 0usize;
         for chunk in bytes.chunks(DATA_CHUNK_RAW_BYTES) {
             let mut params =
                 json!({"session": session, "generation": generation, "data": encode_data(chunk)});
             if origin == InputOrigin::Program {
                 params["origin"] = json!(INPUT_ORIGIN_PROGRAM);
+            }
+            if let Some(remote_generation) = remote_generation {
+                params["remote_generation"] = json!(remote_generation);
             }
             let reply = self.call("session.input", params)?;
             accepted =

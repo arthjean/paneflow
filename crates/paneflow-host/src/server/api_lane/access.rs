@@ -1,3 +1,4 @@
+use crate::far::receipt::Place;
 use paneflow_api::Principal;
 use paneflow_wire::Peer;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +47,20 @@ impl Origin {
     }
 }
 
+impl Origin {
+    pub(super) fn place(&self, principal: &Principal) -> Option<Place> {
+        match (principal, self) {
+            (Principal::Pane { session, .. }, _) => Some(Place::Pane(session.clone())),
+            (_, Self::Remote(access)) => access.place(),
+            (_, Self::OtherAccount(uid)) => Some(Place::Account(*uid)),
+            _ => None,
+        }
+    }
+}
+
+const OF_THIS_MACHINE: &str = "local:";
+const OF_A_TAILNET: &str = "tailnet:";
+
 enum Role {
     Fixed(Principal),
     Undecided(Principal),
@@ -78,14 +93,14 @@ impl RemoteAccess {
 
     pub(in crate::server) fn program_of_this_machine(principal: Principal) -> Self {
         Self::new(
-            Some(format!("local:{}", principal.whoami_value())),
+            Some(format!("{OF_THIS_MACHINE}{}", principal.whoami_value())),
             Role::Fixed(principal),
         )
     }
 
     pub(in crate::server) fn undecided(principal: Principal) -> Self {
         Self::new(
-            Some(format!("local:{}", principal.whoami_value())),
+            Some(format!("{OF_THIS_MACHINE}{}", principal.whoami_value())),
             Role::Undecided(principal),
         )
     }
@@ -99,7 +114,7 @@ impl RemoteAccess {
     }
 
     pub(in crate::server) fn tailnet(node: &str) -> Self {
-        Self::new(Some(format!("tailnet:{node}")), Role::ByClientKind)
+        Self::new(Some(format!("{OF_A_TAILNET}{node}")), Role::ByClientKind)
     }
 
     fn new(identity: Option<String>, role: Role) -> Self {
@@ -118,6 +133,17 @@ impl RemoteAccess {
             Role::ByClientKind if app => Principal::Window,
             Role::ByClientKind => Principal::External,
         }
+    }
+
+    pub(super) fn place(&self) -> Option<Place> {
+        let identity = self.0.identity.as_deref()?;
+        if identity.starts_with(OF_THIS_MACHINE) {
+            return None;
+        }
+        Some(match identity.strip_prefix(OF_A_TAILNET) {
+            Some(node) => Place::Tailnet(node.to_owned()),
+            None => Place::Device(identity.to_owned()),
+        })
     }
 
     pub(super) fn control_key(&self) -> String {
@@ -175,6 +201,45 @@ mod tests {
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_caller_is_placed_only_where_it_is_known_to_run() {
+        let pane = Principal::Pane {
+            session: "s-1".into(),
+            workspace: None,
+        };
+        let outside = Principal::External;
+        let in_the_pane = Some(Place::Pane("s-1".into()));
+        let remote = Origin::Remote;
+        for (origin, principal, place) in [
+            (Origin::Local, &pane, in_the_pane.clone()),
+            (Origin::Local, &outside, None),
+            (remote(RemoteAccess::anonymous()), &outside, None),
+            (
+                remote(RemoteAccess::program_of_this_machine(pane.clone())),
+                &pane,
+                in_the_pane,
+            ),
+            (
+                remote(RemoteAccess::program_of_this_machine(outside.clone())),
+                &outside,
+                None,
+            ),
+            (
+                remote(RemoteAccess::paired("d-1".into())),
+                &outside,
+                Some(Place::Device("d-1".into())),
+            ),
+            (
+                remote(RemoteAccess::tailnet("n-1")),
+                &outside,
+                Some(Place::Tailnet("n-1".into())),
+            ),
+            (Origin::OtherAccount(7), &outside, Some(Place::Account(7))),
+        ] {
+            assert_eq!(origin.place(principal), place);
+        }
+    }
 
     #[test]
     fn a_method_the_help_marks_local_is_refused_to_a_paired_window() {

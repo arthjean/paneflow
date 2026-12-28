@@ -32,11 +32,14 @@ use crate::worker_lane::ERR_NOT_FOUND;
 
 mod blocks;
 mod heard;
+pub(crate) mod receipt;
 mod records;
 mod relay;
+mod runs;
 mod surface_data;
 mod terminal;
 
+use receipt::{LossGap, Report};
 pub(crate) use terminal::{FarChild, FarPty};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -97,6 +100,12 @@ impl FarError {
         Self::new(ERR_HOST_UNREACHABLE, message)
     }
 
+    fn names_a_replaced_program(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data["reason"] == paneflow_api::methods::terminal::PROGRAM_REPLACED)
+    }
+
     fn answered(label: &str, error: LinkError) -> Self {
         if error.is_transport() {
             return Self::unreachable(format!("{label} did not answer: {}", error.message));
@@ -149,10 +158,14 @@ pub struct FarVariant {
 
 pub enum FarSurfaceRequest {
     Actions,
-    Event(paneflow_api::methods::surface::SurfaceEvent),
+    Event {
+        event: paneflow_api::methods::surface::SurfaceEvent,
+        run: Option<String>,
+    },
     Call {
         method: String,
         args: Option<Map<String, Value>>,
+        run: Option<String>,
     },
 }
 
@@ -187,6 +200,10 @@ impl FarBlock {
         )
     }
 
+    pub fn run(&self) -> Option<String> {
+        self.machine.runs.described(self.surface)
+    }
+
     pub fn stream(&self, stream: crate::worker_lane::SurfaceStream) {
         surface_data::relay(
             &self.machine,
@@ -200,6 +217,7 @@ impl FarBlock {
 
 impl Drop for FarBlock {
     fn drop(&mut self) {
+        self.machine.runs.forget(self.surface);
         if self.saved.get().is_some() {
             self.machine.live_blocks.fetch_sub(1, Ordering::AcqRel);
             return;
@@ -260,6 +278,7 @@ pub struct Machine {
     opening: AtomicUsize,
     live_blocks: AtomicUsize,
     surface_clients: surface_data::SurfaceClients,
+    runs: runs::Runs,
     relays: Arc<Relays>,
 }
 
@@ -498,6 +517,7 @@ impl Machine {
             opening: AtomicUsize::new(0),
             live_blocks: AtomicUsize::new(0),
             surface_clients: surface_data::SurfaceClients::default(),
+            runs: runs::Runs::default(),
             relays: Arc::clone(relays),
         })
     }
@@ -518,28 +538,65 @@ impl Machine {
         client: Option<(&str, u64, Option<&Weak<SessionHost>>)>,
         request: FarSurfaceRequest,
     ) -> Result<Value, FarError> {
-        let (method, params) = match request {
-            FarSurfaceRequest::Actions => ("surface.actions", json!({"surface_id": surface_id})),
-            FarSurfaceRequest::Event(event) => {
+        let (method, mut params, meant_for) = match request {
+            FarSurfaceRequest::Actions => {
+                ("surface.actions", json!({"surface_id": surface_id}), None)
+            }
+            FarSurfaceRequest::Event { event, run } => {
                 let (_, workspace, _) =
                     client.ok_or_else(|| FarError::invalid("a surface event needs a client"))?;
                 (
                     "surface.event",
                     json!({"surface_id": surface_id, "workspace_id": workspace, "event": event}),
+                    Some(run),
                 )
             }
-            FarSurfaceRequest::Call { method, args } => (
+            FarSurfaceRequest::Call { method, args, run } => (
                 "surface.call",
                 json!({"surface_id": surface_id, "method": method, "args": args}),
+                Some(run),
             ),
         };
-        if let Some((client, workspace, host)) = client {
+        if let Some(run) = meant_for.and_then(|run| {
+            run.or_else(|| {
+                self.runs
+                    .shown_to_the_sender(surface_id)
+                    .or_else(|| self.learn_run(surface_id))
+            })
+        }) {
+            params["run"] = json!(run);
+            if !self.link.supports(method, &params) {
+                params["run"].take();
+            }
+        }
+        let answer = if let Some((client, workspace, host)) = client {
             let link = self.surface_clients.link(self, client, workspace, host)?;
             link.call(method, params, CALL_TIMEOUT)
                 .map_err(|error| FarError::answered(&self.label, error))
         } else {
             self.call(method, params)
+        };
+        answer.inspect_err(|error| {
+            if error.names_a_replaced_program()
+                && let Some(run) = self.learn_run(surface_id)
+                && let Some(told) = receipt::Sender::current()
+            {
+                self.runs.shows(surface_id, &told.client, run);
+            }
+        })
+    }
+
+    fn learn_run(&self, surface_id: u64) -> Option<String> {
+        let named = json!({"surface_id": surface_id, "run": ""});
+        if !self.link.supports("surface.call", &named) {
+            return None;
         }
+        let described = self
+            .call("surface.describe", json!({"surface_id": surface_id}))
+            .ok()?;
+        let run = described["run"].as_str()?.to_owned();
+        self.runs.learned(surface_id, run.clone());
+        Some(run)
     }
 
     fn variant(&self, asked: &str) -> Result<Option<FarVariant>, FarError> {
@@ -907,9 +964,12 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
                 terminal.hear_ports(payload["data"].take());
             }
         }
-        LinkEvent::Disconnected | LinkEvent::Connected { .. } => {
+        event @ (LinkEvent::Disconnected | LinkEvent::Connected { .. }) => {
             let held: Vec<_> = lock(terminals).values().filter_map(Weak::upgrade).collect();
             for terminal in held {
+                if matches!(event, LinkEvent::Connected { .. }) {
+                    lock(&terminal.outbox).gap.link_is_back(Instant::now());
+                }
                 terminal.wake();
             }
         }
@@ -917,7 +977,7 @@ fn hear(terminals: &Terminals, event: LinkEvent) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 enum Task {
     Input(Typed),
     Size(u16, u16, CellSize),
@@ -928,12 +988,13 @@ enum Task {
     End { close_remote: bool },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Typed {
     pub(crate) program: u64,
     pub(crate) at: Instant,
     pub(crate) by_the_user: bool,
     pub(crate) bytes: Vec<u8>,
+    pub(crate) reports: Vec<Report>,
 }
 
 pub(crate) struct Screen {
@@ -952,7 +1013,9 @@ struct Loss {
 struct Outbox {
     tasks: VecDeque<Task>,
     typed: usize,
+    sending: bool,
     lost: Option<Loss>,
+    gap: LossGap,
     ending: bool,
     exit: Option<u32>,
 }
@@ -1027,6 +1090,7 @@ impl Far {
                     return Err(machine.unexpected("surface.create"));
                 };
                 machine.live_blocks.fetch_add(1, Ordering::AcqRel);
+                machine.learn_run(surface);
                 Ok(FarOpening::Block(
                     FarBlock {
                         machine: Arc::clone(&machine),
@@ -1230,6 +1294,27 @@ impl Far {
 
     pub(crate) fn shows_program(&self, program: u64) {
         self.program.store(program, Ordering::Release);
+        if let Some(surface) = self.remote.surface {
+            self.machine.runs.drawn_again(surface);
+        }
+    }
+
+    pub(crate) fn label(&self) -> String {
+        self.machine
+            .label
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect()
+    }
+
+    pub(crate) fn refuses_the_rest_of_a_command(
+        &self,
+        input: &Report,
+        bytes: &[u8],
+    ) -> Option<receipt::LostBefore> {
+        let mut outbox = lock(&self.outbox);
+        let connected = self.machine.is_connected();
+        outbox.gap.refuses(input, bytes, Instant::now(), connected)
     }
 
     pub(crate) fn lost_inputs(&self) -> u64 {

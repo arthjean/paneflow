@@ -8,6 +8,7 @@ use paneflow_api::methods::availability::{
 use paneflow_config::schema::SessionId;
 use paneflow_host::far::FarVariant;
 use paneflow_host::host::{RestoreEnd, RestoreTicket};
+use paneflow_host::protocol::ERR_SURFACE_GONE;
 
 use super::availability::{Outage, TRIES, next_try, next_try_after};
 use super::{RemoteBlock, Surfaces, Worker};
@@ -230,6 +231,20 @@ impl Worker {
                         }
                         Err(error) => {
                             if !worker.surfaces.remote_blocks().contains_key(&surface) {
+                                return;
+                            }
+                            if error.code == ERR_SURFACE_GONE {
+                                worker.surfaces.set_remote_outage(
+                                    surface,
+                                    Some(Availability::unavailable(
+                                        RESTORE_FAILED,
+                                        format!(
+                                            "The surface cannot start again: {}. Close it here too.",
+                                            error.message
+                                        ),
+                                    )),
+                                );
+                                worker.show_availability();
                                 return;
                             }
                             let next_try = next_try_after(delay);

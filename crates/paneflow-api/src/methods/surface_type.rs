@@ -362,6 +362,11 @@ pub struct CallParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Checked against the input_schema of the method")]
     pub args: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The run this call is meant for, as surface.describe gave it. When the surface runs a later program, the call is refused with reason program_replaced and nothing runs"
+    )]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -493,6 +498,11 @@ pub struct SurfaceDetails {
 pub struct Described {
     pub surface: SurfaceDetails,
     pub api: SurfaceApi,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Names the program that runs the surface now and changes each time it starts again. Left out for a terminal and while nothing runs"
+    )]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -670,6 +680,7 @@ method! {
         notes: &[
             "surface.describe lists the methods of a surface. Calls sent without waiting for an answer may run at the same time.",
             "A call waits for a surface that is starting. One to an unavailable surface fails at once with the code surface_unavailable, and data is its availability.",
+            super::terminal::PROGRAM_HAS_ENDED,
             "A type answers a few requests at once. Past that a call is refused with the reason busy, and a call that is not answered in time ends with the code timeout.",
         ],
         params: CallParams,

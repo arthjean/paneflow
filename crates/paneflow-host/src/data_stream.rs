@@ -90,6 +90,8 @@ pub struct CurrentFacts {
     pub progress: Option<CurrentProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_inputs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -143,6 +145,7 @@ impl From<&ghostty::ProgramFacts> for CurrentFacts {
             cwd: facts.working_directory.clone(),
             progress: facts.progress.as_ref().and_then(CurrentProgress::of),
             lost_inputs: None,
+            remote_generation: None,
         }
     }
 }
@@ -162,6 +165,9 @@ pub fn facts_message(facts: &CurrentFacts) -> Value {
     });
     if let Some(lost) = facts.lost_inputs {
         message["lost_inputs"] = json!(lost);
+    }
+    if let Some(generation) = facts.remote_generation {
+        message["remote_generation"] = json!(generation);
     }
     message
 }
@@ -825,6 +831,7 @@ mod tests {
                 age_ms: u64::MAX,
             }),
             lost_inputs: Some(u64::MAX),
+            remote_generation: Some(u64::MAX),
         };
         let nonce = paneflow_wire::data::random_nonce();
         let received = InbandScanner::new(nonce).feed(&encode(nonce, &facts_message(&facts)));

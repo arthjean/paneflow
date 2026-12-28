@@ -5,12 +5,16 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use super::receipt::Report;
 use super::{
-    CALL_TIMEOUT, CLOSE_TIMEOUT, Far, Loss, REMOTE_SURFACES_REVISION, Relaying, Task, Typed, lock,
+    CALL_TIMEOUT, CLOSE_TIMEOUT, Far, Loss, Outbox, REMOTE_SURFACES_REVISION, Relaying, Task,
+    Typed, lock,
 };
 use crate::host::{CellSize, SessionAppearance};
 
-const TYPED_AT_ONCE: usize = 32 * 1024;
+const INPUT_CHUNK: usize = crate::protocol::DATA_CHUNK_RAW_BYTES;
+const SLOWEST_CHUNK: Duration = Duration::from_secs(1);
+const TERMINAL_INPUT: &str = "terminal.input";
 const BUSY_RETRY: Duration = Duration::from_millis(50);
 
 pub(super) fn start(far: &Arc<Far>) -> std::io::Result<()> {
@@ -61,7 +65,11 @@ impl Far {
     }
 
     pub(super) fn ended(&self, code: u32) {
-        lock(&self.outbox).exit.get_or_insert(code);
+        let mut outbox = lock(&self.outbox);
+        outbox.exit.get_or_insert(code);
+        outbox.tasks.retain(|task| !matches!(task, Task::Input(_)));
+        outbox.typed = 0;
+        drop(outbox);
         self.changed.notify_all();
     }
 }
@@ -87,6 +95,7 @@ impl Relay {
             if let Some(task) = outbox.tasks.pop_front() {
                 if let Task::Input(typed) = &task {
                     outbox.typed -= typed.bytes.len();
+                    outbox.sending = true;
                     self.far.changed.notify_all();
                 }
                 return Some(task);
@@ -102,7 +111,7 @@ impl Relay {
     fn run(mut self) {
         while let Some(task) = self.next() {
             match task {
-                Task::Input(typed) => self.type_in(&typed),
+                Task::Input(typed) => self.type_in(typed),
                 Task::Size(cols, rows, cell) => self.resize((cols, rows, cell)),
                 Task::Owner(owner) => self.owned_by(owner),
                 Task::Appearance(appearance) => {
@@ -149,7 +158,7 @@ impl Relay {
 
     fn call(&self, client: Option<&str>, method: &str, payload: Value) -> bool {
         self.call_by(
-            Instant::now() + CALL_TIMEOUT,
+            (Instant::now() + CALL_TIMEOUT, Duration::ZERO),
             Start::Awaited,
             client,
             method,
@@ -159,7 +168,7 @@ impl Relay {
 
     fn call_by(
         &self,
-        mut give_up_at: Instant,
+        (mut give_up_at, longer_to_arrive): (Instant, Duration),
         start: Start,
         client: Option<&str>,
         method: &str,
@@ -174,7 +183,12 @@ impl Relay {
             };
             let answer = match client {
                 Some(client) => machine.link.call_for(client, method, payload.clone(), left),
-                None => machine.link.call(method, payload.clone(), left),
+                None => machine.link.call_sent_by(
+                    method,
+                    payload.clone(),
+                    Instant::now() + left,
+                    left + longer_to_arrive,
+                ),
             };
             match answer {
                 Ok(_) => return true,
@@ -200,27 +214,57 @@ impl Relay {
         }
     }
 
-    fn type_in(&self, typed: &Typed) {
-        for part in typed.bytes.chunks(TYPED_AT_ONCE) {
-            let waits_from = if self.far.machine.is_connected() {
-                Instant::now()
-            } else {
-                typed.at
-            };
-            let data = base64::engine::general_purpose::STANDARD.encode(part);
-            let delivered = typed.program == self.far.program()
-                && self.call_by(
-                    waits_from + CALL_TIMEOUT,
-                    Start::Bounded,
-                    None,
-                    "session.input",
-                    json!({"generation": typed.program, "data": data}),
-                );
-            if !delivered {
-                self.lose_input_of(typed.program, typed.by_the_user);
-                return;
+    fn type_in(&self, typed: Typed) {
+        let delivered = self.deliver(&typed);
+        let mut outbox = lock(&self.far.outbox);
+        outbox.sending = false;
+        if delivered {
+            drop(outbox);
+            typed.reports.into_iter().for_each(Report::arrived);
+            return;
+        }
+        let connected = self.far.machine.is_connected();
+        for report in &typed.reports {
+            outbox.gap.opens_for(report, Instant::now(), connected);
+        }
+        drop(outbox);
+        self.lose_input_of(typed.program, typed.by_the_user);
+    }
+
+    fn deliver(&self, typed: &Typed) -> bool {
+        if typed.bytes.len() > INPUT_CHUNK
+            && let Ok(text) = std::str::from_utf8(&typed.bytes)
+        {
+            let whole = json!({"generation": typed.program, "parts": [{"text": text}]});
+            if self.far.machine.link.supports(TERMINAL_INPUT, &whole) {
+                return self.deliver_part(typed, TERMINAL_INPUT, whole);
             }
         }
+        typed.bytes.chunks(INPUT_CHUNK).all(|part| {
+            let data = base64::engine::general_purpose::STANDARD.encode(part);
+            let part = json!({"generation": typed.program, "data": data});
+            self.deliver_part(typed, "session.input", part)
+        })
+    }
+
+    fn deliver_part(&self, typed: &Typed, method: &str, payload: Value) -> bool {
+        let waits_from = if self.far.machine.is_connected() {
+            Instant::now()
+        } else {
+            typed.at
+        };
+        let chunks = u32::try_from(typed.bytes.len() / INPUT_CHUNK).unwrap_or(u32::MAX);
+        typed.program == self.far.program()
+            && self.call_by(
+                (
+                    waits_from + CALL_TIMEOUT,
+                    SLOWEST_CHUNK.saturating_mul(chunks),
+                ),
+                Start::Bounded,
+                None,
+                method,
+                payload,
+            )
     }
 
     fn lose_late_input(&self) {
@@ -239,11 +283,17 @@ impl Relay {
 
     fn lose_input_of(&self, program: u64, mut by_the_user: bool) {
         let mut outbox = lock(&self.far.outbox);
+        let now = Instant::now();
+        let connected = self.far.machine.is_connected();
         let mut dropped = 0;
-        outbox.tasks.retain(|task| match task {
+        let Outbox { tasks, gap, .. } = &mut *outbox;
+        tasks.retain(|task| match task {
             Task::Input(typed) if typed.program == program => {
                 dropped += typed.bytes.len();
                 by_the_user |= typed.by_the_user;
+                for report in &typed.reports {
+                    gap.opens_for(report, now, connected);
+                }
                 false
             }
             _ => true,
@@ -252,7 +302,7 @@ impl Relay {
         let shown = by_the_user && !outbox.ending && outbox.exit.is_none();
         outbox.lost = Some(Loss {
             program,
-            found_at: Instant::now(),
+            found_at: now,
             told: by_the_user,
         });
         drop(outbox);

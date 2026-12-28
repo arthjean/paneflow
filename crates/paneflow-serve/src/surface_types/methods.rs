@@ -700,7 +700,12 @@ pub(crate) fn describe(
         .remote_blocks()
         .get(&call.params.surface_id)
         .map(|remote| remote.variant.api.clone());
+    let run = match worker.surfaces.remote_block(call.params.surface_id) {
+        Some(block) => block.run(),
+        None => worker.surfaces.run_of(call.params.surface_id),
+    };
     to_value(Described {
+        run,
         surface: shown.details,
         api: remote_api
             .or_else(|| shown.known.map(|known| known.described.api.clone()))
@@ -844,6 +849,7 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
             FarSurfaceRequest::Call {
                 method: params.method,
                 args: params.args,
+                run: params.run,
             },
         );
     }
@@ -859,10 +865,11 @@ pub(crate) fn call(worker: &Arc<Worker>, call: Call<'_, CallParams>) -> Result<V
     if takes_drop {
         validate_inline_drag(asked.args.get("items"))?;
     }
-    let response = worker
+    let running = worker
         .surfaces
-        .ready(params.surface_id, &asked.shown.facts.type_name)?
-        .call(params.method, asked.args, caller)?;
+        .ready(params.surface_id, &asked.shown.facts.type_name)?;
+    running.check_run(params.run.as_deref())?;
+    let response = running.call(params.method, asked.args, caller)?;
     if offers_drag {
         validate_inline_drag(response.get("items"))?;
     }
