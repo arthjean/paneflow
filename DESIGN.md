@@ -329,8 +329,8 @@ theme load until it clears APCA Lc 45 against the selection background.
 | Tint | Dark | Light | Where |
 | --- | --- | --- | --- |
 | Pane tab active | `overlay_tint_color` at 0.16 | same | `sidebar_tab_active_background` |
-| Sidebar row hover and active, Classic pane tab hover | `surface_hover_color` over an opaque backdrop, `overlay_tint_color` at 0.10 over a blended one; a hovered tab also takes half the selected tab's edge ramp: an active sidebar tab or agent row rests in the hover color and does not change on hover | same | `sidebar_row_hover_color`, through `sidebar_row_fills` in the sidebar; `sidebar_tab_hover_background` elsewhere |
-| Sidebar focused tab | `tooltip_background_color`, opaque, each channel lifted halfway toward twice itself (or toward 1 above 0.5) when its luminance is under 0.21; a 1 px edge darkened by a vertical black ramp, 0.14 to 0.44 in dark and 0.025 to 0.10 in light; shadow (0, 1) blur 3 black 0.03 | same | `sidebar_raised_row_skin` |
+| Sidebar row hover and active, Classic pane tab hover | `surface_hover_color` over an opaque backdrop, `overlay_tint_color` at 0.10 over a blended one. An active agent row keeps its fill on hover | same | `sidebar_row_hover_color`, through `sidebar_row_fills` in the sidebar; `sidebar_tab_hover_background` elsewhere |
+| Sidebar focused tab | `tooltip_background_color`, opaque, each channel lifted halfway toward twice itself (or toward 1 above 0.5) when its luminance is under 0.21. One fill with no border or shadow | same | `sidebar_focused_tab` |
 | Rounded pane tab hover | `text_color` at 0.08 on the tab's own capsule, faded in over 80 ms ease-out cubic, on every tab, active included; the tab's icon gives way to Lucide `move` at 13 px in `text_color` while the pointer rests on it | same | `rounded_tab_hover_fill`, `move_glyph_on_hover` |
 | Tab icon card | title bar color blended with the active tint, then darkened 0.10 | darkened 0.05 | `sidebar_tab_icon_card_background` |
 | Menu item selected | `overlay_tint_color` at 0.10 | same | `select_item` |
@@ -391,15 +391,16 @@ reporting no limits draws the bare track and never tints the capsule.
 | Menu, select popup | 6 | circular, the menu contract of 5.6 in every style | 1 px `text_color` at 0.12 and the menu shadow |
 | Menu row, select option | 4 | circular, inside 4 px of padding | none |
 | Usage bubble | 14 | circular, the surface contract of 4.9 | 1 px `text_color` at 0.12 and the surface shadow |
-| Primary sidebar tab and agent rows | 6 in Surface, 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
+| Primary sidebar workspace and tab rows | 8 | circular corners on the fill and keyboard focus ring | adjacent selections share a straight edge |
+| Primary sidebar agent and activity rows | 6 in Surface, 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
 | Primary sidebar Settings button | none | ghost | 36 px square, glyph 18 px for optical balance with the 20 px filter glyph, at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
-| Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears on heading hover. The fold chevron also appears on hover when the workspace has tabs, in either fold state. Their slots keep the title in place. |
+| Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears at the right edge on heading hover. When the workspace has tabs, the fold chevron appears to its left in either fold state. Their slots keep the title in place. |
 | Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
 | Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
 | Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; 16 px, stroke 2.5 |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
-| Sidebar row glyphs revealed on hover (tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
+| Sidebar row glyphs revealed on hover (tab close) | 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
 | Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card, 1 px `divider_color` |
 | Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 16 | squircle in both interface styles | 1 px `divider_color` of the active theme; when selected, a 3 px `accent_color` ring of the active theme around it, 2 px off, concentric at 21 |
@@ -441,7 +442,7 @@ call site never branches on the style to pick a radius.
 | Pane header | One surface tab and action row at the pane header or title band height; the new tab button and the actions are 26 by 24 px header buttons with 13 px glyphs, and the actions touch. The first tab sits `unified_tab_bar_inset` from the card's edge: 4 px in Rounded, as far as from the header's top and bottom, 6 px in Classic. When the title bar's trailing controls sit at the end of the top right header (under the window controls card in Rounded, inline in Classic), the actions (split right, split down, pop out, maximize, close) keep their 26 px rhythm (26 by 24 px header buttons that touch, with 13 px glyphs, one pixel under the sidebar header's so the row stays lighter than the tabs beside it) up to the dock toggle. The anchor is the left edge of the first trailing control (`trailing_controls_left`: the trailing origin, plus the card's 8 px gap when the card is shown), and the inset is measured from the bar's right edge (`actions_trailing_inset`, less the header's own 10 px end padding) |
 | Pane tab bar | 26 chips plus 6 below, 32 total; gap 3; 8 tabs maximum. A labelled tab keeps at least 96; when the bar cannot hold that tab beside its controls, the pane actions (split and pop-out, with their divider) go first, then the new tab button, and below 96 the tab shows only its icon in a 44 wide chip with no label and no close slot; the pane menu and the shortcuts keep every action. When the strip changes width it scrolls the active tab back into view, in the pane and in the dock. A sandboxed terminal tab shows the 12 px `shield-sandbox` glyph in `text_muted_color` between its label and the close slot, and its tooltip adds `Sandboxed: Paneflow and other panes are out of reach`; an icon-only tab drops the glyph and keeps the tooltip line (`sandbox_tab_marker` in `pane_group.rs`) |
 | Diff dock tab bar | The pane header's height (`pane_header_height`: 28 in Rounded, 32 in Classic), so its tabs and its 28 px buttons share the pane tabs' line. When the window controls card covers its end, its actions keep their 31 px rhythm up to the title bar's dock toggle: the last one sits one 28 px action and one 3 px gap from the toggle's center (`actions_trailing_inset`, from the bar's measured right edge). The toolbar under it, the Changes toolbar or a file header, drops by the depth the card hangs below the bar (`toolbar_clearance`: the title row's height minus the bar's measured bottom, 6 px in Rounded), so it starts where the card ends. No divider runs under it, and its first tab sits `unified_tab_bar_inset` from the card's edge, like a pane's; the pane header chips (`unified_tab_chip`, `tab_close_button`, the terminal `tab_badge`); an open file leads with its file icon, a terminal with its badge, and Changes and Files with the `git-changes` and `files` tiles of the paneflow.dev icon library (`tile_tab_badge`: the 24x20 card in Classic, the 18 px round badge in Rounded); sized to the label between 64 and 208 instead of the pane's fixed 208; 32 tall, radius from the dock card frame; the strip scrolls with edge fades and the new tab button sits at the right beside the maximize action, with no close button since the title bar toggle closes the dock; a 1 px bottom divider, dropped while Changes is the active tab so its toolbar sits under the strip without a line; in Classic the strip sits in the title band at the title bar height with no divider (4.9) |
-| Sidebar row | margin 8, padding 10 leading, 8 trailing, 6 vertical, minimum height 32, content gap 3, icon-to-title gap 6, title 13.33 px, line height 20, spacing 2 between tabs, radius 6 in Surface, 16 as a capsule in Rounded, 8 in Classic |
+| Sidebar row | margin 8, padding 10 leading, 8 trailing, 6 vertical, minimum height 32, content gap 3, icon-to-title gap 6, title 13.33 px, line height 20, spacing 2 between tabs, radius 8 for workspaces and tabs in both styles |
 | Session heading | 24 tall for the first workspace, 30 for the others, padding 8 leading, no fill; title 12 px medium in `text_muted_color` (`text_color` when selected), branch and diffstat after it; buttons 22 px with a 2 px gap |
 | Restricted folder mark | the 12 px `shield-sandbox` glyph of a sandboxed tab in `text_muted_color`, after the workspace title and branch, with a tooltip that says why and where to trust the folder; hidden in the compact sidebar |
 | Sidebar header actions | 9 px from the sidebar edge, as many 26 px slots as fit after the title bar's leading controls (at least 64 px), none in the compact layout. The main menu lists the ones that do not fit, or all of them while the sidebar is compact or hidden: Show Activity (which opens the sidebar in full), Command Palette, a Switch Space submenu and Customize Sidebar…, which opens its menu in place of the main one |
@@ -630,12 +631,10 @@ The Rounded style draws three shapes. Its chrome (pane cards, tabs, the
 Settings navigation rows, dialogs, toasts, the command palette, the pane palette, buttons) keeps the
 squircles of 4.4. Four surface families draw the surface shape instead: popup
 and context menus, select popups, the sidebar usage bubble, and settings
-cards. The rows of the primary sidebar (workspace, tab and agent rows, their
-selection fill and keyboard cursor ring) draw the capsule shape: circular
-corners of 16, half the 32 px minimum row height, so a one-line row is fully
-round and a taller row keeps the round ends of its neighbors; a corner never
-exceeds half the short side. `with_sidebar_row_shape` and
-`sidebar_row_radius` in `app/sidebar/style.rs` apply it.
+cards. Primary sidebar rows use circular corners. Workspaces and tabs use
+`SIDEBAR_TAB_CORNER_RADIUS` (8 px) for their backgrounds, selection fills and
+keyboard focus rings. Agent and activity rows keep a 16 px radius, half the
+minimum row height. No corner exceeds half the short side.
 `interface_style::Shape` names the four shapes (`Rounded`, `Surface`,
 `Capsule`, `Classic`), and `surface_shape` maps Rounded to Surface and leaves the
 others unchanged. The builders of those surfaces in `settings/components.rs`
@@ -707,7 +706,7 @@ Classic overrides, each behind `interface_style::pick`, `classic()` or
 | Pane drop veil | Radius 8 | `pane_group.rs` |
 | Settings card | Radius 12 and no border, as on a surface | `settings/components.rs` |
 | New pane branch select | The 28 px trigger takes radius 8, the radius of the launcher rows stacked under it at the same width: `menu_item_radius` | `app/pane_palette.rs` |
-| Rail rows | Radius 8 instead of 9 on the 32 px rows of the Workspaces rail (workspace, tab, agent, keyboard cursor ring) and of the Settings navigation: `rail_row_radius` | `app/constants.rs` |
+| Rail rows | Workspace and tab rows keep their 8 px radius. Agent rows and Settings navigation also use 8 px in Classic | `app/constants.rs` |
 | Sidebar filter and Settings search | Radius 8 instead of the capsule, with no edge; a `text_color` fill at 0.05 while the input shows | `ui_primitives.rs` |
 | Dialogs | Every `modal_card` resolves to radius 12 | `settings/components.rs` |
 

@@ -696,7 +696,7 @@ fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
     });
     let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
     cx.run_until_parked();
-    let (heading, disclosure, tab, empty_heading, empty_disclosure) = cx.update(|_, cx| {
+    let (heading, disclosure, tab, empty_heading, empty_disclosure, add) = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             crate::ui_primitives::set_reduce_motion(true, cx);
             let ws_id = next_workspace_id_in(None);
@@ -722,6 +722,7 @@ fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
                 selector(format!("tab-row-{tab_id}")),
                 selector(format!("ws-heading-{empty_id}")),
                 selector(format!("ws-disclosure-{empty_id}")),
+                selector(format!("ws-new-tab-{empty_id}")),
             )
         })
     });
@@ -753,6 +754,8 @@ fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
         cx.debug_bounds(empty_disclosure).is_none(),
         "an empty workspace has nothing to expand"
     );
+    let add = cx.debug_bounds(add).expect("empty workspace new tab");
+    assert_eq!(add.right(), empty_row.right());
 }
 
 #[gpui::test]
@@ -800,12 +803,12 @@ fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) 
     let chevron = cx.debug_bounds(disclosure).expect("fold button");
     assert_eq!(
         resting.right(),
-        chevron.right(),
+        add_tab.right(),
         "the counts use the action slot at rest"
     );
     assert_eq!(hovered.size, resting.size);
     assert!(
-        hovered.right() < add_tab.left(),
+        hovered.right() < chevron.left() && chevron.right() < add_tab.left(),
         "the counts clear the buttons"
     );
 

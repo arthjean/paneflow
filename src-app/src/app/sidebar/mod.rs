@@ -19,6 +19,7 @@ mod tab_row;
 pub(crate) mod view;
 mod workspace_row;
 
+use crate::app::constants::SIDEBAR_TAB_CORNER_RADIUS;
 use crate::ui_primitives::TooltipDelayExt;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
@@ -725,7 +726,7 @@ impl PaneFlowApp {
                         .aria_level(1)
                         .aria_selected(selected)
                         .cursor_pointer()
-                        .rounded(rail_row_radius())
+                        .rounded(SIDEBAR_TAB_CORNER_RADIUS)
                         .when(selected, |row| {
                             row.bg(crate::app::constants::sidebar_tab_hover_background())
                         })
@@ -826,6 +827,7 @@ impl PaneFlowApp {
         if sidebar_is_compact(self.sidebar_width()) {
             let retry = sidebar_compact_tile(
                 "worker-retry",
+                sidebar_row_radius(),
                 ("icons/triangle-alert.svg", ui.danger_color),
                 SharedString::from(format!("{message}. Retry")),
                 false,
@@ -880,6 +882,7 @@ impl PaneFlowApp {
     ) -> AnyElement {
         sidebar_compact_tile(
             "sidebar-empty-open-folder",
+            sidebar_row_radius(),
             ("icons/folder-plus.svg", ui.text_muted_color),
             SIDEBAR_EMPTY_OPEN_FOLDER.into(),
             false,
@@ -923,6 +926,7 @@ impl PaneFlowApp {
                 let selected = self.remote_hosts.selected(&server, workspace);
                 let tile = sidebar_compact_tile(
                     format!("remote-{server}-{workspace}"),
+                    SIDEBAR_TAB_CORNER_RADIUS,
                     ("icons/terminal.svg", ui.text_muted_color),
                     SharedString::from(format!("{label}: {}", row.title)),
                     selected,

@@ -432,14 +432,6 @@ impl PaneFlowApp {
                         hovered
                             .map(|fill| sidebar_row_hover_fill(shape, fill, reveal))
                             .into_iter()
-                            .chain(hovered.map(|_| {
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .opacity(reveal)
-                                    .child(sidebar_hover_edge(ui))
-                                    .into_any_element()
-                            }))
                             .chain([title_row]),
                     )
                 });
@@ -461,7 +453,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .relative()
-            .rounded(sidebar_row_radius())
+            .rounded(SIDEBAR_TAB_CORNER_RADIUS)
             .gap(px(SIDEBAR_ROW_SPACING))
             .child(
                 div()
@@ -474,9 +466,7 @@ impl PaneFlowApp {
                     .animated_toggle(raised, move |card, lift| {
                         card.style().opacity(lift);
                         if lift > 0. {
-                            let raised =
-                                interface_style::scoped(row_style, || sidebar_raised_row(ui));
-                            card.extend([raised.into_any_element()]);
+                            card.extend([sidebar_focused_tab(ui).into_any_element()]);
                         }
                     })
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),

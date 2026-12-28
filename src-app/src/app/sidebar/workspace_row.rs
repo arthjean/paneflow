@@ -149,7 +149,6 @@ impl PaneFlowApp {
             }));
         let diffstat = self.render_workspace_diffstat(ws);
         let has_diffstat = diffstat.is_some();
-        let reserve_chevron_slot = has_tabs || !has_diffstat;
         let lane_slot = lane.is_some().then(|| {
             render_lane_slot(
                 lane,
@@ -188,7 +187,7 @@ impl PaneFlowApp {
                 let chevron_slot = div()
                     .flex_none()
                     .size(px(SIDEBAR_HEADING_BUTTON_SIZE))
-                    .when(has_tabs && hover > 0., |slot| {
+                    .when(hover > 0., |slot| {
                         slot.child(sidebar_heading_button(
                             SharedString::from(format!("ws-disclosure-{ws_id}")),
                             chevron_icon,
@@ -198,7 +197,7 @@ impl PaneFlowApp {
                             toggle_expanded,
                         ))
                     });
-                let action_width = if reserve_chevron_slot {
+                let action_width = if has_tabs {
                     2. * SIDEBAR_HEADING_BUTTON_SIZE + SIDEBAR_HEADING_GAP
                 } else {
                     SIDEBAR_HEADING_BUTTON_SIZE
@@ -219,8 +218,8 @@ impl PaneFlowApp {
                                 .flex_none()
                                 .flex()
                                 .gap(px(SIDEBAR_HEADING_GAP))
-                                .child(new_tab_button)
-                                .children(reserve_chevron_slot.then_some(chevron_slot)),
+                                .children(has_tabs.then_some(chevron_slot))
+                                .child(new_tab_button),
                         )
                     });
                 let trailing = div()
@@ -267,7 +266,7 @@ impl PaneFlowApp {
             .flex_none()
             .flex()
             .flex_col()
-            .rounded(sidebar_row_radius())
+            .rounded(SIDEBAR_TAB_CORNER_RADIUS)
             .child(row)
     }
 

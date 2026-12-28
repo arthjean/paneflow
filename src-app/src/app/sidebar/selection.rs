@@ -249,7 +249,7 @@ pub(super) struct SelectionShape {
 
 impl SelectionShape {
     fn corners(self) -> Corners<Pixels> {
-        let radius = sidebar_row_radius();
+        let radius = SIDEBAR_TAB_CORNER_RADIUS;
         let top = radius * (1. - self.above);
         let bottom = radius * (1. - self.below);
         Corners {
@@ -416,7 +416,7 @@ pub(super) fn sidebar_row_skin(
 ) -> gpui::Stateful<gpui::Div> {
     with_sidebar_row_shape(|| {
         if !shape.joined() {
-            return squircle_skin(element, group, sidebar_row_radius(), resting, hovered);
+            return squircle_skin(element, group, SIDEBAR_TAB_CORNER_RADIUS, resting, hovered);
         }
         sidebar_joined_row_skin(element, group, shape.corners(), resting, hovered)
     })
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_rounded_sidebar_row_paints_a_capsule_instead_of_a_squircle(cx: &mut gpui::TestAppContext) {
+    fn sidebar_rows_paint_circular_corners(cx: &mut gpui::TestAppContext) {
         let (_view, cx) = cx.add_window_view(|_, _| LoneRow);
         cx.simulate_resize(gpui::size(px(240.), px(64.)));
         let start = crate::ui_primitives::squircle::squircle_builds();
@@ -1237,23 +1237,23 @@ mod tests {
         assert_eq!(
             crate::ui_primitives::squircle::squircle_builds_since(start),
             Vec::new(),
-            "a Rounded sidebar row must paint circular capsule corners, not a continuous squircle"
+            "sidebar rows use circular corners"
         );
     }
 
     #[test]
-    fn rounded_sidebar_rows_take_a_full_radius_and_classic_rows_keep_theirs() {
-        use crate::ui_primitives::interface_style::{
-            CLASSIC_CONTROL, Shape, circular, corner, scoped,
-        };
-        let row_height = px(32.);
-        let rounded =
-            with_sidebar_row_shape(|| (circular(), corner(sidebar_row_radius(), row_height)));
-        assert_eq!(rounded, (true, row_height / 2.));
-        let classic = scoped(Shape::Classic, || {
-            with_sidebar_row_shape(|| corner(sidebar_row_radius(), row_height))
-        });
-        assert_eq!(classic, CLASSIC_CONTROL);
+    fn workspace_and_tab_rows_keep_eight_pixel_corners_in_both_styles() {
+        use crate::ui_primitives::interface_style::{Shape, circular, corner, scoped};
+        for style in [Shape::Rounded, Shape::Classic] {
+            scoped(style, || {
+                with_sidebar_row_shape(|| {
+                    assert!(circular());
+                    let corners = SelectionShape::default().corners();
+                    assert_eq!(corners, Corners::all(px(8.)));
+                    assert_eq!(corner(corners.top_left, px(32.)), px(8.));
+                });
+            });
+        }
     }
 
     fn workspace(id: u64) -> SidebarPick {
@@ -1462,7 +1462,7 @@ mod tests {
 
     #[test]
     fn a_joined_edge_loses_its_corners_as_the_join_settles() {
-        let radius = sidebar_row_radius();
+        let radius = SIDEBAR_TAB_CORNER_RADIUS;
         let alone = SelectionShape {
             picked: 1.,
             ..Default::default()

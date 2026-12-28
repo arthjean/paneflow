@@ -33,15 +33,6 @@ pub(super) const SIDEBAR_TRAILING_MAX_SHARE: f32 = 0.5;
 const SIDEBAR_ROW_MIN_HEIGHT: f32 = 32.0;
 const SIDEBAR_ROW_RADIUS: gpui::Pixels = px(6.);
 const SIDEBAR_SELECTED_LIFT_BELOW: f32 = 0.21;
-const SIDEBAR_SELECTED_SHADOW_ALPHA: f32 = 0.03;
-const SIDEBAR_DARK_EDGE: EdgeRamp = EdgeRamp {
-    top: 0.14,
-    bottom: 0.44,
-};
-const SIDEBAR_LIGHT_EDGE: EdgeRamp = EdgeRamp {
-    top: 0.025,
-    bottom: 0.1,
-};
 pub(crate) const SIDEBAR_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
 pub(super) const SIDEBAR_DRAG_THRESHOLD: f32 = 12.0;
 pub(crate) const SIDEBAR_FOLDER_SLOT_WIDTH: f32 = 20.0;
@@ -91,35 +82,6 @@ pub(super) fn sidebar_row_fills(active: bool) -> (Option<gpui::Hsla>, Option<gpu
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct EdgeRamp {
-    pub(super) top: f32,
-    pub(super) bottom: f32,
-}
-
-impl EdgeRamp {
-    fn halved(self) -> Self {
-        Self {
-            top: self.top / 2.,
-            bottom: self.bottom / 2.,
-        }
-    }
-
-    fn background(self) -> gpui::Background {
-        gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(gpui::black().opacity(self.top), 0.),
-            gpui::linear_color_stop(gpui::black().opacity(self.bottom), 1.),
-        )
-    }
-}
-
-pub(super) struct RaisedRowSkin {
-    pub(super) fill: gpui::Hsla,
-    pub(super) edge: EdgeRamp,
-    pub(super) shadows: Vec<gpui::BoxShadow>,
-}
-
 fn relative_luminance(color: gpui::Hsla) -> f32 {
     let rgb = color.to_rgb();
     0.2126 * rgb.r.clamp(0., 1.).powf(2.2)
@@ -147,71 +109,12 @@ pub(super) fn sidebar_selected_fill(ui: crate::theme::ColorPalette) -> gpui::Hsl
     rgb.into()
 }
 
-fn sidebar_edge_ramp(ui: crate::theme::ColorPalette) -> EdgeRamp {
-    if ui.background.l > 0.5 {
-        SIDEBAR_LIGHT_EDGE
-    } else {
-        SIDEBAR_DARK_EDGE
-    }
-}
-
-pub(super) fn sidebar_raised_row_skin(ui: crate::theme::ColorPalette) -> RaisedRowSkin {
-    RaisedRowSkin {
-        fill: sidebar_selected_fill(ui),
-        edge: sidebar_edge_ramp(ui),
-        shadows: vec![gpui::BoxShadow {
-            color: gpui::black().opacity(SIDEBAR_SELECTED_SHADOW_ALPHA),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(3.),
-            spread_radius: px(0.),
-            inset: false,
-        }],
-    }
-}
-
-fn sidebar_ramped_card(radius: gpui::Pixels, fill: gpui::Hsla, edge: EdgeRamp) -> gpui::Div {
+pub(super) fn sidebar_focused_tab(ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
         .absolute()
         .inset_0()
-        .child(crate::ui_primitives::squircle::squircle_fill(radius, fill))
-        .child(crate::ui_primitives::squircle::squircle_background_fill(
-            radius,
-            edge.background(),
-        ))
-        .child(
-            div()
-                .absolute()
-                .inset(px(1.))
-                .child(crate::ui_primitives::squircle::squircle_fill(
-                    (radius - px(1.)).max(px(0.)),
-                    fill,
-                )),
-        )
-}
-
-pub(super) fn sidebar_raised_row(ui: crate::theme::ColorPalette) -> gpui::Div {
-    let skin = sidebar_raised_row_skin(ui);
-    with_sidebar_row_shape(|| {
-        let radius = sidebar_row_radius();
-        div()
-            .absolute()
-            .inset_0()
-            .rounded(crate::ui_primitives::interface_style::corner(
-                radius,
-                px(SIDEBAR_ROW_MIN_HEIGHT),
-            ))
-            .shadow(skin.shadows)
-            .child(sidebar_ramped_card(radius, skin.fill, skin.edge))
-    })
-}
-
-pub(super) fn sidebar_hover_edge(ui: crate::theme::ColorPalette) -> AnyElement {
-    let edge = sidebar_edge_ramp(ui).halved();
-    let mid = gpui::black().opacity((edge.top + edge.bottom) / 2.);
-    with_sidebar_row_shape(|| {
-        crate::ui_primitives::squircle::squircle_border(sidebar_row_radius(), px(1.), mid)
-            .into_any_element()
-    })
+        .rounded(SIDEBAR_TAB_CORNER_RADIUS)
+        .bg(sidebar_selected_fill(ui))
 }
 
 pub(super) fn with_sidebar_row_shape<T>(build: impl FnOnce() -> T) -> T {
@@ -469,6 +372,7 @@ pub(super) fn sidebar_compact_divider(ui: crate::theme::ColorPalette, first: boo
 
 pub(super) fn sidebar_compact_tile(
     id: impl Into<SharedString>,
+    radius: gpui::Pixels,
     (icon, color): (&'static str, gpui::Hsla),
     label: SharedString,
     selected: bool,
@@ -487,7 +391,7 @@ pub(super) fn sidebar_compact_tile(
         .flex()
         .items_center()
         .justify_center();
-    with_sidebar_row_shape(|| squircle_skin(tile, group, sidebar_row_radius(), resting, hovered))
+    with_sidebar_row_shape(|| squircle_skin(tile, group, radius, resting, hovered))
         .role(Role::Button)
         .aria_label(label.clone())
         .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
@@ -1235,35 +1139,63 @@ mod tests {
         assert!(sidebar_is_compact(119.9) && !sidebar_is_compact(120.));
     }
 
+    struct FocusedTab;
+
+    impl gpui::Render for FocusedTab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .w(px(200.))
+                .h(px(32.))
+                .child(sidebar_focused_tab(crate::theme::active_palette()))
+        }
+    }
+
+    #[gpui::test]
+    fn focused_tab_paints_one_fill_with_eight_pixel_corners(cx: &mut TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, _| FocusedTab);
+        cx.simulate_resize(size(px(240.), px(64.)));
+        let (quads, scale) = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            (window.painted_quads(), window.scale_factor())
+        });
+        let fills: Vec<_> = quads
+            .iter()
+            .filter(|quad| {
+                quad.corner_radii.top_left.0 > 0.
+                    && quad.content_mask.bounds.top() == quad.bounds.top()
+            })
+            .collect();
+        assert_eq!(fills.len(), 1);
+        assert_eq!(
+            fills[0].corner_radii,
+            gpui::Corners::all(gpui::ScaledPixels(8. * scale))
+        );
+    }
+
     #[test]
-    fn the_focused_tab_lifts_a_dark_tooltip_fill_and_rims_it_with_a_darker_lower_edge() {
+    fn the_focused_tab_lifts_only_dark_fills() {
         let ui = crate::theme::active_palette();
         let dark = crate::theme::ColorPalette {
             background: gpui::black(),
             tooltip_background_color: gpui::rgb(0x2b2b2b).into(),
             ..ui
         };
-        let skin = sidebar_raised_row_skin(dark);
-        let fill = skin.fill.to_rgb();
+        let fill = sidebar_selected_fill(dark).to_rgb();
         let lifted = 1.5 * f32::from(0x2b_u8) / 255.;
         assert!((fill.r - lifted).abs() < 0.002, "{fill:?}");
         assert_eq!(fill.a, 1.);
-        assert_eq!(skin.edge, SIDEBAR_DARK_EDGE);
-        assert!(skin.edge.bottom > skin.edge.top);
-        assert!(
-            skin.shadows
-                .iter()
-                .all(|shadow| shadow.offset.y == px(1.) && !shadow.inset)
-        );
 
         let light = crate::theme::ColorPalette {
             background: gpui::white(),
             tooltip_background_color: gpui::white(),
             ..ui
         };
-        let skin = sidebar_raised_row_skin(light);
-        assert_eq!(skin.fill.to_rgb(), gpui::white().to_rgb());
-        assert_eq!(skin.edge, SIDEBAR_LIGHT_EDGE);
+        assert_eq!(
+            sidebar_selected_fill(light).to_rgb(),
+            gpui::white().to_rgb()
+        );
     }
 
     #[test]
