@@ -169,8 +169,8 @@ gh workflow run macos_qualification_package.yml -f candidate_ref=<sha>
 ```
 
 The first forces every leg, including `macOS aarch64 smoke build` (fmt,
-clippy, workspace tests, release build) and `macOS aarch64 render smoke
-(visual)`. The second builds the qualification package described in
+clippy, workspace tests), `macOS aarch64 release build` and `macOS aarch64
+render smoke (visual)`. The second builds the qualification package described in
 [macos-rental.md](macos-rental.md#package-contents),
 extracts it on the same runner, and runs `scripts/qualify-macos-preflight.sh`
 from it, without Cargo. The job fails when M07, M12, M13, or M14 does not

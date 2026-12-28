@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 WORKFLOW="$ROOT/.github/workflows/run_tests.yml"
-REQUIRED_JOBS=(check_style run_tests_linux linux_aarch64_check macos_check windows_check security_audit)
+REQUIRED_JOBS=(check_style run_tests_linux linux_aarch64_check macos_check macos_release windows_check windows_release security_audit)
 POLL_SECONDS="${CI_VERDICT_POLL_SECONDS:-60}"
 TIMEOUT_SECONDS="${CI_VERDICT_TIMEOUT_SECONDS:-3600}"
 
@@ -49,6 +49,13 @@ being_replaced() {
   [ "$status" != completed ] && [[ "$completed" < "$started" ]]
 }
 
+full_run_is_unfinished() {
+  local unfinished
+  unfinished="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/run_tests.yml/runs?head_sha=$SHA&per_page=100" \
+    --jq '[.workflow_runs[] | select((.event == "workflow_dispatch" or .event == "schedule") and .status != "completed")] | length')" || return 1
+  [ "${unfinished//$'\r'/}" -gt 0 ]
+}
+
 names=()
 for id in "${REQUIRED_JOBS[@]}"; do
   if ! name="$(job_name "$id")"; then
@@ -72,11 +79,16 @@ while :; do
       if [ -z "$rows" ] || awk -F'\t' '$2 != "completed" { found = 1 } END { exit !found }' <<< "$rows"; then
         continue
       fi
-      latest="$(sort -t $'\t' -k4,4 <<< "$rows" | tail -n 1)"
+      ran="$(awk -F'\t' '$3 != "skipped"' <<< "$rows")"
+      latest="$(sort -t $'\t' -k4,4 <<< "${ran:-$rows}" | tail -n 1)"
       IFS=$'\t' read -r _ _ conclusion completed url <<< "$latest"
       if [ "$conclusion" != success ]; then
         if being_replaced "$completed" "$url"; then
           echo "$name was ${conclusion:-without a conclusion} in an earlier attempt of a run that is running again: $url"
+          continue
+        fi
+        if [ "$conclusion" = skipped ] && full_run_is_unfinished; then
+          echo "$name was skipped on $SHA, and a full run that includes it is not finished"
           continue
         fi
         echo "::error::Required job $name was ${conclusion:-without a conclusion} on $SHA: $url. Run: $RESUME, then re-run this release"
