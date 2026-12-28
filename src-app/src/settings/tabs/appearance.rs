@@ -90,6 +90,17 @@ impl PaneFlowApp {
                 &search::THEME_APPEARANCE,
                 self.render_appearance_select(window, ink, ui, cx),
             )
+            .row(
+                &search::ADAPTIVE_COLOR_PALETTE,
+                self.appearance_toggle_row(
+                    "adaptive-color-palette-toggle",
+                    &search::ADAPTIVE_COLOR_PALETTE,
+                    self.cached_config.adaptive_color_palette_enabled(),
+                    "adaptive_color_palette",
+                    ink,
+                    cx,
+                ),
+            )
             .into_rows();
         let active = self.active_appearance(window.appearance());
         let palette_terms: Vec<&str> = THEME_STRIP_TERMS

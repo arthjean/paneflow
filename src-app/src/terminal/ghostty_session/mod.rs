@@ -1426,7 +1426,7 @@ fn follow_pty_scrollback_policy(terminal: &mut ghostty::DisplayTerminal) {
 }
 
 fn current_ghostty_palette() -> [ghostty::Rgb; ghostty::PALETTE_LEN] {
-    crate::terminal::palette::engine_palette(&crate::theme::active_palette())
+    crate::theme::active_ansi_table().terminal.entries
 }
 
 pub(in crate::terminal) fn current_host_appearance() -> paneflow_host::SessionAppearance {
@@ -1448,9 +1448,10 @@ fn host_appearance(
 }
 
 fn current_ghostty_appearance() -> ghostty::TerminalAppearance {
-    let theme = crate::theme::active_palette();
+    let palette = crate::theme::active_ansi_table();
+    let theme = palette.terminal.theme;
     ghostty::TerminalAppearance::new(
-        ghostty_rgb(theme.foreground),
+        palette.terminal.foreground,
         ghostty_rgb(theme.background),
         ghostty_rgb(theme.cursor),
         if theme.background.l > 0.5 {

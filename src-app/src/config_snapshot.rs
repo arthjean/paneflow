@@ -8,6 +8,7 @@ pub(crate) struct ConfigSnapshot(Arc<PaneFlowConfig>);
 impl Global for ConfigSnapshot {}
 
 pub(crate) fn publish(config: &PaneFlowConfig, cx: &mut App) {
+    crate::theme::set_adaptive_palette(config.adaptive_color_palette_enabled());
     cx.set_global(ConfigSnapshot(Arc::new(config.clone())));
 }
 

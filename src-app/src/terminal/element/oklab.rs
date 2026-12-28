@@ -90,7 +90,7 @@ fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> Oklab {
     }
 }
 
-fn oklab_to_linear_srgb(lab: Oklab) -> (f32, f32, f32) {
+pub(super) fn oklab_to_linear_srgb(lab: Oklab) -> (f32, f32, f32) {
     let long = lab.l + 0.396_337_78 * lab.a + 0.215_803_76 * lab.b;
     let medium = lab.l - 0.105_561_346 * lab.a - 0.063_854_17 * lab.b;
     let short = lab.l - 0.089_484_18 * lab.a - 1.291_485_5 * lab.b;

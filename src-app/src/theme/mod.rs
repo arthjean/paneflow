@@ -19,6 +19,7 @@ pub use signal::{
 };
 #[cfg(test)]
 pub use watcher::invalidate_theme_cache;
+pub(crate) use watcher::set_adaptive_palette;
 pub use watcher::{active_palette, set_active_theme, theme_generation};
 
 pub fn on_selection_muted(palette: &ColorPalette) -> gpui::Hsla {

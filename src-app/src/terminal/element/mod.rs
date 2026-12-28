@@ -17,6 +17,7 @@ use crate::terminal::types::{
     terminal_metric_to_u16,
 };
 
+mod adaptive;
 pub(super) mod color;
 mod cursor_effect;
 mod face_tables;
@@ -25,6 +26,7 @@ mod geometry;
 mod hyperlink;
 mod motion;
 mod oklab;
+pub(crate) use adaptive::adapt_colors;
 mod paint;
 #[cfg(test)]
 pub(crate) use paint::cursor::{take_painted_cursor, take_painted_cursor_body};
@@ -782,7 +784,8 @@ impl TerminalElement {
     ) -> Arc<LayoutState> {
         let dims = self.frame_metrics.dimensions;
         let theme_generation = crate::theme::theme_generation();
-        let theme = crate::theme::active_palette();
+        let palette = crate::theme::active_ansi_table();
+        let theme = palette.terminal.theme;
 
         let inset_x = px(crate::app::constants::PANE_CONTENT_INSET_X);
         let inset_y = px(crate::app::constants::PANE_CONTENT_INSET_Y);
@@ -851,7 +854,6 @@ impl TerminalElement {
         let history_size = content.history_size;
         let selection_range = content.selection;
 
-        let palette = crate::theme::active_ansi_table();
         let cursor_snapshot = cursor_from_content(
             content.cursor,
             self.focused,

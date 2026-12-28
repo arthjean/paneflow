@@ -20,18 +20,28 @@ pub fn palette_is_harmonious(theme: &ColorPalette) -> bool {
 }
 
 pub struct ThemePalette {
+    pub(crate) terminal: crate::terminal::palette::TerminalColors,
     generation: u64,
     entries: [Hsla; PALETTE_LEN],
 }
 
 impl ThemePalette {
+    #[cfg(test)]
     #[must_use]
     pub fn with_generation(theme: &ColorPalette, generation: u64) -> Self {
-        let mut entries = crate::terminal::palette::generated_palette(theme);
+        Self::build(theme, generation, false)
+    }
+
+    fn build(theme: &ColorPalette, generation: u64, adaptive: bool) -> Self {
+        let terminal = crate::terminal::palette::terminal_colors(theme, adaptive);
+        let mut entries = terminal
+            .entries
+            .map(crate::terminal::palette::hsla_from_ghostty);
         for (entry, color) in entries.iter_mut().zip(ansi_slots(theme)) {
             *entry = color;
         }
         Self {
+            terminal,
             generation,
             entries,
         }
@@ -66,7 +76,11 @@ fn install_into(
     {
         return Arc::clone(&cached.palette);
     }
-    let palette = Arc::new(ThemePalette::with_generation(theme, generation));
+    let palette = Arc::new(ThemePalette::build(
+        theme,
+        generation,
+        super::watcher::adaptive_palette_enabled(),
+    ));
     *cache = Some(CachedPalette {
         theme: *theme,
         palette: Arc::clone(&palette),

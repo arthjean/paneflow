@@ -34,6 +34,7 @@ fn test_serialization_roundtrip() {
         linux_terminal_material: None,
         linux_chrome_material: None,
         unfocused_pane_opacity: None,
+        adaptive_color_palette: Some(false),
         reduce_motion: None,
         comfortable_density: None,
         interface_style: None,

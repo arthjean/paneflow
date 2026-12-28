@@ -31,6 +31,10 @@ pub(crate) const FLOATING_TASKBAR_CORNER: SettingCopy = SettingCopy {
     title: "Floating taskbar corner",
     description: "The corner minimized floating windows line up in. Drag one to move them to another corner.",
 };
+pub(crate) const ADAPTIVE_COLOR_PALETTE: SettingCopy = SettingCopy {
+    title: "Adaptive color palette",
+    description: "Adjust terminal palette colors for readability against the theme background.",
+};
 pub(crate) const THEME_APPEARANCE: SettingCopy = SettingCopy {
     title: "Appearance",
     description: "Follow the system light or dark mode, or force one.",
@@ -281,6 +285,7 @@ const GENERAL_COPIES: &[&SettingCopy] = &[
 ];
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
     &THEME_APPEARANCE,
+    &ADAPTIVE_COLOR_PALETTE,
     &INTERFACE_STYLE,
     &GLASS_PANES,
     &BACKGROUND_STYLE,

@@ -6,6 +6,18 @@ use super::builtin::{default_dark, theme_by_name};
 use super::model::{ColorPalette, with_accent_selection};
 
 static ACTIVE_THEME: Mutex<Option<ColorPalette>> = Mutex::new(None);
+static ADAPTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(super) fn adaptive_palette_enabled() -> bool {
+    ADAPTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_adaptive_palette(enabled: bool) {
+    if ADAPTIVE.swap(enabled, Ordering::AcqRel) != enabled {
+        THEME_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 static THEME_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn resolve_theme_name(name: Option<&str>) -> ColorPalette {
