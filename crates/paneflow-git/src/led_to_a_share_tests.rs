@@ -563,3 +563,56 @@ fn the_list_a_status_asks_for_opens_no_share_behind_a_link_its_pane_makes_git_ig
     assert!(without_the_check > 0, "Git no longer goes there");
     assert_eq!(visits_when_it_turns_after_the_check(), 0);
 }
+
+fn visits_of_a_list_while_the_folder_of_a_pane_turns_into_a_link(listed: bool) -> usize {
+    let share = WatchedShare::with_child(".git");
+    let bench = bench_outside_the_profile_that_file_indexers_follow();
+    let repo = bench.at("repo");
+    fixture::committed_repo(&repo, &[("a.txt", "a\n")]);
+    write(&bench.at("company"), "gitconfig", "[user]\n\tname = Me\n");
+    let company = text_of(&bench.at("company/gitconfig")).replacen(":/", "$/", 1);
+    let settings = format!("//127.0.0.1/{company}");
+    let settings = vec![("GIT_CONFIG_GLOBAL".to_string(), settings)];
+    crate::directory_env::publish(vec![(bench.at(""), settings)]);
+    let pane = bench.at("pane");
+    let made = ["worktree", "add", "-q", "-b", "made", &text_of(&pane)];
+    fixture::run(&repo, &made);
+    if listed {
+        bench.give_to_a_sandbox(&pane);
+    }
+    let named = share.path().replace('/', r"\");
+    let above = Path::new(&named).parent().unwrap().to_path_buf();
+    let turned = pane.clone();
+    let _pane = PaneAtWork::on(move |moment| {
+        if moment == Moment::BeforeGit && std::fs::remove_dir_all(&turned).is_ok() {
+            std::os::windows::fs::symlink_dir(&above, &turned).unwrap();
+        }
+    });
+    let mut list = git(GitProfile::Probe, ["worktree", "list", "--porcelain"]);
+    list.current_dir(&repo);
+    let visits = share.visits_during(|| {
+        let listed = crate::command::run(list, Duration::from_secs(60), 1 << 20).unwrap();
+        assert!(listed.status.success());
+    });
+    if pane.is_symlink() {
+        std::fs::remove_dir(&pane).unwrap();
+    } else {
+        std::fs::remove_dir_all(&pane).unwrap();
+    }
+    visits
+}
+
+#[test]
+fn the_folder_of_a_pane_never_turns_into_a_link_while_git_lists_worktrees() {
+    let bench = Bench::new();
+    let served = text_of(&bench.at("home")).replacen(":/", "$/", 1);
+    let serves_its_drives = std::fs::read_dir(format!("//127.0.0.1/{served}")).is_ok();
+    if !serves_its_drives || !WatchedShare::open().this_computer_serves_it() {
+        eprintln!("skipped: this computer does not serve its own shares");
+        return;
+    }
+    let visits = visits_of_a_list_while_the_folder_of_a_pane_turns_into_a_link;
+
+    assert!(visits(false) > 0, "Git no longer goes there");
+    assert_eq!(visits(true), 0);
+}

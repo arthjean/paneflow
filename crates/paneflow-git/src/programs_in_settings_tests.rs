@@ -4,6 +4,7 @@ use super::led_into_a_pane::{
     Filled, fill, included_by_the_user, is_restricted_once, link, set, text_of, the_user_has,
     what_runs,
 };
+use super::programs_in_the_path::plant_program;
 use super::*;
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 
@@ -14,7 +15,7 @@ struct Form {
 
 const TOOL: &str = "pane/planted/hooks/post-checkout";
 
-const FORMS: [Form; 13] = [
+const FORMS: [Form; 16] = [
     Form {
         name: "a quoted variable beside plain text",
         written: |_| format!("\"$HOME\"/{TOOL}"),
@@ -76,6 +77,18 @@ const FORMS: [Form; 13] = [
     Form {
         name: "a pattern for a whole name",
         written: |_| format!("for t in ~/*/{}; do \"$t\"; done", below_the_pane()),
+    },
+    Form {
+        name: "a list of names between braces",
+        written: |_| format!("bash -c 'sh ~/{{pane,none}}/{}'", below_the_pane()),
+    },
+    Form {
+        name: "a program that starts in the folder above",
+        written: |_| format!("env -C .. {TOOL}"),
+    },
+    Form {
+        name: "an alias Git runs in the folder above",
+        written: |_| format!("git -C ../repo/.. -c alias.x='!{TOOL}' x"),
     },
 ];
 
@@ -262,6 +275,8 @@ fn a_text_that_names_the_folder_of_a_pane_is_found_in_any_language() {
         "cd ~/p* && ./tool",
         "../pa*/tool",
         "\"$(dirname ~/x)\"/pan?/tool",
+        "~/{none,pane}/tool",
+        "env -C .. pane/tool",
     ] {
         let is_found = is_restricted_with("filter.any.clean", |_| value.to_string());
         assert!(is_found, "{value}");
@@ -293,6 +308,8 @@ fn a_text_that_names_no_pane_restricts_no_repository() {
         ("filter.any.clean", "sed s/pane/window/"),
         ("filter.any.clean", "pane --stdin | cat"),
         ("filter.any.clean", "~/pan?-tools/run"),
+        ("filter.any.clean", "jq '../pan[]'"),
+        ("filter.any.clean", "jq '{pane, tool}'"),
         ("filter.any.clean", "~/none*/*/tool"),
         ("filter.any.clean", "sed 's/[a-z]*/x/;s/ *$//' | cat"),
         (
@@ -450,6 +467,36 @@ fn a_filter_of_the_user_that_runs_no_file_still_runs_in_a_repository_in_a_pane()
     worktree::switch_checkout(&repo, "other", None).unwrap();
     let content = std::fs::read_to_string(repo.join("a.txt")).unwrap();
     assert_eq!(content.trim_end(), "OTHER");
+}
+
+#[test]
+fn a_filter_of_the_user_is_known_by_its_name_in_a_folder_with_spaces() {
+    let bench = Bench::new();
+    let repo = repository_in_a_pane_with_tools(&bench);
+    let program = bench.at("Program Files (x86)/Git LFS/git-lfs");
+    plant_program(&bench, &program, "cat");
+    let program = text_of(&program);
+    let escaped = program.replace(' ', "\\ ");
+    let escaped = escaped.replace('(', "\\(").replace(')', "\\)");
+    for filter in [
+        format!("\"{program}\" smudge -- %f"),
+        format!("'{program}' smudge -- %f"),
+        format!("{escaped} smudge -- %f"),
+    ] {
+        let switched = switched_in_a_pane(&bench, &repo, &filter);
+        assert_eq!(switched, Ok(()), "{filter}");
+        assert_eq!(bench.ran(), ["git-lfs"], "{filter}");
+        std::fs::remove_file(bench.at("ran")).unwrap();
+    }
+    for filter in [
+        format!("\"{program}\" smudge; sh tools/x.sh"),
+        format!("sh \"{program}\" tools/x.sh"),
+        format!("\"{program} -x\" smudge tools/x.sh"),
+    ] {
+        let switched = switched_in_a_pane(&bench, &repo, &filter);
+        assert!(switched.is_err(), "{filter}");
+    }
+    assert_eq!(bench.ran(), Vec::<String>::new());
 }
 
 #[test]

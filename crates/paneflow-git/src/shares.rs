@@ -228,22 +228,22 @@ pub(crate) fn refuse_the_file_git_cannot_read(complaint: &[u8]) -> Result<(), St
     file.map_or(Ok(()), |(file, _)| refuse_if_kept_there(Path::new(file)))
 }
 
-pub(crate) fn answer_to(question: Command) -> Result<BoundedOutput, ProcError> {
-    crate::command::record_spawn(&question);
+pub(crate) fn answer_to(mut question: Command) -> Result<BoundedOutput, ProcError> {
+    crate::command::record_question(&mut question)?;
     let question = Launch::without_network_shares(question);
     paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
 }
 
-pub(crate) fn answer_with_shares(question: Command) -> Result<BoundedOutput, ProcError> {
-    crate::command::record_spawn(&question);
+pub(crate) fn answer_with_shares(mut question: Command) -> Result<BoundedOutput, ProcError> {
+    crate::command::record_question(&mut question)?;
     paneflow_process::run_with_timeout(question, QUESTION_DEADLINE, SETTINGS_CAP)
 }
 
 pub(crate) fn answer_without_shares(
-    question: Command,
+    mut question: Command,
     stdin: Vec<u8>,
 ) -> Option<(Vec<u8>, Option<i32>)> {
-    crate::command::record_spawn(&question);
+    crate::command::record_question(&mut question).ok()?;
     let question = Launch::without_network_shares(question);
     let (answer, is_cut) = paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
         question,

@@ -360,15 +360,11 @@ fn configured_shell_if_usable(path: &str) -> Option<String> {
         {
             git_bash
         } else {
-            which::which(path)
-                .ok()
-                .or_else(|| well_known_shell_dir_lookup(path))?
+            first_on_the_path(path).or_else(|| well_known_shell_dir_lookup(path))?
         }
         #[cfg(not(windows))]
         {
-            which::which(path)
-                .ok()
-                .or_else(|| well_known_shell_dir_lookup(path))?
+            first_on_the_path(path).or_else(|| well_known_shell_dir_lookup(path))?
         }
     };
     if is_executable_file(&candidate) {
@@ -409,7 +405,7 @@ fn windows_git_bash_candidates() -> Vec<std::path::PathBuf> {
         }
     }
 
-    if let Ok(git) = which::which("git.exe") {
+    if let Some(git) = first_on_the_path("git.exe") {
         candidates.extend(git_bash_candidates_from_git_exe(&git));
     }
 
@@ -441,6 +437,12 @@ fn git_bash_candidates_from_git_exe(git: &std::path::Path) -> Vec<std::path::Pat
     }
 
     candidates
+}
+
+fn first_on_the_path(name: &str) -> Option<std::path::PathBuf> {
+    which::which_all(name)
+        .ok()?
+        .find(|program| paneflow_process::may_run(program))
 }
 
 fn well_known_shell_dir_lookup(name: &str) -> Option<std::path::PathBuf> {
@@ -530,7 +532,7 @@ fn windows_system32_dir() -> std::path::PathBuf {
 #[cfg(windows)]
 fn find_windows_powershell() -> Option<String> {
     find_windows_pwsh()
-        .or_else(|| which::which("powershell.exe").ok())
+        .or_else(|| first_on_the_path("powershell.exe"))
         .or_else(windows_powershell_v1_path)
         .map(|path| path.to_string_lossy().trim().to_owned())
 }
@@ -586,7 +588,7 @@ fn find_windows_pwsh() -> Option<std::path::PathBuf> {
         .or_else(|| find_pwsh_in_program_files("ProgramFiles(x86)"))
         .or_else(find_pwsh_in_msix)
         .or_else(find_pwsh_in_scoop)
-        .or_else(|| which::which("pwsh.exe").ok())?;
+        .or_else(|| first_on_the_path("pwsh.exe"))?;
     Some(CACHED.get_or_init(|| found).clone())
 }
 

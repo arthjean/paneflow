@@ -393,6 +393,10 @@ impl Folder {
         Ok(handle)
     }
 
+    pub fn file_never_moved(&self, name: &OsStr) -> io::Result<File> {
+        self.regular_file(name, FILE_READ_DATA, SHARED_BUT_NEVER_MOVED)
+    }
+
     pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         self.whatever_is_at(name, FILE_READ_DATA, SHARED_WITH_ALL)
     }

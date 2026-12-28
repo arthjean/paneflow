@@ -43,6 +43,7 @@ impl Programs for RealPrograms {
                 command.env("XDG_RUNTIME_DIR", runtime);
             }
         }
+        paneflow_process::vet(&mut command)?;
         let output = command.output()?;
         Ok(Answer {
             succeeded: output.status.success(),

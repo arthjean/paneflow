@@ -5,7 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::leads::data::entries_of;
-use crate::pointers::{is_absent, refused_unless_on_a_share};
+use crate::pointers::{is_absent, is_the_null_device, refused_unless_on_a_share};
 use crate::worktree_content::path_from_bytes;
 
 pub(crate) struct TrackedNames<'a> {
@@ -166,9 +166,10 @@ impl Names {
             };
             let path = path_from_bytes(&name.tracked);
             if !entries.contains(path.as_os_str()) {
-                match identity_at(&folder.join(path)) {
+                match identity_at(&folder.join(&path)) {
                     Ok(identity) => names.by_identity.push((identity, name.clone())),
                     Err(error) if is_absent(&error) => {}
+                    Err(_) if is_the_null_device(&path) => {}
                     Err(_) => {
                         names.may_open_anything = true;
                         break;

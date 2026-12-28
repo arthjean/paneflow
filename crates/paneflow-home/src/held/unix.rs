@@ -173,6 +173,10 @@ impl Folder {
         Ok(file)
     }
 
+    pub fn file_never_moved(&self, name: &OsStr) -> io::Result<File> {
+        self.file(name)
+    }
+
     pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         open(&self.handle, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)
             .map_err(|error| failed(&joined(&self.path, name), &error))

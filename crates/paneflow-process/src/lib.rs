@@ -203,7 +203,26 @@ impl Drop for NoNetworkShares {
 #[cfg(windows)]
 static LAUNCHES: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+type Vetting = fn(&mut Command) -> io::Result<()>;
+
+static VETTING: std::sync::OnceLock<Vetting> = std::sync::OnceLock::new();
+
+pub fn vet_every_launch_with(vetting: Vetting) {
+    let _ = VETTING.set(vetting);
+}
+
+pub fn vet(command: &mut Command) -> io::Result<()> {
+    VETTING.get().map_or(Ok(()), |vetting| vetting(command))
+}
+
+pub fn may_run(program: &std::path::Path) -> bool {
+    vet(&mut Command::new(program))
+        .inspect_err(|error| log::warn!("programs: {error}"))
+        .is_ok()
+}
+
 fn start(command: &mut Command) -> io::Result<Child> {
+    vet(command)?;
     #[cfg(windows)]
     let _handles_stay_apart = LAUNCHES
         .read()
@@ -237,6 +256,7 @@ impl Launch {
     ) -> Result<(RunningProcess, Pipes), ProcError> {
         #[cfg(windows)]
         if self.without_network_shares {
+            vet(&mut self.command).map_err(ProcError::Spawn)?;
             count_spawn(&self.command);
             let tree = ProcessTree {
                 job: windows_job::Job::new().map_err(ProcError::ProcessTree)?,
@@ -1042,6 +1062,21 @@ const DETACHED_REAP_INTERVAL: Duration = Duration::from_millis(500);
 
 static DETACHED_REAPER: OnceLock<Option<mpsc::Sender<Child>>> = OnceLock::new();
 
+pub fn spawn_first_detached(commands: Vec<Command>) -> io::Result<()> {
+    let mut first_error = None;
+    for mut command in commands {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match spawn_detached(&mut command) {
+            Ok(_) => return Ok(()),
+            Err(error) => first_error = first_error.or(Some(error)),
+        }
+    }
+    Err(first_error.unwrap_or_else(|| io::ErrorKind::NotFound.into()))
+}
+
 pub fn spawn_detached(command: &mut Command) -> io::Result<()> {
     spawn_detached_into(
         DETACHED_REAPER
@@ -1375,6 +1410,8 @@ pub fn spawn_with_supervised_pipes(command: Command) -> Result<PipedSession, Pro
 pub fn spawn_with_only_its_pipes(cmd: Command) -> Result<PipedSession, ProcError> {
     #[cfg(windows)]
     {
+        let mut cmd = cmd;
+        vet(&mut cmd).map_err(ProcError::Spawn)?;
         let cleanup = spawn_cleanup_worker()?;
         count_spawn(&cmd);
         let tree = ProcessTree {

@@ -6135,6 +6135,7 @@ dependencies = [
  "paneflow-agent-config",
  "paneflow-config",
  "paneflow-host",
+ "paneflow-process",
  "serde_json",
  "tempfile",
  "which",

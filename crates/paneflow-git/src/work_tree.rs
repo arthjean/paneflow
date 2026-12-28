@@ -196,7 +196,7 @@ impl Way {
         self.links
             .iter()
             .chain(&self.passed)
-            .chain([&self.real])
+            .chain((self.passed.last() != Some(&self.real)).then_some(&self.real))
             .map(|place| place_of(place))
             .collect()
     }

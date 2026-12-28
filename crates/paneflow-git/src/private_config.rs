@@ -212,7 +212,7 @@ pub(crate) fn config_file(file: &Path, args: &[&str]) -> Result<Vec<u8>, String>
         .arg(file)
         .args(args)
         .env("GIT_DIR", crate::command::no_repository());
-    crate::command::record_spawn(&command);
+    crate::command::record_question(&mut command).map_err(|error| error.to_string())?;
     let command = Launch::without_network_shares(command);
     let output = paneflow_process::run_with_timeout(command, CONFIG_DEADLINE, CONFIG_STDOUT_CAP)
         .map_err(|error| error.to_string())?;

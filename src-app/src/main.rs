@@ -456,5 +456,6 @@ struct PaneFlowApp {
 }
 
 fn main() {
+    paneflow_git::search_path::vet_every_launch();
     run();
 }

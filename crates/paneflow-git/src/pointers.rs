@@ -340,7 +340,9 @@ pub(crate) fn is_the_null_device(path: &Path) -> bool {
             .find_map(|prefix| named.strip_prefix(prefix));
         device.is_some_and(|device| device.eq_ignore_ascii_case("nul"))
     };
-    cfg!(windows) && (path.file_name().is_some_and(is_named) || is_a_device(path))
+    let is_a_file_named_so = path.file_name().is_some_and(is_named);
+    cfg!(windows)
+        && (is_a_device(path) || is_a_file_named_so && !names_a_share(&path.to_string_lossy()))
 }
 
 pub(crate) fn is_openly_on_a_share(path: &Path) -> bool {

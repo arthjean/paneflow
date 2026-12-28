@@ -275,6 +275,13 @@ pub(crate) fn is_probe(command: &Command) -> bool {
         .any(|(key, value)| key == PROBE_ENV[0].0 && value == Some(OsStr::new(PROBE_ENV[0].1)))
 }
 
+pub(crate) fn record_question(question: &mut Command) -> Result<(), paneflow_process::ProcError> {
+    crate::search_path::keep_panes_out_of_the_path_of(question, None)
+        .map_err(paneflow_process::ProcError::Spawn)?;
+    record_spawn(question);
+    Ok(())
+}
+
 pub fn record_spawn(command: &Command) {
     let args: Vec<&OsStr> = command.get_args().collect();
     let subcommand = subcommand_index(&args).and_then(|index| args[index].to_str());
@@ -538,7 +545,7 @@ fn query_filter_drivers(
     } else {
         crate::shares::refused_for_a_read(&query).map_err(paneflow_process::ProcError::Refused)?
     };
-    record_spawn(&query);
+    record_question(&mut query)?;
     let query = launch(query, None)?;
     let output =
         paneflow_process::run_with_timeout(query, FILTER_QUERY_DEADLINE, FILTER_QUERY_STDOUT_CAP)?;

@@ -26,6 +26,7 @@ clap = { version = "4.5", features = ["derive"] }
 env_logger = "0.11"
 log.workspace = true
 paneflow-api.workspace = true
+paneflow-git.workspace = true
 paneflow-home.workspace = true
 paneflow-host.workspace = true
 paneflow-ipc-client.workspace = true
@@ -40,7 +41,6 @@ libc.workspace = true
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-config.workspace = true
 paneflow-files.workspace = true
-paneflow-git.workspace = true
 paneflow-launch.workspace = true
 paneflow-peer.workspace = true
 paneflow-relay = { path = "../paneflow-relay" }

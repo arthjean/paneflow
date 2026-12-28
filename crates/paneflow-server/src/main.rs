@@ -370,6 +370,7 @@ enum SessionCommand {
 }
 
 fn main() {
+    paneflow_git::search_path::vet_every_launch();
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(code) = paneflow_host::ssh::askpass(&argv) {
         std::process::exit(code);

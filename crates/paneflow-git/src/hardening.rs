@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -517,6 +518,7 @@ impl Repository {
                 .err()
                 .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}"));
         }
+        let started_in = work_tree.clone().unwrap_or_else(|| self.cwd.clone());
         let shares = if because.is_some() {
             Shares::Kept
         } else {
@@ -530,6 +532,8 @@ impl Repository {
             }),
             users,
             shares,
+            started_in: Some(started_in),
+            kept_in_place: search.kept_in_place,
         }
     }
 
@@ -629,7 +633,7 @@ impl Repository {
             if let Some(git_dir) = &self.git_dir {
                 question.env("GIT_DIR", git_dir);
             }
-            crate::command::record_spawn(&question);
+            crate::command::record_question(&mut question).map_err(|error| error.to_string())?;
             let question = if is_local {
                 Launch::without_network_shares(question)
             } else {
@@ -925,6 +929,14 @@ impl Reached {
 #[must_use = "the settings Git was given are removed with it"]
 pub struct SettingsKept {
     _copies: Option<Arc<crate::snapshot::PrivateFolder>>,
+    _in_place: Vec<Arc<File>>,
+    left_out: crate::search_path::LeftOut,
+}
+
+impl SettingsKept {
+    pub fn explain(&self, output: &mut paneflow_process::BoundedOutput) {
+        self.left_out.explain(output);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -959,6 +971,8 @@ pub(crate) struct Judged {
     reached: Option<Reached>,
     users: UsersSettings,
     shares: Shares,
+    started_in: Option<PathBuf>,
+    kept_in_place: Vec<Arc<File>>,
 }
 
 impl Judged {
@@ -982,8 +996,12 @@ impl Judged {
             return Err(failure.clone());
         }
         self.users.give_to(command);
+        let started_in = self.started_in.as_deref();
+        let left_out = crate::search_path::keep_panes_out_of_the_path_of(command, started_in);
         Ok(SettingsKept {
             _copies: self.users.copies.clone(),
+            _in_place: self.kept_in_place.clone(),
+            left_out: left_out.map_err(|error| error.to_string())?,
         })
     }
 }
@@ -1058,7 +1076,7 @@ impl Withheld {
 pub(crate) struct Held {
     pub withheld: Option<Withheld>,
     without_shares: Option<(Option<String>, crate::shares::SharesRefused)>,
-    _kept: SettingsKept,
+    kept: SettingsKept,
 }
 
 impl Held {
@@ -1067,6 +1085,7 @@ impl Held {
     }
 
     pub(crate) fn finish(self, output: &mut paneflow_process::BoundedOutput) {
+        self.kept.explain(output);
         if let Some((Some(lead), _)) = &self.without_shares
             && !output.status.success()
         {
@@ -1105,7 +1124,7 @@ pub(crate) fn withhold_repository_commands(command: &mut Command) -> Result<Held
     Ok(Held {
         withheld,
         without_shares,
-        _kept: kept,
+        kept,
     })
 }
 
@@ -1638,8 +1657,8 @@ impl Configured {
         Self::parse(&Self::listed_by(query, reached)?).map_err(|reason| reached.refusal(reason))
     }
 
-    fn listed_by(query: Command, reached: &Reached) -> Result<Vec<u8>, ProcError> {
-        crate::command::record_spawn(&query);
+    fn listed_by(mut query: Command, reached: &Reached) -> Result<Vec<u8>, ProcError> {
+        crate::command::record_question(&mut query)?;
         let output = paneflow_process::run_with_timeout(
             Launch::without_network_shares(query),
             CONFIG_QUERY_DEADLINE,

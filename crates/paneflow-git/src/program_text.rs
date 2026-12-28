@@ -8,6 +8,7 @@ const SET_BY_GIT_OR_THE_SHELL: &[&str] = &["PATH", "PWD", "OLDPWD"];
 pub(crate) struct Word {
     pub text: String,
     pub is_run: bool,
+    pub is_one_place: bool,
     pub holds_words: bool,
 }
 
@@ -165,13 +166,15 @@ impl Reader<'_> {
         let Some(text) = word.take() else {
             return;
         };
+        let is_one_place = (self.is_a_place)(&text);
         let holds_words = self.nesting < MOST_NESTED_TEXTS
             && text
                 .contains(|letter: char| letter.is_whitespace() || "'\"`$;&|()<>".contains(letter))
-            && !(self.is_a_place)(&text);
+            && !is_one_place;
         self.words.push(Word {
             text: text.clone(),
             is_run: std::mem::take(is_run),
+            is_one_place,
             holds_words,
         });
         if holds_words {

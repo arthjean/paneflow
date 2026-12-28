@@ -491,8 +491,8 @@ fn launch(lua: &Lua, shared: &Rc<Shared>, spec: &mut Spec) -> Result<Rc<Proc>, S
         _ => Stdio::piped(),
     });
     paneflow_process::isolate_process_tree(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = paneflow_process::vet(&mut command)
+        .and_then(|()| command.spawn())
         .map_err(|error| format!("{}: {error}", spec.argv[0]))?;
     let tree = ProcessTreeHandle::attach(&child).map_err(|error| {
         let _ = child.kill();

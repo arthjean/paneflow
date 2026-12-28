@@ -95,3 +95,18 @@ fn a_link_to_a_share_is_never_followed_to_decide_where_it_leads() {
     let way = crate::work_tree::Way::to(&inside);
     assert_eq!(way.real, Path::new(r"\\127.0.0.1\none\inside"));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_file_of_a_share_named_as_the_null_device_is_on_that_share() {
+    for (path, is_shared) in [
+        ("//server/share/nul", true),
+        (r"\\?\UNC\server\share\NUL", true),
+        ("nul", false),
+        ("/dev/null", false),
+        (r"\\.\NUL", false),
+        (r"C:\folder\nul", false),
+    ] {
+        assert_eq!(is_on_a_share(Path::new(path)), is_shared, "{path}");
+    }
+}

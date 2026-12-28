@@ -51,8 +51,9 @@ fn usable_executable(candidate: &str) -> Option<String> {
     if path.is_absolute() {
         return path.is_file().then(|| candidate.to_string());
     }
-    which::which(candidate)
-        .ok()
+    which::which_all(candidate)
+        .ok()?
+        .find(|program| paneflow_process::may_run(program))
         .map(|p| p.to_string_lossy().into_owned())
 }
 

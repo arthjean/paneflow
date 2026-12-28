@@ -247,10 +247,9 @@ mod lenient_font_attributes {
 pub fn load_mono_fonts() -> Vec<String> {
     use std::collections::BTreeSet;
 
-    let output = match std::process::Command::new("fc-list")
-        .args([":spacing=mono", "family"])
-        .output()
-    {
+    let mut list = std::process::Command::new("fc-list");
+    list.args([":spacing=mono", "family"]);
+    let output = match paneflow_process::vet(&mut list).and_then(|()| list.output()) {
         Ok(o) => o,
         Err(e) => {
             log::warn!("fonts: fc-list failed: {e}");

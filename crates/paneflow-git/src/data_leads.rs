@@ -2,6 +2,7 @@ use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::FileType;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use paneflow_home::FolderPlace;
 
@@ -193,12 +194,25 @@ impl Search<'_> {
             let Some(checkout) = pointer.as_deref().and_then(Path::parent) else {
                 continue;
             };
-            if self.is_the_folder_of_a_pane(checkout) {
+            if self.is_the_folder_of_a_pane(checkout) && self.stays_a_folder(checkout) {
                 self.goes_to(checkout.parent().unwrap_or(checkout), lead);
             } else {
                 self.goes_to(checkout, lead);
             }
         }
+    }
+
+    fn stays_a_folder(&mut self, checkout: &Path) -> bool {
+        if self.share_it_needs().is_none() {
+            return true;
+        }
+        let _refused = refused_unless_on_a_share(checkout);
+        let folder = paneflow_home::held::Folder::at(checkout);
+        let kept = folder.and_then(|folder| folder.file_never_moved(".git".as_ref()));
+        kept.is_ok_and(|kept| {
+            self.kept_in_place.push(Arc::new(kept));
+            true
+        })
     }
 
     fn is_the_folder_of_a_pane(&self, checkout: &Path) -> bool {

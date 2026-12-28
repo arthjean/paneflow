@@ -26,6 +26,7 @@ mod program_text;
 mod raw_diff;
 pub mod repo;
 mod saved_files;
+pub mod search_path;
 pub mod shares;
 mod snapshot;
 pub mod status;

@@ -1164,3 +1164,18 @@ fn an_ignored_folder_a_target_tracks_under_another_name_opens_no_share_a_pane_pi
         })],
     );
 }
+
+#[test]
+fn a_tracked_file_named_as_the_null_device_refuses_nothing() {
+    let bench = Bench::new();
+    if !a_share_is_served(&bench) {
+        return;
+    }
+    let repo = bench.repo("repo");
+    installed_from_a_pane(&bench, &repo);
+    fixture::run(&repo, &["config", "core.protectNTFS", "false"]);
+    track_as_ready(&repo, "nul", TrackedIn::TheIndex);
+
+    assert_eq!(list_status(&repo), Ok(()));
+    assert_eq!(diff(&repo), Ok(()));
+}

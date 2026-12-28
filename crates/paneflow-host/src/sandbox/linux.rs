@@ -346,7 +346,8 @@ fn preflight(bwrap: &Path) -> Result<(), String> {
     let probe = which::which("true").map_err(|error| {
         format!("the sandbox check needs the `true` command, which cannot be found: {error}")
     })?;
-    let output = std::process::Command::new(bwrap)
+    let mut check = std::process::Command::new(bwrap);
+    check
         .args([
             "--die-with-parent",
             "--unshare-user",
@@ -360,8 +361,10 @@ fn preflight(bwrap: &Path) -> Result<(), String> {
             "--",
         ])
         .arg(&probe)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(std::process::Stdio::null());
+    let output = paneflow_process::vet(&mut std::process::Command::new(&probe))
+        .and_then(|()| paneflow_process::vet(&mut check))
+        .and_then(|()| check.output())
         .map_err(|error| format!("bwrap cannot run: {error}"))?;
     if output.status.success() {
         return Ok(());

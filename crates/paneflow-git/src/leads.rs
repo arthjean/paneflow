@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use crate::config_text::{self, Entry};
 use crate::pointers::{
     is_absent, is_on_a_share, is_the_null_device, look, place_of, without_line_end,
 };
-use crate::program_text::{self, ProgramText, UNKNOWN};
+use crate::program_text::{self, ProgramText, UNKNOWN, Word};
 use crate::snapshot::PrivateFolder;
 use crate::work_tree::Way;
 
@@ -207,6 +208,7 @@ pub(crate) struct Search<'a> {
     followed: HashMap<PathBuf, Option<PathBuf>>,
     copies: Option<Arc<PrivateFolder>>,
     share: Option<PathBuf>,
+    pub(crate) kept_in_place: Vec<Arc<File>>,
     fetches_objects: bool,
     recurses: bool,
     has_submodules: bool,
@@ -232,6 +234,7 @@ impl<'a> Search<'a> {
             followed: HashMap::new(),
             copies: None,
             share: None,
+            kept_in_place: Vec::new(),
             fetches_objects: false,
             recurses: false,
             has_submodules: false,
@@ -269,6 +272,7 @@ impl<'a> Search<'a> {
             followed: self.followed.clone(),
             copies: None,
             share: self.share.clone(),
+            kept_in_place: Vec::new(),
             fetches_objects: self.fetches_objects,
             recurses: self.recurses,
             has_submodules: self.has_submodules,
@@ -699,7 +703,13 @@ impl<'a> Search<'a> {
             if word.holds_words {
                 continue;
             }
-            for place in program_text::places_in(&word.text) {
+            let is_the_program = word.is_run && word.is_one_place;
+            let places = if is_the_program {
+                vec![word.text.as_str()]
+            } else {
+                program_text::places_in(&word.text)
+            };
+            for place in places {
                 let named = self.expanded(place);
                 let starts_here = [".", "..", "\0"].iter().any(|here| {
                     let below = place.strip_prefix(here);
@@ -721,8 +731,9 @@ impl<'a> Search<'a> {
                     return Err(Lead::Into(named));
                 }
                 self.go_below(bases, &named)?;
+                let is_elsewhere = |base: &PathBuf| is_a_folder(&base.join(&named));
+                starts_in_another_folder |= place != "." && bases.iter().any(is_elsewhere);
                 if is_whole(&named) {
-                    starts_in_another_folder |= is_a_folder(&named);
                     if !self.is_known_to_be_whole(&named) && !is_found_by_the_shell(&named) {
                         unknown.push(place);
                     }
@@ -743,7 +754,12 @@ impl<'a> Search<'a> {
                 || beside.iter().any(|(place, is_there)| {
                     (!is_there || starts_in_another_folder) && self.holds_a_name(place)
                 }));
-        if names_a_pane {
+        let is_named_in_a_list = |word: &Word| {
+            let is_a_list_of_places =
+                !word.holds_words && word.text.contains('{') && word.text.contains(['/', '\\']);
+            is_a_list_of_places && self.holds_a_name(&word.text.replace(['{', '}', ','], "/"))
+        };
+        if names_a_pane || program.words.iter().any(is_named_in_a_list) {
             Err(Lead::Named(entry.key.clone()))
         } else {
             Ok(())
@@ -801,7 +817,7 @@ impl<'a> Search<'a> {
         };
         let is_a_place = |text: &str| {
             let place = self.expanded(text);
-            place.is_absolute() && is_found(&place)
+            place.is_absolute() && is_found_by_the_shell(&place)
         };
         program_text::read(text, &variable, &is_a_place)
     }
@@ -1154,7 +1170,7 @@ fn matches(pattern: &str, name: &str) -> bool {
         next.is_some()
             && ends
                 .into_iter()
-                .any(|(at, _)| matches(&rest[at + 1..], after))
+                .any(|(at, _)| at > 0 && matches(&rest[at + 1..], after))
     };
     match first {
         '*' => {

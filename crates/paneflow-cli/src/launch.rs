@@ -218,6 +218,7 @@ impl Invocation {
 }
 
 pub fn headless() -> i32 {
+    paneflow_git::search_path::vet_every_launch();
     enter();
     let args: Vec<String> = std::env::args().collect();
     if let Err(refused) = open_home(&args) {

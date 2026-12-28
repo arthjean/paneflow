@@ -8,6 +8,7 @@ use gpui::{
     ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, deferred, div,
     prelude::*, px, svg, uniform_list,
 };
+use paneflow_git::search_path::LEFT_OUT_OF_THE_PATH;
 
 use crate::PaneFlowApp;
 use crate::app::command_palette::matcher;
@@ -314,12 +315,12 @@ fn run_clone_command(
     mut on_progress: impl FnMut(CloneProgress) + Send + 'static,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     let mut carry = Vec::new();
-    let _kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)
+    let kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)
         .map_err(paneflow_process::ProcError::Refused)?;
     if command.get_program() == "git" {
         crate::git_command::record_spawn(&command);
     }
-    paneflow_process::run_cancelable_tapping_stderr(
+    let mut output = paneflow_process::run_cancelable_tapping_stderr(
         command,
         CLONE_DEADLINE,
         CLONE_OUTPUT_CAP,
@@ -331,14 +332,18 @@ fn run_clone_command(
             });
         },
         cancel,
-    )
+    )?;
+    kept.explain(&mut output);
+    Ok(output)
 }
 
 fn gh_is_unusable(
     result: &Result<paneflow_process::BoundedOutput, paneflow_process::ProcError>,
 ) -> bool {
     match result {
-        Err(paneflow_process::ProcError::Spawn(_)) => true,
+        Err(paneflow_process::ProcError::Spawn(_) | paneflow_process::ProcError::Refused(_)) => {
+            true
+        }
         Ok(output) => {
             !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains(GH_SIGNED_OUT_MARKER)
@@ -407,7 +412,11 @@ fn clone_into(
         on_progress.clone(),
     );
     if tool == CloneTool::GitHubCli && gh_is_unusable(&result) && !cancel.load(Ordering::Relaxed) {
-        log::info!("gh is missing or signed out; cloning {target} with git");
+        let reason = match &result {
+            Err(error) => error.to_string(),
+            Ok(_) => "signed out".to_string(),
+        };
+        log::info!("gh cannot be used ({reason}); cloning {target} with git");
         result = run_clone_command(
             clone_command(CloneTool::Git, target, destination, space_env),
             cancel,
@@ -435,6 +444,18 @@ fn clone_into(
 }
 
 pub(crate) fn clone_failure_message(stderr: &str) -> String {
+    let (stderr, left_out) = match stderr.rsplit_once(LEFT_OUT_OF_THE_PATH) {
+        Some((said, why)) => (said, Some(why.trim_end())),
+        None => (stderr, None),
+    };
+    let message = what_git_said(stderr);
+    match left_out {
+        Some(why) => format!("{message}{LEFT_OUT_OF_THE_PATH}{why}"),
+        None => message,
+    }
+}
+
+fn what_git_said(stderr: &str) -> String {
     let lines: Vec<&str> = stderr
         .split(['\r', '\n'])
         .map(str::trim)
@@ -471,9 +492,11 @@ fn list_github_repos(space_env: &[(String, String)]) -> Result<Vec<GitHubRepo>, 
         ])
         .env("GH_PAGER", "")
         .env("NO_COLOR", "1");
-    let output =
+    let kept = crate::git_command::keep_panes_out_of_the_settings_of(&mut command)?;
+    let mut output =
         paneflow_process::run_with_timeout(command, GITHUB_LIST_DEADLINE, GITHUB_LIST_OUTPUT_CAP)
             .map_err(|_| GITHUB_CLI_HINT.to_string())?;
+    kept.explain(&mut output);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = stderr
@@ -1145,6 +1168,25 @@ mod tests {
             git_target_for("git@github.com:arthjean/paneflow.git"),
             "git@github.com:arthjean/paneflow.git"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listing_repositories_runs_no_gh_a_pane_wrote_and_says_why() {
+        let bench = tempfile::tempdir().unwrap();
+        let at = |name: &str| bench.path().join(name);
+        for folder in ["home", "pane"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        paneflow_git::hardening::read_sandboxed_folders_from(&at("home"));
+        paneflow_home::record_sandboxed_folder(&at("home"), &at("pane")).unwrap();
+        std::fs::copy(r"C:\Windows\System32\tar.exe", at("pane/gh.exe")).unwrap();
+        unsafe { std::env::set_var("PATH", at("pane")) };
+
+        let error = list_github_repos(&[]).unwrap_err();
+
+        assert!(error.contains("Paneflow does not run gh"), "{error}");
+        assert!(error.contains("Settings, Worktrees"), "{error}");
     }
 
     #[test]
