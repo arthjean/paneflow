@@ -85,7 +85,6 @@ libm = "0.2.16"
 regex = "1"
 open = "5"
 pulldown-cmark = { version = "0.10", default-features = false }
-ureq.workspace = true
 imara-diff = { version = "0.2", default-features = false }
 paneflow-textdiff.workspace = true
 paneflow-scroll.workspace = true

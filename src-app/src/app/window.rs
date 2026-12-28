@@ -250,9 +250,19 @@ impl PaneFlowApp {
         let tag = update::UpdateError::classify(err);
         self.emit_update_failure(&tag);
         self.self_update.self_update_status = update::SelfUpdateStatus::Errored;
-        self.self_update.update_attempt_count =
-            self.self_update.update_attempt_count.saturating_add(1);
-        self.show_update_error_toast(&tag, cx);
+        let quiet = std::mem::take(&mut self.self_update.quiet_retry);
+        if tag == update::UpdateError::ReleaseUnsigned {
+            self.self_update.version_refused_as_unsigned =
+                self.offered_version().map(str::to_string);
+        } else if !quiet {
+            self.self_update.update_attempt_count =
+                self.self_update.update_attempt_count.saturating_add(1);
+        }
+        if !quiet {
+            self.self_update.quiet_retries = 0;
+            self.show_update_error_toast(&tag, cx);
+        }
+        self.self_update.last_failure = Some(tag);
         cx.notify();
     }
 }

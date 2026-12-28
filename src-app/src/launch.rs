@@ -9,6 +9,20 @@ fn should_load_login_shell_env_for_startup(
     invocation.is_none() && !is_update_and_exit
 }
 
+pub(crate) fn refused_update(err: &anyhow::Error) -> (i32, String) {
+    use crate::update::error::UpdateError;
+
+    let reason = UpdateError::classify(err);
+    match reason {
+        UpdateError::IntegrityMismatch { .. } => (4, format!("hash mismatch - {err}")),
+        UpdateError::ReleaseUnsigned => (4, reason.user_message()),
+        _ => (
+            1,
+            format!("install failed - {} ({err:#})", reason.user_message()),
+        ),
+    }
+}
+
 fn run_update_and_exit() -> i32 {
     use crate::update::checker::{UpdateStatus, check_github_release};
     use crate::update::install_method::{self, InstallMethod};
@@ -56,16 +70,9 @@ fn run_update_and_exit() -> i32 {
                 0
             }
             Err(err) => {
-                let classified = crate::update::error::UpdateError::classify(&err);
-                if matches!(
-                    classified,
-                    crate::update::error::UpdateError::IntegrityMismatch { .. }
-                ) {
-                    eprintln!("paneflow-update: hash mismatch - {err}");
-                    return 4;
-                }
-                eprintln!("paneflow-update: install failed - {err}");
-                1
+                let (exit_code, message) = refused_update(&err);
+                eprintln!("paneflow-update: {message}");
+                exit_code
             }
         },
         InstallMethod::AppImage { source_path, .. } => {
@@ -75,8 +82,9 @@ fn run_update_and_exit() -> i32 {
                     0
                 }
                 Err(err) => {
-                    eprintln!("paneflow-update: AppImage install failed - {err}");
-                    1
+                    let (exit_code, message) = refused_update(&err);
+                    eprintln!("paneflow-update: AppImage {message}");
+                    exit_code
                 }
             }
         }
@@ -417,7 +425,7 @@ mod windows_startup_console_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_LOG_FILTER, Invocation, MAIN_WINDOW_TITLE, main_window_titlebar,
+        DEFAULT_LOG_FILTER, Invocation, MAIN_WINDOW_TITLE, main_window_titlebar, refused_update,
         should_load_login_shell_env_for_startup,
     };
 
@@ -427,6 +435,35 @@ mod tests {
         assert_eq!(titlebar.title.as_deref(), Some(MAIN_WINDOW_TITLE));
         assert_eq!(MAIN_WINDOW_TITLE, "Paneflow");
         assert!(titlebar.appears_transparent);
+    }
+
+    #[test]
+    fn an_update_asked_from_the_command_line_says_what_is_missing() {
+        use crate::update::error::{IntegrityMismatch, UpdateError};
+        let refused = |reason| refused_update(&anyhow::Error::new(reason).context("verify update"));
+
+        let (code, message) = refused(UpdateError::ReleaseUnsigned);
+        assert_eq!(code, 4);
+        assert!(message.contains("this release is not signed"), "{message}");
+        assert!(!message.contains("releases page"), "{message}");
+
+        let url = "https://github.com/arthjean/paneflow/gone.tar.gz".to_string();
+        let (code, message) = refused(UpdateError::ReleaseAssetMissing { url: url.clone() });
+        assert_eq!(code, 1);
+        assert!(message.contains(&url), "{message}");
+
+        let (code, message) = refused(UpdateError::HttpStatus {
+            what: "update file",
+            status: 503,
+        });
+        assert_eq!(code, 1);
+        assert!(message.contains("HTTP 503"), "{message}");
+
+        let corrupt = anyhow::Error::new(IntegrityMismatch {
+            expected: "a".to_string(),
+            got: "b".to_string(),
+        });
+        assert_eq!(refused_update(&corrupt).0, 4);
     }
 
     fn logs_by_default(target: &str, level: log::Level) -> bool {

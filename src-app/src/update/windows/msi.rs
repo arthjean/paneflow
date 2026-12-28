@@ -969,6 +969,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_release_without_its_msi_says_so_and_stages_nothing() {
+        let url = crate::update::verified_download::tests::server_answering(404);
+        let error =
+            stage(&url, Path::new("C:\\Program Files\\PaneFlow")).expect_err("nothing is staged");
+        assert_eq!(
+            crate::update::UpdateError::classify(&error),
+            crate::update::UpdateError::ReleaseAssetMissing { url }
+        );
+    }
+
+    #[test]
     fn stale_relay_sweep_removes_idle_copies_and_keeps_running_ones_and_logs() {
         use std::os::windows::process::CommandExt;
         let directory = tempfile::tempdir().unwrap();

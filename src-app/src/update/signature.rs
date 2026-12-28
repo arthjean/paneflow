@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use minisign_verify::PublicKey;
 use paneflow_minisign::VerifyError;
 
-use super::error::IntegrityMismatch;
+use super::error::{IntegrityMismatch, UpdateError};
 
 const MAX_SIG_BYTES: u64 = 64 * 1024;
 
@@ -16,7 +16,14 @@ const EMBEDDED_PUBKEY_CURRENT: Option<&str> = option_env!("PANEFLOW_MINISIGN_PUB
 
 const EMBEDDED_PUBKEY_NEXT: Option<&str> = option_env!("PANEFLOW_MINISIGN_PUBKEY_NEXT");
 
+#[cfg(test)]
+pub(crate) const TEST_PUBKEY_ENV: &str = "PANEFLOW_TEST_MINISIGN_PUBKEY";
+
 pub(crate) fn embedded_public_keys() -> Vec<PublicKey> {
+    #[cfg(test)]
+    if let Ok(key) = std::env::var(TEST_PUBKEY_ENV) {
+        return vec![PublicKey::from_base64(&key).expect("a test key")];
+    }
     [
         ("PANEFLOW_MINISIGN_PUBKEY", EMBEDDED_PUBKEY_CURRENT),
         ("PANEFLOW_MINISIGN_PUBKEY_NEXT", EMBEDDED_PUBKEY_NEXT),
@@ -74,30 +81,21 @@ fn verify_with_keys(artifact: &Path, sig_text: &str, keys: &[PublicKey]) -> Resu
     }
 }
 
-pub(crate) fn fetch_and_verify(artifact: &Path, asset_url: &str) -> Result<()> {
-    fetch_and_verify_with(
-        artifact,
-        asset_url,
-        &embedded_public_keys(),
-        super::checker::is_allowed_redirect_target,
-    )
-}
-
-pub(crate) fn fetch_and_verify_with(
-    artifact: &Path,
+pub(crate) fn fetch_signature(
     asset_url: &str,
     keys: &[PublicKey],
     redirect_allowed: fn(&str) -> bool,
-) -> Result<()> {
+) -> Result<String> {
     if keys.is_empty() {
         return Err(reject(
             "no verification key embedded in this build - refusing to install an unverifiable update",
         ));
     }
+    fetch_signature_text(&format!("{asset_url}.minisig"), redirect_allowed)
+}
 
-    let sig_url = format!("{asset_url}.minisig");
-    let sig_text = fetch_signature_text(&sig_url, redirect_allowed)?;
-    verify_with_keys(artifact, &sig_text, keys)
+pub(crate) fn verify_artifact(artifact: &Path, sig_text: &str, keys: &[PublicKey]) -> Result<()> {
+    verify_with_keys(artifact, sig_text, keys)
         .with_context(|| format!("verify minisign signature of {}", artifact.display()))
 }
 
@@ -109,28 +107,22 @@ fn fetch_signature_text(sig_url: &str, redirect_allowed: fn(&str) -> bool) -> Re
     )
     .with_context(|| "Could not fetch update signature. Try again when online.".to_string())?;
 
-    let status = response.status();
-    if !status.is_success() {
-        if status.as_u16() == 404 {
-            return Err(reject(
-                "this release is not signed (no .minisig published) - download the latest version from the releases page",
-            ));
-        }
-        return Err(reject(format!(
-            "could not fetch update signature (HTTP {status})"
-        )));
-    }
+    super::verified_download::require_success(
+        &response,
+        "update signature",
+        UpdateError::ReleaseUnsigned,
+    )?;
 
     let reader = response.body_mut().as_reader();
     let mut bounded = Read::take(reader, MAX_SIG_BYTES + 1);
-    let mut text = String::new();
+    let mut text = Vec::new();
     let read = bounded
-        .read_to_string(&mut text)
+        .read_to_end(&mut text)
         .context("read .minisig body")?;
     if read as u64 > MAX_SIG_BYTES {
         return Err(reject("update signature is implausibly large - aborting"));
     }
-    Ok(text)
+    String::from_utf8(text).map_err(|_| reject("signature is not text"))
 }
 
 #[cfg(test)]

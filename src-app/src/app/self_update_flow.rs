@@ -200,6 +200,7 @@ impl PaneFlowApp {
 
     fn on_preinstall_success(&mut self, cx: &mut Context<Self>) {
         self.self_update.self_update_status = update::SelfUpdateStatus::ReadyToRestart;
+        self.self_update.quiet_retry = false;
         self.save_session(cx);
         self.emit_update_success();
         cx.notify();
@@ -388,7 +389,10 @@ impl PaneFlowApp {
             }
         }
 
-        if self.self_update.update_attempt_count >= 3 {
+        if self.self_update.update_attempt_count >= 3
+            && !self.self_update.quiet_retry
+            && !self.offered_version_was_unsigned()
+        {
             let releases_url = match &self.self_update.update_status {
                 Some(update::checker::UpdateStatus::Available { url, .. }) => url.clone(),
                 _ => "https://github.com/arthjean/paneflow/releases".to_string(),
@@ -577,6 +581,51 @@ impl PaneFlowApp {
         self.record_update_failure("unsupported-dispatch", &msg, cx);
     }
 
+    pub(crate) fn offered_version(&self) -> Option<&str> {
+        match &self.self_update.update_status {
+            Some(UpdateStatus::Available { version, .. }) => Some(version),
+            _ => None,
+        }
+    }
+
+    fn offered_version_was_unsigned(&self) -> bool {
+        self.offered_version().is_some_and(|version| {
+            self.self_update.version_refused_as_unsigned.as_deref() == Some(version)
+        })
+    }
+
+    fn installs_updates_by_itself(&self) -> bool {
+        use update::install_method::InstallMethod;
+        match self.self_update.install_method {
+            InstallMethod::AppImage { .. }
+            | InstallMethod::TarGz { .. }
+            | InstallMethod::AppBundle { .. } => true,
+            InstallMethod::Unknown => unknown_install_uses_targz(),
+            _ => false,
+        }
+    }
+
+    fn retry_the_failed_update_quietly(&mut self, cx: &mut Context<Self>) {
+        let state = &self.self_update;
+        let retries_left = state
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| state.quiet_retries < failure.automatic_retries());
+        if !matches!(state.self_update_status, update::SelfUpdateStatus::Errored)
+            || !retries_left
+            || !self.installs_updates_by_itself()
+        {
+            return;
+        }
+        log::info!("self-update: trying the same release again");
+        self.self_update.quiet_retries = self.self_update.quiet_retries.saturating_add(1);
+        self.self_update.quiet_retry = true;
+        self.kickoff_self_update_install(cx);
+        if !self.self_update.self_update_status.is_busy() {
+            self.self_update.quiet_retry = false;
+        }
+    }
+
     pub(crate) fn try_auto_kickoff_install(&mut self, cx: &mut Context<Self>) {
         if !matches!(
             self.self_update.update_status,
@@ -593,16 +642,7 @@ impl PaneFlowApp {
         if self.self_update.update_attempt_count >= 3 {
             return;
         }
-        let auto_eligible = matches!(
-            self.self_update.install_method,
-            update::install_method::InstallMethod::AppImage { .. }
-                | update::install_method::InstallMethod::TarGz { .. }
-                | update::install_method::InstallMethod::AppBundle { .. }
-        ) || (matches!(
-            self.self_update.install_method,
-            update::install_method::InstallMethod::Unknown
-        ) && unknown_install_uses_targz());
-        if !auto_eligible {
+        if !self.installs_updates_by_itself() {
             log::debug!(
                 "self-update/auto-kickoff: skipped (install_method={})",
                 install_method_label(&self.self_update.install_method)
@@ -640,11 +680,15 @@ impl PaneFlowApp {
             self.self_update.dismissed_version.as_deref(),
             installer_holds_artifact,
         ) {
+            if self.self_update.update_status.as_ref() == Some(&incoming) {
+                self.retry_the_failed_update_quietly(cx);
+            }
             return;
         }
         self.self_update.update_status = Some(incoming);
         self.self_update.self_update_status = update::SelfUpdateStatus::Idle;
         self.self_update.update_attempt_count = 0;
+        self.self_update.quiet_retries = 0;
         cx.notify();
         self.try_auto_kickoff_install(cx);
     }

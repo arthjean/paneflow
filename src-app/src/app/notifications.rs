@@ -261,12 +261,12 @@ impl PaneFlowApp {
         err: &update::UpdateError,
         cx: &mut Context<Self>,
     ) {
-        self.push_toast(
-            err.user_message(),
-            vec![ToastAction::RetryUpdate],
-            TOAST_HOLD_MS * 4,
-            cx,
-        );
+        let actions = if *err == update::UpdateError::ReleaseUnsigned {
+            Vec::new()
+        } else {
+            vec![ToastAction::RetryUpdate]
+        };
+        self.push_toast(err.user_message(), actions, TOAST_HOLD_MS * 4, cx);
     }
 
     pub(crate) fn push_toast(

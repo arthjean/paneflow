@@ -10,4 +10,11 @@ disallowed-methods = [
     { path = "ureq::patch", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
     { path = "ureq::Agent::new_with_defaults", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
     { path = "ureq::Agent::new_with_config", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::agent", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::run", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::options", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::connect", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::trace", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::config::Config::new_agent", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::RequestExt::with_default_agent", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
 ]

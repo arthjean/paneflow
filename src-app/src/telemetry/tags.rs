@@ -22,9 +22,16 @@ pub fn install_method_value(method: &InstallMethod) -> TelemetryInstallMethod {
 pub fn update_error_category(err: &UpdateError) -> UpdateErrorCategory {
     match err {
         UpdateError::Network(_) => UpdateErrorCategory::Network,
-        UpdateError::ReleaseAssetMissing { .. } => UpdateErrorCategory::Network,
+        UpdateError::ReleaseAssetMissing { .. }
+        | UpdateError::UpdateToolMissing { .. }
+        | UpdateError::HttpStatus { .. }
+        | UpdateError::RedirectRefused { .. }
+        | UpdateError::TooManyRedirects
+        | UpdateError::ProxyRefused { .. } => UpdateErrorCategory::Network,
         UpdateError::Timeout => UpdateErrorCategory::Network,
-        UpdateError::IntegrityMismatch { .. } => UpdateErrorCategory::Signature,
+        UpdateError::IntegrityMismatch { .. } | UpdateError::ReleaseUnsigned => {
+            UpdateErrorCategory::Signature
+        }
         UpdateError::DiskFull { .. } => UpdateErrorCategory::Disk,
         UpdateError::Fuse2Missing
         | UpdateError::InstallDeclined { .. }

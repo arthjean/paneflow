@@ -41,6 +41,8 @@ mod worker_executable_lock;
 #[cfg(target_os = "linux")]
 mod dbus_newer_messages;
 mod dependency_source_policy;
+#[cfg(target_os = "linux")]
+mod missing_release_file;
 mod refused_home_exit_codes;
 mod vendored_wgsl_shaders;
 mod worker_layout;

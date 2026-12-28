@@ -251,6 +251,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_release_without_its_tarball_says_so_and_leaves_the_install_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let app_dir = home.path().join("paneflow.app");
+        let cache_dir = home.path().join("cache");
+        std::fs::create_dir(&app_dir).unwrap();
+        std::fs::write(app_dir.join("installed"), b"old").unwrap();
+        let url = crate::update::verified_download::tests::server_answering(404);
+        let error = run_update_in(&url, &app_dir, &cache_dir).unwrap_err();
+        assert_eq!(
+            crate::update::UpdateError::classify(&error),
+            crate::update::UpdateError::ReleaseAssetMissing { url }
+        );
+        assert_eq!(std::fs::read(app_dir.join("installed")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
+    }
+
+    #[test]
     fn staging_dirs_derives_sibling_paths() {
         let (old, new) = staging_dirs(Path::new("/home/u/.local/paneflow.app")).unwrap();
         assert_eq!(old, PathBuf::from("/home/u/.local/paneflow.app.old"));

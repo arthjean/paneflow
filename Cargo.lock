@@ -5884,7 +5884,6 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "unicode-width",
- "ureq",
  "uuid",
  "wayland-client",
  "wayland-protocols",

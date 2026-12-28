@@ -31,6 +31,12 @@ fn send_until_refused(mut stream: TcpStream, bytes: &[u8]) {
     }
 }
 
+fn never_completes_a_tls_record(mut stream: TcpStream) {
+    stream.set_nodelay(true).unwrap();
+    stream.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]).unwrap();
+    send_until_refused(stream, &[0]);
+}
+
 fn never_answers(stream: TcpStream) {
     read_request(&stream);
     send_until_refused(stream, INTERIM_ANSWER);
@@ -189,11 +195,7 @@ fn a_body_that_still_arrives_after_the_limit_is_not_read_to_its_end() {
 
 #[test]
 fn a_tls_record_that_never_completes_stops_at_the_limit() {
-    let address = serve(|mut stream| {
-        stream.set_nodelay(true).unwrap();
-        stream.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]).unwrap();
-        send_until_refused(stream, &[0]);
-    });
+    let address = serve(never_completes_a_tls_record);
     let result = outcome(move || {
         agent_within(LIMIT)
             .get(format!("https://{address}/"))
@@ -201,6 +203,102 @@ fn a_tls_record_that_never_completes_stops_at_the_limit() {
             .map(drop)
     });
     assert_timeout(result, Timeout::Global);
+}
+
+#[test]
+fn a_trickled_tls_handshake_stops_at_the_limit_of_its_step() {
+    let address = serve(never_completes_a_tls_record);
+    let result = outcome(move || {
+        let steps = StepLimits {
+            send_request: Some(LIMIT),
+            ..StepLimits::default()
+        };
+        agent_that_returns_every_status(Instant::now() + HANG * 10, steps)
+            .get(format!("https://{address}/"))
+            .call()
+            .map(drop)
+    });
+    assert_timeout(result, Timeout::SendRequest);
+}
+
+#[test]
+fn a_proxy_that_trickles_its_answer_stops_at_the_connect_limit() {
+    let address = serve(|mut stream| {
+        read_request(&stream);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nX: ");
+        send_until_refused(stream, b"a");
+    });
+    let result = outcome(move || {
+        let config = Agent::config_builder()
+            .proxy(Some(
+                ureq::Proxy::new(&format!("http://{address}")).unwrap(),
+            ))
+            .timeout_connect(Some(LIMIT));
+        agent_until(Instant::now() + HANG * 10, config)
+            .get("https://127.0.0.1/")
+            .call()
+            .map(drop)
+    });
+    assert_timeout(result, Timeout::Connect);
+}
+
+fn read_with_one_limit_for_longer_than_it(reason: Timeout) -> Result<(), Error> {
+    let limit = Duration::from_secs(1);
+    let mut transport = DeadlineTransport {
+        inner: SlowPeer {
+            buffers: LazyBuffers::new(1024, 1024),
+            received: Vec::new(),
+            pause: limit * 2 / 5,
+        },
+        deadline: Instant::now() + HANG,
+        step: None,
+    };
+    let step = NextTimeout {
+        after: limit.into(),
+        reason,
+    };
+    for _ in 0..4 {
+        transport.await_input(step)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reused_limit_counts_from_its_first_use_except_for_a_body_that_still_arrives() {
+    assert_timeout(
+        read_with_one_limit_for_longer_than_it(Timeout::Connect),
+        Timeout::Connect,
+    );
+    read_with_one_limit_for_longer_than_it(Timeout::RecvBody).unwrap();
+}
+
+#[test]
+fn every_answer_is_returned_with_its_status() {
+    for status in [302, 403, 404, 503] {
+        let address = serve(move |mut stream| {
+            read_request(&stream);
+            let head = format!("HTTP/1.1 {status} \r\nLocation: /\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+        });
+        let answer = agent_that_returns_every_status(Instant::now() + HANG, StepLimits::default())
+            .get(format!("http://{address}/"))
+            .call()
+            .unwrap();
+        assert_eq!(answer.status().as_u16(), status);
+    }
+}
+
+#[test]
+fn no_other_crate_can_call_ureq_without_these_limits() {
+    let lockfile = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
+    let lockfile = std::fs::read_to_string(lockfile).unwrap().replace('\r', "");
+    let callers: Vec<&str> = lockfile
+        .split("[[package]]\n")
+        .filter(|package| package.lines().any(|line| line.starts_with(" \"ureq")))
+        .filter(|package| !package.contains("name = \"ureq\""))
+        .filter_map(|package| package.lines().next())
+        .collect();
+    assert_eq!(callers, ["name = \"paneflow-http\""]);
 }
 
 #[test]
@@ -246,7 +344,8 @@ impl Transport for SlowPeer {
     }
 
     fn await_input(&mut self, _: NextTimeout) -> Result<bool, Error> {
-        Ok(false)
+        thread::sleep(self.pause);
+        Ok(true)
     }
 
     fn is_open(&mut self) -> bool {
@@ -264,6 +363,7 @@ fn send_to_a_slow_peer(limit: Duration, pause: Duration) -> (Vec<u8>, Vec<u8>, R
             pause,
         },
         deadline: Instant::now() + limit,
+        step: None,
     };
     transport.buffers().output()[..size].copy_from_slice(&sent);
     let step = NextTimeout {

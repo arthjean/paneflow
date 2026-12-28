@@ -48,6 +48,13 @@ pub fn run_update(source_path: &Path, asset_url: &str) -> Result<PathBuf> {
         bail!("AppImage source file not found: {}", source_path.display());
     }
 
+    let keys = super::super::signature::embedded_public_keys();
+    let signature = super::super::signature::fetch_signature(
+        asset_url,
+        &keys,
+        super::super::checker::is_allowed_redirect_target,
+    )?;
+
     let tool = resolve_tool().context("resolve appimageupdatetool")?;
 
     let candidate = candidate_path_for(source_path)?;
@@ -70,7 +77,7 @@ pub fn run_update(source_path: &Path, asset_url: &str) -> Result<PathBuf> {
         }
     }
 
-    if let Err(e) = super::super::signature::fetch_and_verify(&candidate, asset_url).context(
+    if let Err(e) = super::super::signature::verify_artifact(&candidate, &signature, &keys).context(
         "verify updated AppImage signature - if this recurs right after a release, the \
          `latest` zsync channel may not yet point at the version the updater resolved; \
          retry in a few minutes",
@@ -149,17 +156,13 @@ fn download_tool(url: &str, expected: &[u8; 32], dest: &Path) -> Result<()> {
     )
     .with_context(|| "Could not download update tool. Try again when online.".to_string())?;
 
-    if response.status().as_u16() == 404 {
-        return Err(anyhow::Error::new(UpdateError::ReleaseAssetMissing {
+    super::super::verified_download::require_success(
+        &response,
+        "update tool",
+        UpdateError::UpdateToolMissing {
             url: url.to_string(),
-        }));
-    }
-    if !response.status().is_success() {
-        bail!(
-            "Could not download update tool (HTTP {}). Try again later.",
-            response.status()
-        );
-    }
+        },
+    )?;
 
     let partial_name = dest
         .file_name()
@@ -483,6 +486,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(err.contains("cannot self-update"), "got: {err}");
+    }
+
+    #[test]
+    fn a_missing_update_tool_is_named_and_any_other_refusal_keeps_its_status() {
+        use crate::update::verified_download::tests::server_answering;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool.AppImage");
+        for status in [404, 403, 503] {
+            let url = server_answering(status);
+            let error = download_tool(&url, &APPIMAGEUPDATETOOL_SHA256_X86_64, &tool).unwrap_err();
+            let expected = if status == 404 {
+                UpdateError::UpdateToolMissing { url }
+            } else {
+                UpdateError::HttpStatus {
+                    what: "update tool",
+                    status,
+                }
+            };
+            assert_eq!(UpdateError::classify(&error), expected);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
     }
 
     const PINNED_TAG: &str = "2.0.0-alpha-1-20251018";

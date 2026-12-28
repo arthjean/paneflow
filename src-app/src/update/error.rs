@@ -14,6 +14,23 @@ pub enum UpdateError {
     ReleaseAssetMissing {
         url: String,
     },
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    UpdateToolMissing {
+        url: String,
+    },
+    ReleaseUnsigned,
+    HttpStatus {
+        what: &'static str,
+        status: u16,
+    },
+    RedirectRefused {
+        from: String,
+        to: Option<String>,
+    },
+    TooManyRedirects,
+    ProxyRefused {
+        status: Option<u16>,
+    },
     InstallDeclined {
         message: String,
     },
@@ -28,7 +45,47 @@ pub enum UpdateError {
     Other(String),
 }
 
+const SIGN_IN_ADVICE: &str =
+    "If your network has a sign-in page, sign in from a browser, then retry.";
+
+fn advice_for_status(status: u16) -> &'static str {
+    match status {
+        401 | 403 => "If it happens again, check whether a proxy or a firewall blocks GitHub.",
+        408 | 425 | 429 | 500..=599 => "Retry later.",
+        _ => "A proxy or your network may have replaced the answer. Check them, then retry.",
+    }
+}
+
+fn status_from_proxy(reason: &str) -> Option<u16> {
+    reason
+        .strip_prefix("proxy server responded ")?
+        .split('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 impl UpdateError {
+    pub fn automatic_retries(&self) -> u32 {
+        match self {
+            UpdateError::ReleaseUnsigned
+            | UpdateError::ReleaseAssetMissing { .. }
+            | UpdateError::HttpStatus { .. }
+            | UpdateError::RedirectRefused { .. }
+            | UpdateError::TooManyRedirects
+            | UpdateError::ProxyRefused { .. } => u32::MAX,
+            UpdateError::Network(_) | UpdateError::Timeout => 3,
+            UpdateError::UpdateToolMissing { .. }
+            | UpdateError::IntegrityMismatch { .. }
+            | UpdateError::Fuse2Missing
+            | UpdateError::DiskFull { .. }
+            | UpdateError::InstallDeclined { .. }
+            | UpdateError::InstallFailed { .. }
+            | UpdateError::EnvironmentBroken { .. }
+            | UpdateError::Other(_) => 0,
+        }
+    }
+
     pub fn user_message(&self) -> String {
         match self {
             UpdateError::Network(_) => {
@@ -53,8 +110,43 @@ impl UpdateError {
                 }
             }
             UpdateError::ReleaseAssetMissing { url } => format!(
-                "Update blocked: a required asset is no longer published ({url}). Please file a bug - PaneFlow needs a refreshed release pin."
+                "Update failed: this release has no file at {url}. It may still be uploading. Retry later."
             ),
+            UpdateError::UpdateToolMissing { url } => format!(
+                "Update blocked: the AppImage update tool is no longer published ({url}). Please file a bug - PaneFlow needs a refreshed release pin."
+            ),
+            UpdateError::ReleaseUnsigned => {
+                "Update refused: this release is not signed. Your current version stays in place. Wait for a signed release."
+                    .to_string()
+            }
+            UpdateError::HttpStatus { status: 407, .. }
+            | UpdateError::ProxyRefused { status: Some(407) } => {
+                "Update failed: your proxy asks for a login (HTTP 407). Add the user name and password to your proxy address (HTTPS_PROXY), then restart PaneFlow."
+                    .to_string()
+            }
+            UpdateError::HttpStatus { what, status } => format!(
+                "Update failed: the server or a proxy answered HTTP {status} to the request for the {what}. {}",
+                advice_for_status(*status)
+            ),
+            UpdateError::RedirectRefused { to: Some(to), .. } => format!(
+                "Update stopped: the download was redirected to {to}, an address PaneFlow does not accept. {SIGN_IN_ADVICE}"
+            ),
+            UpdateError::RedirectRefused { from, to: None } => format!(
+                "Update stopped: {from} redirected the download to an address PaneFlow does not accept. {SIGN_IN_ADVICE}"
+            ),
+            UpdateError::TooManyRedirects => format!(
+                "Update stopped: the download was redirected too many times. {SIGN_IN_ADVICE}"
+            ),
+            UpdateError::ProxyRefused {
+                status: Some(status),
+            } => format!(
+                "Update failed: your proxy refused the connection (HTTP {status}). {}",
+                advice_for_status(*status)
+            ),
+            UpdateError::ProxyRefused { status: None } => {
+                "Update failed: your proxy closed the connection without an answer. Check your proxy settings, then retry."
+                    .to_string()
+            }
             UpdateError::InstallDeclined { message } => message.clone(),
             UpdateError::InstallFailed { log_path } => {
                 if log_path.as_os_str().is_empty() {
@@ -86,8 +178,17 @@ impl UpdateError {
                     got: mm.got.clone(),
                 };
             }
-            if let Some(ureq::Error::Timeout(_)) = cause.downcast_ref::<ureq::Error>() {
+            if let Some(paneflow_http::Error::Timeout(_)) =
+                cause.downcast_ref::<paneflow_http::Error>()
+            {
                 return UpdateError::Network(format!("{err:#}"));
+            }
+            if let Some(paneflow_http::Error::ConnectProxyFailed(reason)) =
+                cause.downcast_ref::<paneflow_http::Error>()
+            {
+                return UpdateError::ProxyRefused {
+                    status: status_from_proxy(reason),
+                };
             }
             if let Some(io) = cause.downcast_ref::<std::io::Error>()
                 && is_disk_full(io)
@@ -351,8 +452,10 @@ mod tests {
 
     #[test]
     fn classify_ureq_timeout_variant_as_network() {
-        let err = anyhow::Error::new(ureq::Error::Timeout(ureq::Timeout::Global))
-            .context("update checker main loop");
+        let err = anyhow::Error::new(paneflow_http::Error::Timeout(
+            paneflow_http::Timeout::Global,
+        ))
+        .context("update checker main loop");
         assert!(matches!(
             UpdateError::classify(&err),
             UpdateError::Network(_)
@@ -462,7 +565,40 @@ mod tests {
             msg.contains("https://example.test/tool.AppImage"),
             "got: {msg}"
         );
-        assert!(msg.contains("no longer published"), "got: {msg}");
+        assert!(msg.contains("this release has no file"), "got: {msg}");
+        assert!(!msg.contains("pin"), "got: {msg}");
+    }
+
+    #[test]
+    fn a_missing_update_tool_asks_for_a_refreshed_pin() {
+        let url = "https://example.test/tool.AppImage".to_string();
+        let msg = UpdateError::UpdateToolMissing { url: url.clone() }.user_message();
+        assert!(msg.contains(&url), "got: {msg}");
+        assert!(msg.contains("refreshed release pin"), "got: {msg}");
+    }
+
+    #[test]
+    fn retry_later_is_advised_only_where_waiting_can_help() {
+        for status in [300, 304, 401, 403, 407, 408, 410, 429, 500, 503] {
+            for error in [
+                UpdateError::HttpStatus {
+                    what: "update file",
+                    status,
+                },
+                UpdateError::ProxyRefused {
+                    status: Some(status),
+                },
+            ] {
+                let msg = error.user_message();
+                assert!(msg.contains(&format!("HTTP {status}")), "got: {msg}");
+                assert_eq!(
+                    msg.contains("Retry later"),
+                    matches!(status, 408 | 429 | 500 | 503),
+                    "got: {msg}"
+                );
+                assert_eq!(msg.contains("password"), status == 407, "got: {msg}");
+            }
+        }
     }
 
     #[test]

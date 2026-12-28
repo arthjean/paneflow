@@ -85,6 +85,22 @@ pub(crate) fn trusted_releases_page(html_url: &str) -> String {
     }
 }
 
+pub(crate) fn address_safe_to_show(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = ["http", "https"]
+        .into_iter()
+        .find(|known| scheme.eq_ignore_ascii_case(known))?;
+    let host = url_host(rest);
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(format!("{scheme}://[{host}]"));
+    }
+    let named = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    named.then(|| format!("{scheme}://{host}"))
+}
+
 fn strip_https(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     scheme.eq_ignore_ascii_case("https").then_some(rest)
@@ -380,9 +396,11 @@ pub fn pick_asset<'a>(
     Some(picked)
 }
 
-fn transient_update_error(e: &ureq::Error) -> bool {
+fn transient_update_error(e: &paneflow_http::Error) -> bool {
     match e {
-        ureq::Error::StatusCode(code) => *code == 408 || *code == 429 || (500..600).contains(code),
+        paneflow_http::Error::StatusCode(code) => {
+            *code == 408 || *code == 429 || (500..600).contains(code)
+        }
         _ => true,
     }
 }
@@ -390,7 +408,7 @@ fn transient_update_error(e: &ureq::Error) -> bool {
 fn request_release(
     feed_url: &str,
     limit: Duration,
-) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+) -> Result<paneflow_http::Response<paneflow_http::Body>, paneflow_http::Error> {
     paneflow_http::agent_within(limit)
         .get(feed_url)
         .header("User-Agent", &format!("paneflow/{CURRENT_VERSION}"))
@@ -523,7 +541,10 @@ mod tests {
         let result = result
             .recv_timeout(Duration::from_secs(60))
             .expect("the check outlived its limit");
-        assert!(matches!(result, Err(ureq::Error::Timeout(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(paneflow_http::Error::Timeout(_))),
+            "{result:?}"
+        );
     }
 
     fn available(version: &str) -> UpdateStatus {

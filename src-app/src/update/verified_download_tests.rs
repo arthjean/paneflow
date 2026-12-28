@@ -26,6 +26,7 @@ enum Reply {
     NeverEnding {
         pause: Duration,
     },
+    Status(u16),
     NeverAnswering,
     SilentUntil(Arc<Mutex<()>>),
     TricklingOnceReadInto {
@@ -147,6 +148,16 @@ fn serve(
                 std::thread::sleep(pause);
             }
         }
+        Some(Reply::Status(status)) => {
+            let page = "<html>checksum timeout</html>";
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} \r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+                .as_bytes(),
+            );
+        }
         Some(Reply::NeverAnswering) => {
             while stream.write_all(b"HTTP/1.1 103 \r\n\r\n").is_ok() {
                 std::thread::sleep(Duration::from_millis(1));
@@ -226,9 +237,11 @@ fn test_transfer(total: Duration) -> AssetTransfer {
     AssetTransfer {
         http: HttpTimeouts {
             total,
-            connect: Some(Duration::from_secs(5)),
-            send_request: Some(Duration::from_secs(5)),
-            stall: Some(STALL),
+            steps: StepLimits {
+                connect: Some(Duration::from_secs(5)),
+                send_request: Some(Duration::from_secs(5)),
+                stall: Some(STALL),
+            },
         },
         redirect_allowed: loopback_http,
     }
@@ -556,6 +569,199 @@ fn redirects_are_followed_hop_by_hop_and_each_target_is_checked() {
     }
 }
 
+pub(crate) fn server_answering(status: u16) -> String {
+    Server::start(move |_, _| Some(Reply::Status(status))).base
+}
+
+fn refused_download(asset: Reply, signature: Reply) -> UpdateError {
+    let server = Server::start(move |_, path| {
+        Some(if path.ends_with(".minisig") {
+            signature.clone()
+        } else {
+            asset.clone()
+        })
+    });
+    let (error, left) = download_outcome(&server, test_transfer(HANG));
+    assert_eq!(left, Vec::<PathBuf>::new(), "{error:#}");
+    UpdateError::classify(&error)
+}
+
+fn whole_payload() -> Reply {
+    Reply::Body {
+        bytes: payload(),
+        chunks: 1,
+        pause: Duration::ZERO,
+    }
+}
+
+#[test]
+fn a_release_without_a_signature_is_refused_as_unsigned() {
+    let refused = refused_download(whole_payload(), Reply::Status(404));
+    assert_eq!(refused, UpdateError::ReleaseUnsigned);
+    assert!(
+        refused
+            .user_message()
+            .contains("this release is not signed"),
+        "{refused}"
+    );
+    assert!(!refused.user_message().contains("releases page"));
+}
+
+#[test]
+fn a_release_without_its_file_names_the_missing_file() {
+    let refused = refused_download(Reply::Status(404), Reply::Status(404));
+    assert!(
+        matches!(&refused, UpdateError::ReleaseAssetMissing { url } if url.ends_with("/asset.tar.gz")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn any_other_refusal_reports_its_status_and_never_a_corrupt_or_unsigned_file() {
+    for status in [300, 304, 401, 403, 407, 408, 429, 500, 502, 503, 504] {
+        for (asset, signature, what) in [
+            (Reply::Status(status), Reply::Status(404), "update file"),
+            (whole_payload(), Reply::Status(status), "update signature"),
+        ] {
+            let refused = refused_download(asset, signature);
+            assert_eq!(refused, UpdateError::HttpStatus { what, status });
+            let message = refused.user_message();
+            assert!(message.contains(&format!("HTTP {status}")), "{message}");
+            assert!(status == 407 || message.contains(what), "{message}");
+        }
+    }
+}
+
+#[test]
+fn a_redirect_to_a_login_page_is_named_and_never_reads_as_no_connection() {
+    for (location, to) in [
+        (
+            "https://login.example/start?back=1",
+            Some("https://login.example"),
+        ),
+        (
+            "HTTP://user@portal.example:8080/",
+            Some("http://portal.example"),
+        ),
+        ("https://[2001:db8::1]:8443/", Some("https://[2001:db8::1]")),
+        ("/login", None),
+    ] {
+        let login = || Reply::Redirect(location.to_string());
+        for (asset, signature) in [(login(), whole_payload()), (whole_payload(), login())] {
+            let refused = refused_download(asset, signature);
+            let from = "http://127.0.0.1".to_string();
+            let expected = UpdateError::RedirectRefused {
+                from: from.clone(),
+                to: to.map(str::to_string),
+            };
+            assert_eq!(refused, expected);
+            let message = refused.user_message();
+            assert!(message.contains(to.unwrap_or(&from)), "{message}");
+            assert!(message.contains("sign in from a browser"), "{message}");
+        }
+    }
+
+    let server = Server::start(|base, path| Some(Reply::Redirect(format!("{base}{path}"))));
+    let (error, _) = download_outcome(&server, test_transfer(HANG));
+    assert_eq!(UpdateError::classify(&error), UpdateError::TooManyRedirects);
+}
+
+#[test]
+fn a_refused_redirect_shows_no_secret_and_no_sentence_of_the_server() {
+    for location in [
+        "/login?token=SECRET&next=https://github.com/x",
+        "https://user:SECRET@login.example/start?password=SECRET",
+        "https://SECRET call this number to unlock your computer/",
+        "SECRET://login.example/",
+        "http://127.0.0.1:SECRET/?password=SECRET",
+    ] {
+        let server = Server::start(move |base, path| {
+            Some(Reply::Redirect(if path == "/asset.tar.gz" {
+                format!("{base}/signed?token=SECRET")
+            } else {
+                location.to_string()
+            }))
+        });
+        let (error, _) = download_outcome(&server, test_transfer(HANG));
+        let (_, printed) = crate::launch::refused_update(&error);
+        let shown = UpdateError::classify(&error).user_message();
+        for text in [printed, shown, format!("{error:#}")] {
+            assert!(!text.contains("SECRET"), "{location}: {text}");
+            assert!(!text.contains("call this number"), "{location}: {text}");
+        }
+    }
+}
+
+#[test]
+fn an_unsigned_release_is_refused_before_its_file_is_downloaded() {
+    let endless = Reply::NeverEnding {
+        pause: Duration::from_millis(1),
+    };
+    let refused = refused_download(endless, Reply::Status(404));
+    assert_eq!(refused, UpdateError::ReleaseUnsigned);
+}
+
+#[test]
+fn a_proxy_that_refuses_the_connection_is_named_with_its_answer() {
+    const PROXIED: &str = "PANEFLOW_TEST_PROXIED_DOWNLOAD";
+    if std::env::var_os(PROXIED).is_some() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = download_verified_asset_with(
+            "https://release.invalid/asset.tar.gz",
+            &dir.path().join("asset.tar.gz"),
+            1 << 20,
+            "test",
+            &test_transfer(HANG),
+            &[Signer::new().public],
+        )
+        .expect_err("the proxy refuses");
+        println!("shown: {}", UpdateError::classify(&error).user_message());
+        return;
+    }
+    let name = concat!(
+        module_path!(),
+        "::a_proxy_that_refuses_the_connection_is_named_with_its_answer"
+    )
+    .split_once("::")
+    .expect("a test of this crate")
+    .1;
+    for (status, advice) in [
+        (407, "asks for a login (HTTP 407)"),
+        (403, "refused the connection (HTTP 403)"),
+        (502, "refused the connection (HTTP 502). Retry later."),
+    ] {
+        let home = tempfile::tempdir().expect("home");
+        let output =
+            crate::app::layout_pins::isolated_child(home.path(), &["--exact", name, "--nocapture"])
+                .env(PROXIED, "1")
+                .env("ALL_PROXY", server_answering(status))
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .output()
+                .expect("the proxied download runs");
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{shown}");
+        assert!(shown.contains(advice), "{shown}");
+        assert!(!shown.contains("no connection"), "{shown}");
+    }
+}
+
+#[test]
+fn a_page_served_as_a_signature_never_passes_for_one() {
+    for page in [&b""[..], b"<html>Sign in to continue</html>", b"\xff\xfe"] {
+        let signature = Reply::Body {
+            bytes: page.to_vec(),
+            chunks: 1,
+            pause: Duration::ZERO,
+        };
+        let refused = refused_download(whole_payload(), signature);
+        assert!(
+            matches!(refused, UpdateError::IntegrityMismatch { .. }),
+            "{refused:?}"
+        );
+    }
+}
+
 #[test]
 fn an_invalid_signature_refuses_the_install_and_leaves_no_file() {
     let signer = Signer::new();
@@ -610,9 +816,9 @@ fn the_release_transfer_streams_without_a_whole_request_deadline() {
     assert!(!(ASSET_TRANSFER.redirect_allowed)("https://evil.example/x"));
     let http = ASSET_TRANSFER.http;
     assert_eq!(http.total, Duration::from_secs(15 * 60));
-    assert_eq!(http.connect, Some(Duration::from_secs(30)));
-    assert_eq!(http.send_request, Some(Duration::from_secs(30)));
-    assert_eq!(http.stall, Some(Duration::from_secs(60)));
+    assert_eq!(http.steps.connect, Some(Duration::from_secs(30)));
+    assert_eq!(http.steps.send_request, Some(Duration::from_secs(30)));
+    assert_eq!(http.steps.stall, Some(Duration::from_secs(60)));
 }
 
 #[test]

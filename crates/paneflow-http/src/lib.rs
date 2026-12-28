@@ -1,13 +1,15 @@
 use std::time::{Duration, Instant};
 
+use ureq::Agent;
 use ureq::config::ConfigBuilder;
+pub use ureq::http::Response;
 use ureq::typestate::AgentScope;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
     Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout, RustlsConnector,
     TcpConnector, Transport,
 };
-use ureq::{Agent, Error, Timeout};
+pub use ureq::{Body, Error, Timeout};
 
 const SEND_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -15,7 +17,24 @@ pub fn agent_within(limit: Duration) -> Agent {
     agent_until(Instant::now() + limit, Agent::config_builder())
 }
 
-pub fn agent_until(deadline: Instant, config: ConfigBuilder<AgentScope>) -> Agent {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepLimits {
+    pub connect: Option<Duration>,
+    pub send_request: Option<Duration>,
+    pub stall: Option<Duration>,
+}
+
+pub fn agent_that_returns_every_status(deadline: Instant, steps: StepLimits) -> Agent {
+    let config = Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(steps.connect)
+        .timeout_send_request(steps.send_request)
+        .timeout_recv_body(steps.stall);
+    agent_until(deadline, config)
+}
+
+fn agent_until(deadline: Instant, config: ConfigBuilder<AgentScope>) -> Agent {
     let wire = ().chain(ConnectProxyConnector::default()).chain(TcpConnector::default());
     agent_over(wire, deadline, config)
 }
@@ -46,6 +65,7 @@ impl<In: Transport> Connector<In> for DeadlineConnector {
         Ok(chained.map(|inner| DeadlineTransport {
             inner,
             deadline: self.deadline,
+            step: None,
         }))
     }
 }
@@ -54,11 +74,23 @@ impl<In: Transport> Connector<In> for DeadlineConnector {
 struct DeadlineTransport<T> {
     inner: T,
     deadline: Instant,
+    step: Option<StartedStep>,
+}
+
+#[derive(Debug)]
+struct StartedStep {
+    limit: NextTimeout,
+    ends: Instant,
 }
 
 impl<T> DeadlineTransport<T> {
-    fn time_left(&self, step: NextTimeout) -> Result<NextTimeout, Error> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
+    fn time_left(&mut self, limit: NextTimeout) -> Result<NextTimeout, Error> {
+        let now = Instant::now();
+        let step = NextTimeout {
+            after: self.step_left(limit, now).into(),
+            reason: limit.reason,
+        };
+        let left = self.deadline.saturating_duration_since(now);
         let next = if left < *step.after {
             NextTimeout {
                 after: left.into(),
@@ -71,6 +103,22 @@ impl<T> DeadlineTransport<T> {
             Err(Error::Timeout(next.reason))
         } else {
             Ok(next)
+        }
+    }
+
+    fn step_left(&mut self, limit: NextTimeout, now: Instant) -> Duration {
+        let Some(ends) = now.checked_add(*limit.after) else {
+            return *limit.after;
+        };
+        if limit.reason == Timeout::RecvBody {
+            return *limit.after;
+        }
+        match &self.step {
+            Some(started) if started.limit == limit => started.ends.saturating_duration_since(now),
+            _ => {
+                self.step = Some(StartedStep { limit, ends });
+                *limit.after
+            }
         }
     }
 }
