@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,8 @@ pub const QUEUE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 pub const FINAL_RESERVE_BYTES: usize = 16 * 1024;
 
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteClass {
@@ -31,6 +33,8 @@ pub enum PersistError {
     Timeout(Duration),
     #[error("the persistence service has stopped")]
     Stopped,
+    #[error("a later record of this session has taken the place of this one")]
+    Replaced,
     #[error("{0}")]
     Storage(String),
 }
@@ -160,15 +164,37 @@ enum Job {
         state: Arc<SessionPersistence>,
         done: Option<Completion>,
     },
-    Exclusive(Exclusive, Option<Completion>),
+    Exclusive {
+        run: Exclusive,
+        owner: Option<Holder>,
+        done: Option<Completion>,
+    },
     Barrier(Completion),
 }
+
+type Holder = (SessionId, Arc<SessionPersistence>);
 
 impl Job {
     fn bytes(&self) -> usize {
         match self {
             Job::Manifest(record, _) => record.bytes(),
             _ => 0,
+        }
+    }
+
+    fn holder(&self) -> Option<(&SessionId, &Arc<SessionPersistence>)> {
+        match self {
+            Job::Manifest(record, _) => Some((&record.session, &record.state)),
+            Job::Remove { session, state, .. } => Some((session, state)),
+            Job::Exclusive { owner, .. } => owner.as_ref().map(|(session, state)| (session, state)),
+            Job::Barrier(_) => None,
+        }
+    }
+
+    fn into_completion(self) -> Option<Completion> {
+        match self {
+            Job::Manifest(_, done) | Job::Remove { done, .. } | Job::Exclusive { done, .. } => done,
+            Job::Barrier(done) => Some(done),
         }
     }
 }
@@ -184,6 +210,64 @@ struct Queue {
     stopped: bool,
     peak_queued_bytes: usize,
     metadata_rejected: u64,
+    holders: BTreeMap<SessionId, Arc<SessionPersistence>>,
+    writing: Option<SessionId>,
+    removals_done: u64,
+}
+
+impl Queue {
+    fn has_work(&self) -> bool {
+        !self.ordered.is_empty() || !self.metadata.is_empty()
+    }
+
+    fn has_another_holder(&self, session: &SessionId, state: &Arc<SessionPersistence>) -> bool {
+        self.holders
+            .get(session)
+            .is_some_and(|holder| !Arc::ptr_eq(holder, state))
+    }
+
+    fn answer_without_writing(
+        &self,
+        session: &SessionId,
+        state: &Arc<SessionPersistence>,
+    ) -> Option<Result<(), PersistError>> {
+        if state.is_removed() {
+            return Some(Ok(()));
+        }
+        self.has_another_holder(session, state)
+            .then_some(Err(PersistError::Replaced))
+    }
+
+    fn give_to(&mut self, session: &SessionId, state: &Arc<SessionPersistence>) -> bool {
+        self.holders.insert(session.clone(), Arc::clone(state));
+        self.forget_unwritten(session, |holder| !Arc::ptr_eq(holder, state));
+        self.ordered.iter().any(|job| {
+            matches!(job, Job::Remove { session: removed, state: old, .. }
+                if removed == session && !Arc::ptr_eq(old, state))
+        })
+    }
+
+    fn forget_unwritten(
+        &mut self,
+        session: &SessionId,
+        is_forgotten: impl Fn(&Arc<SessionPersistence>) -> bool,
+    ) {
+        if self
+            .metadata
+            .get(session)
+            .is_some_and(|queued| is_forgotten(&queued.state))
+            && let Some(previous) = self.metadata.remove(session)
+        {
+            self.queued_bytes = self.queued_bytes.saturating_sub(previous.bytes());
+        }
+        if self
+            .pending_final
+            .get(session)
+            .is_some_and(|held| is_forgotten(&held.state))
+        {
+            self.pending_final.remove(session);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -200,6 +284,7 @@ pub struct QueueReport {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    written: Condvar,
 }
 
 pub struct Persistence {
@@ -211,6 +296,7 @@ impl Persistence {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
+            written: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
         let worker_home = home.to_path_buf();
@@ -259,10 +345,53 @@ impl Persistence {
         }
     }
 
+    pub fn claim(&self, session: &SessionId, state: &Arc<SessionPersistence>) -> bool {
+        self.lock().give_to(session, state)
+    }
+
+    pub fn removals_done(&self) -> u64 {
+        self.lock().removals_done
+    }
+
+    pub fn claim_what_was_read(
+        &self,
+        session: &SessionId,
+        state: &Arc<SessionPersistence>,
+        removals_before_the_read: u64,
+    ) -> Option<bool> {
+        let mut queue = self.lock();
+        let may_have_changed = queue.writing.as_ref() == Some(session)
+            || queue.removals_done != removals_before_the_read;
+        (!may_have_changed).then(|| queue.give_to(session, state))
+    }
+
+    pub fn wait_for_the_previous_holder(
+        &self,
+        session: &SessionId,
+        wait_until: Instant,
+    ) -> Result<(), PersistError> {
+        let patience = wait_until.saturating_duration_since(Instant::now());
+        let (queue, waited) = self
+            .shared
+            .written
+            .wait_timeout_while(self.lock(), patience, |queue| {
+                queue.writing.as_ref() == Some(session)
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(queue);
+        if waited.timed_out() {
+            return Err(PersistError::Timeout(patience));
+        }
+        Ok(())
+    }
+
     pub fn submit(&self, record: ManifestRevision) -> Result<(), PersistError> {
         let mut queue = self.lock();
         if queue.stopped {
             return Err(PersistError::Stopped);
+        }
+        if let Some(answer) = queue.answer_without_writing(&record.session, &record.state) {
+            return answer;
         }
         let size = record.bytes();
         match record.class {
@@ -333,11 +462,19 @@ impl Persistence {
         record: ManifestRevision,
         deadline: Duration,
     ) -> Result<(), PersistError> {
+        self.submit_awaited(record)?.wait(deadline)
+    }
+
+    pub fn submit_awaited(&self, record: ManifestRevision) -> Result<QueuedWrite, PersistError> {
         let (tx, rx) = sync_channel(1);
         {
             let mut queue = self.lock();
             if queue.stopped {
                 return Err(PersistError::Stopped);
+            }
+            if let Some(answer) = queue.answer_without_writing(&record.session, &record.state) {
+                let _ = tx.send(answer);
+                return Ok(QueuedWrite(rx));
             }
             supersede_queued_metadata(&mut queue, &record);
             let size = record.bytes();
@@ -358,7 +495,7 @@ impl Persistence {
             queue.ordered.push_back(Job::Manifest(record, Some(tx)));
         }
         self.shared.wake.notify_one();
-        wait(rx, deadline)
+        Ok(QueuedWrite(rx))
     }
 
     pub fn remove_and_wait(
@@ -369,7 +506,7 @@ impl Persistence {
     ) -> Result<(), PersistError> {
         let (tx, rx) = sync_channel(1);
         self.enqueue_remove(session, state, Some(tx))?;
-        wait(rx, deadline)
+        QueuedWrite(rx).wait(deadline)
     }
 
     pub fn remove(&self, session: &SessionId, state: &Arc<SessionPersistence>) {
@@ -388,10 +525,7 @@ impl Persistence {
             if queue.stopped {
                 return Err(PersistError::Stopped);
             }
-            if let Some(previous) = queue.metadata.remove(session) {
-                queue.queued_bytes = queue.queued_bytes.saturating_sub(previous.bytes());
-            }
-            queue.pending_final.remove(session);
+            queue.forget_unwritten(session, |holder| Arc::ptr_eq(holder, state));
             queue.ordered.push_back(Job::Remove {
                 session: session.clone(),
                 state: Arc::clone(state),
@@ -415,26 +549,49 @@ impl Persistence {
             if queue.stopped {
                 return Err(PersistError::Stopped);
             }
-            queue.ordered.push_back(Job::Exclusive(
-                Box::new(move || {
+            queue.ordered.push_back(Job::Exclusive {
+                run: Box::new(move || {
                     let _ = value_tx.send(job());
                     Ok(())
                 }),
-                Some(tx),
-            ));
+                owner: None,
+                done: Some(tx),
+            });
         }
         self.shared.wake.notify_one();
-        wait(rx, deadline)?;
+        QueuedWrite(rx).wait(deadline)?;
         value_rx.try_recv().map_err(|_| PersistError::Stopped)
     }
 
+    #[cfg(test)]
     pub fn spawn_exclusive(&self, job: impl FnOnce() -> Result<(), PersistError> + Send + 'static) {
+        self.spawn(None, job);
+    }
+
+    pub fn spawn_for(
+        &self,
+        session: &SessionId,
+        state: &Arc<SessionPersistence>,
+        job: impl FnOnce() -> Result<(), PersistError> + Send + 'static,
+    ) {
+        self.spawn(Some((session.clone(), Arc::clone(state))), job);
+    }
+
+    fn spawn(
+        &self,
+        owner: Option<Holder>,
+        job: impl FnOnce() -> Result<(), PersistError> + Send + 'static,
+    ) {
         {
             let mut queue = self.lock();
             if queue.stopped {
                 return;
             }
-            queue.ordered.push_back(Job::Exclusive(Box::new(job), None));
+            queue.ordered.push_back(Job::Exclusive {
+                run: Box::new(job),
+                owner,
+                done: None,
+            });
         }
         self.shared.wake.notify_one();
     }
@@ -455,7 +612,7 @@ impl Persistence {
         }
         self.shared.wake.notify_one();
         let remaining = deadline.saturating_sub(started.elapsed());
-        if let Err(error) = wait(rx, remaining) {
+        if let Err(error) = QueuedWrite(rx).wait(remaining) {
             return Err(vec![error.to_string()]);
         }
         let queue = self.lock();
@@ -487,14 +644,30 @@ impl Drop for Persistence {
     }
 }
 
-fn wait(
-    rx: std::sync::mpsc::Receiver<Result<(), PersistError>>,
-    deadline: Duration,
-) -> Result<(), PersistError> {
-    match rx.recv_timeout(deadline) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(PersistError::Timeout(deadline)),
-        Err(RecvTimeoutError::Disconnected) => Err(PersistError::Stopped),
+pub struct QueuedWrite(Receiver<Result<(), PersistError>>);
+
+impl QueuedWrite {
+    pub fn wait(&self, deadline: Duration) -> Result<(), PersistError> {
+        match self.0.recv_timeout(deadline) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(PersistError::Timeout(deadline)),
+            Err(RecvTimeoutError::Disconnected) => Err(PersistError::Stopped),
+        }
+    }
+
+    pub fn wait_unless_cancelled(
+        &self,
+        cancelled: &AtomicBool,
+    ) -> Option<Result<(), PersistError>> {
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            match self.wait(CANCEL_CHECK_INTERVAL) {
+                Err(PersistError::Timeout(_)) => {}
+                settled => return Some(settled),
+            }
+        }
     }
 }
 
@@ -509,7 +682,10 @@ fn supersede_queued_metadata(queue: &mut Queue, record: &ManifestRevision) {
 }
 
 fn retain_pending_final(queue: &mut Queue, record: ManifestRevision) {
-    if record.state.is_removed() {
+    if queue
+        .answer_without_writing(&record.session, &record.state)
+        .is_some()
+    {
         return;
     }
     let newer_pending = queue
@@ -532,6 +708,7 @@ fn writer_loop(home: &Path, shared: &Arc<Shared>) {
     let mut prefer_metadata = false;
     let mut retry_at = None;
     loop {
+        let mut disk_is_ready = false;
         let next = {
             let mut queue = shared
                 .queue
@@ -546,9 +723,25 @@ fn writer_loop(home: &Path, shared: &Arc<Shared>) {
                     retry_at = None;
                     requeue_pending_finals(&mut queue);
                 }
+                if queue.has_work() && !disk_is_ready {
+                    drop(queue);
+                    wait_for_the_test_disk();
+                    disk_is_ready = true;
+                    queue = shared
+                        .queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    continue;
+                }
                 if let Some(job) = take_next(&mut queue, prefer_metadata) {
                     prefer_metadata = !prefer_metadata;
-                    break Some(job);
+                    let is_superseded = job
+                        .holder()
+                        .is_some_and(|(session, state)| queue.has_another_holder(session, state));
+                    if !is_superseded {
+                        queue.writing = job.holder().map(|(session, _)| session.clone());
+                    }
+                    break Some((job, is_superseded));
                 }
                 if queue.stopped {
                     break None;
@@ -569,41 +762,87 @@ fn writer_loop(home: &Path, shared: &Arc<Shared>) {
                 };
             }
         };
-        let Some(job) = next else {
+        let Some((job, is_superseded)) = next else {
             return;
         };
         let bytes = job.bytes();
-        let mut executed = execute(home, job);
+        let removed = match &job {
+            Job::Remove { session, state, .. } => Some((session.clone(), Arc::clone(state))),
+            _ => None,
+        };
+        let mut executed = if is_superseded {
+            let is_a_live_write = !matches!(job, Job::Remove { .. })
+                && job.holder().is_some_and(|(_, state)| !state.is_removed());
+            let answer = if is_a_live_write {
+                Err(PersistError::Replaced)
+            } else {
+                Ok(())
+            };
+            Executed::answering(job.into_completion(), answer)
+        } else {
+            execute(home, job)
+        };
         {
             let mut queue = shared
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             queue.queued_bytes = queue.queued_bytes.saturating_sub(bytes);
+            queue.writing = None;
+            queue.removals_done += u64::from(removed.is_some() && !is_superseded);
+            if let Some((session, state)) = removed
+                && !queue.has_another_holder(&session, &state)
+            {
+                queue.holders.remove(&session);
+            }
             if let Some(record) = executed.retained.take() {
                 retain_pending_final(&mut queue, record);
             }
         }
+        shared.written.notify_all();
         executed.reply();
     }
 }
 
+#[cfg(debug_assertions)]
+fn wait_for_the_test_disk() {
+    let Some(held) = std::env::var_os("PANEFLOW_TEST_HELD_WRITES") else {
+        return;
+    };
+    let give_up = Instant::now() + Duration::from_secs(120);
+    while Path::new(&held).exists() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn wait_for_the_test_disk() {}
+
 struct Executed {
+    repeats_a_failure: bool,
     retained: Option<ManifestRevision>,
-    reply: Option<(Completion, Result<(), PersistError>)>,
+    reply: (Option<Completion>, Result<(), PersistError>),
 }
 
 impl Executed {
     fn answering(done: Option<Completion>, result: Result<(), PersistError>) -> Self {
         Self {
+            repeats_a_failure: false,
             retained: None,
-            reply: done.map(|done| (done, result)),
+            reply: (done, result),
         }
     }
 
     fn reply(self) {
-        if let Some((done, result)) = self.reply {
-            let _ = done.send(result);
+        let Self {
+            repeats_a_failure,
+            reply: (done, result),
+            ..
+        } = self;
+        let failure = result.as_ref().err().map(ToString::to_string);
+        let heard = done.is_some_and(|done| done.send(result).is_ok());
+        if let Some(failure) = failure.filter(|_| !heard && !repeats_a_failure) {
+            log::warn!("paneflow-host: {failure}");
         }
     }
 }
@@ -629,6 +868,9 @@ fn execute(home: &Path, job: Job) -> Executed {
     match job {
         Job::Manifest(record, done) => {
             let result = write_revision(home, &record);
+            let known_failure = record.state.error();
+            let repeats_a_failure = known_failure.is_some()
+                && known_failure == result.as_ref().err().map(ToString::to_string);
             let retained = match &result {
                 Ok(()) => {
                     record.state.set_error(None);
@@ -640,6 +882,7 @@ fn execute(home: &Path, job: Job) -> Executed {
                 }
             };
             Executed {
+                repeats_a_failure,
                 retained,
                 ..Executed::answering(done, result)
             }
@@ -661,7 +904,7 @@ fn execute(home: &Path, job: Job) -> Executed {
             state.set_error(result.as_ref().err().map(ToString::to_string));
             Executed::answering(done, result)
         }
-        Job::Exclusive(run, done) => Executed::answering(done, run()),
+        Job::Exclusive { run, done, .. } => Executed::answering(done, run()),
         Job::Barrier(done) => Executed::answering(Some(done), Ok(())),
     }
 }
@@ -891,6 +1134,92 @@ mod tests {
         service.drain(CRITICAL_DEADLINE).unwrap();
         assert!(!manifest::manifest_path(home.path(), &session).exists());
         assert!(!data_dir.exists());
+    }
+
+    #[test]
+    fn nothing_queued_for_a_dropped_record_touches_the_files_of_the_one_that_follows_it() {
+        for is_removed_before_the_claim in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let service = Persistence::start(home.path()).unwrap();
+            let session = SessionId::new();
+            let [old, new] = [(); 2].map(|()| Arc::new(SessionPersistence::default()));
+            let data_dir = paneflow_home::host_session_data_dir_in(home.path(), session.as_str());
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let (release, held) = sync_channel::<()>(0);
+            service.spawn_exclusive(move || {
+                let _ = held.recv();
+                Ok(())
+            });
+            for class in [
+                WriteClass::Critical,
+                WriteClass::Final,
+                WriteClass::Metadata,
+            ] {
+                service
+                    .submit(encode(&sample(&session, "old"), &old, class))
+                    .unwrap();
+            }
+            let text = data_dir.join("text-of-the-old-record");
+            let written = text.clone();
+            service.spawn_for(&session, &old, move || {
+                std::fs::write(written, "old")
+                    .map_err(|error| PersistError::Storage(error.to_string()))
+            });
+            if is_removed_before_the_claim {
+                service.remove(&session, &old);
+            }
+            assert_eq!(service.claim(&session, &new), is_removed_before_the_claim);
+            let handoff = data_dir.join("handoff");
+            std::fs::write(&handoff, "new").unwrap();
+            service
+                .submit(encode(&sample(&session, "new"), &new, WriteClass::Metadata))
+                .unwrap();
+            if !is_removed_before_the_claim {
+                service.remove(&session, &old);
+            }
+            service
+                .submit(encode(
+                    &sample(&session, "late"),
+                    &old,
+                    WriteClass::Metadata,
+                ))
+                .unwrap();
+            drop(release);
+            service.drain(CRITICAL_DEADLINE).unwrap();
+            assert_eq!(stored_title(home.path(), &session).as_deref(), Some("new"));
+            assert!(handoff.exists() && !text.exists());
+            assert_eq!(service.report().queued_bytes, 0);
+            service
+                .remove_and_wait(&session, &new, CRITICAL_DEADLINE)
+                .unwrap();
+            assert!(!data_dir.exists());
+        }
+    }
+
+    #[test]
+    fn a_new_record_waits_for_the_write_already_under_way_for_the_one_it_replaces() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Persistence::start(home.path()).unwrap();
+        let session = SessionId::new();
+        let [old, new] = [(); 2].map(|()| Arc::new(SessionPersistence::default()));
+        let (entered, under_way) = sync_channel(1);
+        let (release, held) = sync_channel::<()>(0);
+        service.spawn_for(&session, &old, move || {
+            let _ = entered.send(());
+            let _ = held.recv();
+            Ok(())
+        });
+        under_way.recv_timeout(CRITICAL_DEADLINE).unwrap();
+        service.claim(&session, &new);
+        let waited = service.wait_for_the_previous_holder(&session, Instant::now());
+        assert!(
+            matches!(waited, Err(PersistError::Timeout(_))),
+            "{waited:?}"
+        );
+        drop(release);
+        service
+            .wait_for_the_previous_holder(&session, Instant::now() + CRITICAL_DEADLINE)
+            .unwrap();
     }
 
     #[test]

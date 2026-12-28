@@ -870,16 +870,18 @@ fn a_program_that_ends_during_the_sleep_leaves_its_last_text() {
 
 #[test]
 fn a_quiet_history_is_compressed() {
-    let (_home, _room, runtime) = live(|spec| {
+    let (home, _room, runtime) = live(|spec| {
         spec.timings.sleep_after = Duration::ZERO;
         spec.scrollback_lines = 10_000;
     });
-    #[cfg(windows)]
-    let command: &[u8] = b"for /L %i in (1,1,3000) do @echo a line of history %i\r";
-    #[cfg(unix)]
-    let command: &[u8] =
-        b"i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo a line of history $i; done\r";
-    runtime.input(command.to_vec()).expect("input");
+    let written_at_once = home.path().join("history.txt");
+    let history: String = (1..=3000)
+        .map(|line| format!("a line of history {line}\r\n"))
+        .collect();
+    std::fs::write(&written_at_once, history).unwrap();
+    let print = if cfg!(windows) { "type" } else { "cat" };
+    let command = format!("{print} \"{}\"\r", written_at_once.display());
+    runtime.input(command.into_bytes()).expect("input");
     let compressed = || {
         runtime
             .request_memory_usage(Instant::now() + PATIENCE)

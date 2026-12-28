@@ -5,6 +5,7 @@ use paneflow_program_resume::{
     Action, Admission, AttemptId, CwdSource, Outcome, ProcessStamp, RecordCwd, Report,
 };
 
+use super::tests::IMPATIENT_WITH_THE_DISK;
 use super::*;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
@@ -245,6 +246,45 @@ impl Pane {
         self.host.take().unwrap().request_shutdown(true).unwrap();
         std::fs::write(&path, left_on_disk).unwrap();
         self.host = Some(open_host(self.home.path(), self.timings));
+    }
+
+    fn on_a_broken_disk<T>(&self, act: impl FnOnce(&Self) -> T) -> T {
+        self.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+        let sessions = paneflow_home::host_sessions_dir_in(self.home.path());
+        let aside = self.home.path().join("sessions-set-aside");
+        wait_for("the sessions being set aside", || {
+            std::fs::rename(&sessions, &aside).ok()
+        });
+        std::fs::write(&sessions, b"not a directory").unwrap();
+        let outcome = act(self);
+        wait_for("the sessions coming back", || {
+            let _ = std::fs::remove_file(&sessions);
+            std::fs::rename(&aside, &sessions).ok()
+        });
+        outcome
+    }
+
+    fn as_a_crash_leaves_it(&self) -> Self {
+        fn copy_what_can_be_read(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap().flatten() {
+                let copy = to.join(entry.file_name());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    copy_what_can_be_read(&entry.path(), &copy);
+                } else {
+                    let _ = std::fs::copy(entry.path(), copy);
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        copy_what_can_be_read(self.home.path(), home.path());
+        let host = open_host(home.path(), UNHURRIED);
+        Self {
+            home,
+            timings: UNHURRIED,
+            host: Some(host),
+            session: self.session.clone(),
+        }
     }
 
     fn loses_its_shell(&self) {
@@ -683,46 +723,8 @@ fn a_host_killed_once_it_answered_that_a_shell_did_not_start_leaves_the_program_
 
 #[test]
 fn a_host_killed_once_it_answered_that_a_restart_was_undone_leaves_the_program_to_the_next() {
-    let mut pane = Pane::with_timings(
-        "first",
-        HostTimings {
-            critical_write_deadline: Duration::from_secs(3),
-            launch_response_budget: OUTCOME_DEADLINE,
-            ..HostTimings::DEFAULT
-        },
-    );
-    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    pane.host().persistence.spawn_exclusive(move || {
-        let _ = held.recv_timeout(OUTCOME_DEADLINE);
-        Ok(())
-    });
-    let host = Arc::downgrade(pane.host());
-    let session = pane.session.clone();
-    let release = Mutex::new(Some(release));
-    let before = pane.summary().manifest.generation;
-    pane.host().set_barrier(Arc::new(move |point| {
-        let host = host.upgrade().unwrap();
-        if point != Barrier::ManifestPersist
-            || host.inspect(&session).unwrap().manifest.generation != before
-        {
-            return;
-        }
-        let Some(release) = release.lock().unwrap().take() else {
-            return;
-        };
-        host.persistence.spawn_exclusive(|| {
-            std::thread::sleep(HELD_WRITE);
-            Ok(())
-        });
-        release.send(()).unwrap();
-        let path = crate::manifest::manifest_path(&host.home, &session);
-        wait_for("the late write of the undone restart", || {
-            let saved = crate::manifest::read_manifest(&path).ok()?;
-            (saved.generation != before).then_some(())
-        });
-    }));
-    let refused = pane.restart();
+    let mut pane = Pane::that_ran("first");
+    let refused = pane.on_a_broken_disk(Pane::restart);
     let on_disk = pane.words_on_disk();
     pane.is_killed_with_its_host_as_the_disk_stands();
     assert!(matches!(refused, Err(HostError::Storage(_))), "{refused:?}");
@@ -732,6 +734,50 @@ fn a_host_killed_once_it_answered_that_a_restart_was_undone_leaves_the_program_t
     );
 }
 
+#[test]
+fn a_host_lost_while_a_restart_waits_for_the_disk_leaves_the_program_to_the_next() {
+    let pane = Pane::that_ran_before_a_host_with("first", super::tests::IMPATIENT_WITH_THE_DISK);
+    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let start = held_until_released(pane.host());
+    let (release_child, child_held) = std::sync::mpsc::channel::<()>();
+    let child_held = Mutex::new(child_held);
+    pane.host().set_barrier(Arc::new(move |point| {
+        if point == Barrier::ChildNotStarted {
+            let _ = child_held.lock().unwrap().recv_timeout(OUTCOME_DEADLINE);
+        }
+    }));
+    let before = pane.summary().manifest.generation;
+    let started = pane.restart().unwrap();
+    assert!(started.pending_launch, "{started:?}");
+    let path = crate::manifest::manifest_path(pane.home.path(), &pane.session);
+    let generation_on_disk = || {
+        crate::manifest::read_manifest(&path)
+            .ok()
+            .map(|saved| saved.generation)
+    };
+    assert_eq!(generation_on_disk(), Some(before));
+    let mut lost_before_the_write = pane.as_a_crash_leaves_it();
+    start.send(()).unwrap();
+    wait_for("the record of the restart", || {
+        (generation_on_disk()? != before).then_some(())
+    });
+    let mut lost_before_the_program = pane.as_a_crash_leaves_it();
+    assert_eq!(
+        [
+            lost_before_the_write.resumed_by_the_next_host(),
+            lost_before_the_program.resumed_by_the_next_host(),
+        ],
+        [command("first"), command("first")]
+    );
+    release_child.send(()).unwrap();
+    assert!(
+        pane.host()
+            .launch_settles(&pane.session, Instant::now() + OUTCOME_DEADLINE)
+    );
+    assert!(pane.summary().live);
+    assert_eq!(pane.command_the_launcher_receives(), command("first"));
+}
+
 fn held_until_released(host: &SessionHost) -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel::<()>();
     host.persistence.spawn_exclusive(move || {
@@ -739,6 +785,28 @@ fn held_until_released(host: &SessionHost) -> std::sync::mpsc::Sender<()> {
         Ok(())
     });
     release
+}
+
+#[test]
+fn a_program_of_a_session_taken_back_before_its_old_record_is_deleted_runs_again() {
+    let pane = Pane::that_ran_before_a_host_with("first", IMPATIENT_WITH_THE_DISK);
+    let host = pane.host();
+    let (saved_with_its_pane, _) = host.record_to_save(&pane.session).unwrap();
+    let ended = pane.summary().manifest;
+    host.persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let release = held_until_released(host);
+    host.trim_terminated_records_at(u64::MAX);
+    assert!(host.inspect(&pane.session).is_err());
+    host.take_back(saved_with_its_pane).unwrap();
+    let back = pane.summary().manifest;
+    assert_eq!(back.final_output, ended.final_output);
+    assert!(back.updated_at_ms >= ended.updated_at_ms);
+    assert!(pane.restart().unwrap().pending_launch);
+    release.send(()).unwrap();
+    assert!(host.launch_settles(&pane.session, Instant::now() + OUTCOME_DEADLINE));
+    host.persistence.drain(OUTCOME_DEADLINE).unwrap();
+    assert!(pane.summary().live, "{:?}", pane.summary());
+    assert_eq!(pane.command_the_launcher_receives(), command("first"));
 }
 
 const SLOW_START: Duration = Duration::from_secs(11);
@@ -759,20 +827,9 @@ fn a_full_write_wait_after_a_slow_start_outlasts_the_client() -> HostTimings {
 }
 
 #[test]
-fn a_client_reads_that_a_restart_admitted_late_on_a_stalled_disk_is_undone_and_not_saved_yet() {
-    let mut pane = Pane::that_ran_before_a_host_with(
-        "first",
-        a_full_write_wait_after_a_slow_start_outlasts_the_client(),
-    );
-    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
-    let release = held_until_released(pane.host());
-    pane.host().set_barrier(Arc::new(move |point| {
-        if point == Barrier::RestartChecked {
-            std::thread::sleep(SLOW_START);
-        }
-    }));
-    let answer = pane.restart_through_a_patient_client();
-    release.send(()).unwrap();
+fn a_client_reads_that_a_restart_refused_by_a_broken_disk_is_undone_and_not_saved_yet() {
+    let mut pane = Pane::that_ran("first");
+    let answer = pane.on_a_broken_disk(Pane::restart_through_a_patient_client);
     pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
     let attempt = pane.summary().resume_attempt;
     let on_disk = pane.words_on_disk();

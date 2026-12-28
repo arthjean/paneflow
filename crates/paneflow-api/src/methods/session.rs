@@ -284,7 +284,7 @@ method! {
 method! {
     SessionCreate {
         name: "session.create",
-        summary: "Start a terminal session in the host. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`: the session stays listed, and a repeat with the same `idempotency_key` gives the same error.",
+        summary: "Start a terminal session in the host. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. A `durability_error` beside it means that the program starts once a slow disk has taken the record of the session. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`: the session stays listed, and a repeat with the same `idempotency_key` gives the same error.",
         owner: HOST,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -346,7 +346,7 @@ session_method!(
 session_method!(
     SessionRestart,
     "session.restart",
-    "Start an ended session again as its next generation. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`.",
+    "Start an ended session again as its next generation. The call answers within 10 seconds: a program that is still starting then is answered with `pending_launch` true, and the session goes on starting. A `durability_error` beside it means that the program starts once a slow disk has taken the record of the session. Follow it with session.inspect until `pending_launch` is gone: `live` is then true, or `lifecycle` says why the program did not start. A program that fails to start before the answer is an error with data `{reason: launch_failed, session}`.",
     RestartParams,
     Audience::Anyone,
     {"manifest": {"session": "123e4567-e89b-42d3-a456-426614174000"}}

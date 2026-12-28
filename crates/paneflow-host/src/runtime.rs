@@ -580,6 +580,8 @@ pub struct SessionRuntime {
     process: Option<ProcessIdentity>,
 }
 
+pub(crate) type LaunchGate = Box<dyn FnOnce(&AtomicBool) -> Result<(), String> + Send>;
+
 pub struct LaunchHandle {
     tx: Arc<SyncSender<Message>>,
     shared: Arc<Shared>,
@@ -646,7 +648,7 @@ impl SessionRuntime {
         generation: SessionGeneration,
         observer: RuntimeObserver,
     ) -> Result<LaunchHandle, SpawnError> {
-        Self::launch_with_output(spec, generation, observer, None)
+        Self::launch_with_output(spec, generation, observer, None, None)
     }
 
     pub(crate) fn launch_with_output(
@@ -654,6 +656,7 @@ impl SessionRuntime {
         generation: SessionGeneration,
         observer: RuntimeObserver,
         output: Option<&crate::stream::LaunchOutput>,
+        gate: Option<LaunchGate>,
     ) -> Result<LaunchHandle, SpawnError> {
         let (tx, rx) = sync_channel::<Message>(CONTROL_QUEUE_SLOTS);
         let (startup_tx, startup_rx) = sync_channel::<Result<Option<ProcessIdentity>, String>>(1);
@@ -668,6 +671,12 @@ impl SessionRuntime {
         std::thread::Builder::new()
             .name("paneflow-host-session".into())
             .spawn(move || {
+                if let Some(gate) = gate
+                    && let Err(reason) = gate(&thread_shared.stop_requested)
+                {
+                    let _ = startup_tx.send(Err(reason));
+                    return;
+                }
                 run(
                     spec,
                     generation,

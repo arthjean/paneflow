@@ -7,8 +7,8 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CellSize, HostError, MAX_PENDING_LAUNCHES, OperationId, ResumeRequest, SessionAppearance,
-    SessionHost, SessionRecord, pending_launches,
+    CellSize, Durability, HostError, MAX_PENDING_LAUNCHES, OperationId, ResumeRequest,
+    SessionAppearance, SessionHost, SessionRecord, pending_launches,
 };
 use crate::manifest::{
     ManifestError, SessionLifecycle, SessionManifest, manifest_path, now_ms, read_manifest,
@@ -92,34 +92,65 @@ impl SessionHost {
 
     pub fn take_back(&self, saved: SessionManifest) -> Result<(), ManifestError> {
         let session = saved.session.clone();
-        if self.lock_sessions().contains_key(&session) {
-            return Ok(());
-        }
-        let mut manifest = match read_manifest(&manifest_path(&self.home, &session)) {
-            Ok(unread_before) => unread_before,
-            Err(ManifestError::UnsupportedSchema { .. }) => return Ok(()),
-            Err(ManifestError::Io(error)) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error.into());
+        let durability = Durability::default();
+        let untaken = loop {
+            if self.lock_sessions().contains_key(&session) {
+                return Ok(());
             }
-            Err(error) => {
-                log::warn!(
-                    "paneflow-host: session {session} comes back from the copy saved with its pane: {error}"
-                );
-                SessionManifest {
-                    updated_at_ms: now_ms(),
-                    ..saved
+            let removals_before_the_read = self.persistence.removals_done();
+            self.persistence
+                .wait_for_the_previous_holder(&session, self.opens_by)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let mut manifest = match read_manifest(&manifest_path(&self.home, &session)) {
+                Ok(unread_before) => unread_before,
+                Err(ManifestError::UnsupportedSchema { .. }) => return Ok(()),
+                Err(ManifestError::Io(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
                 }
+                Err(error) => {
+                    log::warn!(
+                        "paneflow-host: session {session} comes back from the copy saved with its pane: {error}"
+                    );
+                    SessionManifest {
+                        updated_at_ms: now_ms(),
+                        ..saved.clone()
+                    }
+                }
+            };
+            let (_, untaken) = self.take_over_record(&mut manifest);
+            #[cfg(test)]
+            self.barrier(super::Barrier::TakenBackRead);
+            let mut sessions = self.lock_sessions();
+            let Entry::Vacant(free) = sessions.entry(session.clone()) else {
+                return Ok(());
+            };
+            let Some(was_dropped) = self.persistence.claim_what_was_read(
+                &session,
+                &durability,
+                removals_before_the_read,
+            ) else {
+                continue;
+            };
+            if was_dropped {
+                manifest.updated_at_ms = now_ms();
             }
+            free.insert(SessionRecord {
+                durability,
+                ..SessionRecord::fresh(Arc::new(Mutex::new(manifest)))
+            });
+            break untaken;
         };
-        let (_, untaken) = self.take_over_record(&mut manifest);
-        match self.lock_sessions().entry(session.clone()) {
-            Entry::Occupied(_) => return Ok(()),
-            Entry::Vacant(free) => {
-                free.insert(SessionRecord::fresh(Arc::new(Mutex::new(manifest))));
-            }
-        }
-        match self.persist_record(&session, WriteClass::Critical) {
-            Ok(_) => untaken
+        let written =
+            self.queue_record(&session, WriteClass::Critical)
+                .and_then(|write| match write {
+                    Some(write) if !untaken.is_empty() => {
+                        write.wait(self.opens_by.saturating_duration_since(Instant::now()))
+                    }
+                    _ => Ok(()),
+                });
+        self.announce_session_change(&session);
+        match written {
+            Ok(()) => untaken
                 .iter()
                 .for_each(|closed| self.withdraw_untaken_handoff(closed)),
             Err(error) => {

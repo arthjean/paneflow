@@ -2,7 +2,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use serde_json::{Value, json};
 
-use super::tests::{shell_request, wait_until};
+use super::tests::{IMPATIENT_WITH_THE_DISK, shell_request, slow_disk, wait_until};
 use super::*;
 use crate::HostClient;
 use crate::protocol::ClientHello;
@@ -481,6 +481,23 @@ fn an_older_client_is_still_refused_a_slow_launch_and_told_which_session_to_foll
         json!({"reason": "launch_pending", "session": session})
     );
     drop(release);
+    assert!(wait_until(PATIENCE, || served.is_live(&session)));
+}
+
+#[test]
+fn an_older_client_is_told_which_session_to_follow_while_the_disk_is_slow() {
+    let served = Served::start_with(IMPATIENT_WITH_THE_DISK);
+    let release = slow_disk(&served.host, || {});
+    let before = paneflow_api::history::PENDING_LAUNCHES_REVISION - 1;
+    let mut older = served.connection_at(before, None);
+    let refused = older.call("session.create", shell_to_create()).unwrap();
+    let session = served.only_session();
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"reason": "launch_pending", "session": session}),
+        "{refused}"
+    );
+    release.send(()).unwrap();
     assert!(wait_until(PATIENCE, || served.is_live(&session)));
 }
 

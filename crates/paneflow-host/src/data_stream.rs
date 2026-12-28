@@ -436,12 +436,15 @@ impl Replica {
         cell: CellSize,
         max_scrollback: usize,
     ) -> Result<Self, String> {
-        let terminal = restore_snapshot(
+        let mut terminal = restore_snapshot(
             snapshot,
             cell,
             max_scrollback,
             ghostty::TerminalAppearance::default(),
         )?;
+        terminal
+            .set_resize_pull_scrollback(crate::pty::RESIZE_PULLS_SCROLLBACK)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             terminal,
             scanner: InbandScanner::new(nonce),

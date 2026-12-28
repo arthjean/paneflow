@@ -1189,3 +1189,137 @@ fn a_document_of_0_20_is_read_in_its_pane() {
         server.stop();
     }
 }
+
+fn slow_disk(home: &Path) -> (PathBuf, Server) {
+    let held = home.join("the-disk-is-slow");
+    std::fs::write(&held, "").unwrap();
+    let server = Server::start(
+        home,
+        &["--restore"],
+        &[
+            ("PANEFLOW_TEST_HELD_WRITES", held.display().to_string()),
+            ("PANEFLOW_TEST_RESTORE_WAIT_MS", "1000".into()),
+        ],
+    );
+    (held, server)
+}
+
+fn manifest_of(home: &Path, session: &str) -> PathBuf {
+    manifest_path(home, &serde_json::from_value(json!(session)).unwrap())
+}
+
+fn killed_with_a_terminal() -> (tempfile::TempDir, u64, String) {
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, surface) = workspace(&link, home.path());
+    let shown = session(&link, surface);
+    server.live(&shown);
+    until("the terminal is saved", || saved(home.path(), surface));
+    link.close();
+    server.kill();
+    (home, surface, shown)
+}
+
+fn waits_for_the_disk(server: &Server, session: &str) {
+    let row = until("the terminal waits for the disk", || {
+        Some(server.row(session)).filter(|row| row.pending_launch)
+    });
+    assert!(!row.live, "{row:?}");
+    assert_eq!(row.manifest.process, None, "nothing started yet");
+    assert!(
+        row.durability_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("once the disk has taken it")),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn a_server_on_a_slow_disk_serves_its_home_and_starts_its_terminals_once_they_are_written() {
+    let (home, surface, kept) = killed_with_a_terminal();
+    let (held, server) = slow_disk(home.path());
+    let link = server.link();
+    assert_eq!(session(&link, surface), kept);
+    let (_, opened) = split(&link, surface, json!({}));
+    waits_for_the_disk(&server, &opened);
+    waits_for_the_disk(&server, &kept);
+    assert!(!manifest_of(home.path(), &opened).exists());
+    std::fs::remove_file(held).unwrap();
+    for session in [&kept, &opened] {
+        assert_eq!(server.live(session).durability_error, None);
+        assert!(manifest_of(home.path(), session).exists());
+    }
+    link.close();
+    server.stop();
+}
+
+#[test]
+fn a_server_away_for_days_serves_its_home_on_a_slow_disk_and_starts_every_terminal() {
+    const TERMINALS: usize = 13;
+    let home = configured(&json!({}));
+    let server = Server::start(home.path(), &[], &[]);
+    let link = server.link();
+    let (_, first) = workspace(&link, home.path());
+    let mut terminals = vec![(first, session(&link, first))];
+    while terminals.len() < TERMINALS {
+        terminals.push(split(&link, first, json!({})));
+    }
+    for (surface, shown) in &terminals {
+        server.live(shown);
+        until("the terminal is saved", || saved(home.path(), *surface));
+    }
+    link.close();
+    server.stop();
+    for (_, shown) in &terminals {
+        let path = manifest_of(home.path(), shown);
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["updated_at_ms"] = json!(1);
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+    let (held, server) = slow_disk(home.path());
+    let link = server.link();
+    for (surface, shown) in &terminals {
+        assert_eq!(&session(&link, *surface), shown);
+    }
+    std::fs::remove_file(held).unwrap();
+    for (_, shown) in &terminals {
+        server.live(shown);
+        assert!(manifest_of(home.path(), shown).exists());
+    }
+    link.close();
+    server.stop();
+}
+
+#[test]
+fn a_server_killed_on_a_slow_disk_leaves_every_terminal_it_accepted_to_the_next() {
+    let (home, surface, kept) = killed_with_a_terminal();
+    let on_disk = || std::fs::read(manifest_of(home.path(), &kept)).unwrap();
+    let before = on_disk();
+    let (held, server) = slow_disk(home.path());
+    let link = server.link();
+    let (added, opened) = split(&link, surface, json!({}));
+    waits_for_the_disk(&server, &opened);
+    waits_for_the_disk(&server, &kept);
+    link.close();
+    server.kill();
+    assert_eq!(on_disk(), before);
+    assert!(!manifest_of(home.path(), &opened).exists());
+    std::fs::remove_file(held).unwrap();
+
+    let server = Server::start(home.path(), &["--restore"], &[]);
+    let link = server.link();
+    server.live(&kept);
+    assert_eq!(session(&link, surface), kept);
+    assert_eq!(session(&link, added), opened);
+    call(&link, "layout.attach", json!({"client": "window"}));
+    call(
+        &link,
+        "layout.launch",
+        json!({"surface_id": added, "session": opened, "cwd": home.path(),
+            "cols": 80, "rows": 24}),
+    );
+    server.live(&opened);
+    link.close();
+    server.stop();
+}

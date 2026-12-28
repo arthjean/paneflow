@@ -19,11 +19,12 @@ use crate::manifest::{
     SessionManifest, now_ms, read_manifest, write_atomically,
 };
 use crate::persistence::{
-    ManifestRevision, PersistError, Persistence, QueueReport, SessionPersistence, WriteClass,
+    ManifestRevision, PersistError, Persistence, QueueReport, QueuedWrite, SessionPersistence,
+    WriteClass,
 };
 use crate::protocol::{HOST_PROTOCOL_VERSION, HostIdentity, InputOrigin, local_engine_identity};
 use crate::runtime::{
-    Checkpoint, CompletedRecord, LaunchCancel, LaunchWait, OutputSlice, RuntimeError,
+    Checkpoint, CompletedRecord, LaunchCancel, LaunchGate, LaunchWait, OutputSlice, RuntimeError,
     RuntimeNotice, RuntimeObserver, SessionRuntime, SpawnSpec, StopReport,
 };
 use crate::timings::HostTimings;
@@ -370,6 +371,7 @@ pub(crate) enum Barrier {
     ExitSettled,
     ShutdownSave,
     FinalOutput,
+    TakenBackRead,
 }
 
 #[cfg(test)]
@@ -415,6 +417,7 @@ pub struct SessionHost {
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
     shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
     timings: HostTimings,
+    opens_by: Instant,
     sleep_room: Option<Arc<crate::sealed_file::SleepRoom>>,
     #[cfg(test)]
     barrier: Mutex<Option<BarrierHook>>,
@@ -525,6 +528,37 @@ fn receipt_key(event: &AgentEvent) -> u64 {
     hasher.finish()
 }
 
+struct LaunchPlan<'a> {
+    spec: SpawnSpec,
+    output: Option<&'a crate::stream::LaunchOutput>,
+    gate: Option<LaunchGate>,
+}
+
+fn manifest_not_written(error: &PersistError) -> String {
+    format!("cannot write the session manifest: {error}")
+}
+
+fn once_written(
+    session: &SessionId,
+    write: QueuedWrite,
+    refusal: impl FnOnce(PersistError) -> String + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) -> LaunchGate {
+    log::warn!("paneflow-host: session {session} starts once the disk has taken its record");
+    Box::new(
+        move |cancelled| match write.wait_unless_cancelled(cancelled) {
+            Some(Ok(())) => {
+                then();
+                Ok(())
+            }
+            Some(Err(error)) => Err(refusal(error)),
+            None => Err(CLOSED_BEFORE_ITS_START.into()),
+        },
+    )
+}
+
+const CLOSED_BEFORE_ITS_START: &str = "this terminal was closed before it started";
+
 impl SessionHost {
     pub fn open(
         home: &Path,
@@ -620,6 +654,7 @@ impl SessionHost {
             resume_watches: Mutex::new(std::collections::HashSet::new()),
             shared_folder_records: Mutex::new(Vec::new()),
             timings,
+            opens_by: Instant::now() + timings.critical_write_deadline,
             sleep_room,
             #[cfg(test)]
             barrier: Mutex::new(None),
@@ -632,10 +667,10 @@ impl SessionHost {
             _owner: owner,
         });
         crate::pane_endpoint::remove_stale_pane_dirs(home);
-        host.adopt_previous_records();
+        host.adopt_previous_records(host.opens_by);
         crate::sandbox::close_folders_soon(home, true);
         host.trim_terminated_records();
-        host.write_instance_record()?;
+        host.write_instance_record(host.opens_by)?;
         crate::viewport_scan::spawn(&host);
         host.port_watch.spawn(Arc::downgrade(&host));
         crate::maintenance::spawn(&host);
@@ -1059,16 +1094,31 @@ impl SessionHost {
         self.shutting_down.load(Ordering::Acquire)
     }
 
-    fn write_instance_record(&self) -> Result<(), HostError> {
+    fn write_instance_record(&self, serve_by: Instant) -> Result<(), HostError> {
         let path = paneflow_home::host_instance_record_path_in(&self.home);
         let shown = path.display().to_string();
         let json = crate::bootstrap::instance_record_json(&self.identity, self.identity.pid)
             .map_err(|e| HostError::Storage(e.to_string()))?;
-        self.persistence
-            .run_exclusive(self.timings.critical_write_deadline, move || {
-                write_atomically(&path, &json).map_err(|e| e.to_string())
-            })?
-            .map_err(|e| HostError::Storage(format!("cannot write {shown}: {e}")))
+        let written = self.persistence.run_exclusive(
+            serve_by.saturating_duration_since(Instant::now()),
+            move || {
+                write_atomically(&path, &json)
+                    .inspect_err(|error| {
+                        log::error!("paneflow-host: cannot write {}: {error}", path.display());
+                    })
+                    .map_err(|error| error.to_string())
+            },
+        );
+        match written {
+            Ok(written) => {
+                written.map_err(|e| HostError::Storage(format!("cannot write {shown}: {e}")))
+            }
+            Err(error @ PersistError::Timeout(_)) => {
+                log::warn!("paneflow-host: serving before {shown} is written: {error}");
+                Ok(())
+            }
+            Err(error) => Err(HostError::Storage(format!("cannot write {shown}: {error}"))),
+        }
     }
 
     pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {
@@ -1147,7 +1197,7 @@ impl SessionHost {
         (rewrite, closed)
     }
 
-    fn adopt_previous_records(&self) {
+    fn adopt_previous_records(&self, serve_by: Instant) {
         let saved = paneflow_home::saved_sessions_dir_in(&self.home);
         if paneflow_home::host_sessions_dir_in(&self.home) != saved
             && let Err(error) = crate::manifest::keep_folders_of_saved_sandboxed_panes(&self.home)
@@ -1198,13 +1248,24 @@ impl SessionHost {
                 );
             }
         }
-        for manifest in rewrites {
-            if let Err(error) = self.persist_record(&manifest.session, WriteClass::Critical) {
+        let queued: Vec<_> = rewrites
+            .into_iter()
+            .map(|manifest| {
+                let write = self.queue_record(&manifest.session, WriteClass::Critical);
+                (manifest.session, write)
+            })
+            .collect();
+        for (session, write) in queued {
+            let written = write.and_then(|write| {
+                write.map_or(Ok(()), |write| {
+                    write.wait(serve_by.saturating_duration_since(Instant::now()))
+                })
+            });
+            if let Err(error) = written {
                 log::warn!(
-                    "paneflow-host: cannot record the adopted session {}: {error}",
-                    manifest.session
+                    "paneflow-host: the adopted session {session} is not saved yet: {error}"
                 );
-                untaken.retain(|closed| closed.session != manifest.session);
+                untaken.retain(|closed| closed.session != session);
             }
         }
         for closed in &untaken {
@@ -1227,7 +1288,13 @@ impl SessionHost {
         manifest.program_resume.forget_variables();
         let live = record.is_live();
         let owned = manifest.host_instance == self.identity.host_instance;
-        let durability_error = record.durability.unsaved_reason();
+        let durability_error = record.durability.unsaved_reason().map(|reason| {
+            if record.launch.is_some() {
+                format!("this terminal starts once the disk has taken it: {reason}")
+            } else {
+                reason
+            }
+        });
         let queued = !live && record.waits_to_start();
         if queued {
             manifest.lifecycle = SessionLifecycle::Starting;
@@ -1257,7 +1324,7 @@ impl SessionHost {
             let mut sessions = self.lock_sessions();
             let dropped: Vec<(SessionId, Arc<Mutex<SeedLedger>>, Durability)> = sessions
                 .iter()
-                .filter(|(_, record)| !record.owns_process())
+                .filter(|(_, record)| !record.owns_process() && !record.waits_to_start())
                 .filter_map(|(id, record)| {
                     let manifest = record.manifest.lock().ok()?;
                     let max_age = record_max_age_ms(&manifest.lifecycle)?;
@@ -1298,13 +1365,7 @@ impl SessionHost {
         seed.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removed = true;
-        if let Err(error) = self.persistence.remove_and_wait(
-            session,
-            durability,
-            self.timings.critical_write_deadline,
-        ) {
-            log::warn!("paneflow-host: cannot delete the record of {session}: {error}");
-        }
+        self.persistence.remove(session, durability);
     }
 
     pub fn list(&self, workspace: Option<&WorkspaceId>) -> Vec<SessionSummary> {
@@ -2371,6 +2432,7 @@ impl SessionHost {
         }));
         let operation = self.next_operation();
         let durability;
+        let outlives_a_removal;
         {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
@@ -2403,6 +2465,7 @@ impl SessionHost {
             });
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
+            outlives_a_removal = self.persistence.claim(&session, &durability);
             sessions.insert(session.clone(), record);
             *created_as = Some(CreatedSession {
                 session: session.clone(),
@@ -2410,33 +2473,52 @@ impl SessionHost {
             });
         }
         let session_dir = self.session_data_dir(&session);
-        let prepared = std::fs::create_dir_all(&session_dir)
+        let prepared = self
+            .persistence
+            .wait_for_the_previous_holder(
+                &session,
+                write_by.min(Instant::now() + self.timings.critical_write_deadline),
+            )
             .map_err(|error| {
                 HostError::Storage(format!(
-                    "cannot create session data directory {}: {error}",
-                    session_dir.display()
+                    "the previous record of {session} is not deleted yet: {error}"
                 ))
             })
             .and_then(|()| {
-                self.persist_critical_before(&manifest, &durability, write_by)
-                    .map_err(|error| {
-                        HostError::Storage(format!("cannot write the session manifest: {error}"))
-                    })
+                if outlives_a_removal {
+                    crate::manifest::remove_session_data(&self.home, &session);
+                }
+                std::fs::create_dir_all(&session_dir).map_err(|error| {
+                    HostError::Storage(format!(
+                        "cannot create session data directory {}: {error}",
+                        session_dir.display()
+                    ))
+                })
+            })
+            .and_then(|()| {
+                self.persist_before_launch(&manifest, &durability, write_by)
+                    .map_err(|error| HostError::Storage(manifest_not_written(&error)))
             });
-        if let Err(error) = prepared {
-            let mut sessions = self.lock_sessions();
-            if sessions
-                .get(&session)
-                .and_then(|record| record.launch.as_ref())
-                .is_some_and(|launch| launch.operation == operation)
-            {
-                sessions.remove(&session);
+        let unwritten = match prepared {
+            Ok(unwritten) => unwritten,
+            Err(error) => {
+                let mut sessions = self.lock_sessions();
+                if sessions
+                    .get(&session)
+                    .and_then(|record| record.launch.as_ref())
+                    .is_some_and(|launch| launch.operation == operation)
+                {
+                    sessions.remove(&session);
+                }
+                drop(sessions);
+                self.launch_slots.notify_all();
+                self.persistence.remove(&session, &durability);
+                return Err(error);
             }
-            drop(sessions);
-            self.launch_slots.notify_all();
-            self.persistence.remove(&session, &durability);
-            return Err(error);
-        }
+        };
+        let gate = unwritten.map(|write| {
+            once_written(&session, write, |error| manifest_not_written(&error), || {})
+        });
 
         let settings = self.current_spawn_settings();
         let mut args = request.args;
@@ -2512,7 +2594,7 @@ impl SessionHost {
         let created = self.launch(
             session,
             manifest,
-            (spec, output),
+            LaunchPlan { spec, output, gate },
             SessionGeneration::FIRST,
             operation,
             respond_by,
@@ -2877,40 +2959,58 @@ impl SessionHost {
         self.barrier(Barrier::RestartPersist);
         #[cfg(not(test))]
         self.barrier(());
-        if let Err(error) = self.persist_critical_before(&manifest, &durability, write_by) {
-            let mut sessions = self.lock_sessions();
-            if let Some(record) = sessions.get_mut(session)
-                && record
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.operation == operation)
-            {
-                record.launch = None;
-                record.resume_attempt = prior_attempt;
-                *record
-                    .manifest
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = prior;
-                drop(sessions);
-                drop(ledger);
-                self.launch_slots.notify_all();
-                if let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by)
+        let unwritten = match self.persist_before_launch(&manifest, &durability, write_by) {
+            Ok(unwritten) => unwritten,
+            Err(error) => {
+                let mut sessions = self.lock_sessions();
+                if let Some(record) = sessions.get_mut(session)
+                    && record
+                        .launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.operation == operation)
                 {
-                    return Err(HostError::Storage(format!(
-                        "cannot write the restart of {session}: {error}; the previous state is not saved yet: {unsaved}"
-                    )));
+                    record.launch = None;
+                    record.resume_attempt = prior_attempt;
+                    *record
+                        .manifest
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = prior;
+                    drop(sessions);
+                    drop(ledger);
+                    self.launch_slots.notify_all();
+                    if let Err(unsaved) =
+                        self.persist_final_before(&manifest, &durability, respond_by)
+                    {
+                        return Err(HostError::Storage(format!(
+                            "cannot write the restart of {session}: {error}; the previous state is not saved yet: {unsaved}"
+                        )));
+                    }
                 }
+                return Err(HostError::Storage(format!(
+                    "cannot write the restart of {session}; the previous state is kept: {error}"
+                )));
             }
-            return Err(HostError::Storage(format!(
-                "cannot write the restart of {session}; the previous state is kept: {error}"
-            )));
-        }
-        crate::resume_launch::remove_handoffs_except(
-            &session_dir,
-            attempt_files
-                .as_ref()
-                .map(crate::resume_launch::AttemptFiles::handoff),
-        );
+        };
+        let kept = attempt_files
+            .as_ref()
+            .map(|files| files.handoff().to_path_buf());
+        let forget_earlier_handoffs =
+            move || crate::resume_launch::remove_handoffs_except(&session_dir, kept.as_deref());
+        let gate = match unwritten {
+            Some(write) => Some(once_written(
+                session,
+                write,
+                {
+                    let session = session.clone();
+                    move |error| format!("cannot write the restart of {session}: {error}")
+                },
+                forget_earlier_handoffs,
+            )),
+            None => {
+                forget_earlier_handoffs();
+                None
+            }
+        };
         if let Some(files) = attempt_files {
             files.leave_to_the_launcher();
         }
@@ -2919,7 +3019,11 @@ impl SessionHost {
         self.launch(
             session.clone(),
             manifest,
-            (spec, None),
+            LaunchPlan {
+                spec,
+                output: None,
+                gate,
+            },
             next,
             operation,
             respond_by,
@@ -2983,11 +3087,16 @@ impl SessionHost {
         &self,
         session: SessionId,
         manifest: Arc<Mutex<SessionManifest>>,
-        (mut spec, output): (SpawnSpec, Option<&crate::stream::LaunchOutput>),
+        plan: LaunchPlan<'_>,
         generation: SessionGeneration,
         operation: OperationId,
         respond_by: Instant,
     ) -> Result<SessionSummary, HostError> {
+        let LaunchPlan {
+            mut spec,
+            output,
+            gate,
+        } = plan;
         let durability = {
             let sessions = self.lock_sessions();
             sessions
@@ -3027,7 +3136,8 @@ impl SessionHost {
             operation,
             token,
         );
-        let handle = match SessionRuntime::launch_with_output(spec, generation, observer, output) {
+        let launched = SessionRuntime::launch_with_output(spec, generation, observer, output, gate);
+        let handle = match launched {
             Ok(handle) => handle,
             Err(error) => {
                 return Err(self.refuse_launch(&session, operation, error.0, respond_by));
@@ -3228,10 +3338,33 @@ impl SessionHost {
                 }
             }
             LaunchWait::Failed(reason) => {
+                self.part_from_the_far_terminal_of(session, operation);
                 let error = self.fail_launch(session, operation, reason);
                 log::warn!("paneflow-host: late launch of session {session}: {error}");
             }
             LaunchWait::Pending(_) => {}
+        }
+    }
+
+    fn part_from_the_far_terminal_of(&self, session: &SessionId, operation: OperationId) {
+        let sessions = self.lock_sessions();
+        let Some(record) = sessions.get(session) else {
+            return;
+        };
+        let (Some(far), Some(launch)) = (&record.far, &record.launch) else {
+            return;
+        };
+        if launch.operation != operation {
+            return;
+        }
+        let closes_it = match launch.cancelled {
+            Some(programs) => programs == SavedPrograms::Discard,
+            None => launch.generation == SessionGeneration::FIRST,
+        };
+        if closes_it {
+            far.end();
+        } else {
+            far.leave();
         }
     }
 
@@ -3295,7 +3428,10 @@ impl SessionHost {
             if !owns {
                 return None;
             }
-            let launch_generation = record.launch.take().map(|launch| launch.generation);
+            let (launch_generation, cancelled) =
+                record.launch.take().map_or((None, None), |launch| {
+                    (Some(launch.generation), launch.cancelled)
+                });
             let mut guard = record
                 .manifest
                 .lock()
@@ -3309,7 +3445,9 @@ impl SessionHost {
                     &mut guard.program_resume,
                     &mut record.resume_attempt,
                 );
-                record.durability.expect_outcome();
+                cancelled
+                    .unwrap_or(SavedPrograms::Keep)
+                    .settle(&mut guard, &record.durability);
                 Some((
                     Arc::clone(&record.manifest),
                     Arc::clone(&record.durability),
@@ -3824,11 +3962,16 @@ impl SessionHost {
             .close_generation(session, removed.generation);
         self.agent_bus
             .broadcast(&json!({"type": "session_removed", "session": session}));
-        self.persistence.remove_and_wait(
+        match self.persistence.remove_and_wait(
             session,
             &durability,
             self.timings.critical_write_deadline,
-        )?;
+        ) {
+            Err(error @ PersistError::Timeout(_)) => {
+                log::warn!("paneflow-host: the record of {session} is not deleted yet: {error}");
+            }
+            deleted => deleted?,
+        }
         Ok(removed)
     }
 
@@ -4961,6 +5104,28 @@ impl SessionHost {
         outcome
     }
 
+    fn persist_before_launch(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        write_by: Instant,
+    ) -> Result<Option<QueuedWrite>, PersistError> {
+        durability.expect_outcome();
+        let outcome = self
+            .next_manifest_revision(manifest, durability, WriteClass::Critical)
+            .and_then(|record| self.persistence.submit_awaited(record))
+            .and_then(|write| {
+                let remaining = write_by.saturating_duration_since(Instant::now());
+                match write.wait(remaining.min(self.timings.critical_write_deadline)) {
+                    Ok(()) => Ok(None),
+                    Err(PersistError::Timeout(_)) => Ok(Some(write)),
+                    Err(error) => Err(error),
+                }
+            });
+        self.announce_manifest(manifest);
+        outcome
+    }
+
     fn persist_final_before(
         &self,
         manifest: &Arc<Mutex<SessionManifest>>,
@@ -4981,6 +5146,22 @@ impl SessionHost {
         let record = self.next_manifest_revision(manifest, durability, class)?;
         self.persistence
             .submit_and_wait(record, write_by.saturating_duration_since(Instant::now()))
+    }
+
+    fn queue_record(
+        &self,
+        session: &SessionId,
+        class: WriteClass,
+    ) -> Result<Option<QueuedWrite>, PersistError> {
+        let target = self
+            .lock_sessions()
+            .get(session)
+            .map(|record| (Arc::clone(&record.manifest), Arc::clone(&record.durability)));
+        let Some((manifest, durability)) = target else {
+            return Ok(None);
+        };
+        let record = self.next_manifest_revision(&manifest, &durability, class)?;
+        self.persistence.submit_awaited(record).map(Some)
     }
 
     fn persist_record(&self, session: &SessionId, class: WriteClass) -> Result<(), PersistError> {
@@ -5293,7 +5474,7 @@ impl SessionHost {
                 generation,
                 text: Arc::clone(&text),
             });
-            self.persistence.spawn_exclusive(move || {
+            self.persistence.spawn_for(session, durability, move || {
                 let written = crate::cold_text::write(&home, &text_session, &text);
                 let mut queued = queued_slot
                     .lock()

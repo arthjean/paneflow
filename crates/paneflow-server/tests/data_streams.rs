@@ -499,6 +499,32 @@ fn matches_server(harness: &mut Harness, session: &SessionId, reader: &mut Reade
     }
 }
 
+#[test]
+fn a_size_given_after_the_output_leaves_a_replica_like_the_server() {
+    let mut harness = harness();
+    let corpus = corpus_file(harness._home.path());
+    let (session, generation) = harness.create(&["replay", &corpus.display().to_string()]);
+    harness.wait_text(&session, "fixture replay");
+    let mut reader = harness.open(&session);
+    reader.attach_replica();
+    harness
+        .client
+        .input(&session, generation, b"go\r")
+        .expect("input");
+    reader.pump_until_text("fixture replay done");
+    harness
+        .client
+        .resize(&session, generation, 100, 30, Some(CELL))
+        .expect("resize");
+    reader.pump_until_message(&StreamMessage::Resize {
+        cols: 100,
+        rows: 30,
+        cell: CELL,
+        owner: None,
+    });
+    matches_server(&mut harness, &session, &mut reader);
+}
+
 fn corpus_file(dir: &Path) -> PathBuf {
     let path = dir.join("corpus.bin");
     std::fs::write(&path, ghostty::corpus::deterministic_streams().concat()).expect("the corpus");

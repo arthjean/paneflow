@@ -36,6 +36,8 @@ pub const HOST_LOG_FILE_NAME: &str = "host.log";
 const SECOND_LOG_FILE_NAME: &str = "host-2.log";
 pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
+
+const LIVE_START_WAIT: Duration = Duration::from_secs(60);
 const RESTORE_WAIT: Duration = Duration::from_secs(30);
 const STOP_STEP_RECHECK: Duration = Duration::from_secs(1);
 pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
@@ -1044,7 +1046,7 @@ fn replacement_wait() -> Duration {
 }
 
 fn longest_restart() -> Duration {
-    replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + STARTUP_WAIT + PROBE_PATIENCE
+    replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + LIVE_START_WAIT + PROBE_PATIENCE
 }
 
 fn legacy_client(home: &Path, patience: Duration) -> Option<HostClient> {
@@ -1199,7 +1201,7 @@ fn start_host(
         source,
     })?;
     let mut child = spawn_detached_host(&executable, home, log_file, start, writer)?;
-    let deadline = Instant::now() + STARTUP_WAIT;
+    let deadline = Instant::now() + LIVE_START_WAIT;
     let instance = match await_ready(reader, deadline) {
         Ok(instance) => instance,
         Err(error) => {
@@ -1217,7 +1219,7 @@ fn start_host(
             if error.kind() == io::ErrorKind::TimedOut {
                 return Err(BootstrapError::StartupTimeout {
                     endpoint,
-                    waited: STARTUP_WAIT,
+                    waited: LIVE_START_WAIT,
                     log,
                     tail,
                 });

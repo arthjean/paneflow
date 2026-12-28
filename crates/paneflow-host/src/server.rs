@@ -3603,7 +3603,11 @@ pub(crate) mod tests {
         assert!(host.list(None).is_empty(), "aged records are dropped");
         for session in &sessions {
             assert!(
-                !crate::cold_text::path(home.path(), session).exists(),
+                wait_until(Duration::from_secs(60), || !crate::cold_text::path(
+                    home.path(),
+                    session
+                )
+                .exists()),
                 "the cold cache is released with the record"
             );
             assert!(matches!(
