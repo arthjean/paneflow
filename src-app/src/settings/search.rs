@@ -46,8 +46,7 @@ pub(crate) const GLASS_PANES: SettingCopy = SettingCopy {
 pub(crate) const APP_ICON: SettingCopy = SettingCopy {
     title: "App icon",
     description: if cfg!(target_os = "windows") {
-        "Icon of the app in Alt+Tab, in the Start menu and on its shortcuts. A pinned \
-         taskbar button changes at the next sign-in."
+        "Icon shown in the title bar, taskbar, Alt+Tab, Start menu, and desktop shortcuts."
     } else if cfg!(target_os = "macos") {
         "Icon of the running app in the Dock. The Dock shows the installed icon again once \
          Paneflow quits."

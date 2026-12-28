@@ -1,3 +1,4 @@
+pub(super) const SIZES: [u32; 8] = [16, 24, 32, 40, 48, 64, 96, 128];
 const DIRECTORY_HEADER_LEN: usize = 6;
 const DIRECTORY_ENTRY_LEN: usize = 16;
 const DIB_HEADER_LEN: u32 = 40;

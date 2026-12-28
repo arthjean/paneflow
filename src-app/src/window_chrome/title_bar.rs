@@ -290,7 +290,7 @@ impl TitleBar {
                         .w((APP_ICON_SLOT_WIDTH * app_icon_share).round())
                         .overflow_x_hidden()
                         .opacity(app_icon_share)
-                        .child(Self::render_app_icon()),
+                        .child(Self::render_app_icon(cx)),
                 )
             })
             .child(self.render_main_menu_trigger(window, cx))
@@ -319,7 +319,15 @@ impl TitleBar {
             .into_any_element()
     }
 
-    fn render_app_icon() -> impl IntoElement {
+    fn render_app_icon(cx: &gpui::App) -> impl IntoElement {
+        let icon = crate::config_snapshot::current(cx).resolved_app_icon();
+        let glyph = if icon == paneflow_config::schema::AppIcon::Default {
+            crate::device_svg::stretched_device_svg(APP_ICON, gpui::size(1., 1.)).into_any_element()
+        } else {
+            gpui::img(crate::app_icon::preview_asset(icon, 64.))
+                .size_full()
+                .into_any_element()
+        };
         div()
             .id("title-bar-app-icon")
             .flex_none()
@@ -337,10 +345,7 @@ impl TitleBar {
                     .flex_none()
                     .size(crate::app::constants::TITLE_BAR_APP_ICON_SIZE)
                     .debug_selector(|| "title-bar-app-icon-glyph".into())
-                    .child(crate::device_svg::stretched_device_svg(
-                        APP_ICON,
-                        gpui::size(1., 1.),
-                    )),
+                    .child(glyph),
             )
     }
 

@@ -1,6 +1,12 @@
 #![allow(clippy::panic)]
 
 #[cfg(windows)]
+#[path = "src/app_icon/ico.rs"]
+mod ico;
+#[cfg(windows)]
+#[path = "src/app_icon/resources.rs"]
+mod resources;
+#[cfg(windows)]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -103,6 +109,25 @@ fn embed_windows_app_icon(workspace_root: &Path) {
     println!("cargo:rerun-if-changed={icon_str}");
     let mut res = winresource::WindowsResource::new();
     res.set_icon(icon_str);
+    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo build directory"));
+    let assets = workspace_root.join("src-app/assets/icons/app");
+    for (slug, id) in resources::ICONS {
+        let images = ico::SIZES.map(|size| {
+            let path = assets.join(format!("{slug}-{size}.png"));
+            println!("cargo:rerun-if-changed={}", path.display());
+            let bytes = std::fs::read(path).expect("app icon asset");
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .expect("valid icon PNG")
+                .into_rgba8()
+        });
+        let path = output.join(format!("{slug}.ico"));
+        std::fs::write(&path, ico::encode(&images).expect("valid icon sizes"))
+            .expect("write icon resource");
+        res.set_icon_with_id(
+            path.to_str().expect("UTF-8 build directory"),
+            &id.to_string(),
+        );
+    }
     if let Err(e) = res.compile() {
         println!(
             "cargo:warning=winresource: failed to embed {icon_str} into paneflow.exe ({e}); \

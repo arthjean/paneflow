@@ -108,7 +108,12 @@ fn notify(event: SHCNE_ID, path: &Path) {
     unsafe { SHChangeNotify(event, SHCNF_PATHW, Some(wide.as_ptr().cast()), None) };
 }
 
-fn point_shortcut_at(shortcut: &Path, target: &Path, icon: &str) -> windows::core::Result<bool> {
+fn point_shortcut_at(
+    shortcut: &Path,
+    target: &Path,
+    icon: &str,
+    resource: i32,
+) -> windows::core::Result<bool> {
     let (link, file, shortcut_path) = load(shortcut, STGM_READWRITE)?;
     if !opens(&link, target)? {
         return Ok(false);
@@ -117,11 +122,11 @@ fn point_shortcut_at(shortcut: &Path, target: &Path, icon: &str) -> windows::cor
         let mut current = [0u16; PATH_BUFFER_UNITS];
         let mut index = 0i32;
         link.GetIconLocation(&mut current, &mut index)?;
-        if index == 0 && text(&current).eq_ignore_ascii_case(icon) {
+        if index == resource && text(&current).eq_ignore_ascii_case(icon) {
             return Ok(false);
         }
 
-        link.SetIconLocation(&HSTRING::from(icon), 0)?;
+        link.SetIconLocation(&HSTRING::from(icon), resource)?;
         file.Save(&shortcut_path, true)?;
     }
     notify(SHCNE_UPDATEITEM, shortcut);
@@ -296,15 +301,10 @@ pub(super) fn remove_mirrored_shortcuts(menu: &StartMenu, record: &Path) -> usiz
 pub(super) fn user_shortcut_roots() -> Vec<(PathBuf, usize)> {
     let mut roots = Vec::new();
     if let Some(roaming) = dirs::config_dir() {
-        roots.push((
-            roaming
-                .join("Microsoft")
-                .join("Internet Explorer")
-                .join("Quick Launch")
-                .join("User Pinned")
-                .join("TaskBar"),
-            0,
-        ));
+        let pinned = roaming.join("Microsoft/Internet Explorer/Quick Launch/User Pinned");
+        roots.push((pinned.join("TaskBar"), 0));
+        roots.push((pinned.join("StartMenu"), 0));
+        roots.push((pinned.join("ImplicitAppShortcuts"), 1));
     }
     if let Some(programs) = user_programs() {
         roots.push((programs, START_MENU_DEPTH));
@@ -315,7 +315,12 @@ pub(super) fn user_shortcut_roots() -> Vec<(PathBuf, usize)> {
     roots
 }
 
-pub(super) fn point_shortcuts_at(roots: &[(PathBuf, usize)], target: &Path, icon: &str) -> usize {
+pub(super) fn point_shortcuts_at(
+    roots: &[(PathBuf, usize)],
+    target: &Path,
+    icon: &str,
+    resource: i32,
+) -> usize {
     let _apartment = Apartment::enter();
     let mut shortcuts = Vec::new();
     for (root, depth) in roots {
@@ -323,7 +328,7 @@ pub(super) fn point_shortcuts_at(roots: &[(PathBuf, usize)], target: &Path, icon
     }
     let mut rewritten = 0;
     for shortcut in shortcuts {
-        match point_shortcut_at(&shortcut, target, icon) {
+        match point_shortcut_at(&shortcut, target, icon, resource) {
             Ok(true) => rewritten += 1,
             Ok(false) => {}
             Err(err) => log::debug!("Could not read the shortcut {}: {err}", shortcut.display()),
@@ -382,15 +387,33 @@ mod tests {
         let icon_text = icon.to_string_lossy().into_owned();
         let roots = [(pins.clone(), START_MENU_DEPTH)];
 
-        assert_eq!(point_shortcuts_at(&roots, &app, &icon_text), 2);
+        assert_eq!(point_shortcuts_at(&roots, &app, &icon_text, 0), 2);
         assert_eq!(icon_of(&pinned), (icon_text.clone(), 0));
         assert_eq!(icon_of(&in_menu), (icon_text.clone(), 0));
         assert_eq!(icon_of(&foreign), (String::new(), 0));
 
-        assert_eq!(point_shortcuts_at(&roots, &app, &icon_text), 0);
+        assert_eq!(point_shortcuts_at(&roots, &app, &icon_text, 0), 0);
 
-        assert_eq!(point_shortcuts_at(&roots, &app, ""), 2);
+        assert_eq!(point_shortcuts_at(&roots, &app, "", 0), 2);
         assert_eq!(icon_of(&pinned), (String::new(), 0));
+    }
+
+    #[test]
+    fn pinned_shortcuts_follow_resource_changes_in_the_same_executable() {
+        let _apartment = Apartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("App.exe");
+        std::fs::write(&exe, []).unwrap();
+        let pin = dir.path().join("App.lnk");
+        write_shortcut(&pin, &exe);
+        let roots = [(dir.path().to_owned(), 0)];
+        for index in [-102, -103, -101, 0] {
+            assert_eq!(
+                point_shortcuts_at(&roots, &exe, &exe.to_string_lossy(), index),
+                1
+            );
+            assert_eq!(icon_of(&pin), (exe.to_string_lossy().into_owned(), index));
+        }
     }
 
     #[test]
@@ -407,7 +430,7 @@ mod tests {
         write_shortcut(&pinned, &app);
         let roots = [(pins, 0)];
 
-        assert_eq!(point_shortcuts_at(&roots, &detoured, "black.ico"), 1);
+        assert_eq!(point_shortcuts_at(&roots, &detoured, "black.ico", 0), 1);
         assert_eq!(icon_of(&pinned), ("black.ico".to_string(), 0));
         assert!(!same_file(Path::new(""), &app));
         assert!(!same_file(&directory.path().join("missing.exe"), &app));
@@ -454,7 +477,7 @@ mod tests {
         assert_eq!(mirror_machine_shortcuts(&menu, &app, &record), 0);
 
         let roots = [(menu.user.clone(), START_MENU_DEPTH)];
-        assert_eq!(point_shortcuts_at(&roots, &app, "black.ico"), 1);
+        assert_eq!(point_shortcuts_at(&roots, &app, "black.ico", 0), 1);
         assert_eq!(icon_of(&mirror), ("black.ico".to_string(), 0));
 
         assert_eq!(remove_mirrored_shortcuts(&menu, &record), 1);
@@ -477,7 +500,7 @@ mod tests {
         std::fs::create_dir_all(menu.user.join("Vendor")).unwrap();
         write_shortcut(&own, &app);
         let roots = [(menu.user.clone(), START_MENU_DEPTH)];
-        assert_eq!(point_shortcuts_at(&roots, &app, "mine.ico"), 1);
+        assert_eq!(point_shortcuts_at(&roots, &app, "mine.ico", 0), 1);
         age(&own);
         let record = directory.path().join("home").join("record");
 
@@ -499,7 +522,7 @@ mod tests {
         let mirror = menu.user.join("Vendor").join("App.lnk");
         assert_eq!(mirror_machine_shortcuts(&menu, &app, &record), 1);
         let roots = [(menu.user.clone(), START_MENU_DEPTH)];
-        assert_eq!(point_shortcuts_at(&roots, &app, "black.ico"), 1);
+        assert_eq!(point_shortcuts_at(&roots, &app, "black.ico", 0), 1);
 
         age(&mirror);
 
@@ -534,7 +557,7 @@ mod tests {
         write_shortcut(&shortcut, &app);
 
         let roots = [(directory.path().join("pins"), 0)];
-        assert_eq!(point_shortcuts_at(&roots, &app, "x.ico"), 0);
+        assert_eq!(point_shortcuts_at(&roots, &app, "x.ico", 0), 0);
         assert_eq!(icon_of(&shortcut), (String::new(), 0));
     }
 }

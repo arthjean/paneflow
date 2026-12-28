@@ -5,8 +5,10 @@ use paneflow_config::schema::AppIcon;
 
 #[cfg(target_os = "linux")]
 mod desktop_entry;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 mod ico;
+#[cfg(windows)]
+mod resources;
 #[cfg(target_os = "windows")]
 mod shortcut;
 
@@ -16,11 +18,7 @@ const X11_ICON_SIZE: u32 = 128;
 #[cfg(any(target_os = "windows", test))]
 const BITMAP_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 96, 128];
 #[cfg(any(target_os = "windows", test))]
-const ICON_FILE_SMALL_SIZES: [u32; 2] = [16, 24];
-#[cfg(any(target_os = "windows", test))]
 const ICON_FILE_SCALED_SIZES: [u32; 5] = [32, 40, 48, 64, 96];
-#[cfg(any(target_os = "windows", test))]
-const ICON_FILE_LARGEST_SIZE: u32 = 128;
 #[cfg(any(target_os = "macos", test))]
 const MACOS_ICON_SIZE: u32 = 512;
 #[cfg(any(target_os = "linux", test))]
@@ -61,14 +59,9 @@ fn bitmap_asset(slug: &str, size: u32) -> String {
     format!("icons/app/{slug}-{size}.png")
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 fn icon_file_assets(slug: &str) -> Vec<String> {
-    ICON_FILE_SMALL_SIZES
-        .iter()
-        .chain(&ICON_FILE_SCALED_SIZES)
-        .chain(std::iter::once(&ICON_FILE_LARGEST_SIZE))
-        .map(|&size| bitmap_asset(slug, size))
-        .collect()
+    ico::SIZES.map(|size| bitmap_asset(slug, size)).into()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -167,7 +160,6 @@ mod windows {
     };
 
     const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
-    const ICON_FILE_HASH_BYTES: usize = 4;
     const SMALL_ICON_AT_96_DPI: u32 = 16;
     const LARGE_ICON_AT_96_DPI: u32 = 32;
     const DEFAULT_DPI: u32 = 96;
@@ -203,44 +195,55 @@ mod windows {
         Some(handle as isize)
     }
 
-    fn icon_file_bytes(slug: &str) -> Option<Vec<u8>> {
-        let assets = super::icon_file_assets(slug);
-        let mut images = Vec::with_capacity(assets.len());
-        for asset in assets {
-            let file = crate::assets::Assets::get(&asset)?;
-            let decoded =
-                image::load_from_memory_with_format(&file.data, image::ImageFormat::Png).ok()?;
-            images.push(decoded.into_rgba8());
+    fn icon_index(icon: AppIcon) -> i32 {
+        super::resources::ICONS
+            .iter()
+            .find(|(slug, _)| Some(*slug) == super::asset_slug(icon))
+            .map_or(0, |(_, id)| -*id)
+    }
+
+    fn set_relaunch_properties(hwnd: HWND, icon: AppIcon) -> ::windows::core::Result<()> {
+        use crate::windows_app_identity::PANEFLOW_WINDOWS_AUMID;
+        use ::windows::Win32::Foundation::{HWND as WindowHandle, PROPERTYKEY};
+        use ::windows::Win32::System::Com::StructuredStorage::{
+            PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+        };
+        use ::windows::Win32::System::Variant::VT_LPWSTR;
+        use ::windows::Win32::UI::Shell::{
+            PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
+            SHStrDupW,
+        };
+        use ::windows::core::{GUID, HSTRING};
+        let exe = std::env::current_exe()?;
+        let exe = exe.display();
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(WindowHandle(hwnd)) }?;
+        for (pid, value) in [
+            (2, format!("\"{exe}\"")),
+            (3, format!("{exe},{}", icon_index(icon))),
+            (4, "Paneflow".to_owned()),
+            (5, PANEFLOW_WINDOWS_AUMID.to_owned()),
+        ] {
+            let key = PROPERTYKEY {
+                fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+                pid,
+            };
+            let ptr = unsafe { SHStrDupW(&HSTRING::from(value)) }?;
+            let prop = PROPVARIANT {
+                Anonymous: PROPVARIANT_0 {
+                    Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                        vt: VT_LPWSTR,
+                        Anonymous: PROPVARIANT_0_0_0 { pwszVal: ptr },
+                        ..Default::default()
+                    }),
+                },
+            };
+            unsafe { store.SetValue(&key, &prop) }?;
         }
-        super::ico::encode(&images)
+        unsafe { store.Commit() }
     }
 
     fn icons_directory() -> Option<std::path::PathBuf> {
         Some(crate::runtime_paths::data_dir()?.join("icons"))
-    }
-
-    fn ensure_icon_file(slug: &str) -> Option<std::path::PathBuf> {
-        use sha2::Digest;
-
-        let bytes = icon_file_bytes(slug)?;
-        let digest = sha2::Sha256::digest(&bytes);
-        let hash: String = digest
-            .iter()
-            .take(ICON_FILE_HASH_BYTES)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let directory = icons_directory()?;
-        let path = directory.join(format!("paneflow-{slug}-{hash}.ico"));
-        if std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
-            return Some(path);
-        }
-        if let Err(err) =
-            std::fs::create_dir_all(&directory).and_then(|()| std::fs::write(&path, &bytes))
-        {
-            log::warn!("Could not write the app icon {}: {err}", path.display());
-            return None;
-        }
-        Some(path)
     }
 
     fn sync_shortcuts_to_the_applied_icon() {
@@ -253,29 +256,23 @@ mod windows {
         };
         let menu = super::shortcut::start_menu();
         let record = icons_directory().map(|directory| directory.join(MIRROR_RECORD));
-        let location = match super::asset_slug(icon) {
-            None => {
-                if let (Some(menu), Some(record)) = (&menu, &record) {
-                    super::shortcut::remove_mirrored_shortcuts(menu, record);
-                }
-                String::new()
+        let index = icon_index(icon);
+        if let (Some(menu), Some(record)) = (&menu, &record) {
+            if index == 0 {
+                super::shortcut::remove_mirrored_shortcuts(menu, record);
+            } else {
+                super::shortcut::mirror_machine_shortcuts(menu, &executable, record);
             }
-            Some(slug) => {
-                let Some(path) = ensure_icon_file(slug) else {
-                    return;
-                };
-                if let (Some(menu), Some(record)) = (&menu, &record) {
-                    super::shortcut::mirror_machine_shortcuts(menu, &executable, record);
-                }
-                path.to_string_lossy().into_owned()
-            }
-        };
+        }
         let rewritten = super::shortcut::point_shortcuts_at(
             &super::shortcut::user_shortcut_roots(),
             &executable,
-            &location,
+            &executable.to_string_lossy(),
+            index,
         );
         if rewritten > 0 {
+            use ::windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
             log::info!("Pointed {rewritten} Paneflow shortcut(s) at the chosen app icon");
         }
     }
@@ -297,6 +294,10 @@ mod windows {
             return;
         };
         let hwnd = handle.hwnd.get() as HWND;
+        apply_native(hwnd, icon);
+    }
+
+    fn apply_native(hwnd: HWND, icon: AppIcon) {
         let dpi = match unsafe { GetDpiForWindow(hwnd) } {
             0 => DEFAULT_DPI,
             dpi => dpi,
@@ -317,6 +318,69 @@ mod windows {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small);
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big);
         }
+        if let Err(error) = set_relaunch_properties(hwnd, icon) {
+            log::warn!("Could not update the Windows taskbar icon: {error}");
+        }
+    }
+
+    #[test]
+    fn taskbar_reads_the_new_icon_from_the_same_window() {
+        use ::windows::Win32::UI::Shell::PropertiesSystem::{
+            IPropertyStore, SHGetPropertyStoreForWindow,
+        };
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyIcon, DestroyWindow, HICON, WS_OVERLAPPED,
+        };
+        use ::windows::core::{BSTR, w};
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.unwrap();
+        let key = ::windows::Win32::Foundation::PROPERTYKEY {
+            fmtid: ::windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+            pid: 3,
+        };
+        let exe = std::env::current_exe().unwrap();
+        for (icon, index) in [
+            (AppIcon::Dawn, -102),
+            (AppIcon::Dusk, -103),
+            (AppIcon::Gleam, -101),
+            (AppIcon::Default, 0),
+        ] {
+            apply_native(hwnd.0, icon);
+            let mut handle = HICON::default();
+            let extracted = unsafe {
+                ::windows::Win32::UI::Shell::ExtractIconExW(
+                    &::windows::core::HSTRING::from(exe.as_os_str()),
+                    index,
+                    Some(&mut handle),
+                    None,
+                    1,
+                )
+            };
+            assert_eq!(extracted, 1, "Missing icon resource {index}");
+            unsafe { DestroyIcon(handle) }.unwrap();
+            let value = unsafe { store.GetValue(&key) }.unwrap();
+            assert_eq!(
+                BSTR::try_from(&value).unwrap().to_string(),
+                format!("{},{}", exe.display(), index)
+            );
+        }
+        unsafe { DestroyWindow(hwnd) }.unwrap();
     }
 }
 
