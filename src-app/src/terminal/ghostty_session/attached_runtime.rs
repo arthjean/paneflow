@@ -7740,7 +7740,8 @@ paneflow.bind('y','broken')
         {
             assert!(
                 Instant::now() < printed,
-                "the session never printed the eviction file"
+                "the session never printed the eviction file: {:?}",
+                host.text(&session).map(|text| text.text)
             );
             std::thread::sleep(Duration::from_millis(100));
         }
