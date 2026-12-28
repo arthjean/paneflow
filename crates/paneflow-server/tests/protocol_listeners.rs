@@ -32,7 +32,10 @@ const TEST_PROGRAMS: &[&str] = &[
     "crates/paneflow-server/src/bin/session-fixture/network_plugin.rs",
 ];
 
-const TEST_FIXTURES: &[&str] = &["crates/paneflow-git/src/fixture/watched_share.rs"];
+const TEST_FIXTURES: &[&str] = &[
+    "crates/paneflow-git/src/fixture/watched_share.rs",
+    "src-app/src/app/layout_pins/update_failures.rs",
+];
 
 const TEST_SERVER: &str = "src-app/src/test_server.rs";
 
