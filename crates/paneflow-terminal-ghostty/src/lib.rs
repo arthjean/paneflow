@@ -64,6 +64,7 @@ native_modules!(
     snapshot_cell,
     snapshot_codec,
     snapshot_equality,
+    snapshot_fit,
     snapshot_room,
     snapshot_ffi,
     snapshot_state,

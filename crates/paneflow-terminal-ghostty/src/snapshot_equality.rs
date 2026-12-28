@@ -7,8 +7,10 @@ const PAGE_CAPACITY_BYTES: usize = 12;
 const STYLE_SHIFT: u32 = 26;
 const LINK_SHIFT: u32 = 48;
 const ID_MASK: u64 = 0xffff;
+const IMPLICIT_LINK: u64 = 1;
+const EXPLICIT_LINK: u64 = 2;
 
-struct Bytes<'a>(&'a [u8]);
+pub(crate) struct Bytes<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Bytes<'a> {
     fn take(&mut self, count: usize) -> Option<&'a [u8]> {
@@ -31,32 +33,36 @@ impl<'a> Bytes<'a> {
         self.number(size)?.try_into().ok()
     }
 
-    fn record(&mut self) -> Option<(u16, &'a [u8])> {
+    pub(crate) fn record(&mut self) -> Option<(u16, &'a [u8])> {
         let tag = self.short()?;
         let length = self.length(4)?;
         self.take(4)?;
         Some((tag, self.take(length)?))
     }
 
+    fn text_length(&mut self) -> Option<usize> {
+        let length = self.length(4)?;
+        self.take(length)?;
+        Some(length)
+    }
+
     fn link(&mut self) -> Option<&'a [u8]> {
         let whole = self.0;
         match self.number(1)? {
-            1 => {
+            IMPLICIT_LINK => {
                 self.take(4)?;
             }
-            2 => {
-                let id = self.length(4)?;
-                self.take(id)?;
+            EXPLICIT_LINK => {
+                self.text_length()?;
             }
             _ => return None,
         }
-        let address = self.length(4)?;
-        self.take(address)?;
+        self.text_length()?;
         whole.get(..whole.len() - self.0.len())
     }
 }
 
-struct Page<'a> {
+pub(crate) struct Page<'a> {
     columns: u16,
     rows: u16,
     styles: HashMap<u64, &'a [u8]>,
@@ -64,10 +70,10 @@ struct Page<'a> {
     grid: Bytes<'a>,
 }
 
-type Cell<'a> = (u64, Option<&'a [u8]>, Option<&'a [u8]>);
+pub(crate) type Cell<'a> = (u64, Option<&'a [u8]>, Option<&'a [u8]>);
 
 impl<'a> Page<'a> {
-    fn read(payload: &'a [u8]) -> Option<Self> {
+    pub(crate) fn read(payload: &'a [u8]) -> Option<Self> {
         let mut bytes = Bytes(payload);
         let (columns, rows) = (bytes.short()?, bytes.short()?);
         let (style_count, link_count) = (bytes.short()?, bytes.short()?);
@@ -89,7 +95,42 @@ impl<'a> Page<'a> {
         })
     }
 
-    fn row(&mut self) -> Option<(u64, Vec<Cell<'a>>)> {
+    pub(crate) fn rows(&self) -> u16 {
+        self.rows
+    }
+
+    pub(crate) fn style_count(&self) -> usize {
+        self.styles.len()
+    }
+
+    pub(crate) fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    pub(crate) fn link_text_lengths(&self) -> impl Iterator<Item = usize> {
+        self.links.values().flat_map(|link| {
+            let mut link = Bytes(link);
+            let name = match link.number(1) {
+                Some(EXPLICIT_LINK) => link.text_length(),
+                _ => link.take(4).map(|_| 0),
+            };
+            [name, link.text_length()].into_iter().flatten()
+        })
+    }
+
+    pub(crate) fn grapheme_lengths(&mut self) -> Option<Vec<usize>> {
+        let count = self.grid.length(4)?;
+        (0..count)
+            .map(|_| {
+                self.grid.take(4)?;
+                let codepoints = self.grid.length(2)?;
+                self.grid.take(codepoints * 4)?;
+                Some(codepoints)
+            })
+            .collect()
+    }
+
+    pub(crate) fn row(&mut self) -> Option<(u64, Vec<Cell<'a>>)> {
         let flags = self.grid.number(1)?;
         let count = self.grid.short()?;
         let size = 1 << ((flags >> 4) & 3);

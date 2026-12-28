@@ -9,6 +9,7 @@ use crate::engine::DisplayTerminal;
 use crate::input_options::KeyEncoderOverrides;
 use crate::program_status::ProgramStatusRecords;
 use crate::snapshot_equality::hold_the_same;
+use crate::snapshot_fit::with_pages_no_larger_than_needed;
 use crate::{
     ColorScheme, GhosttyError, ImageLimits, RecentRequests, Result, SnapshotDecoder, WindowSize,
 };
@@ -110,20 +111,28 @@ impl SleepingState {
         }
     }
 
-    pub fn check(
+    pub fn checked(
+        self,
+        settings: &WakeSettings,
+        configure: impl Fn(&mut DisplayTerminal) -> Result<()>,
+    ) -> std::result::Result<Self, SleepRefusal> {
+        if self.comes_back_whole(settings, &configure) {
+            return Ok(self);
+        }
+        with_pages_no_larger_than_needed(&self.copy)
+            .map(|copy| Self { copy, ..self })
+            .filter(|fitted| fitted.comes_back_whole(settings, &configure))
+            .ok_or(SleepRefusal::CopyIsNotFaithful)
+    }
+
+    fn comes_back_whole(
         &self,
         settings: &WakeSettings,
         configure: impl FnOnce(&mut DisplayTerminal) -> Result<()>,
-    ) -> std::result::Result<(), SleepRefusal> {
-        let copy_of_twin = self
-            .restore(settings, configure)
+    ) -> bool {
+        self.restore(settings, configure)
             .and_then(|mut twin| twin.encode_whole_history())
-            .map_err(|_| SleepRefusal::CopyIsNotFaithful)?;
-        if hold_the_same(&copy_of_twin, &self.copy) {
-            Ok(())
-        } else {
-            Err(SleepRefusal::CopyIsNotFaithful)
-        }
+            .is_ok_and(|copy_of_twin| hold_the_same(&copy_of_twin, &self.copy))
     }
 
     pub fn wake(

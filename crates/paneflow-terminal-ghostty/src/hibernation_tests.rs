@@ -45,8 +45,7 @@ fn faithful_copy(
     terminal: &mut DisplayTerminal,
 ) -> std::result::Result<SleepingState, SleepRefusal> {
     let state = terminal.copy_to_sleep()?;
-    state.check(&settings(terminal), configure)?;
-    Ok(state)
+    state.checked(&settings(terminal), configure)
 }
 
 fn wake_from(terminal: DisplayTerminal, state: SleepingState) -> DisplayTerminal {
@@ -372,7 +371,7 @@ fn a_copy_that_does_not_come_back_the_same_is_refused() {
         .feed(b"\x1b[?69h\x1b[3;9s\x1b[1;3Hregions")
         .unwrap();
     let state = terminal.copy_to_sleep().unwrap();
-    assert_eq!(state.check(&settings(&terminal), configure), Err(SleepRefusal::CopyIsNotFaithful));
+    assert_eq!(state.clone().checked(&settings(&terminal), configure).err(), Some(SleepRefusal::CopyIsNotFaithful));
 }
 
 #[test]
@@ -597,7 +596,12 @@ fn a_history_that_its_limit_would_cut_after_a_nap_keeps_the_terminal_awake() {
     terminal
         .resize(WindowSize::new(200, 30, CELL.0, CELL.1).unwrap())
         .unwrap();
-    terminal.feed(&busy_fixture()).unwrap();
+    for line in 0..5_000 {
+        let links: String = (0..50)
+            .map(|link| format!("\x1b]8;;http://a/{line}/{link}\x07ab\x1b]8;;\x07 "))
+            .collect();
+        terminal.feed(format!("{links}\r\n").as_bytes()).unwrap();
+    }
     terminal.drain_events();
     let before = unlimited(&mut terminal);
     let rows = terminal.scrollback_rows().unwrap();
@@ -641,4 +645,79 @@ fn naps_between_output_keep_the_configured_history_limit() {
         most_asleep = most_asleep.max(page(&slept));
     }
     assert!(most_asleep < page(&awake) * 11 / 10, "{most_asleep}");
+}
+
+fn filled(cols: usize, limit: usize, output: &[u8]) -> DisplayTerminal {
+    let mut terminal = fresh();
+    terminal.set_scrollback_max_bytes(Some(limit)).unwrap();
+    terminal
+        .resize(WindowSize::new(cols, 30, CELL.0, CELL.1).unwrap())
+        .unwrap();
+    terminal.feed(output).unwrap();
+    terminal.drain_events();
+    terminal
+}
+
+fn limit_without_a_byte_to_spare(cols: usize) -> usize {
+    let plain = "plain text\r\n".repeat(12_000);
+    let full = filled(cols, SCROLLBACK * 1024, plain.as_bytes());
+    full.memory_usage().unwrap().primary_virtual_bytes.try_into().unwrap()
+}
+
+#[test]
+fn a_history_that_fills_its_limit_to_the_last_byte_sleeps_and_comes_back_whole() {
+    let mut output = long_fixture();
+    output.extend_from_slice(b"\x1b[?1049l");
+    for cols in [120, 132, 160, 200, 240, 300] {
+        let limit = limit_without_a_byte_to_spare(cols);
+        let settings = |terminal: &DisplayTerminal| terminal.wake_settings(LIMITS, limit);
+        let (mut awake, mut slept) = (filled(cols, limit, &output), filled(cols, limit, &output));
+        let rows = slept.scrollback_rows().unwrap();
+        let before = unlimited(&mut slept);
+        for nap in ["first", "second"] {
+            let settings = settings(&slept);
+            let state = slept.copy_to_sleep().unwrap().checked(&settings, configure);
+            assert_eq!(state.as_ref().err(), None, "{cols} columns, {nap} nap");
+            let state = state.unwrap();
+            slept = state.wake(slept.into_kept_facts(), &settings, configure).unwrap();
+            assert_eq!(slept.scrollback_max_bytes().unwrap(), Some(limit));
+            assert_eq!(slept.scrollback_rows().unwrap(), rows, "{cols} columns, {nap} nap");
+            assert!(hold_the_same(&before, &unlimited(&mut slept)), "{cols} columns, {nap} nap");
+        }
+        for terminal in [&mut awake, &mut slept] {
+            terminal.feed(&output).unwrap();
+            terminal.drain_events();
+        }
+        assert_eq!(
+            slept.scrollback_rows().unwrap(),
+            awake.scrollback_rows().unwrap(),
+            "{cols} columns, after more output"
+        );
+        assert_same(&mut awake, &mut slept, "after more output");
+    }
+}
+
+#[test]
+fn pages_no_larger_than_needed_still_hold_every_link_letter_and_color() {
+    let cluster = |length: usize| format!("a{}", "\u{301}".repeat(length));
+    let mut output = String::new();
+    for line in 0..3_000 {
+        output += &format!(
+            "\x1b[38;2;{};{};7m{line}\x1b[0m {} {} \x1b]8;id={};http://a/{line}{}\x07link\x1b]8;;\x07 中文 👨\u{200d}👩\u{200d}👧\r\n",
+            line % 256,
+            line / 256,
+            cluster(line % 7),
+            cluster(line % 61),
+            "n".repeat(1 + line % 90),
+            "p".repeat(line * 7 % 1_500),
+        );
+    }
+    let without_limit = 1 << 30;
+    let mut terminal = filled(120, without_limit, output.as_bytes());
+    let settings = terminal.wake_settings(LIMITS, without_limit);
+    let state = terminal.copy_to_sleep().unwrap();
+    let copy = with_pages_no_larger_than_needed(&state.copy).unwrap();
+    assert!(copy != state.copy);
+    let fitted = SleepingState { copy, ..state };
+    assert!(fitted.comes_back_whole(&settings, configure));
 }

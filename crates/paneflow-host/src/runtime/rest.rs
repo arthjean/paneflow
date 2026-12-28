@@ -288,8 +288,8 @@ fn seal(
         end_offset,
         keep_reopened,
     } = to_seal;
-    state
-        .check(&settings, |terminal| setup.configure(terminal))
+    let state = state
+        .checked(&settings, |terminal| setup.configure(terminal))
         .map_err(NotSealed::CannotComeBack)?;
     let file = room
         .seal(state.as_bytes(), given_up)
