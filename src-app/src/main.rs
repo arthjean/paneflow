@@ -197,6 +197,7 @@ struct DiffDockState {
     pub(crate) changes_tree_open: bool,
     pub(crate) changes_tree_folded: std::collections::HashSet<String>,
     pub(crate) changes_tree_selected: Option<String>,
+    pub(crate) changes_tree_bar: crate::widgets::editor_scrollbar::EditorScrollbar,
     pub(crate) changes_tree_scroll: gpui::ScrollHandle,
     pub(crate) owner: Option<u64>,
     pub(crate) parked: std::collections::HashMap<u64, crate::app::cli_diff_dock::DiffDockSlot>,

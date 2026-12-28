@@ -480,7 +480,6 @@ pub struct LayoutState {
     background_color: Hsla,
     scrollbar_thumb: Hsla,
     scrollbar_thumb_active: Hsla,
-    scrollbar_track: Hsla,
     exited: Option<i32>,
     exit_signal: Option<String>,
     display_offset: usize,
@@ -1541,7 +1540,6 @@ pub(crate) fn layout_from_snapshot_cached(
             ..theme.background
         }
         .blend(theme.scrollbar_active_color),
-        scrollbar_track: theme.scrollbar_track_color(),
         exited,
         exit_signal,
         display_offset,
@@ -2379,7 +2377,7 @@ impl LayoutState {
             "bg={} thumb={} track={} link={}",
             hsla_repr(self.background_color),
             hsla_repr(self.scrollbar_thumb),
-            hsla_repr(self.scrollbar_track),
+            hsla_repr(self.scrollbar_thumb_active),
             hsla_repr(self.link_text_color),
         );
         let _ = writeln!(s, "runs[{}]:", self.batched_runs().count());

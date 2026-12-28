@@ -3,11 +3,11 @@ use gpui::{Bounds, point, px, size};
 use super::*;
 
 #[test]
-fn scrollbar_thumbs_reach_the_end_without_shrinking_below_twenty_five_pixels() {
-    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(15.), px(400.)));
+fn scrollbar_thumbs_reach_the_end_without_shrinking_below_thirty_two_pixels() {
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(14.), px(400.)));
     let track = scrollbar_track(bounds, 20.0, 100_000.0, 99_980.0, false);
     let thumb = track.thumb.expect("overflow");
-    assert_eq!(thumb.size.height, px(25.));
+    assert_eq!(thumb.size.height, px(32.));
     assert_eq!(thumb.bottom(), bounds.bottom());
     assert!(
         scrollbar_track(bounds, 20.0, 10.0, 0.0, false)

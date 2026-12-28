@@ -23,26 +23,21 @@ pub(crate) fn paint(
             continue;
         };
         window.paint_layer(|window| {
-            let vertical_edges = Edges {
-                left: px(1.),
-                ..Default::default()
-            };
-            if part != NavigationPart::Minimap {
-                window.paint_quad(quad(
-                    track.bounds,
-                    Corners::default(),
-                    Hsla::transparent_black(),
-                    if part == NavigationPart::Vertical {
-                        vertical_edges
-                    } else {
-                        Edges::default()
-                    },
-                    ui.divider_color,
-                    BorderStyle::Solid,
-                ));
-            }
             if part == NavigationPart::Vertical {
+                if let Some(thumb) = track.thumb {
+                    let active = state.dragging(part) || state.hovered == Some(part);
+                    crate::widgets::scrollbar::geometry::paint_vertical(
+                        window,
+                        thumb,
+                        if active {
+                            ui.scrollbar_active_color
+                        } else {
+                            thumb_color
+                        },
+                    );
+                }
                 paint_markers(view, track.bounds, window);
+                return;
             }
             if let Some(thumb) = track.thumb {
                 let color = if state.dragging(part) {
@@ -53,8 +48,7 @@ pub(crate) fn paint(
                     thumb_color
                 };
                 let edges = match part {
-                    NavigationPart::Vertical => vertical_edges,
-                    NavigationPart::Horizontal => Edges::default(),
+                    NavigationPart::Vertical | NavigationPart::Horizontal => Edges::default(),
                     NavigationPart::Minimap => Edges {
                         top: px(1.),
                         right: px(1.),

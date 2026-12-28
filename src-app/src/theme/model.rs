@@ -190,20 +190,13 @@ pub(super) fn rgba(r: u8, g: u8, b: u8, a: f32) -> Hsla {
 
 const SELECTION_QUANTIZATION_MARGIN: f32 = 1.0;
 const ACCENT_SELECTION_WHITE_MIX: f32 = 0.485;
-const SCROLLBAR_TRACK_ALPHA: f32 = 0.10;
+
 const CANONICAL_DARK_ADDED_HEX: u32 = 0x57d992;
 const CANONICAL_DARK_DELETED_HEX: u32 = 0xff6f6a;
 
 impl ColorPalette {
     pub fn is_light(&self) -> bool {
         self.appearance == PaletteAppearance::Light
-    }
-
-    pub fn scrollbar_track_color(&self) -> Hsla {
-        Hsla {
-            a: SCROLLBAR_TRACK_ALPHA,
-            ..self.scrollbar_bar_color
-        }
     }
 
     pub(crate) fn recompute_selection_foreground(&mut self) {

@@ -1185,6 +1185,23 @@ fn wheel_over_tree(cx: &mut VisualTestContext, lines: f32) {
 }
 
 #[gpui::test]
+fn files_paint_a_slim_thumb_without_a_track_border(cx: &mut TestAppContext) {
+    let (_panel, cx) = gliding_tree(cx, 2_000);
+    draw(cx);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let color = crate::theme::active_palette().scrollbar_bar_color;
+        assert!(window.painted_quads().iter().any(|q| {
+            q.background == gpui::Background::from(color)
+                && q.bounds.size.width.0 == 6. * scale
+                && q.bounds.size.height.0 == 32. * scale
+                && q.corner_radii.top_left.0 == 2. * scale
+                && q.border_widths.left.0 == 0.
+        }));
+    });
+}
+
+#[gpui::test]
 fn a_notch_over_the_tree_glides_and_rests_on_a_device_pixel(cx: &mut TestAppContext) {
     let (panel, cx) = gliding_tree(cx, 2_000);
     let notch = three_tree_lines(cx);

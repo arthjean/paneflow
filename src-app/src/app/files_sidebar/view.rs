@@ -232,6 +232,19 @@ impl FilesSidebar {
                 }),
             ))
             .child(self.smooth.wheel_layer(self.scroll.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .child(self.scrollbar.render_named(
+                        "files-tree-scrollbar",
+                        &self.scroll.0.borrow().base_handle,
+                        crate::app::sidebar::SIDEBAR_ROW_MARGIN_X,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 }

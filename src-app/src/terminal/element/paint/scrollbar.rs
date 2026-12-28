@@ -10,13 +10,13 @@ fn grid_height(bounds: Bounds<Pixels>) -> Pixels {
 }
 
 const TICK_PX: f32 = 2.0;
-const SCROLLBAR_INSET: f32 = 2.0;
-const SCROLLBAR_GUTTER: f32 = 10.0;
-const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
-const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+use crate::widgets::scrollbar::geometry::{
+    PADDING as SCROLLBAR_INSET, RADIUS, SCROLLBAR_SIZE as SCROLLBAR_GUTTER,
+    VERTICAL_MIN as SCROLLBAR_MIN_THUMB, WIDTH as SCROLLBAR_THUMB_WIDTH,
+};
 
 fn gutter_left(bounds: Bounds<Pixels>) -> Pixels {
-    bounds.origin.x + bounds.size.width - px(SCROLLBAR_INSET + SCROLLBAR_GUTTER)
+    bounds.origin.x + bounds.size.width - px(SCROLLBAR_GUTTER)
 }
 
 fn with_alpha(color: Hsla, factor: f32) -> Hsla {
@@ -160,20 +160,7 @@ impl ScrollbarMetrics {
     }
 
     fn lane_left(&self) -> Pixels {
-        self.strip_left + self.strip_width - px(SCROLLBAR_THUMB_WIDTH)
-    }
-
-    pub(crate) fn track_bounds(&self) -> Bounds<Pixels> {
-        Bounds::new(
-            Point {
-                x: self.lane_left(),
-                y: self.track_top,
-            },
-            gpui::Size {
-                width: px(SCROLLBAR_THUMB_WIDTH),
-                height: self.track_height,
-            },
-        )
+        self.strip_left + self.strip_width - px(SCROLLBAR_INSET + SCROLLBAR_THUMB_WIDTH)
     }
 
     pub(crate) fn thumb_bounds(&self) -> Bounds<Pixels> {
@@ -258,17 +245,7 @@ pub fn paint_scrollbar(
     let Some(metrics) = metrics else {
         return;
     };
-    let capsule = Corners::all(px(SCROLLBAR_THUMB_WIDTH / 2.0));
-    if presence.track > 0.0 {
-        window.paint_quad(quad(
-            metrics.track_bounds(),
-            capsule,
-            with_alpha(layout.scrollbar_track, presence.alpha * presence.track),
-            Edges::default(),
-            gpui::transparent_black(),
-            BorderStyle::default(),
-        ));
-    }
+    let capsule = Corners::all(px(RADIUS));
     window.paint_quad(quad(
         metrics.thumb_bounds(),
         capsule,
@@ -316,16 +293,13 @@ mod tests {
     }
 
     #[test]
-    fn thumb_and_track_share_one_thin_lane_flush_right() {
+    fn thumb_is_centered_in_the_right_gutter() {
         let m = metrics(0.0, 400.0, 100);
-        let lane_left = px(788.0 + SCROLLBAR_GUTTER - SCROLLBAR_THUMB_WIDTH);
+        let lane_left = px(788.0 + SCROLLBAR_INSET);
         let thumb = m.thumb_bounds();
         assert_eq!(thumb.origin.x, lane_left);
         assert_eq!(thumb.size.width, px(SCROLLBAR_THUMB_WIDTH));
-        let track = m.track_bounds();
-        assert_eq!(track.origin.x, lane_left);
-        assert_eq!(track.size.width, px(SCROLLBAR_THUMB_WIDTH));
-        assert_eq!(track.size.height, px(400.0));
+        assert_eq!(thumb.right(), m.strip_left + m.strip_width - px(4.));
     }
 
     #[test]
@@ -425,7 +399,8 @@ mod tests {
     #[test]
     fn offset_for_y_thumb_travel_midpoint_is_half_history() {
         let m = metrics(0.0, 400.0, 1000);
-        let offset = m.offset_for_y(px(188.0));
+        assert_eq!(m.thumb_height, px(32.));
+        let offset = m.offset_for_y(px(184.0));
         assert!(
             (offset as i64 - 500).abs() <= 1,
             "got {offset}, expected ~500"

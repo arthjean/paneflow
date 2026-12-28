@@ -41,8 +41,10 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(120);
 const TAB_WIDTH: usize = 4;
 const GUTTER_PAD: f32 = 8.0;
 const TEXT_PAD: f32 = 6.0;
-const SCROLLBAR_W: f32 = 6.0;
-const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+use crate::widgets::scrollbar::geometry::{
+    PADDING, RADIUS, SCROLLBAR_SIZE, VERTICAL_MIN as SCROLLBAR_MIN_THUMB, WIDTH as SCROLLBAR_W,
+};
+
 const WHEEL_LINES_PER_TICK: f64 = 3.0;
 
 pub(crate) fn refusal_for_size(size: u64) -> Option<NoPreview> {
@@ -670,7 +672,7 @@ impl LargeTextView {
         window.focus(&self.focus, cx);
         let bounds = self.viewport.get();
         let right = bounds.origin.x + bounds.size.width;
-        if event.position.x >= right - px(SCROLLBAR_W + 4.0)
+        if event.position.x >= right - px(SCROLLBAR_SIZE)
             && let Some((height, thumb, thumb_top)) = self.scrollbar_geometry()
         {
             let y = f32::from(event.position.y - bounds.origin.y);
@@ -850,11 +852,11 @@ impl LargeTextView {
             div()
                 .absolute()
                 .top(px(thumb_top))
-                .right(px(2.))
+                .right(px(PADDING))
                 .w(px(SCROLLBAR_W))
                 .h(px(thumb))
-                .rounded(px(3.))
-                .bg(ui.text_muted_color.opacity(0.5))
+                .rounded(px(RADIUS))
+                .bg(ui.scrollbar_bar_color)
                 .into_any_element(),
         )
     }

@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, BorderStyle, Context, Corners, DispatchPhase, Edges, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    ScrollHandle, StatefulInteractiveElement, Styled, canvas, div, point, px, quad,
+    AnyElement, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollHandle,
+    StatefulInteractiveElement, Styled, canvas, div, point, px,
 };
 
 use super::scrollbar::geometry::{SCROLLBAR_SIZE, Track, scrollbar_track};
@@ -38,6 +38,16 @@ impl EditorScrollbar {
         scroll: &ScrollHandle,
         cx: &mut Context<T>,
     ) -> AnyElement {
+        self.render_named("editor-vertical-scrollbar", scroll, SCROLLBAR_SIZE, cx)
+    }
+
+    pub(crate) fn render_named<T: 'static>(
+        &self,
+        id: &'static str,
+        scroll: &ScrollHandle,
+        width: f32,
+        cx: &mut Context<T>,
+    ) -> AnyElement {
         let down = self.clone();
         let handle = scroll.clone();
         let paint = self.clone();
@@ -46,8 +56,8 @@ impl EditorScrollbar {
         let ui = crate::theme::active_palette();
         let thumb_color = ui.scrollbar_bar_color;
         div()
-            .id("editor-vertical-scrollbar")
-            .w(px(SCROLLBAR_SIZE))
+            .id(id)
+            .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
@@ -93,34 +103,17 @@ impl EditorScrollbar {
                             false,
                         );
                         paint.track.set(track);
-                        let edges = Edges {
-                            left: px(1.),
-                            ..Default::default()
-                        };
-                        window.paint_quad(quad(
-                            bounds,
-                            Corners::default(),
-                            gpui::transparent_black(),
-                            edges,
-                            ui.divider_color,
-                            BorderStyle::Solid,
-                        ));
                         if let Some(thumb) = track.thumb {
-                            let color = if paint.drag.get().is_some() {
-                                ui.scrollbar_active_color
-                            } else if paint.hovered.get() {
-                                thumb_color.blend(ui.scrollbar_active_color.opacity(0.5))
-                            } else {
-                                thumb_color
-                            };
-                            window.paint_quad(quad(
+                            let active = paint.drag.get().is_some() || paint.hovered.get();
+                            super::scrollbar::geometry::paint_vertical(
+                                window,
                                 thumb,
-                                Corners::default(),
-                                color,
-                                edges,
-                                ui.divider_color,
-                                BorderStyle::Solid,
-                            ));
+                                if active {
+                                    ui.scrollbar_active_color
+                                } else {
+                                    thumb_color
+                                },
+                            );
                         }
                         let moving = paint.clone();
                         let handle = paint_handle.clone();

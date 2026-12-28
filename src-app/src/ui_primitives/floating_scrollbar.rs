@@ -1,9 +1,9 @@
 use gpui::{Bounds, Hsla, ScrollHandle, Styled, canvas, prelude::*, px};
 
-const THUMB_WIDTH: f32 = 6.;
-const THUMB_RADIUS: f32 = 2.;
-const THUMB_EDGE_INSET: f32 = 4.;
-const THUMB_MIN_HEIGHT: f32 = 24.;
+use crate::widgets::scrollbar::geometry::{
+    PADDING as THUMB_EDGE_INSET, RADIUS as THUMB_RADIUS, VERTICAL_MIN as THUMB_MIN_HEIGHT,
+    WIDTH as THUMB_WIDTH,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ThumbSpan {

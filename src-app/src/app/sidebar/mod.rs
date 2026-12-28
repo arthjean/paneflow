@@ -120,8 +120,6 @@ fn sidebar_matching_tabs(
     (workspace_matches || !tabs.is_empty()).then_some(tabs)
 }
 
-const SIDEBAR_SCROLLBAR_TINT: f32 = 0.25;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarHeaderAction {
     Activity,
@@ -1348,9 +1346,7 @@ impl PaneFlowApp {
             .child(
                 crate::ui_primitives::floating_scrollbar::floating_scrollbar(
                     self.sidebar_scroll.clone(),
-                    crate::theme::active_palette()
-                        .overlay_tint_color
-                        .opacity(SIDEBAR_SCROLLBAR_TINT),
+                    crate::theme::active_palette().scrollbar_bar_color,
                 ),
             )
             .child(Self::render_sidebar_drop_placeholder(cx))

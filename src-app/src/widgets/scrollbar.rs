@@ -70,9 +70,9 @@ impl ScrollableHandle for ListState {
     }
 }
 
-pub const SCROLLBAR_WIDTH: Pixels = px(6.);
-pub const SCROLLBAR_GUTTER: Pixels = px(10.);
-const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+pub const SCROLLBAR_WIDTH: Pixels = px(geometry::WIDTH);
+pub const SCROLLBAR_GUTTER: Pixels = px(geometry::SCROLLBAR_SIZE);
+const SCROLLBAR_MIN_THUMB: f32 = geometry::VERTICAL_MIN;
 const NO_OVERFLOW_EPSILON: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
@@ -205,10 +205,10 @@ pub fn render<H: ScrollableHandle>(
                     .id(track_id.into())
                     .absolute()
                     .top_0()
-                    .right(px(2.))
+                    .right(px(geometry::PADDING))
                     .w(SCROLLBAR_WIDTH)
                     .h(px(viewport_h))
-                    .rounded(px(3.))
+                    .rounded(px(geometry::RADIUS))
                     .on_mouse_down(MouseButton::Left, on_track_click),
             )
             .child(
@@ -216,10 +216,10 @@ pub fn render<H: ScrollableHandle>(
                     .id(thumb_id.into())
                     .absolute()
                     .top(px(thumb_top))
-                    .right(px(2.))
+                    .right(px(geometry::PADDING))
                     .w(SCROLLBAR_WIDTH)
                     .h(px(thumb_h))
-                    .rounded(px(3.))
+                    .rounded(px(geometry::RADIUS))
                     .bg(thumb_bg)
                     .animated_hover_bg(thumb_bg, thumb_hover_bg)
                     .on_mouse_down(MouseButton::Left, on_thumb_down),

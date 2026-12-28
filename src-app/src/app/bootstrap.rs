@@ -604,6 +604,7 @@ impl PaneFlowApp {
                 changes_tree_open: false,
                 changes_tree_folded: std::collections::HashSet::new(),
                 changes_tree_selected: None,
+                changes_tree_bar: Default::default(),
                 changes_tree_scroll: gpui::ScrollHandle::new(),
                 owner: None,
                 parked: std::collections::HashMap::new(),
