@@ -11,7 +11,7 @@ use std::time::Instant;
 
 const DISCOVERY_PASSES: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProcessIdentity {
     pub pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,15 +603,31 @@ fn windows_wait_timeout_ms(remaining: Duration) -> Option<u32> {
 }
 
 #[cfg(windows)]
-struct WindowsTerminationHandle {
+pub(crate) struct WindowsTerminationHandle {
     identity: ProcessIdentity,
     handle: std::os::windows::io::OwnedHandle,
     seen_ended_at: Option<Instant>,
 }
 
 #[cfg(windows)]
+impl std::os::windows::io::AsHandle for WindowsTerminationHandle {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        self.handle.as_handle()
+    }
+}
+
+#[cfg(windows)]
 impl WindowsTerminationHandle {
-    fn open(identity: ProcessIdentity) -> io::Result<Self> {
+    pub(crate) fn end(&self) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        if unsafe { TerminateProcess(self.raw(), STATUS_CONTROL_C_EXIT.cast_unsigned()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open(identity: ProcessIdentity) -> io::Result<Self> {
         use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -682,7 +698,7 @@ impl WindowsTerminationHandle {
         }
     }
 
-    fn exited(&self) -> bool {
+    pub(crate) fn exited(&self) -> bool {
         (unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.raw(), 0) })
             == windows_sys::Win32::Foundation::WAIT_OBJECT_0
     }

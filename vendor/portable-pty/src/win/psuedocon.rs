@@ -8,7 +8,7 @@ use shared_library::shared_library;
 use std::ffi::OsString;
 use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle};
 use std::path::Path;
 use std::sync::Mutex;
 use std::{mem, ptr};
@@ -127,6 +127,25 @@ impl PsuedoCon {
     }
 
     pub fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<WinChild> {
+        self.spawn(cmd, &[]).map_err(|err| {
+            log::error!("{}", err);
+            err
+        })
+    }
+
+    pub fn spawn_command_in_jobs(
+        &self,
+        cmd: CommandBuilder,
+        outermost_first: &[BorrowedHandle<'_>],
+    ) -> anyhow::Result<WinChild> {
+        let jobs: Vec<HANDLE> = outermost_first
+            .iter()
+            .map(|job| job.as_raw_handle() as HANDLE)
+            .collect();
+        self.spawn(cmd, &jobs)
+    }
+
+    fn spawn(&self, cmd: CommandBuilder, jobs: &[HANDLE]) -> anyhow::Result<WinChild> {
         let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
         si.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
         // Explicitly set the stdio handles as invalid handles otherwise
@@ -140,8 +159,11 @@ impl PsuedoCon {
         si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
         si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
 
-        let mut attrs = ProcThreadAttributeList::with_capacity(1)?;
+        let mut attrs = ProcThreadAttributeList::with_capacity(1 + !jobs.is_empty() as u32)?;
         attrs.set_pty(self.con)?;
+        if !jobs.is_empty() {
+            attrs.set_jobs(jobs)?;
+        }
         si.lpAttributeList = attrs.as_mut_ptr();
 
         let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
@@ -175,7 +197,6 @@ impl PsuedoCon {
                 cwd.as_ref().map(|c| OsString::from_wide(c)),
                 err
             );
-            log::error!("{}", msg);
             bail!("{}", msg);
         }
 

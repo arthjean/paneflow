@@ -15,6 +15,8 @@ pub mod bootstrap;
 pub mod client;
 pub mod client_key;
 pub mod cold_text;
+#[cfg(windows)]
+pub mod console_guard;
 pub mod control;
 pub mod data_stream;
 pub mod drawn;

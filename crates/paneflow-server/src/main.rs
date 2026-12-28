@@ -396,6 +396,15 @@ fn main() {
         memory::limit(client_scripts::MEMORY_LIMIT, client_scripts::OUT_OF_MEMORY);
         client_scripts::run_scripts(&build_name());
     }
+    #[cfg(windows)]
+    if first
+        .as_ref()
+        .is_some_and(|first| first == paneflow_host::console_guard::CONSOLE_GUARD_SUBCOMMAND)
+    {
+        let arguments: Vec<_> = raw.collect();
+        let _copy = paneflow_serve::server_copy::hold_running_copy();
+        std::process::exit(paneflow_host::console_guard::guard_main(&arguments));
+    }
     if first.is_some_and(|first| first == paneflow_host::sandbox::SANDBOX_EXEC_SUBCOMMAND) {
         std::process::exit(paneflow_host::sandbox::exec_main(raw.collect()));
     }
@@ -629,6 +638,8 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
     };
     host.own_home_until_this_process_ends();
     client_scripts::run_scripts_in_this_program(build_name());
+    #[cfg(windows)]
+    paneflow_host::console_guard::guard_with_this_program();
     if let Some(controller) = &controller
         && !host
             .genuine_callers()

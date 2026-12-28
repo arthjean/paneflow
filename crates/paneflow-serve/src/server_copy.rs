@@ -1,5 +1,4 @@
 use std::fs;
-#[cfg(windows)]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +11,8 @@ use crate::protocol::executable_build_id;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LEASE: &str = "server.lock";
 const SHIM: &str = "paneflow-shim";
+const RETIRED: &str = ".retired-";
+const ASIDE: &str = "copy";
 
 fn shim_names() -> impl Iterator<Item = String> {
     paneflow_agent_config::RUNTIMES
@@ -125,66 +126,108 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     Ok(target.join(SERVER_EXECUTABLE_FILE_NAME))
 }
 
-#[cfg(not(windows))]
+fn is_published(
+    target: &Path,
+    files: &[(PathBuf, PathBuf, String)],
+    aliases: &[String],
+) -> Result<bool, String> {
+    let lease = target.join(LEASE);
+    match lease.symlink_metadata() {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Err(format!("invalid server lock at {}", lease.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(at(&lease)(error)),
+    }
+    let helpers = target.join("bin");
+    let expected = files
+        .iter()
+        .map(|(_, file, _)| target.join(file))
+        .chain(aliases.iter().map(|alias| helpers.join(alias)));
+    for path in expected {
+        match path.symlink_metadata() {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(at(&path)(error)),
+        }
+    }
+    Ok(true)
+}
+
 fn publish_files(
     root: &Path,
     target: &Path,
     files: &[(PathBuf, PathBuf, String)],
     aliases: &[String],
 ) -> Result<(), String> {
-    if target.try_exists().map_err(at(target))? {
-        fill_or_check(target, files, aliases, false)?;
-        let lease = target.join(LEASE);
-        if !lease.symlink_metadata().map_err(at(&lease))?.is_file() {
-            return Err(format!("invalid server lock at {}", lease.display()));
-        }
-        return Ok(());
+    if is_published(target, files, aliases)? {
+        return fill_or_check(target, files, aliases, false);
     }
-    let stage = tempfile::tempdir_in(root).map_err(at(root))?;
-    fill_or_check(stage.path(), files, aliases, true)?;
-    fs::rename(stage.path(), target).map_err(at(target))
+    let lock = unused_copy(target).map_err(at(target))?;
+    #[cfg(not(windows))]
+    {
+        if target.try_exists().map_err(at(target))? {
+            retire(root, target, lock).map_err(at(target))?;
+        }
+        let stage = tempfile::tempdir_in(root).map_err(at(root))?;
+        fill_or_check(stage.path(), files, aliases, true)?;
+        fs::rename(stage.path(), target).map_err(at(target))
+    }
+    #[cfg(windows)]
+    {
+        let _ = root;
+        keep_only_whole_files(target, files, aliases, lock)?;
+        fill_or_check(target, files, aliases, true)
+    }
 }
 
 #[cfg(windows)]
-fn publish_files(
-    _: &Path,
+fn keep_only_whole_files(
     target: &Path,
     files: &[(PathBuf, PathBuf, String)],
     aliases: &[String],
+    lock: Option<fs::File>,
 ) -> Result<(), String> {
-    let is_new = !is_published(target)?;
-    if is_new {
-        make_room_for(target)?;
-    }
-    let checked = fill_or_check(target, files, aliases, is_new);
-    if is_new && checked.is_err() {
-        let _ = fs::remove_dir_all(target);
-    }
-    checked
-}
-
-#[cfg(windows)]
-fn is_published(target: &Path) -> Result<bool, String> {
+    let helpers = target.join("bin");
+    fs::create_dir_all(&helpers).map_err(at(&helpers))?;
+    check_directory(target)?;
+    check_directory(&helpers)?;
     let lease = target.join(LEASE);
-    match lease.symlink_metadata() {
-        Ok(found) if found.is_file() => Ok(true),
-        Ok(_) => Err(format!("invalid server lock at {}", lease.display())),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(at(&lease)(error)),
+    if lease.try_exists().map_err(at(&lease))? {
+        fs::remove_file(&lease).map_err(at(&lease))?;
     }
-}
-
-#[cfg(windows)]
-fn make_room_for(target: &Path) -> Result<(), String> {
-    match target.symlink_metadata() {
-        Ok(_) => {
-            check_directory(target)?;
-            fs::remove_dir_all(target).map_err(at(target))?;
+    drop(lock);
+    let shim = Path::new("bin").join(file_name(SHIM));
+    let expected = |path: &Path| {
+        let relative = path.strip_prefix(target).ok()?;
+        let is_alias = aliases
+            .iter()
+            .any(|alias| relative == Path::new("bin").join(alias));
+        let source = if is_alias { &shim } else { relative };
+        files
+            .iter()
+            .find(|(_, file, _)| file == source)
+            .map(|(_, _, hash)| hash)
+    };
+    for folder in [target, &helpers] {
+        for entry in fs::read_dir(folder).map_err(at(folder))? {
+            let path = entry.map_err(at(folder))?.path();
+            if path == helpers {
+                continue;
+            }
+            let is_whole = expected(&path)
+                .is_some_and(|hash| fingerprint(&path).is_ok_and(|found| found == *hash));
+            if is_whole {
+                continue;
+            }
+            if path.symlink_metadata().map_err(at(&path))?.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            }
+            .map_err(at(&path))?;
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(at(target)(error)),
     }
-    fs::create_dir(target).map_err(at(target))
+    Ok(())
 }
 
 fn fill_or_check(
@@ -196,12 +239,12 @@ fn fill_or_check(
     check_directory(dir)?;
     let helpers = dir.join("bin");
     if is_new {
-        fs::create_dir(&helpers).map_err(at(&helpers))?;
+        fs::create_dir_all(&helpers).map_err(at(&helpers))?;
     }
     check_directory(&helpers)?;
     for (source, relative, hash) in files {
         let path = dir.join(relative);
-        if is_new {
+        if is_new && !path.try_exists().map_err(at(&path))? {
             fs::copy(source, &path).map_err(at(&path))?;
             #[cfg(all(test, windows))]
             tests::copy_made(&path);
@@ -212,7 +255,7 @@ fn fill_or_check(
     let shim_hash = fingerprint(&shim)?;
     for name in aliases {
         let alias = helpers.join(name);
-        if is_new {
+        if is_new && !alias.try_exists().map_err(at(&alias))? {
             fs::hard_link(&shim, &alias)
                 .or_else(|_| fs::copy(&shim, &alias).map(|_| ()))
                 .map_err(at(&alias))?;
@@ -252,12 +295,17 @@ pub(crate) fn running_build_id(home: &Path) -> Option<String> {
 }
 
 pub fn retain_running_copy(home: &Path) -> Option<fs::File> {
+    let (active, lease) = hold_running_copy()?;
+    prune_inactive(home, &active);
+    Some(lease)
+}
+
+pub fn hold_running_copy() -> Option<(PathBuf, fs::File)> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let active = exe.parent()?;
     let lease = fs::File::open(active.join(LEASE)).ok()?;
     lease.try_lock_shared().ok()?;
-    prune_inactive(home, active);
-    Some(lease)
+    Some((active.to_path_buf(), lease))
 }
 
 fn open_existing_lease(path: &Path) -> std::io::Result<fs::File> {
@@ -276,44 +324,133 @@ fn prune_inactive(home: &Path, active: &Path) {
     let Ok(_publication) = publication_lock(&root) else {
         return;
     };
-    let Ok(entries) = fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some((version, hash)) = name.to_str().and_then(|name| name.rsplit_once('-')) else {
-            continue;
-        };
-        if active.file_name() == Some(&name)
-            || !version.starts_with(|c: char| c.is_ascii_digit())
-            || hash.len() != 64
-            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-            || ![
-                SERVER_EXECUTABLE_FILE_NAME,
-                LEGACY_HOST_EXECUTABLE_FILE_NAME,
-            ]
-            .iter()
-            .any(|name| entry.path().join(name).is_file())
-        {
+        if active.file_name() == Some(&name) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let lease = entry.path().join(LEASE);
-        let Ok(lock) = open_existing_lease(&lease) else {
+        let copy = entry.path();
+        let removed = if name.to_str().is_some_and(|name| name.starts_with(RETIRED)) {
+            finish(&copy)
+        } else if is_a_copy(&copy) {
+            match unused_copy(&copy) {
+                Ok(lock) => retire(&root, &copy, lock),
+                Err(_) => continue,
+            }
+        } else {
             continue;
         };
-        if lock.try_lock().is_err() {
-            continue;
-        }
-        if let Err(error) = fs::remove_dir_all(entry.path()) {
-            drop(lock);
+        if let Err(error) = removed {
+            if error.kind() == ErrorKind::ExecutableFileBusy {
+                log::info!("{} still runs a program and is kept", copy.display());
+                continue;
+            }
             log::warn!(
                 "cannot retire {}: {}",
-                entry.path().display(),
-                paneflow_home::explained(&lease, error)
+                copy.display(),
+                paneflow_home::explained(&copy.join(LEASE), error)
             );
         }
     }
+}
+
+fn is_a_copy(path: &Path) -> bool {
+    let is_named_as_one = path
+        .file_name()
+        .and_then(|name| name.to_str()?.rsplit_once('-'))
+        .is_some_and(|(version, hash)| {
+            version.starts_with(|c: char| c.is_ascii_digit())
+                && hash.len() == 64
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        });
+    let servers = [
+        SERVER_EXECUTABLE_FILE_NAME,
+        LEGACY_HOST_EXECUTABLE_FILE_NAME,
+    ];
+    let holds_only_what_is_left_of_one = || {
+        fs::read_dir(path).is_ok_and(|mut entries| {
+            entries.all(|entry| {
+                entry.is_ok_and(|entry| {
+                    let name = entry.file_name();
+                    name == "bin" || name == LEASE
+                })
+            })
+        })
+    };
+    is_named_as_one
+        && (servers.iter().any(|name| path.join(name).is_file())
+            || holds_only_what_is_left_of_one())
+}
+
+fn unused_copy(copy: &Path) -> std::io::Result<Option<fs::File>> {
+    match open_existing_lease(&copy.join(LEASE)) {
+        Ok(lease) => {
+            lease.try_lock()?;
+            Ok(Some(lease))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn runs_a_program(copy: &Path) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    [copy, &copy.join("bin")]
+        .into_iter()
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .any(|path| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+        })
+}
+
+#[cfg(windows)]
+fn retire(root: &Path, copy: &Path, lock: Option<fs::File>) -> std::io::Result<()> {
+    if runs_a_program(copy) {
+        return Err(ErrorKind::ExecutableFileBusy.into());
+    }
+    drop(lock);
+    let retired = tempfile::Builder::new().prefix(RETIRED).tempdir_in(root)?;
+    let aside = retired.path().join(ASIDE);
+    fs::rename(copy, &aside)?;
+    let retired = retired.keep();
+    if runs_a_program(&aside) {
+        fs::rename(&aside, copy)?;
+        fs::remove_dir(retired)?;
+        return Err(ErrorKind::ExecutableFileBusy.into());
+    }
+    fs::remove_dir_all(retired)
+}
+
+#[cfg(windows)]
+fn finish(retired: &Path) -> std::io::Result<()> {
+    if runs_a_program(&retired.join(ASIDE)) {
+        return Err(ErrorKind::ExecutableFileBusy.into());
+    }
+    fs::remove_dir_all(retired)
+}
+
+#[cfg(not(windows))]
+fn retire(root: &Path, copy: &Path, lock: Option<fs::File>) -> std::io::Result<()> {
+    let retired = tempfile::Builder::new().prefix(RETIRED).tempdir_in(root)?;
+    fs::rename(copy, retired.path().join(ASIDE))?;
+    drop(lock);
+    finish(&retired.keep())
+}
+
+#[cfg(not(windows))]
+fn finish(retired: &Path) -> std::io::Result<()> {
+    fs::remove_dir_all(retired)
 }
 
 #[cfg(test)]
@@ -452,6 +589,182 @@ mod tests {
         assert_eq!(publish(root, &host, root).unwrap(), copy);
         assert_eq!(fingerprint(&copy).unwrap(), fingerprint(&host).unwrap());
         assert!(dir.join(LEASE).is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_still_runs_without_its_lock_stays_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        fs::copy(system.join("PING.EXE"), &host).unwrap();
+        let old = publish(root, &host, root).unwrap();
+        let whole = files_of(old.parent().unwrap());
+        let mut running = Running(
+            std::process::Command::new(&old)
+                .args(["-n", "600", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        fs::write(&host, "changed").unwrap();
+        let current = publish(root, &host, root).unwrap();
+        let active = current.parent().unwrap().canonicalize().unwrap();
+        prune_inactive(root, &active);
+        let left = files_of(old.parent().unwrap());
+        let still_runs = running.0.try_wait().unwrap().is_none();
+        running.0.kill().unwrap();
+        running.0.wait().unwrap();
+        assert!(still_runs);
+        assert_eq!(left, whole);
+        fs::copy(system.join("PING.EXE"), &host).unwrap();
+        assert_eq!(publish(root, &host, root).unwrap(), old);
+        prune_inactive(root, &active);
+        assert!(!old.exists());
+    }
+
+    #[cfg(windows)]
+    struct Running(std::process::Child);
+
+    #[cfg(windows)]
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn files_of(copy: &Path) -> Vec<PathBuf> {
+        let listed = |folder: &Path| {
+            fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .collect::<Vec<_>>()
+        };
+        let mut files = [listed(copy), listed(&copy.join("bin"))].concat();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_copy_deleted_up_to_any_step_is_finished_by_a_cleanup_and_made_whole_by_a_publication() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let copy = publish(root, &host, root).unwrap();
+        let dir = copy.parent().unwrap();
+        let whole = files_of(dir);
+        executable(&root.join(file_name(AI_HOOK_STEM)), true);
+        let other = publish(root, &host, root).unwrap();
+        let active = other.parent().unwrap().canonicalize().unwrap();
+        for steps in 1..=whole.len() {
+            for from_the_end in [false, true] {
+                let damage = || {
+                    executable(&root.join(file_name(AI_HOOK_STEM)), false);
+                    assert_eq!(publish(root, &host, root).unwrap(), copy);
+                    assert_eq!(files_of(dir), whole);
+                    let mut order = whole.clone();
+                    if from_the_end {
+                        order.reverse();
+                    }
+                    for file in &order[..steps] {
+                        fs::remove_file(file).unwrap();
+                    }
+                };
+                damage();
+                assert_eq!(publish(root, &host, root).unwrap(), copy);
+                assert_eq!(files_of(dir), whole);
+                damage();
+                prune_inactive(root, &active);
+                assert!(!dir.exists(), "{steps} deleted, {from_the_end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_copy_in_use_is_neither_deleted_nor_taken_as_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let copy = publish(root, &host, root).unwrap();
+        let dir = copy.parent().unwrap();
+        let lease = fs::File::open(dir.join(LEASE)).unwrap();
+        lease.lock_shared().unwrap();
+        fs::remove_file(dir.join("bin").join(file_name(AI_HOOK_STEM))).unwrap();
+        let left = files_of(dir);
+        assert!(publish(root, &host, root).is_err());
+        prune_inactive(
+            root,
+            &root.join("server").canonicalize().unwrap().join("none"),
+        );
+        assert_eq!(files_of(dir), left);
+    }
+
+    #[test]
+    fn a_cleanup_cut_after_it_set_a_copy_aside_is_finished_by_the_next() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let copy = publish(root, &host, root).unwrap();
+        let aside = paneflow_home::server_dir_in(root).join(format!("{RETIRED}cut"));
+        fs::create_dir_all(aside.join(ASIDE).join("bin")).unwrap();
+        fs::write(aside.join(ASIDE).join("bin").join("left"), "left").unwrap();
+        prune_inactive(root, &copy.parent().unwrap().canonicalize().unwrap());
+        assert!(!aside.exists());
+        assert!(copy.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_runs_from_an_old_copy_never_breaks_the_return_to_it() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let shim = root.join(shim_names().next().unwrap());
+        fs::copy(system.join("PING.EXE"), &shim).unwrap();
+        let old = publish(root, &host, root).unwrap();
+        let dir = old.parent().unwrap();
+        let whole = files_of(dir);
+        let mut running = Running(
+            std::process::Command::new(dir.join("bin").join(file_name(SHIM)))
+                .args(["-n", "600", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        fs::write(&host, "changed").unwrap();
+        let current = publish(root, &host, root).unwrap();
+        let active = current.parent().unwrap().canonicalize().unwrap();
+        for _ in 0..2 {
+            prune_inactive(root, &active);
+        }
+        let after_the_cleanups = files_of(dir);
+        executable(&host, false);
+        let back = publish(root, &host, root);
+        fs::remove_file(&old).unwrap();
+        let after_an_older_cleanup = publish(root, &host, root);
+        let made_whole = files_of(dir);
+        let still_runs = running.0.try_wait().unwrap().is_none();
+        running.0.kill().unwrap();
+        running.0.wait().unwrap();
+        assert!(still_runs);
+        assert_eq!(after_the_cleanups, whole);
+        assert_eq!(back.unwrap(), old);
+        assert_eq!(after_an_older_cleanup.unwrap(), old);
+        assert_eq!(made_whole, whole);
+        prune_inactive(root, &active);
+        assert!(!dir.exists());
+        assert_eq!(
+            fs::read_dir(paneflow_home::server_dir_in(root))
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -23,6 +23,8 @@ mod without_shares;
 #[cfg(unix)]
 pub use login_path::is_posix_capture_shell;
 pub use login_path::login_path;
+#[cfg(windows)]
+pub use without_shares::Attributes as StartAttributes;
 
 const STDERR_CAP: u64 = 64 * 1024;
 const TAP_CHUNK: usize = 4 * 1024;
@@ -202,6 +204,13 @@ impl Drop for NoNetworkShares {
 
 #[cfg(windows)]
 static LAUNCHES: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub fn as_if_a_program_were_starting() -> impl Drop {
+    LAUNCHES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 type Vetting = fn(&mut Command) -> io::Result<()>;
 

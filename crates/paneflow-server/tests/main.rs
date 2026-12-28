@@ -28,6 +28,8 @@ mod hook_program_resume;
 #[path = "../../paneflow-host/tests/hook_program_resume_windows.rs"]
 mod hook_program_resume_windows;
 mod hostile_scripts;
+mod killed_launch_linux;
+mod killed_launch_windows;
 #[path = "../../paneflow-host/tests/lifecycle.rs"]
 mod lifecycle;
 #[path = "../../paneflow-host/tests/linux_kernel_matrix.rs"]

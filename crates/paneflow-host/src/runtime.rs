@@ -499,14 +499,7 @@ impl Shared {
         })
     }
 
-    fn contain(
-        &self,
-        pid: u32,
-        session: Option<&paneflow_config::schema::SessionId>,
-        generation: SessionGeneration,
-        sandboxed: bool,
-    ) {
-        let containment = crate::peer::PaneContainment::of(pid, session, generation, sandboxed);
+    fn contain(&self, containment: crate::peer::PaneContainment) {
         *self
             .containment
             .lock()
@@ -1560,6 +1553,7 @@ fn start_child(
     observer: &RuntimeObserver,
 ) -> Result<Started, String> {
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
+    hold_at_test_gate(&spec.env, "PANEFLOW_TEST_CONSOLE_GATE");
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
     let mut hold = None;
@@ -1624,17 +1618,19 @@ fn start_child(
     hold_at_test_gate(&spec.env, "PANEFLOW_TEST_SPAWN_GATE");
     observer(RuntimeNotice::ChildStarting);
     hold_at_test_gate(&spec.env, "PANEFLOW_TEST_CHILD_START_GATE");
-    let child = pair
-        .slave
-        .spawn_command(command)
-        .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
-    let child_pid = child.process_id().unwrap_or(0);
-    shared.contain(
-        child_pid,
+    let crate::peer::PaneStart {
+        child,
+        pid: child_pid,
+        containment,
+    } = crate::peer::start_contained(
+        &pair,
+        command,
         spec.session.as_ref(),
         generation,
         spec.sandbox.is_some(),
-    );
+    )
+    .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
+    shared.contain(containment);
     #[cfg(unix)]
     shared.watch_foreground_of(pair.master.as_ref());
     if let (Some(session), Some(started_at)) =

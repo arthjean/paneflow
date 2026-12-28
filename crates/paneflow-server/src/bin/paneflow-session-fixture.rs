@@ -7,12 +7,43 @@ mod network_plugin;
 #[path = "session-fixture/surface_plugin.rs"]
 mod surface_plugin;
 
-const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|answer-file <request> <answer>|save-on-close <ready> <saved>|leave-job <answer>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|show <file>|count|ask-password|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|record-input <file> [<shown>]|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|answer-file <request> <answer>|save-on-close <ready> <saved>|leave-job <answer>|start-child <suspended|detached> <pid-file>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
 
 const FLOOD_CHUNK: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n";
+
+#[cfg(windows)]
+#[used]
+#[unsafe(link_section = ".CRT$XLB")]
+static HOLD_THE_START: unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    u32,
+    *mut std::ffi::c_void,
+) = hold_the_start;
+
+#[cfg(windows)]
+unsafe extern "system" fn hold_the_start(
+    _: *mut std::ffi::c_void,
+    reason: u32,
+    _: *mut std::ffi::c_void,
+) {
+    const PROCESS_ATTACH: u32 = 1;
+    if reason != PROCESS_ATTACH {
+        return;
+    }
+    let Some(gate) = std::env::var_os("PANEFLOW_FIXTURE_START_GATE") else {
+        return;
+    };
+    let gate = std::path::PathBuf::from(gate);
+    if std::fs::write(&gate, "held").is_err() {
+        return;
+    }
+    while gate.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 fn main() -> ExitCode {
     if std::env::current_exe().ok().is_some_and(|path| {
@@ -95,6 +126,8 @@ fn main() -> ExitCode {
         "answer-file" => answer_file(&args[1..]),
         "save-on-close" => save_on_close(&args[1..]),
         "leave-job" => leave_job(&args[1..]),
+        #[cfg(windows)]
+        "start-child" => start_child(&args[1..]),
         "descendants" => descendants(
             arg_u64(&args, 1).unwrap_or(1),
             arg_u64(&args, 2).unwrap_or(30_000),
@@ -779,6 +812,61 @@ fn leave_job(args: &[String]) -> Result<(), u8> {
         Err(error) => format!("refused {:?}", error.raw_os_error()),
     };
     std::fs::write(answer, said).map_err(|_| 3)
+}
+
+#[cfg(windows)]
+fn wait_until_the_server_lets_go() -> Result<(), u8> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    };
+    loop {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let is_read = unsafe {
+            QueryInformationJobObject(
+                std::ptr::null_mut(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if is_read == 0 {
+            return Err(3);
+        }
+        if limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(windows)]
+fn start_child(args: &[String]) -> Result<(), u8> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_SUSPENDED: u32 = 0x4;
+    const DETACHED_PROCESS: u32 = 0x8;
+    let [how, pid_file] = args else {
+        return Err(2);
+    };
+    let how = match how.as_str() {
+        "suspended" => CREATE_SUSPENDED,
+        "detached" => DETACHED_PROCESS,
+        _ => return Err(2),
+    };
+    wait_until_the_server_lets_go()?;
+    let child = Command::new(std::env::current_exe().map_err(|_| 3)?)
+        .arg("idle")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(how)
+        .spawn()
+        .map_err(|_| 3)?;
+    let written = format!("{pid_file}.part");
+    std::fs::write(&written, child.id().to_string()).map_err(|_| 4)?;
+    std::fs::rename(&written, pid_file).map_err(|_| 4)?;
+    idle()
 }
 
 #[cfg(not(windows))]

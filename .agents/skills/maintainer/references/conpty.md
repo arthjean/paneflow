@@ -46,11 +46,26 @@ Win32 key records, which reach every program. The upstream fix
 
 `OpenConsole.exe` ends once its last client does. When the server dies, it sends
 the close event to its clients once, and a program that has not finished joining
-the console misses it and stays, hidden, with its console. The job of an
-ordinary pane therefore ends its first program with the server until Windows has
-initialized that program (`wait_until_started`), and no longer after that: the
-program then gets the event, can save, or live on if it is windowed. A program
-the shell is still starting when the server is killed can stay.
+the console misses it and stays, hidden, with its console. Two things cover it:
+
+- The first program of a pane is born in the job of the pane
+  (`spawn_command_in_jobs`). That job ends it with the server until Windows has
+  initialized it (`wait_until_started`), and no longer after that: the program
+  then gets the event, can save, or live on if it is windowed. Windows refuses a
+  job at birth for a Store program, such as `pwsh.exe` from the Store: it joins
+  its jobs right after its creation.
+- `paneflow-server guard-consoles` starts with the first console and waits for
+  the end of the server. It gives the programs the time Windows gives a closed
+  program to save, twice over and at least 10 seconds, then ends the ones still
+  attached to a console of the server, and those that never started because the
+  program creating them ended. It finds those through a second job, without any
+  limit, that holds the programs of every ordinary pane. A detached or windowed
+  program, or one with a console of its own, is not attached to that console and
+  lives on. Windows reuses process IDs, so the guard keeps a handle on each
+  program it links to the server: a doubtful link spares the program.
+  It inherits nothing, so it starts while another program is still being created:
+  it opens the server and takes its handles, then signals that it watches. Until
+  that signal it ends with the server.
 
 The upstream sources are [microsoft/terminal](https://github.com/microsoft/terminal),
 particularly `src/host/_stream.cpp` (`WriteCharsVT`) and

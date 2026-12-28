@@ -36,59 +36,100 @@ pub(crate) struct PaneContainment {
 static JOB_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-impl PaneContainment {
-    pub(crate) fn of(
-        pid: u32,
-        session: Option<&paneflow_config::schema::SessionId>,
-        generation: paneflow_config::schema::SessionGeneration,
-        sandboxed: bool,
-    ) -> Self {
-        if pid == 0 {
-            return Self::default();
-        }
-        #[cfg(unix)]
-        {
-            let _ = (session, generation, sandboxed);
-            Self {
-                process_session: paneflow_peer::process_session(pid),
+pub(crate) struct PaneStart {
+    pub(crate) child: Box<dyn portable_pty::Child + Send + Sync>,
+    pub(crate) pid: u32,
+    pub(crate) containment: PaneContainment,
+}
+
+#[cfg(not(windows))]
+pub(crate) fn start_contained(
+    pty: &portable_pty::PtyPair,
+    command: portable_pty::CommandBuilder,
+    _session: Option<&paneflow_config::schema::SessionId>,
+    _generation: paneflow_config::schema::SessionGeneration,
+    _sandboxed: bool,
+) -> Result<PaneStart, String> {
+    let child = pty
+        .slave
+        .spawn_command(command)
+        .map_err(|error| error.to_string())?;
+    let pid = child.process_id().unwrap_or(0);
+    Ok(PaneStart {
+        child,
+        pid,
+        containment: PaneContainment {
+            process_session: (pid != 0)
+                .then(|| paneflow_peer::process_session(pid))
+                .flatten(),
+        },
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn start_contained(
+    pty: &portable_pty::PtyPair,
+    command: portable_pty::CommandBuilder,
+    session: Option<&paneflow_config::schema::SessionId>,
+    generation: paneflow_config::schema::SessionGeneration,
+    sandboxed: bool,
+) -> Result<PaneStart, String> {
+    use std::os::windows::io::AsHandle;
+    let name = session
+        .filter(|_| !sandboxed)
+        .map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
+    let job = paneflow_peer::PaneJob::that_ends_its_programs(name.as_deref());
+    let every_program = crate::console_guard::every_program().filter(|_| !sandboxed);
+    let born_inside = job.as_ref().ok().and_then(|job| {
+        let outermost_first: Vec<_> = every_program
+            .into_iter()
+            .chain([job])
+            .map(AsHandle::as_handle)
+            .collect();
+        crate::pty::start_in_jobs(pty, command.clone(), &outermost_first)
+    });
+    let (child, job) = match born_inside {
+        Some(child) => (child, job),
+        None => {
+            let child = pty
+                .slave
+                .spawn_command(command)
+                .map_err(|error| error.to_string())?;
+            let pid = child.process_id().unwrap_or(0);
+            if let Some(Err(error)) = every_program.map(|programs| programs.adopt(pid)) {
+                log::debug!("paneflow-host: the console guard cannot follow {pid}: {error}");
             }
+            let job = job.and_then(|job| {
+                job.adopt(pid)?;
+                Ok(job)
+            });
+            (child, job)
         }
-        #[cfg(windows)]
-        {
-            let name = session
-                .map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
-            let contained = if sandboxed {
-                paneflow_peer::PaneJob::contain_until_this_process_ends(pid)
-            } else {
-                paneflow_peer::PaneJob::contain_a_starting_program(pid, name.as_deref())
-            };
-            let job = match contained {
-                Ok(job) => {
-                    let job = std::sync::Arc::new(job);
-                    if !sandboxed {
-                        let_go_once_started(pid, &job);
-                    }
-                    Some(job)
-                }
-                Err(error) => {
-                    if !JOB_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                        log::warn!(
-                            "paneflow-host: pane process {pid} could not be placed in a Job Object ({error}); its pane membership falls back to the parent chain"
-                        );
-                    }
-                    None
-                }
-            };
-            Self {
-                process_session: None,
-                job,
-            }
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (session, generation, sandboxed);
-            Self::default()
-        }
+    };
+    let pid = child.process_id().unwrap_or(0);
+    let job = job
+        .inspect_err(|error| report_an_uncontained_pane(pid, error))
+        .ok()
+        .map(std::sync::Arc::new);
+    if let Some(job) = job.as_ref().filter(|_| !sandboxed) {
+        let_go_once_started(pid, job);
+    }
+    Ok(PaneStart {
+        child,
+        pid,
+        containment: PaneContainment {
+            process_session: None,
+            job,
+        },
+    })
+}
+
+#[cfg(windows)]
+fn report_an_uncontained_pane(pid: u32, error: &std::io::Error) {
+    if !JOB_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        log::warn!(
+            "paneflow-host: pane process {pid} could not be placed in a Job Object ({error}); its pane membership falls back to the parent chain"
+        );
     }
 }
 
@@ -101,6 +142,10 @@ fn let_go_once_started(pid: u32, job: &std::sync::Arc<paneflow_peer::PaneJob>) {
             );
         }
     };
+    if !paneflow_peer::uses_a_console(pid).unwrap_or(false) {
+        let_go(job);
+        return;
+    }
     let starting = std::sync::Arc::clone(job);
     let watched = std::thread::Builder::new()
         .name("paneflow-host-pane-start".into())
@@ -771,28 +816,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_failed_job_assignment_leaves_the_pane_uncontained_and_is_logged_once() {
-        assert!(
-            PaneContainment::of(
-                u32::MAX - 3,
-                None,
-                paneflow_config::schema::SessionGeneration::FIRST,
-                false
-            )
-            .job
-            .is_none()
-        );
-        assert!(JOB_FAILURE_LOGGED.load(std::sync::atomic::Ordering::Acquire));
-        assert!(
-            PaneContainment::of(
-                u32::MAX - 3,
-                None,
-                paneflow_config::schema::SessionGeneration::FIRST,
-                false
-            )
-            .job
-            .is_none()
-        );
+    fn a_pane_without_its_job_starts_uncontained_and_is_logged_once() {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let session = paneflow_config::schema::SessionId::new();
+        let generation = paneflow_config::schema::SessionGeneration::FIRST;
+        let name = paneflow_peer::pane_job_name(session.as_str(), generation.get());
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let taken = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        assert!(!taken.is_null(), "{}", std::io::Error::last_os_error());
+        let _taken = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(taken) };
+        let pty = crate::pty::open(portable_pty::PtySize::default()).unwrap();
+        for _ in 0..2 {
+            let mut command = portable_pty::CommandBuilder::new("cmd.exe");
+            command.args(["/D", "/C", "exit"]);
+            let started = start_contained(&pty, command, Some(&session), generation, false);
+            let PaneStart {
+                mut child,
+                containment,
+                ..
+            } = started.unwrap();
+            assert!(containment.job.is_none());
+            assert!(JOB_FAILURE_LOGGED.load(std::sync::atomic::Ordering::Acquire));
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
     }
 
     #[test]

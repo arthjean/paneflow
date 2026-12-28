@@ -351,7 +351,37 @@ pub fn wait_until_started(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn uses_a_console(pid: u32) -> io::Result<bool> {
+pub fn has_started(pid: u32) -> io::Result<bool> {
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
+    is_initialized(&process, environment_block(&process)?)
+}
+
+pub fn console_host(process: BorrowedHandle<'_>) -> io::Result<Option<u32>> {
+    const PROCESS_CONSOLE_HOST_PROCESS: i32 = 49;
+    const NAMES_A_HOST: usize = 0b1;
+    const FLAGS: usize = 0b11;
+    let mut host = 0_usize;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            PROCESS_CONSOLE_HOST_PROCESS,
+            (&raw mut host).cast(),
+            std::mem::size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "NtQueryInformationProcess failed: {status:#x}"
+        )));
+    }
+    if host & NAMES_A_HOST == 0 {
+        return Ok(None);
+    }
+    Ok(u32::try_from(host & !FLAGS).ok().filter(|host| *host != 0))
+}
+
+pub fn uses_a_console(pid: u32) -> io::Result<bool> {
     const SUBSYSTEM_AT: usize = 0x128;
     let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
     let subsystem: u32 = read_remote(
@@ -430,20 +460,40 @@ pub struct PaneJob {
 
 impl PaneJob {
     pub fn contain(pid: u32, name: Option<&str>) -> io::Result<Self> {
-        Self::limited(pid, name, 0)
-    }
-
-    pub fn contain_a_starting_program(pid: u32, name: Option<&str>) -> io::Result<Self> {
-        let limits = if uses_a_console(pid).unwrap_or(false) {
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        } else {
-            0
-        };
-        Self::limited(pid, name, limits)
+        let job = Self::empty(name, 0)?;
+        job.adopt(pid)?;
+        Ok(job)
     }
 
     pub fn contain_until_this_process_ends(pid: u32) -> io::Result<Self> {
-        Self::limited(pid, None, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        let job = Self::that_ends_its_programs(None)?;
+        job.adopt(pid)?;
+        Ok(job)
+    }
+
+    pub fn that_follows_its_programs() -> io::Result<Self> {
+        Self::empty(None, 0)
+    }
+
+    pub fn inherited(job: OwnedHandle) -> Self {
+        Self {
+            job,
+            changes: Err("only the handle that created the job counts its changes".into()),
+        }
+    }
+
+    pub fn that_ends_its_programs(name: Option<&str>) -> io::Result<Self> {
+        Self::empty(name, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    pub fn adopt(&self, pid: u32) -> io::Result<()> {
+        let process = open_process(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
+        if unsafe { AssignProcessToJobObject(self.job.as_raw_handle(), process.as_raw_handle()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn ends_its_programs(&self) -> io::Result<bool> {
@@ -471,7 +521,7 @@ impl PaneJob {
         limit(&self.job, 0)
     }
 
-    fn limited(pid: u32, name: Option<&str>, limits: JOB_OBJECT_LIMIT) -> io::Result<Self> {
+    fn empty(name: Option<&str>, limits: JOB_OBJECT_LIMIT) -> io::Result<Self> {
         let name = name.map(wide_nul);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr());
         let job = unsafe { CreateJobObjectW(std::ptr::null(), name_ptr) };
@@ -481,10 +531,6 @@ impl PaneJob {
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
         limit(&job, limits)?;
         let changes = JobChanges::of_empty_job(job.as_handle()).map_err(|error| error.to_string());
-        let process = open_process(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok(Self { job, changes })
     }
 
@@ -498,10 +544,9 @@ impl PaneJob {
             }
             return Err(error);
         }
-        Ok(Some(Self {
-            job: unsafe { OwnedHandle::from_raw_handle(job) },
-            changes: Err("only the handle that created the job counts its changes".into()),
-        }))
+        Ok(Some(Self::inherited(unsafe {
+            OwnedHandle::from_raw_handle(job)
+        })))
     }
 
     pub fn process_changes(&self) -> Result<u64, &str> {
@@ -562,12 +607,22 @@ impl PaneJob {
         }
     }
 
+    pub fn has_program(&self, process: BorrowedHandle<'_>) -> io::Result<bool> {
+        self.holds(process.as_raw_handle())
+    }
+
     pub(crate) fn holds(&self, process: HANDLE) -> io::Result<bool> {
         let mut member = 0;
         if unsafe { IsProcessInJob(process, self.job.as_raw_handle(), &mut member) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(member != 0)
+    }
+}
+
+impl AsHandle for PaneJob {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.job.as_handle()
     }
 }
 
@@ -1082,18 +1137,22 @@ mod tests {
             open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ).unwrap();
         let environment = environment_block(&process).unwrap();
         assert!(!is_initialized(&process, environment).unwrap());
-        drop(PaneJob::contain_a_starting_program(pid, None).unwrap());
+        assert!(!has_started(pid).unwrap());
+        assert!(uses_a_console(pid).unwrap());
+        assert_eq!(console_host(never_ran.0.as_handle()).unwrap(), None);
+        drop(PaneJob::contain_until_this_process_ends(pid).unwrap());
         never_ran.0.wait().unwrap();
 
         let windowed = suspended("wscript.exe");
-        let job = PaneJob::contain_a_starting_program(windowed.0.id(), None).unwrap();
-        assert!(!job.ends_its_programs().unwrap());
+        assert!(!uses_a_console(windowed.0.id()).unwrap());
+        assert_eq!(console_host(windowed.0.as_handle()).unwrap(), None);
         drop(windowed);
 
         let mut running = sleeper();
-        let job = PaneJob::contain_a_starting_program(running.0.id(), None).unwrap();
+        let job = PaneJob::contain_until_this_process_ends(running.0.id()).unwrap();
         assert_eq!(job.limits().unwrap(), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
         wait_until_started(running.0.id()).unwrap();
+        assert!(has_started(running.0.id()).unwrap());
         job.let_programs_outlive_this_process().unwrap();
         assert_eq!(job.limits().unwrap(), 0);
         assert!(running.0.try_wait().unwrap().is_none());

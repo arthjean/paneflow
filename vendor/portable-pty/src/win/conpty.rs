@@ -3,6 +3,7 @@ use crate::win::psuedocon::PsuedoCon;
 use crate::{Child, MasterPty, PtyPair, PtySize, PtySystem, SlavePty};
 use anyhow::Error;
 use filedescriptor::{FileDescriptor, Pipe};
+use std::os::windows::io::BorrowedHandle;
 use std::sync::{Arc, Mutex};
 use winapi::um::wincon::COORD;
 
@@ -84,6 +85,15 @@ pub struct ConPtySlavePty {
 impl ConPtyMasterPty {
     pub fn clear_except_cursor_row(&self) -> anyhow::Result<()> {
         self.inner.lock().unwrap().con.clear_except_cursor_row()
+    }
+
+    pub fn spawn_command_in_jobs(
+        &self,
+        cmd: CommandBuilder,
+        outermost_first: &[BorrowedHandle<'_>],
+    ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(Box::new(inner.con.spawn_command_in_jobs(cmd, outermost_first)?))
     }
 }
 
