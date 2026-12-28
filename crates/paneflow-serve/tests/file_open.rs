@@ -106,6 +106,7 @@ impl Bench {
                     opener("legacy_csv", "csv", OpenRank::Default, false, false),
                     opener("preferred", "image/*", OpenRank::Default, false, false),
                 ],
+                first_load_wait: std::time::Duration::from_secs(60),
                 ..Launching::default()
             },
         )
@@ -262,6 +263,32 @@ fn settings_override_the_registry_and_an_explicit_refusal_leaves_the_view_untouc
         choices.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         ["preferred", "a_decliner"]
     );
+}
+
+#[test]
+fn a_file_opened_while_init_lua_loads_goes_to_the_viewer_it_prefers() {
+    let gate = tempfile::tempdir().unwrap();
+    let opens = gate.path().join("opens");
+    let mut bench = Bench::start(&format!(
+        "while not paneflow.fs.exists({:?}) do end\n\
+         paneflow.set('open.handlers', {{['text/csv']='preferred.file'}})",
+        opens.to_str().unwrap()
+    ));
+    let items = bench.items();
+    let asked = bench
+        .client
+        .send("surface.open", json!({"items": items, "index": 1}));
+    let before = bench.calls.lock().unwrap().len();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while bench.calls.lock().unwrap().len() == before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&opens, "").unwrap();
+    let opened = bench
+        .client
+        .answer(&asked, std::time::Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(opened["variant"], "preferred.file");
 }
 
 #[test]

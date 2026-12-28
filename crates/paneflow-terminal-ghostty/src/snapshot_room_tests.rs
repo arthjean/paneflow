@@ -42,9 +42,13 @@ fn peak_memory() -> usize {
 
 #[cfg(target_os = "macos")]
 fn peak_memory() -> usize {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) }, 0);
-    usize::try_from(usage.ru_maxrss).expect("a peak")
+    let this_process = i32::try_from(std::process::id()).expect("a process id");
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let read = unsafe {
+        libc::proc_pid_rusage(this_process, libc::RUSAGE_INFO_V4, (&raw mut usage).cast())
+    };
+    assert_eq!(read, 0);
+    usize::try_from(usage.ri_lifetime_max_phys_footprint).expect("a peak")
 }
 
 fn image(keys: &str, pixels: usize) -> String {

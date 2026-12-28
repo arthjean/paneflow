@@ -378,6 +378,7 @@ mod tests {
         let runtime = paneflow_serve::config_runtime::ConfigRuntime::new(
             home.path(),
             std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
             0,
         );
         effective_shortcuts(&runtime.window_shortcuts())

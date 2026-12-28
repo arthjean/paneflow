@@ -127,7 +127,12 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
         );
     }
 
-    let filler = "echo PF_FILLER\r".repeat(100) + "echo PF_BOTTOM\r";
+    let named_only_once_printed = if cfg!(windows) {
+        "echo PF_BOT^TOM\r"
+    } else {
+        "echo PF_BOT''TOM\r"
+    };
+    let filler = "echo PF_FILLER\r".repeat(100) + named_only_once_printed;
     terminal.update(rig.cx, |view, _| {
         let _ = view.terminal.write_to_pty(filler.into_bytes());
     });
@@ -136,7 +141,7 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
             .read_with(rig.cx, |view, _| {
                 view.terminal.session_backend().select_all_text()
             })
-            .is_some_and(|text| text.matches("PF_BOTTOM").count() == 2)
+            .is_some_and(|text| text.contains("PF_BOTTOM"))
     });
     terminal.read_with(rig.cx, |view, _| {
         let _ = view.terminal.session_backend().scroll_to_viewport_row(0);

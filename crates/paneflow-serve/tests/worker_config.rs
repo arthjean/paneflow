@@ -24,6 +24,43 @@ fn open_settling(home: &Path) -> support::Server {
     .unwrap()
 }
 
+#[test]
+fn an_action_asked_for_while_init_lua_loads_runs_and_a_call_init_lua_makes_does_not_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let (opens, called) = (home.path().join("opens"), home.path().join("called"));
+    std::fs::write(
+        paneflow_home::init_lua_path_in(home.path()),
+        format!(
+            "paneflow.call('action.invoke', {{ name = 'greet' }})\n\
+             paneflow.fs.write({:?}, 'yes')\n\
+             while not paneflow.fs.exists({:?}) do end\n\
+             paneflow.action{{ name = 'greet', title = 'Greet', run = function() return 'hello' end }}",
+            called.to_str().unwrap(),
+            opens.to_str().unwrap(),
+        ),
+    )
+    .unwrap();
+    let _server = support::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            first_load_wait: Duration::from_secs(600),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while !called.exists() {
+        assert!(Instant::now() < deadline, "init.lua waited for itself");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut control = control(home.path());
+    let asked = control.send("action.invoke", json!({"name": "greet", "wait_ms": 20_000}));
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&opens, "").unwrap();
+    let ran = control.answer(&asked, Duration::from_secs(60)).unwrap();
+    assert_eq!(ran["result"], "hello", "{ran}");
+}
+
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
     let endpoint = paneflow_home::host_endpoint_path(home);
     HostControl::connect(&endpoint, "worker-config-test")?.request_with_deadline(

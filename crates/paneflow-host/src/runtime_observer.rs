@@ -1799,7 +1799,8 @@ mod tests {
         let exec_settled_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let stamp = loop {
             let stamp = ForegroundLeader::read(Some(group)).expect("a live group leader");
-            if stamp.name == "sleep" || std::time::Instant::now() >= exec_settled_by {
+            let has_started = stamp.name == "sleep" && stamp.argv.is_some();
+            if has_started || std::time::Instant::now() >= exec_settled_by {
                 break stamp;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

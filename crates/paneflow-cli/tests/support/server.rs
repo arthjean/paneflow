@@ -114,11 +114,14 @@ impl ServerProcess {
             .env(paneflow_home::HOME_ENV, &self.home)
             .output()
             .map_err(|error| format!("cannot run paneflow server stop: {error}"))?;
-        let absent = paneflow_host::HostClient::connect(&endpoint, &hello)
-            .is_err_and(|error| error.is_endpoint_absent());
+        let reached = paneflow_host::HostClient::connect(&endpoint, &hello)
+            .map(|client| client.identity().clone());
+        let absent = reached
+            .as_ref()
+            .is_err_and(paneflow_host::HostClientError::is_endpoint_absent);
         if !stopped.status.success() || !absent {
             return Err(format!(
-                "paneflow server stop failed ({}, endpoint absent: {absent}): {}",
+                "paneflow server stop failed ({}, the endpoint then gave {reached:?}): {}",
                 stopped.status,
                 String::from_utf8_lossy(&stopped.stderr)
             ));

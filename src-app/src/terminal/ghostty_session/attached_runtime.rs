@@ -4511,8 +4511,12 @@ paneflow.bind('y','broken')
             }
         }
 
+        fn control_link(&self) -> Option<Link> {
+            self.host.borrow_mut().live_link()
+        }
+
         fn is_connected(&self) -> bool {
-            self.host.borrow_mut().live_link().is_some()
+            self.control_link().is_some()
         }
 
         fn print(&self, marker: &str) {
@@ -4629,13 +4633,15 @@ paneflow.bind('y','broken')
                     .find(|event| matches!(event, GhosttyUiEvent::HostLink(_)));
                 assert!(cut.is_none(), "an idle healthy pane was cut: {cut:?}");
             }
-            assert!(crowd.is_connected());
+            let killed = crowd.control_link().expect("an idle healthy control link");
 
             network.kill_open_connections_silently();
             crowd.print(marker);
             crowd.wait_until_all_reconnect();
             crowd.wait_until_all_show(marker);
-            eventually("the control link is back", || crowd.is_connected());
+            eventually("the killed control link is replaced", || {
+                killed.is_closed() && crowd.control_link().is_some_and(|link| !link.is_closed())
+            });
         }
         crowd.print("afterwards");
         crowd.wait_until_all_show("afterwards");
@@ -8074,10 +8080,13 @@ paneflow.bind('y','broken')
         }
 
         fn just_printed(&self, marker: &str) -> bool {
+            const MORE_THAN_THE_COLORS_TOLD_AFTER_IT: usize = 32 * 1024;
             let journal = self.host.data_source(self.session(), None).unwrap().2;
-            let recent = journal.end_offset().saturating_sub(4096);
+            let recent = journal
+                .end_offset()
+                .saturating_sub(MORE_THAN_THE_COLORS_TOLD_AFTER_IT as u64);
             journal
-                .read(recent, 4096)
+                .read(recent, MORE_THAN_THE_COLORS_TOLD_AFTER_IT)
                 .is_ok_and(|slice| String::from_utf8_lossy(&slice.data).contains(marker))
         }
 

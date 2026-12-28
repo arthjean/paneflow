@@ -193,6 +193,25 @@ fn swap_folders_for_links(git_dir: &Path, target: &Path, dir: &Path) {
     std::fs::write(dir.join(SWAPS), swaps.to_string()).unwrap();
 }
 
+fn take_a_real_folder(place: &Path, name: &str, dir: &Path) -> std::io::Result<()> {
+    use paneflow_home::held::Folder;
+    let mut parent = Folder::led_to(place)?;
+    let mut names = name.split('/').peekable();
+    while let Some(part) = names.next() {
+        if names.peek().is_some() {
+            parent = parent.movable_folder(part.as_ref())?;
+        } else {
+            parent.move_to(
+                part.as_ref(),
+                &Folder::led_to(dir)?,
+                "aside".as_ref(),
+                false,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn swap_folders_of_copies(into: &Path, target: &Path, dir: &Path) {
     let aside = dir.join("aside");
     let mut swaps: u64 = 0;
@@ -207,7 +226,7 @@ fn swap_folders_of_copies(into: &Path, target: &Path, dir: &Path) {
         for place in places {
             for name in ["t/sub", "t"] {
                 let folder = place.join(name);
-                if std::fs::rename(&folder, &aside).is_err() {
+                if take_a_real_folder(&place, name, dir).is_err() {
                     continue;
                 }
                 if try_to_link_folder(&folder, &target.join(name)) {
@@ -694,7 +713,7 @@ mod runtime_dirs {
     fn attempts_of_a_sandboxed_pane(bench: &Bench, sockets: &[&Path]) -> Value {
         let asked = sockets.iter().copied().chain([bench.endpoint.as_path()]);
         let folder = temp("pfm");
-        bench.as_window(
+        let pane = bench.as_window(
             "session.create",
             json!({
                 "shell": std::env::current_exe().unwrap(),
@@ -704,9 +723,19 @@ mod runtime_dirs {
                 "sandbox": true,
             }),
         );
-        wait_for("the pane's attempts", || {
-            read_json(&folder.path().join(REACHED))
-        })
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(reached) = read_json(&folder.path().join(REACHED)) {
+                return reached;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pane's attempts never happened: {pane}, then {}, showing {:?}",
+                bench.as_window("session.inspect", json!({"session": pane["session"]})),
+                bench.try_as_window("session.text", json!({"session": pane["session"]}))
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     fn bench_listening_at(endpoint_of: impl FnOnce(&Path) -> PathBuf) -> Bench {

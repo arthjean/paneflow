@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use paneflow_host::host::{AttemptOutcome, ResumeRequest};
 use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
-use paneflow_program_resume::RecordId;
+use paneflow_program_resume::{RecordId, RecordSource};
 
 use crate::resumed::accepted_resume;
 
@@ -1155,12 +1155,14 @@ fn a_fake_opencode_report_signed_with_another_token_stores_no_record() {
         ),
     );
     bench.screen_until(&session, "fixture step 1 forged");
-    let summary = bench.summary(&session);
-    assert!(
-        summary.manifest.program_resume.is_empty(),
-        "{:?}",
-        summary.manifest.program_resume.records()
-    );
+    let summary = bench.summary_until(&session, "the running opencode being found", |summary| {
+        !summary.manifest.program_resume.is_empty()
+    });
+    let [found] = summary.manifest.program_resume.records() else {
+        panic!("{:?}", summary.manifest.program_resume.records());
+    };
+    assert_eq!(found.source, RecordSource::Detected, "{found:?}");
+    assert_eq!(found.argv, [FAKE_OPENCODE], "{found:?}");
     assert!(summary.resume_candidate.is_none());
 }
 

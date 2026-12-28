@@ -186,8 +186,11 @@ impl TestServer {
                 }
             }
         };
-        let worker = paneflow_serve::open_with(&host, paneflow_serve::Launching::default())
-            .expect("the worker part opens");
+        let launching = paneflow_serve::Launching {
+            first_load_wait: OPEN_PATIENCE,
+            ..paneflow_serve::Launching::default()
+        };
+        let worker = paneflow_serve::open_with(&host, launching).expect("the worker part opens");
         host.serve_worker_lane(worker.control_lane());
         before_it_answers(&host);
         let serving = serve(&host, &endpoint);

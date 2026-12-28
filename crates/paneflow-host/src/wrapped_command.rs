@@ -104,7 +104,7 @@ impl Foreground {
             .collect()
     }
 
-    fn processes(&self) -> impl Iterator<Item = &ProcessRef> {
+    pub(crate) fn processes(&self) -> impl Iterator<Item = &ProcessRef> {
         std::iter::once(&self.leader).chain(&self.below)
     }
 }

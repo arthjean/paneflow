@@ -238,6 +238,7 @@ pub(crate) fn assemble(
         config: Arc::new(crate::config_runtime::ConfigRuntime::new(
             home,
             launching.reload_settle,
+            launching.first_load_wait,
             launching.lua_memory_limit,
         )),
         plugins: crate::plugins::Plugins::default(),
@@ -281,6 +282,7 @@ pub struct Launching {
     pub starter: Option<Arc<dyn crate::launcher::SessionStarter>>,
     pub follow_keepalive: Duration,
     pub reload_settle: Duration,
+    pub first_load_wait: Duration,
     pub lua_memory_limit: usize,
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
@@ -296,6 +298,7 @@ impl Default for Launching {
             starter: None,
             follow_keepalive: Duration::from_secs(2),
             reload_settle: Duration::from_millis(300),
+            first_load_wait: crate::config_runtime::FIRST_LOAD_WAIT,
             lua_memory_limit: crate::config_runtime::MEMORY_LIMIT,
             usage_import: crate::usage::backfill::ImportLimits::default(),
             core_retry: crate::core_link::CoreRetry::default(),
@@ -853,6 +856,7 @@ mod tests {
         let shipped = Launching::default();
         assert_eq!(shipped.follow_keepalive, Duration::from_secs(2));
         assert_eq!(shipped.reload_settle, Duration::from_millis(300));
+        assert_eq!(shipped.first_load_wait, Duration::from_secs(3));
         assert_eq!(shipped.lua_memory_limit, 256 * 1024 * 1024);
         assert_eq!(
             shipped.usage_import,
@@ -1800,6 +1804,40 @@ mod tests {
         .expect("a manifest");
         paneflow_host::manifest::write_manifest(home, &manifest).expect("the pane is stored");
         session
+    }
+
+    #[test]
+    fn a_key_typed_while_init_lua_loads_finds_the_action_it_binds() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let opens = home.path().join("opens");
+        std::fs::write(
+            paneflow_home::init_lua_path_in(home.path()),
+            format!(
+                "while not paneflow.fs.exists({:?}) do end\npaneflow.bind('ctrl-y', 'new_tab')",
+                opens.to_str().expect("a path"),
+            ),
+        )
+        .expect("init.lua");
+        let launching = Launching {
+            first_load_wait: Duration::from_secs(60),
+            ..Launching::default()
+        };
+        let running = open_with_config_and(home.path(), "{}", launching);
+        let config = Arc::clone(&running.worker().config);
+        let (answered, answer) = std::sync::mpsc::channel();
+        let typing = std::thread::spawn(move || {
+            let chord = paneflow_host::client_key::Chord::parse("ctrl-y").expect("a chord");
+            let typed = paneflow_host::worker_lane::KeyRequest {
+                chords: vec![chord],
+                ..Default::default()
+            };
+            let _ = answered.send(config.key_bindings(&typed).1.len());
+        });
+        let early = answer.recv_timeout(Duration::from_millis(500));
+        std::fs::write(&opens, "").expect("the gate opens");
+        let found = early.or_else(|_| answer.recv_timeout(Duration::from_secs(60)));
+        typing.join().expect("the typing thread");
+        assert_eq!(found, Ok(1));
     }
 
     #[test]

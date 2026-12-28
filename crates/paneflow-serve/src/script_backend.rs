@@ -187,6 +187,7 @@ impl Backend for WorkerBackend {
         params: Value,
         grant: Option<&str>,
     ) -> Result<Value, CallError> {
+        let _call = crate::config_runtime::CallOfInitLua::on_this_thread();
         let Some(descriptor) = self
             .callable
             .as_ref()

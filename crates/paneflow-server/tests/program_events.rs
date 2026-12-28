@@ -661,6 +661,20 @@ fn a_restart_chooses_the_agent_a_wrapper_ran_in_front_and_never_runs_another_ins
     assert_eq!(shown["live"], true, "{shown}");
 }
 
+fn git_itself() -> PathBuf {
+    if !cfg!(target_os = "macos") {
+        return "git".into();
+    }
+    let asked = std::process::Command::new("git")
+        .arg("--exec-path")
+        .output()
+        .unwrap();
+    let programs = String::from_utf8(asked.stdout).unwrap();
+    let git = Path::new(programs.trim()).join("git");
+    assert!(git.is_file(), "{git:?}");
+    git
+}
+
 #[test]
 fn a_wrapper_that_starts_a_command_many_times_a_second_tells_one_foreground() {
     let server = Server::start();
@@ -668,7 +682,7 @@ fn a_wrapper_that_starts_a_command_many_times_a_second_tells_one_foreground() {
     let builds = format!(
         "alias.build=!for unit in $(seq 1 40); do printf '\\033]2;unit %s\\007' $unit; {FIXTURE_NAME} delayed-exit 20 0; done; {FIXTURE_NAME} emit '7501;state=done:id=built'"
     );
-    let session = server.create(Path::new("git"), &["-c", &builds, "build"]);
+    let session = server.create(&git_itself(), &["-c", &builds, "build"]);
     follower.until("the end of the build", |event| {
         event["type"] == CHANGED && event["data"]["id"] == "built"
     });

@@ -2260,26 +2260,12 @@ impl Outsider {
         let pane = &listed["surfaces"][0];
         let surface = pane["surface_id"].as_u64().unwrap();
         let placed = pane["session"].as_str().unwrap().to_string();
-        let mut outside = 0;
-        let twin = loop {
-            let aliases = ok(home.path(), &["api", "call", "surface.list"]);
-            let twin = aliases["surfaces"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["surface_id"] == surface && row["session"] != placed.as_str());
-            if let Some(twin) = twin {
-                break twin.clone();
-            }
-            assert!(
-                outside < 60,
-                "no session shares the number {surface}: {aliases}"
-            );
-            let index = outside;
-            outside += 1;
+        let outside = usize::try_from(surface).unwrap();
+        for index in 0..outside {
             let folder = work.path().join(format!("alone{index}"));
             std::fs::create_dir(&folder).unwrap();
-            let request = json!({"cwd": folder, "shell": SHELL});
+            let listed_before_the_pane = format!("00000000-0000-4000-8000-{index:012}");
+            let request = json!({"session": listed_before_the_pane, "cwd": folder, "shell": SHELL});
             ok(
                 home.path(),
                 &[
@@ -2290,7 +2276,14 @@ impl Outsider {
                     &request.to_string(),
                 ],
             );
-        };
+        }
+        let aliases = ok(home.path(), &["api", "call", "surface.list"]);
+        let twin = aliases["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["surface_id"] == surface && row["session"] != placed.as_str())
+            .unwrap_or_else(|| panic!("no session shares the number {surface}: {aliases}"));
         Self {
             target: format!("cwd:{}", twin["cwd"].as_str().unwrap()),
             session: twin["session"].as_str().unwrap().to_string(),

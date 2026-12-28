@@ -120,6 +120,12 @@ impl OwnerRead {
             return true;
         };
         let pid = owner.command().pid;
+        if !owner
+            .processes()
+            .all(still_runs_the_program_it_was_named_after)
+        {
+            return false;
+        }
         match self.command_started_at {
             None => cfg!(windows),
             started_at => {
@@ -128,6 +134,17 @@ impl OwnerRead {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn still_runs_the_program_it_was_named_after(process: &ProcessRef) -> bool {
+    crate::runtime_observer::process_stamp(process.pid)
+        .is_some_and(|(_, name)| name == process.name)
+}
+
+#[cfg(windows)]
+const fn still_runs_the_program_it_was_named_after(_process: &ProcessRef) -> bool {
+    true
 }
 
 #[derive(Debug, Default)]
@@ -536,6 +553,40 @@ mod tests {
         );
 
         assert_eq!(*reads.borrow(), [false, true]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_becomes_another_program_is_never_read_under_its_old_name() {
+        use std::io::Write as _;
+        use std::os::unix::process::CommandExt as _;
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read go; exec cat"])
+            .stdin(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let shell = ProcessIdentity::capture(pid);
+        let key = ForegroundKey::ProcessGroup(pid as i32);
+        let name = || crate::runtime_observer::process_stamp(pid).map(|(_, name)| name);
+        let mut reader = OwnerReader::default();
+        let before = reader.read(shell, key, OwnerCause::Scan).unwrap();
+        assert_ne!(before.leader.name, "cat");
+
+        child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while name().as_deref() != Some("cat") {
+            assert!(Instant::now() < deadline, "the shell never became cat");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reader.last.as_mut().unwrap().read_at = Instant::now();
+        let after = reader.read(shell, key, OwnerCause::Scan).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(after.leader.name, "cat");
     }
 
     fn report(id: &str, state: ProgramStatusState) -> ProgramStatusReport {

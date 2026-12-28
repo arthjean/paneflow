@@ -5,7 +5,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,7 @@ pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub const ERR_ACTION_FAILED: i64 = -32050;
 pub const ERR_ACTION_TIMEOUT: i64 = -32051;
 const LOAD_POLL: Duration = Duration::from_millis(200);
+pub const FIRST_LOAD_WAIT: Duration = Duration::from_secs(3);
 
 struct LogSink;
 
@@ -113,6 +114,28 @@ pub struct ConfigRuntime {
     memory_limit: usize,
     pub scripts: ClientScripts,
     laid_out: Mutex<LaidOut>,
+    first_load_wait: Duration,
+    first_load_awaited_until: Mutex<Option<Instant>>,
+    first_load_ended: Condvar,
+}
+
+thread_local! {
+    static CALLS_OF_INIT_LUA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct CallOfInitLua;
+
+impl CallOfInitLua {
+    pub(crate) fn on_this_thread() -> Self {
+        CALLS_OF_INIT_LUA.set(CALLS_OF_INIT_LUA.get() + 1);
+        Self
+    }
+}
+
+impl Drop for CallOfInitLua {
+    fn drop(&mut self) {
+        CALLS_OF_INIT_LUA.set(CALLS_OF_INIT_LUA.get() - 1);
+    }
 }
 
 type LaidOut = HashMap<ConnectionId, ((u64, u64, u64), Arc<Shortcuts>)>;
@@ -197,10 +220,40 @@ fn now_ms() -> u64 {
 
 impl ConfigRuntime {
     pub(crate) fn file_open_handlers(&self) -> serde_json::Map<String, Value> {
+        self.wait_for_the_first_load();
         self.lock().open_handlers.clone()
     }
 
-    pub fn new(home: &Path, reload_settle: Duration, memory_limit: usize) -> Self {
+    fn first_load_awaited_until(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.first_load_awaited_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_for_the_first_load(&self) {
+        if CALLS_OF_INIT_LUA.get() > 0 {
+            return;
+        }
+        let until = self.first_load_awaited_until();
+        let left = until.map_or(Duration::ZERO, |until| {
+            until.saturating_duration_since(Instant::now())
+        });
+        let _ended = self
+            .first_load_ended
+            .wait_timeout_while(until, left, |until| until.is_some());
+    }
+
+    fn end_the_first_load(&self) {
+        *self.first_load_awaited_until() = None;
+        self.first_load_ended.notify_all();
+    }
+
+    pub fn new(
+        home: &Path,
+        reload_settle: Duration,
+        first_load_wait: Duration,
+        memory_limit: usize,
+    ) -> Self {
         let path = paneflow_home::init_lua_path_in(home);
         Self {
             active: Mutex::new(Active {
@@ -232,6 +285,9 @@ impl ConfigRuntime {
             memory_limit,
             scripts: ClientScripts::default(),
             laid_out: Mutex::default(),
+            first_load_wait,
+            first_load_awaited_until: Mutex::default(),
+            first_load_ended: Condvar::new(),
         }
     }
 
@@ -388,6 +444,7 @@ impl ConfigRuntime {
         key: Option<&str>,
         scripted: Option<&Shortcuts>,
     ) -> Option<(u64, KeyBindingRow)> {
+        self.wait_for_the_first_load();
         let bound = match scripted {
             Some(shortcuts) => shortcuts
                 .named(name, key)
@@ -405,6 +462,7 @@ impl ConfigRuntime {
         &self,
         request: &paneflow_host::worker_lane::KeyRequest,
     ) -> (u64, Vec<ClientBinding>) {
+        self.wait_for_the_first_load();
         let active = self.lock();
         (active.shortcuts.revision, active.shortcuts.lookup(request))
     }
@@ -811,6 +869,7 @@ impl ConfigRuntime {
     }
 
     pub fn agent_may_run(&self, name: &str) -> bool {
+        self.wait_for_the_first_load();
         self.lock()
             .actions
             .iter()
@@ -852,6 +911,7 @@ impl ConfigRuntime {
         lifetime: Option<Arc<ActionLifetime>>,
         done: ActionDone,
     ) -> Result<(), ServeError> {
+        self.wait_for_the_first_load();
         let mailbox = {
             let active = self.lock();
             if key_revision.is_some_and(|revision| active.shortcuts.revision != revision) {
@@ -909,6 +969,7 @@ impl ConfigRuntime {
     }
 
     pub fn start_watching(self: &Arc<Self>, worker: &Arc<Worker>) {
+        *self.first_load_awaited_until() = Some(Instant::now() + self.first_load_wait);
         let runtime = Arc::clone(self);
         let worker = Arc::downgrade(worker);
         let (sender, signals) = channel();
@@ -924,7 +985,10 @@ impl ConfigRuntime {
             Ok(handle) => {
                 *self.watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
             }
-            Err(error) => log::warn!("paneflow-serve: cannot watch init.lua: {error}"),
+            Err(error) => {
+                log::warn!("paneflow-serve: cannot watch init.lua: {error}");
+                self.end_the_first_load();
+            }
         }
     }
 
@@ -935,6 +999,7 @@ impl ConfigRuntime {
             self.declare_hosts(worker, DeclaredHosts::default());
             self.lock().shortcuts.report(worker, &Shortcuts::default());
         }
+        self.end_the_first_load();
     }
 
     fn signal(&self, signal: Signal) {
@@ -950,6 +1015,7 @@ impl ConfigRuntime {
 
     pub fn stop(&self, within: Duration) {
         self.stopping.store(true, Ordering::Release);
+        self.end_the_first_load();
         self.scripts.end_all();
         self.signal(Signal::Stop);
         self.signals

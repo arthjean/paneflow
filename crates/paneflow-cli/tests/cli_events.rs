@@ -156,6 +156,7 @@ fn t151_events_all_adds_live_client_notifications_to_the_numbered_log() {
         assert_eq!(joined["type"], "client_joined", "{joined}");
         assert_eq!(joined["data"]["client"]["client_id"], client, "{joined}");
         assert!(joined.get("seq").is_none(), "{joined}");
+        observed.close();
     };
     assert_joined(&worker);
 
