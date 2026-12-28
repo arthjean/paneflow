@@ -5,11 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}-${{ github.ref_name == 'main' && github.sha || 'anysha' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'newest' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -22,6 +24,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  FULL_RUN: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
 
 jobs:
   orchestrate:
@@ -29,13 +32,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust }}
-      rendering: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rendering }}
-      ci: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci }}
+      rust: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.rust }}
+      rendering: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.rendering }}
+      ci: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.ci }}
+      full: ${{ env.FULL_RUN == 'true' }}
+      release_builds: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.rendering == 'true' || steps.filter.outputs.ci == 'true' || steps.filter.outputs.security == 'true' || steps.filter.outputs.build_inputs == 'true' || steps.filter.outputs.release_packaging == 'true' }}
       guidance: ${{ steps.filter.outputs.guidance }}
-      security: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.security }}
-      release_packaging: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_packaging }}
-      workflows: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.workflows }}
+      security: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.security }}
+      release_packaging: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.release_packaging }}
+      workflows: ${{ env.FULL_RUN == 'true' || steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -44,7 +49,7 @@ jobs:
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: github.event_name != 'workflow_dispatch'
+        if: env.FULL_RUN != 'true'
         with:
           filters: |
             rust:
@@ -82,6 +87,11 @@ jobs:
               - 'deny.toml'
               - 'deny-vendored.toml'
               - '.github/workflows/run_tests.yml'
+            build_inputs:
+              - 'native/**'
+              - 'vendor/**'
+              - '.cargo/**'
+              - 'rust-toolchain.toml'
             release_packaging:
               - '.github/workflows/release.yml'
               - '.github/workflows/release-*.yml'
@@ -111,7 +121,10 @@ jobs:
       needs.orchestrate.outputs.ci == 'true' ||
       needs.orchestrate.outputs.release_packaging == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 11
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -137,11 +150,26 @@ jobs:
           toolchain: "1.100.0"
           components: rustfmt, clippy
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        with:
+          prefix-key: "v1-rust"
+          key: x86_64-unknown-linux-gnu
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Format check
         run: cargo fmt --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-x86_64-unknown-linux-gnu-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
 
   source_hygiene:
     name: Source and guidance checks
@@ -210,7 +238,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        slice: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -315,14 +343,58 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: zizmor --config .github/zizmor.yml --format github --min-severity high .github
 
-  macos_release:
-    name: macOS aarch64 style and release build
+  macos_lint:
+    name: macOS aarch64 style (fmt + clippy)
     needs: orchestrate
     if: >-
       needs.orchestrate.outputs.rust == 'true' ||
       needs.orchestrate.outputs.rendering == 'true' ||
       needs.orchestrate.outputs.ci == 'true' ||
       needs.orchestrate.outputs.release_packaging == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/fetch-libghostty
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-apple-darwin
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        with:
+          prefix-key: "v1-rust"
+          key: aarch64-apple-darwin
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy (aarch64-apple-darwin)
+        run: >-
+          cargo clippy --workspace --all-targets --locked
+          --target aarch64-apple-darwin -- -D warnings
+
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-aarch64-apple-darwin-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
+
+  macos_release:
+    name: macOS aarch64 release build
+    needs: orchestrate
+    if: needs.orchestrate.outputs.release_builds == 'true'
     runs-on: macos-15
     outputs:
       binary: ${{ steps.binary.outputs.artifact-id }}
@@ -371,7 +443,6 @@ jobs:
         with:
           toolchain: "1.100.0"
           targets: aarch64-apple-darwin
-          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust-cache
@@ -379,14 +450,6 @@ jobs:
           prefix-key: "v1-rust"
           key: aarch64-apple-darwin
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: cargo fmt --check
-        run: cargo fmt --check
-
-      - name: cargo clippy (aarch64-apple-darwin)
-        run: >-
-          cargo clippy --workspace --all-targets --locked
-          --target aarch64-apple-darwin -- -D warnings
 
       - name: cargo build --release (aarch64-apple-darwin)
         run: cargo build --release -p paneflow-app -p paneflow-server --locked --target aarch64-apple-darwin
@@ -489,7 +552,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -510,7 +573,7 @@ jobs:
 
   macos_check:
     name: macOS aarch64 smoke build
-    needs: [orchestrate, macos_release, macos_test_build, macos_tests]
+    needs: [orchestrate, macos_lint, macos_test_build, macos_tests]
     if: >-
       ${{ !cancelled() && (
       needs.orchestrate.outputs.rust == 'true' ||
@@ -748,6 +811,9 @@ jobs:
       run:
         shell: pwsh
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -770,20 +836,32 @@ jobs:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-msvc
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        with:
+          prefix-key: "v1-rust"
+          key: x86_64-pc-windows-msvc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: cargo fmt --all --check
         run: cargo fmt --all --check
 
       - name: cargo clippy --target x86_64-pc-windows-msvc
         run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
+      - name: Prune the superseded cache entries
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY_PREFIX: v1-rust-x86_64-pc-windows-msvc-${{ github.job }}-
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
+
   windows_release:
     name: Windows x86_64 release build
     needs: orchestrate
-    if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.rendering == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+    if: needs.orchestrate.outputs.release_builds == 'true'
     runs-on: windows-2022
     defaults:
       run:
@@ -978,7 +1056,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
+        slice: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -1033,7 +1111,7 @@ jobs:
 
   windows_check:
     name: Windows x86_64 libghostty check
-    needs: [orchestrate, windows_lint, windows_release, windows_test_build, windows_tests]
+    needs: [orchestrate, windows_lint, windows_test_build, windows_tests]
     if: >-
       ${{ !cancelled() && (
       needs.orchestrate.outputs.rust == 'true' ||
@@ -1249,10 +1327,7 @@ jobs:
   linux_aarch64_release:
     name: Linux aarch64 style and release build
     needs: orchestrate
-    if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+    if: needs.orchestrate.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     permissions:
@@ -1299,10 +1374,7 @@ jobs:
   linux_aarch64_test_build:
     name: Linux aarch64 test build
     needs: orchestrate
-    if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
+    if: needs.orchestrate.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     permissions:
@@ -1375,11 +1447,7 @@ jobs:
   linux_aarch64_check:
     name: Linux aarch64 (aarch64-unknown-linux-gnu)
     needs: [orchestrate, linux_aarch64_release, linux_aarch64_test_build, linux_aarch64_tests]
-    if: >-
-      ${{ !cancelled() && (
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true') }}
+    if: ${{ !cancelled() && needs.orchestrate.outputs.full == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1399,6 +1467,9 @@ jobs:
   cache_budget:
     name: Actions cache budget
     needs:
+      - check_style
+      - macos_lint
+      - windows_lint
       - linux_x86_64_test_build
       - linux_aarch64_release
       - linux_aarch64_test_build
@@ -1424,6 +1495,9 @@ jobs:
           ACTIONS_CACHE_LIMIT_GB: 20
         run: >-
           scripts/check-actions-cache.sh
+          v1-rust-x86_64-unknown-linux-gnu-check_style-
+          v1-rust-aarch64-apple-darwin-macos_lint-
+          v1-rust-x86_64-pc-windows-msvc-windows_lint-
           v1-rust-x86_64-unknown-linux-gnu-linux_x86_64_test_build-
           v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_release-
           v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_test_build-
@@ -1442,9 +1516,11 @@ jobs:
       - security_audit
       - workflow_audit
       - macos_check
+      - macos_release
       - macos_net_provider
       - macos_render_smoke
       - windows_check
+      - windows_release
       - windows_render_smoke
       - linux_aarch64_check
     if: ${{ !cancelled() }}
@@ -1460,9 +1536,11 @@ jobs:
           RESULT_SECURITY_AUDIT: ${{ needs.security_audit.result }}
           RESULT_WORKFLOW_AUDIT: ${{ needs.workflow_audit.result }}
           RESULT_MACOS_CHECK: ${{ needs.macos_check.result }}
+          RESULT_MACOS_RELEASE: ${{ needs.macos_release.result }}
           RESULT_MACOS_NET_PROVIDER: ${{ needs.macos_net_provider.result }}
           RESULT_MACOS_RENDER_SMOKE: ${{ needs.macos_render_smoke.result }}
           RESULT_WINDOWS_CHECK: ${{ needs.windows_check.result }}
+          RESULT_WINDOWS_RELEASE: ${{ needs.windows_release.result }}
           RESULT_WINDOWS_RENDER_SMOKE: ${{ needs.windows_render_smoke.result }}
           RESULT_LINUX_AARCH64_CHECK: ${{ needs.linux_aarch64_check.result }}
         run: |
@@ -1482,9 +1560,11 @@ jobs:
           check_result "security_audit"       "$RESULT_SECURITY_AUDIT"
           check_result "workflow_audit"       "$RESULT_WORKFLOW_AUDIT"
           check_result "macos_check"          "$RESULT_MACOS_CHECK"
+          check_result "macos_release"        "$RESULT_MACOS_RELEASE"
           check_result "macos_net_provider"   "$RESULT_MACOS_NET_PROVIDER"
           check_result "macos_render_smoke"   "$RESULT_MACOS_RENDER_SMOKE"
           check_result "windows_check"        "$RESULT_WINDOWS_CHECK"
+          check_result "windows_release"      "$RESULT_WINDOWS_RELEASE"
           check_result "windows_render_smoke" "$RESULT_WINDOWS_RENDER_SMOKE"
           check_result "linux_aarch64_check"  "$RESULT_LINUX_AARCH64_CHECK"
 

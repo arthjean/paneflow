@@ -2164,10 +2164,15 @@ bwrap_sandbox_cases() {
 }
 
 ci_verdict_checks() {
-  local windows="$1" id name
-  for id in check_style run_tests_linux linux_aarch64_check macos_check windows_check security_audit; do
+  local windows="$1" arm="${2:-success}" id name conclusion
+  for id in check_style run_tests_linux linux_aarch64_check macos_check macos_release windows_check windows_release security_audit; do
     name="$(awk -v id="  $id:" '{ sub(/\r$/, "") } $0 == id { found = 1 } found && /^    name: / { sub(/^    name: /, ""); print; exit }' "$ROOT/.github/workflows/run_tests.yml")"
-    jq -n --arg name "$name" --arg conclusion "$([ "$id" = windows_check ] && echo "$windows" || echo success)" \
+    case "$id" in
+      windows_check) conclusion="$windows" ;;
+      linux_aarch64_check) conclusion="$arm" ;;
+      *) conclusion=success ;;
+    esac
+    jq -n --arg name "$name" --arg conclusion "$conclusion" \
       '{name: $name, status: "completed", conclusion: $conclusion, completed_at: "2026-12-08T13:00:00Z",
         html_url: "https://github.com/owner/paneflow/actions/runs/78/job/5"}'
   done | jq -s '{check_runs: .}'
@@ -2175,6 +2180,7 @@ ci_verdict_checks() {
 
 ci_verdict_cases() {
   local bin="$WORK/ci-verdict-bin" checks="$WORK/ci-verdict-checks.json" run="$WORK/ci-verdict-run.json"
+  local full_runs="$WORK/ci-verdict-full-runs.json"
   mkdir -p "$bin"
   cat > "$bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -2183,6 +2189,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --jq) filter="$2"; shift ;;
     */actions/runs/*) document="$FAKE_RUN" ;;
+    */workflows/run_tests.yml/runs*) document="$FAKE_FULL_RUNS" ;;
   esac
   shift
 done
@@ -2190,7 +2197,7 @@ done
 jq -r "$filter" "$document"
 EOF
   chmod +x "$bin/gh"
-  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow FAKE_CHECKS="$checks" FAKE_RUN="$run"
+  local call=(env PATH="$bin:$PATH" GITHUB_REPOSITORY=owner/paneflow FAKE_CHECKS="$checks" FAKE_RUN="$run" FAKE_FULL_RUNS="$full_runs"
     CI_VERDICT_TIMEOUT_SECONDS=0 "$ROOT/scripts/require-ci-verdict.sh" "$FAKE_COMMIT" main)
   local failed="Required job Windows x86_64 libghostty check was failure"
 
@@ -2203,7 +2210,19 @@ EOF
   printf '{"status":"in_progress","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
   expect "a failure of the attempt still running fails at once" 1 "$failed" "${call[@]}"
   printf '{"status":"in_progress","run_started_at":"2026-12-08T14:00:00Z"}\n' > "$run"
-  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for run_tests on $FAKE_COMMIT: 5 of 6 required jobs done" "${call[@]}"
+  expect "a failure that a new attempt is replacing is waited for" 1 "Waiting for run_tests on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
+
+  local skipped="Required job Linux aarch64 \(aarch64-unknown-linux-gnu\) was skipped"
+  printf '{"status":"completed","run_started_at":"2026-12-08T12:00:00Z"}\n' > "$run"
+  ci_verdict_checks success skipped > "$checks"
+  expect "a job that no full run covers fails" 1 "$skipped" "${call[@]}"
+  printf '{"workflow_runs":[{"event":"push","status":"in_progress"},{"event":"workflow_dispatch","status":"completed"}]}\n' > "$full_runs"
+  expect "a skipped job is not waited for without an unfinished full run" 1 "$skipped" "${call[@]}"
+  printf '{"workflow_runs":[{"event":"workflow_dispatch","status":"queued"}]}\n' > "$full_runs"
+  expect "a skipped job waits for the full run that includes it" 1 "Waiting for run_tests on $FAKE_COMMIT: 7 of 8 required jobs done" "${call[@]}"
+  { ci_verdict_checks success; ci_verdict_checks success skipped | jq '.check_runs[].completed_at = "2026-12-08T15:00:00Z"'; } |
+    jq -s '{check_runs: (map(.check_runs) | add)}' > "$checks"
+  expect "a job skipped after a full run ran it keeps its result" 0 "every required run_tests job is success" "${call[@]}"
 }
 
 check_workflows_cases

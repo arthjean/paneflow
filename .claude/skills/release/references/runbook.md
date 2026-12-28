@@ -201,13 +201,19 @@ test.
 
 `release.yml` publishes only a commit on which every required `run_tests`
 job is `success`: Style, Tests (Linux x86_64), Linux aarch64, macOS aarch64
-smoke build, Windows x86_64 libghostty check, Performance gates and the
-cargo-deny audit (the `ci-verdict` job, `scripts/require-ci-verdict.sh`). The
-push of Step 1 runs them, so wait for `run_tests` on the commit you are about
-to tag before tagging it:
+smoke build and release build, Windows x86_64 libghostty check and release
+build, and the cargo-deny audit (the `ci-verdict` job,
+`scripts/require-ci-verdict.sh`). A push leaves out Linux aarch64, and most
+pushes leave out the release builds. Only a manual or nightly run plays every
+job, so start one on the commit you are about to tag, while it is the head of
+`main`, and wait for it before tagging:
 
 ```bash
-gh run watch --exit-status "$(gh run list --workflow run_tests.yml --commit "$(git rev-parse HEAD)" \
+gh workflow run run_tests.yml --ref main
+```
+
+```bash
+gh run watch --exit-status "$(gh run list --workflow run_tests.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" \
   --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
@@ -224,9 +230,10 @@ skips `repo_publish` and `update_cask` by design.
 The release resolves the tagged commit once, in `preflight`, and fails there
 within a minute when the tag is not `v` followed by the `Cargo.toml` version.
 `ci-verdict` runs beside the builds and waits, polling every 60 s for up to
-60 min, while `run_tests` is still running on that commit. It fails with the
+60 min, while `run_tests` is still running on that commit, a full run
+included. It fails with the
 job name, its URL and the command to run when a required job is red, canceled
-or skipped, which happens when a path filter skipped the Rust jobs:
+or skipped, which happens when no full run played the commit:
 
 ```bash
 gh workflow run run_tests.yml --ref "v$VERSION"
