@@ -8142,6 +8142,18 @@ paneflow.bind('y','broken')
             print_file(self.home.path(), "flood", &(filler(bytes) + last + "\r\n"))
         }
 
+        #[cfg(windows)]
+        fn floods_until_interrupted(&self) -> String {
+            let print = self.prints(128 * 1024, "FLOOD");
+            format!("for /L %i in (1,1,2000000000) do @{print}")
+        }
+
+        #[cfg(unix)]
+        fn floods_until_interrupted(&self) -> String {
+            const SINGLE_PROGRAM_A_SIGNAL_NEVER_MISSES: &str = "yes";
+            format!("{SINGLE_PROGRAM_A_SIGNAL_NEVER_MISSES} {}", "e".repeat(70))
+        }
+
         fn writes(&self, parts: &[&str]) -> String {
             print_file(self.home.path(), "output", &parts.concat())
         }
@@ -8552,11 +8564,7 @@ paneflow.bind('y','broken')
         let pane = state.ghostty_session();
 
         let held = pane.hold_runtime_for_test();
-        let print = shell.prints(128 * 1024, "FLOOD");
-        #[cfg(windows)]
-        shell.runs(&format!("for /L %i in (1,1,2000000000) do @{print}"));
-        #[cfg(unix)]
-        shell.runs(&format!("while :; do {print}; done"));
+        shell.runs(&shell.floods_until_interrupted());
         let journal = shell.host.data_source(shell.session(), None).unwrap().2;
         eventually_or_else(
             || shell.saying("the program never flooded its pane"),
