@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{HostClient, HostClientError};
 use crate::endpoint::host_endpoint_path;
-use crate::process::ProcessIdentity;
+use crate::process::{ProcessIdentity, ProcessVerdict};
 use crate::protocol::{ClientHello, HostIdentity, REQUEST_DEADLINE, SHUTDOWN_REPLY_WAIT};
 
 pub const SERVER_EXECUTABLE_STEM: &str = "paneflow-server";
@@ -267,7 +267,10 @@ pub fn probe_within_windows<T>(
     loop {
         let window = windows.next().unwrap_or(SHORTEST_PROBE);
         match HostClient::connect_within(endpoint, hello, window) {
-            Err(error) if error.is_unanswered() && windows.peek().is_some() => {
+            Err(error)
+                if (error.is_unanswered() || error.is_caller_undecided())
+                    && windows.peek().is_some() =>
+            {
                 log::debug!(
                     "paneflow-host: {} completed no handshake within {} ms; probing again",
                     endpoint.display(),
@@ -443,12 +446,11 @@ fn live_owner_of_refused_endpoint(
 
 fn live_recorded_owner(record: &Path) -> Option<RecordedOwner> {
     let owner: RecordedOwner = read_json_record(record, MAX_INSTANCE_RECORD_BYTES)?;
-    let process = crate::process::ProcessIdentity {
+    let process = ProcessIdentity {
         pid: owner.pid,
         started_at: owner.process_started_at,
     };
-    (process.started_at.is_some() && process.verify() == crate::process::ProcessVerdict::Live)
-        .then_some(owner)
+    (process.started_at.is_some() && process.verify() == ProcessVerdict::Live).then_some(owner)
 }
 
 #[cfg(unix)]
@@ -534,7 +536,7 @@ fn home_still_held(home: &Path, pid: Option<u32>, asked_to_stop: bool, waited: D
     let home = home.display();
     if asked_to_stop {
         format!(
-            "The previous Paneflow server{holder} still holds {home} {waited:?} after it was asked to stop. It was left running, and no new server was started. Wait for {target} to exit or end it yourself, then try again."
+            "The previous Paneflow server{holder} for {home} is still running {waited:?} after it was asked to stop. It was left running, and no new server was started. Wait for {target} to exit or end it yourself, then try again."
         )
     } else {
         format!(
@@ -563,10 +565,29 @@ pub fn resolve_server_executable(controller_exe: &Path) -> Result<PathBuf, Boots
     }
 }
 
+pub fn no_server_runs(home: &Path) -> bool {
+    OwnerLock::acquire(home, Duration::ZERO).is_ok()
+        && paneflow_wire::Duplex::connect(&host_endpoint_path(home), SHORTEST_PROBE).is_err_and(
+            |error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+            },
+        )
+}
+
+pub fn runs_without_its_lock(home: &Path, pid: u32) -> Option<ProcessIdentity> {
+    OwnerLock::acquire(home, Duration::ZERO)
+        .is_ok()
+        .then(|| ProcessIdentity::capture(pid))
+}
+
 struct PreviousServer<'a> {
     home: &'a Path,
     endpoint: &'a Path,
     pid: Option<u32>,
+    without_its_lock: Option<ProcessIdentity>,
     asked_to_stop: bool,
     limit: Duration,
     deadline: Instant,
@@ -579,6 +600,7 @@ impl<'a> PreviousServer<'a> {
             home,
             endpoint,
             pid: None,
+            without_its_lock: None,
             asked_to_stop: false,
             limit,
             deadline: Instant::now() + limit,
@@ -590,6 +612,13 @@ impl<'a> PreviousServer<'a> {
             pid: Some(pid),
             asked_to_stop: true,
             ..Self::of(self.home, self.endpoint)
+        }
+    }
+
+    fn running_without_its_lock(self, server: Option<ProcessIdentity>) -> Self {
+        Self {
+            without_its_lock: server,
+            ..self
         }
     }
 
@@ -695,10 +724,11 @@ impl<'a> PreviousServer<'a> {
                 .map(|owner| owner.pid);
         }
         let left = self.deadline.saturating_duration_since(Instant::now());
+        let look_until = Instant::now() + slice.min(left);
         match OwnerLock::acquire(self.home, slice.min(left)) {
-            Ok(_) => Ok(true),
-            Err(OwnerLockError::Held(_)) if slice < left => Ok(false),
-            Err(OwnerLockError::Held(_)) => Err(BootstrapError::HomeStillHeld {
+            Ok(_) if self.is_gone_by(look_until) => Ok(true),
+            Ok(_) | Err(OwnerLockError::Held(_)) if slice < left => Ok(false),
+            Ok(_) | Err(OwnerLockError::Held(_)) => Err(BootstrapError::HomeStillHeld {
                 home: self.home.to_path_buf(),
                 pid: self.pid,
                 asked_to_stop: self.asked_to_stop,
@@ -706,6 +736,19 @@ impl<'a> PreviousServer<'a> {
             }),
             Err(OwnerLockError::Io(error)) => Err(BootstrapError::Lock(error)),
         }
+    }
+
+    fn is_gone_by(&self, look_until: Instant) -> bool {
+        let Some(server) = self.without_its_lock else {
+            return true;
+        };
+        while server.verify() != ProcessVerdict::Gone {
+            if Instant::now() >= look_until {
+                return false;
+            }
+            std::thread::sleep(LOCK_RETRY);
+        }
+        true
     }
 
     fn await_end(mut self) -> Result<(), BootstrapError> {
@@ -773,6 +816,15 @@ pub fn report_stop_steps(endpoint: &Path, stopping: &Receiver<()>, report: impl 
     }
 }
 
+pub fn refuse_another_home(server: &HostIdentity, home: &Path) -> Result<(), String> {
+    if paneflow_home::home_fingerprint(Path::new(&server.home))
+        == paneflow_home::home_fingerprint(home)
+    {
+        return Ok(());
+    }
+    Err("the endpoint belongs to another state home; its host was left running".into())
+}
+
 pub fn stop_incompatible_host(
     home: &Path,
     endpoint: &Path,
@@ -781,11 +833,7 @@ pub fn stop_incompatible_host(
     let hello = ClientHello::control(STOPPING_CLIENT);
     let mut client =
         HostClient::connect(endpoint, &hello).map_err(|error| format!("host.hello: {error}"))?;
-    if paneflow_home::home_fingerprint(Path::new(&client.identity().home))
-        != paneflow_home::home_fingerprint(home)
-    {
-        return Err("the endpoint belongs to another state home; its host was left running".into());
-    }
+    refuse_another_home(client.identity(), home)?;
     let stopped = client.identity().clone();
     let (stopping, still_stopping) = std::sync::mpsc::channel();
     let watched = endpoint.to_path_buf();
@@ -795,12 +843,14 @@ pub fn stop_incompatible_host(
     if let Err(error) = reporter {
         log::warn!("paneflow-host: the steps of this stop are not reported: {error}");
     }
+    let without_its_lock = runs_without_its_lock(home, stopped.pid);
     let asked = request_shutdown(&mut client);
     drop(stopping);
     asked?;
     drop(client);
     PreviousServer::of(home, endpoint)
         .told_to_stop(stopped.pid)
+        .running_without_its_lock(without_its_lock)
         .await_end_of(&stopped.host_instance)
         .map_err(|error| error.to_string())
 }
@@ -1120,9 +1170,11 @@ pub fn await_stopped(
     endpoint: &Path,
     pid: u32,
     instance: &HostInstanceToken,
+    without_its_lock: Option<ProcessIdentity>,
 ) -> Result<(), String> {
     PreviousServer::of(home, endpoint)
         .told_to_stop(pid)
+        .running_without_its_lock(without_its_lock)
         .await_end_of(instance)
         .map_err(|error| error.to_string())
 }
@@ -1153,10 +1205,14 @@ pub fn restart_host_with(
     let mut previous = PreviousServer::of(home, &endpoint);
     if let Some(mut client) = previous.answer_unless_ended(&hello, &mut startup)? {
         startup.enter(StartupStep::StoppingPrevious);
-        request_shutdown(&mut client).map_err(BootstrapError::Prepare)?;
         let pid = client.identity().pid;
+        let without_its_lock = runs_without_its_lock(home, pid);
+        request_shutdown(&mut client).map_err(BootstrapError::Prepare)?;
         drop(client);
-        previous.told_to_stop(pid).await_end()?;
+        previous
+            .told_to_stop(pid)
+            .running_without_its_lock(without_its_lock)
+            .await_end()?;
     }
     startup.enter(StartupStep::Restoring);
     start_host(

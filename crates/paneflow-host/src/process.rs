@@ -5,7 +5,7 @@ use paneflow_peer::ParentLink;
 pub use paneflow_peer::WindowsProcessEntry;
 use serde::{Deserialize, Serialize};
 use std::io;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -911,8 +911,24 @@ pub fn terminate_windows_process_tree(
 }
 
 #[cfg(target_os = "linux")]
+const PROGRAM_CHANGE_PATIENCE: Duration = Duration::from_millis(100);
+
+#[cfg(target_os = "linux")]
+fn command_line(pid: u32) -> Option<Vec<u8>> {
+    let read = || std::fs::read(format!("/proc/{pid}/cmdline")).ok();
+    let runs_a_program = || std::fs::read_link(format!("/proc/{pid}/exe")).is_ok();
+    let mut bytes = read()?;
+    let give_up = Instant::now() + PROGRAM_CHANGE_PATIENCE;
+    while bytes.is_empty() && runs_a_program() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(1));
+        bytes = read()?;
+    }
+    Some(bytes)
+}
+
+#[cfg(target_os = "linux")]
 pub fn process_argv(pid: u32) -> Option<Vec<String>> {
-    let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let bytes = command_line(pid)?;
     let argv = bytes
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty())
@@ -1743,6 +1759,30 @@ pub(crate) mod tests {
         assert_eq!(parse_procargs2(&[]), None);
         assert_eq!(parse_procargs2(&[1, 0, 0]), None);
         assert_eq!(parse_procargs2(&0i32.to_ne_bytes()), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_just_replaced_another_already_gives_its_arguments() {
+        const ARGUMENTS: usize = 100_000;
+        for _ in 0..200 {
+            let mut program = std::process::Command::new("/bin/sh")
+                .args(["-c", "read go", "sh"])
+                .args(std::iter::repeat_n("a", ARGUMENTS))
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let started = loop {
+                match process_argv(program.id()) {
+                    Some(argv) if argv[0] != "/bin/sh" => {}
+                    argv => break argv,
+                }
+            };
+            drop(program.stdin.take());
+            program.wait().unwrap();
+            let argv = started.expect("a running program has arguments");
+            assert_eq!(argv.len(), ARGUMENTS + 4);
+        }
     }
 
     #[test]

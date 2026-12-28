@@ -10,7 +10,7 @@ use paneflow_api::methods::server::SERVER_STOP;
 use paneflow_api::surface_numbers::{
     TerminalPlace, first_number_of_the_host, layout_surface_as_the_host_names_it,
 };
-use paneflow_config::schema::HostInstanceToken;
+use paneflow_host::protocol::{ClientHello, HostIdentity};
 use paneflow_host::ssh::Questions;
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use paneflow_serve::protocol::END_WORKER_STOPPING;
@@ -78,7 +78,12 @@ pub(super) fn home_named(state_dir: Option<PathBuf>) -> Result<PathBuf, CliError
 
 pub(super) fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
     let server = open(endpoint).map_err(|error| cli_error(&error))?;
-    let status = server.call("server.status", json!({}))?;
+    let hello = serde_json::to_value(ClientHello::control(CLIENT_NAME))
+        .map_err(|error| CliError::runtime(error.to_string()))?;
+    let running: HostIdentity = serde_json::from_value(server.call("host.hello", hello)?)
+        .map_err(|error| CliError::runtime(format!("invalid server identity: {error}")))?;
+    paneflow_host::bootstrap::refuse_another_home(&running, home).map_err(CliError::runtime)?;
+    let without_its_lock = paneflow_host::bootstrap::runs_without_its_lock(home, running.pid);
     if let Err(error) = server.raw(SERVER_STOP, json!({"if_idle": true})) {
         return Err(match error.code.as_str() {
             "method_not_found" => CliError::runtime(
@@ -89,22 +94,14 @@ pub(super) fn stop_idle(home: &Path, endpoint: &Path) -> Result<(), CliError> {
         });
     }
     drop(server);
-    let (Some(pid), Some(instance)) = (
-        status["pid"]
-            .as_u64()
-            .and_then(|pid| u32::try_from(pid).ok()),
-        status["instance_id"]
-            .as_str()
-            .and_then(|instance| HostInstanceToken::parse(instance).ok()),
-    ) else {
-        return Ok(());
-    };
-    paneflow_host::bootstrap::await_stopped(home, endpoint, pid, &instance)
-        .map_err(CliError::runtime)
-}
-
-pub(super) fn no_server_runs(home: &Path) -> bool {
-    paneflow_host::bootstrap::OwnerLock::acquire(home, Duration::ZERO).is_ok()
+    paneflow_host::bootstrap::await_stopped(
+        home,
+        endpoint,
+        running.pid,
+        &running.host_instance,
+        without_its_lock,
+    )
+    .map_err(CliError::runtime)
 }
 
 fn stop(asked: StopArgs) -> Result<i32, CliError> {
@@ -121,7 +118,7 @@ fn stop(asked: StopArgs) -> Result<i32, CliError> {
             ask_first(|| confirm("Stopping", io::stdin().lock(), io::stderr().lock()))?;
         }
     }
-    let nothing_runs = no_server_runs(&home);
+    let nothing_runs = paneflow_host::bootstrap::no_server_runs(&home);
     let service = nothing_runs
         .then(|| paneflow_host::service::of(&home))
         .flatten();
@@ -881,7 +878,7 @@ impl Server {
         }
         let deadline = deadline_of(method, &params);
         self.link
-            .call(method, params, deadline)
+            .call_once_placed(method, params, deadline)
             .map_err(|error| not_yet_confirmed(method, error))
     }
 
@@ -891,7 +888,7 @@ impl Server {
 
     pub(super) fn follow(&self, method: &str, params: Value) -> Result<Value, CliError> {
         self.link
-            .follow(method, params)
+            .follow_once_placed(method, params, CALL_DEADLINE)
             .map_err(|error| cli_error(&error))
     }
 

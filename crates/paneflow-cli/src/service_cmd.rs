@@ -10,8 +10,7 @@ use serde_json::{Value, json};
 
 use super::remote_install::{self, Asked};
 use super::server::{
-    announcing_a_wait, ask_first, confirm, home_named, no_server_runs, only_the_local_server,
-    stop_idle,
+    announcing_a_wait, ask_first, confirm, home_named, only_the_local_server, stop_idle,
 };
 use super::{CLIENT_NAME, CliError, EXIT_OK, EXIT_RUNTIME};
 
@@ -152,7 +151,7 @@ fn hand_over(home: &Path, installed: &Installed) -> Result<Outcome, CliError> {
     if matches!(
         installed.state.activity,
         Activity::Stopped | Activity::Failed | Activity::Unknown
-    ) && !no_server_runs(home)
+    ) && !paneflow_host::bootstrap::no_server_runs(home)
         && let Err(error) = stop_idle(home, &paneflow_home::host_endpoint_path(home))
     {
         return Ok(Outcome::Kept(format!(

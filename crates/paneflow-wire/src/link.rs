@@ -1111,6 +1111,17 @@ impl Link {
             })
     }
 
+    pub fn call_once_placed(
+        &self,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        ask_until_placed(timeout, LinkError::is_caller_undecided, |left| {
+            self.call(method, payload.clone(), left)
+        })
+    }
+
     pub fn call_for(
         &self,
         client: &str,
@@ -1345,6 +1356,17 @@ impl Link {
         Ok(header)
     }
 
+    pub fn follow_once_placed(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        ask_until_placed(timeout, LinkError::is_caller_undecided, |_| {
+            self.follow(method, params.clone())
+        })
+    }
+
     pub fn unfollow(&self, method: &str) -> Result<(), LinkError> {
         lock(&self.inner.state)
             .follows
@@ -1395,6 +1417,25 @@ fn close_after_what_waits(outgoing: &Sender<Outgoing>) {
     let (written, closed) = sync_channel(1);
     if outgoing.send(Outgoing::Close { written }).is_ok() {
         let _ = closed.recv_timeout(CLOSE_DEADLINE);
+    }
+}
+
+pub fn ask_until_placed<T, E>(
+    timeout: Duration,
+    is_undecided: impl Fn(&E) -> bool,
+    mut ask: impl FnMut(Duration) -> Result<T, E>,
+) -> Result<T, E> {
+    let deadline = Instant::now() + timeout;
+    let ask_again_by = deadline - RESEND_ANSWER_MARGIN.min(timeout / 2);
+    let mut pause = REFUSED_FIRST_PAUSE;
+    loop {
+        match ask(deadline.saturating_duration_since(Instant::now())) {
+            Err(refused) if is_undecided(&refused) && Instant::now() + pause < ask_again_by => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(REFUSED_PAUSE_CEILING);
+            }
+            answer => return answer,
+        }
     }
 }
 

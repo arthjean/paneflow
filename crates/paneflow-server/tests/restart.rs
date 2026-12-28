@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use paneflow_host::bootstrap::OwnerLock;
+use paneflow_host::bootstrap::{OWNER_LOCK_FILE_NAME, OwnerLock};
 use paneflow_host::manifest::manifest_path;
+use paneflow_host::process::ProcessIdentity;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, SessionSummary};
 use paneflow_wire::link::{Link, LinkHello};
@@ -1272,6 +1273,35 @@ fn a_server_stops_on_a_disk_that_never_answers_and_writes_nothing_afterwards() {
     std::fs::remove_file(held).unwrap();
     drop(OwnerLock::acquire(home.path(), PATIENCE).unwrap());
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
+}
+
+#[test]
+fn a_stop_ends_the_server_before_it_answers_even_when_its_home_was_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let mut server = Server::start(&home, &["--restore=false"], &[]);
+    let link = server.link();
+    let (_, surface) = workspace(&link, folder.path());
+    server.live(&session(&link, surface));
+    link.close();
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    let process = ProcessIdentity::capture(server.child.as_ref().unwrap().id());
+    std::fs::remove_file(paneflow_home::host_dir_in(&home).join(OWNER_LOCK_FILE_NAME)).unwrap();
+    if cfg!(unix) {
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint, |_| {}).unwrap();
+    let ended = !process.is_provably_live();
+    let mut stopped = server.child.take().unwrap();
+    assert!(ended, "the stop answered while the server ran");
+    until("the server ends", || stopped.try_wait().unwrap());
+
+    std::fs::create_dir_all(&home).unwrap();
+    let next = Server::start(&home, &["--restore=false"], &[]);
+    drop(next.host());
+    next.stop();
 }
 
 fn manifest_of(home: &Path, session: &str) -> PathBuf {

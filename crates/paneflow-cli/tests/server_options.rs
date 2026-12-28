@@ -6,6 +6,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_host::HostClient;
+use paneflow_host::bootstrap::OWNER_LOCK_FILE_NAME;
+use paneflow_host::process::ProcessIdentity;
 use paneflow_host::protocol::ClientHello;
 use serde_json::{Value, json};
 
@@ -288,6 +290,107 @@ fn a_stop_if_idle_leaves_a_used_server_alone_and_a_discard_deletes_what_was_save
         .collect();
     assert_eq!(layouts, ["state.db.bak"], "a copy the user made is kept");
     assert!(home.join("paneflow.json").exists(), "settings are kept");
+}
+
+#[test]
+fn a_stop_if_idle_finds_a_server_whose_home_was_deleted() {
+    stops_the_server_of_a_deleted_home(&["--if-idle"]);
+}
+
+#[test]
+fn a_discard_finds_a_server_whose_home_was_deleted() {
+    stops_the_server_of_a_deleted_home(&["--discard", "--yes"]);
+}
+
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn no_stop_or_restart_ends_the_server_of_another_home() {
+    const ANOTHER_HOME: &str = "belongs to another state home";
+    let folder = tempfile::tempdir().unwrap();
+    let [home, other] = &["home", "other"].map(|name| folder.path().join(name));
+    let saved = paneflow_home::host_sessions_dir_in(home).join("saved");
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::create_dir(other).unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let server = Command::new(
+        Path::new(crate::paneflow_executable())
+            .with_file_name(paneflow_host::bootstrap::SERVER_EXECUTABLE_FILE_NAME),
+    )
+    .arg("--home")
+    .arg(other)
+    .args(["serve", "--endpoint"])
+    .arg(&endpoint)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    let mut server = Killed(server);
+    let deadline = Instant::now() + PATIENCE;
+    while HostClient::connect(&endpoint, &ClientHello::local("server-options-test")).is_err() {
+        assert!(Instant::now() < deadline, "the other server never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    for (asked, why) in [
+        (&["stop", "--if-idle"][..], ANOTHER_HOME),
+        (&["stop", "--if-idle", "--discard", "--yes"], ANOTHER_HOME),
+        (&["stop", "--discard", "--yes"], ANOTHER_HOME),
+        (&["stop", "--yes"], ANOTHER_HOME),
+        (&["restart", "--yes"], "instead of"),
+    ] {
+        let answer = run(home, &[&["server"], asked].concat());
+        let ended = server.0.try_wait().unwrap();
+        assert!(
+            answer.status.code() == Some(1) && said(&answer).contains(why) && ended.is_none(),
+            "{asked:?}: {:?}, server {ended:?}: {}",
+            answer.status,
+            said(&answer)
+        );
+    }
+    assert!(saved.exists(), "the saved sessions are kept");
+}
+
+fn stops_the_server_of_a_deleted_home(asked: &[&str]) {
+    let folder = tempfile::tempdir().unwrap();
+    let home = &folder.path().join("home");
+    std::fs::create_dir(home).unwrap();
+    let _stopped = Stopped(home);
+    succeeded(home, &["host", "start"]);
+    let server = ProcessIdentity::capture(client(home).identity().pid);
+    std::fs::remove_file(paneflow_home::host_dir_in(home).join(OWNER_LOCK_FILE_NAME)).unwrap();
+    if cfg!(unix) {
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    let args = [&["server", "stop"], asked].concat();
+    let deadline = Instant::now() + PATIENCE;
+    let stopped = loop {
+        let stopped = run(home, &args);
+        if stopped.status.success() {
+            break stopped;
+        }
+        assert!(
+            said(&stopped).contains("other client connection") && Instant::now() < deadline,
+            "{asked:?}: {}",
+            said(&stopped)
+        );
+    };
+    let ended = !server.is_provably_live();
+    assert!(!said(&stopped).contains("no server was running"));
+    assert!(ended, "{asked:?} answered while the server ran");
+
+    std::fs::create_dir_all(home).unwrap();
+    succeeded(home, &["host", "start"]);
+    assert!(!server.is_provably_live() && runs(home));
 }
 
 #[test]

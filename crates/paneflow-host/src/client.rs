@@ -17,7 +17,7 @@ use crate::protocol::{
 use paneflow_ipc_client::host_control::SHORTEST_PROBE;
 use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use paneflow_wire::client::{Control, Opened};
-use paneflow_wire::link::{LinkError, LinkHello};
+use paneflow_wire::link::{LinkError, LinkHello, ask_until_placed};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostClientError {
@@ -513,17 +513,19 @@ impl HostClient {
         let wire = match &mut self.transport {
             Transport::InProcess(caller) => return result_or_error(caller.call(method, params)),
             Transport::Direct(control) => {
-                control.set_timeout(deadline);
-                let mut reply = control.call(method, params)?;
-                if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
-                    let error = LinkError::of_response(error);
-                    return Err(HostClientError::Rpc {
-                        code: legacy_code(&error),
-                        message: error.message,
-                        data: error.data.map(|data| *data),
-                    });
-                }
-                return Ok(reply["payload"].take());
+                return ask_until_placed(deadline, HostClientError::is_caller_undecided, |left| {
+                    control.set_timeout(left);
+                    let mut reply = control.call(method, params.clone())?;
+                    if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
+                        let error = LinkError::of_response(error);
+                        return Err(HostClientError::Rpc {
+                            code: legacy_code(&error),
+                            message: error.message,
+                            data: error.data.map(|data| *data),
+                        });
+                    }
+                    Ok(reply["payload"].take())
+                });
             }
             Transport::Control(link) => {
                 return link
