@@ -1165,13 +1165,17 @@ mod tests {
         cx.executor().allow_parking();
         let announcer = Announcer::start();
         let (view, notified, cx) = announcer.window(cx);
+        announcer.announces("ready", "\x1b]9;ready\x07");
+        until("the pane never read its announcements", cx, |_| {
+            !notified.borrow().is_empty()
+        });
         focus(&view, cx);
         announcer.announces("copy", "\x1b]52;c;Y29waWVk\x07");
         until("the copy never came", cx, |cx| clipboard(cx) == "copied");
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("another app".into()));
         announcer.announces("later", "\x1b]9;later\x07");
         until("the notification never came", cx, |_| {
-            !notified.borrow().is_empty()
+            notified.borrow().last().is_some_and(|body| body == "later")
         });
         keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
         assert_eq!(clipboard(cx), "another app");
