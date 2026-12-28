@@ -1,4 +1,4 @@
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum GhosttyError {
     #[error("terminal dimensions must be within 1..={max}: got {cols}x{rows}")]
     InvalidDimensions { cols: usize, rows: usize, max: u16 },

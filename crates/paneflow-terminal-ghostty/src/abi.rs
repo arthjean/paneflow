@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
 use std::sync::OnceLock;
 
 use paneflow_libghostty_sys as sys;
@@ -33,7 +33,21 @@ const _: RenderUpdateFn = sys::ghostty_render_state_update;
 const _: KeyEncodeFn = sys::ghostty_key_encoder_encode;
 const _: unsafe extern "C" fn(*const sys::GhosttyAllocator, *mut u8, usize) = sys::ghostty_free;
 
+static LIBRARY_CHECK: OnceLock<Result<Option<RawCellLayout>>> = OnceLock::new();
+
+fn library_check() -> &'static Result<Option<RawCellLayout>> {
+    LIBRARY_CHECK.get_or_init(check_library)
+}
+
 pub(crate) fn validate() -> Result<()> {
+    library_check().as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+pub(crate) fn raw_cell_layout() -> Option<RawCellLayout> {
+    library_check().as_ref().ok().copied().flatten()
+}
+
+fn check_library() -> Result<Option<RawCellLayout>> {
     let actual = (
         build_info_usize(sys::GhosttyBuildInfo_GHOSTTY_BUILD_INFO_VERSION_MAJOR)?,
         build_info_usize(sys::GhosttyBuildInfo_GHOSTTY_BUILD_INFO_VERSION_MINOR)?,
@@ -58,12 +72,21 @@ pub(crate) fn validate() -> Result<()> {
     let types = layout_types(&document)?;
     validate_discriminants(types, crate::abi_discriminants::READ_DISCRIMINANTS)?;
     crate::abi_keys::validate(types)?;
-    crate::abi_layout::validate(types)
+    crate::abi_layout::validate(types)?;
+    Ok(RawCellLayout::from_types(types))
 }
+
+#[cfg(not(test))]
+fn published_description() -> *const c_char {
+    unsafe { sys::ghostty_type_json() }
+}
+
+#[cfg(test)]
+use tests::published_description;
 
 fn type_json() -> Result<serde_json::Value> {
     let json = unsafe {
-        let pointer = sys::ghostty_type_json();
+        let pointer = published_description();
         if pointer.is_null() {
             return Err(GhosttyError::AbiMismatch(
                 "ghostty_type_json returned null".into(),
@@ -156,14 +179,6 @@ impl RawCellLayout {
             && !self.is_plain(styled)
             && !self.is_plain(grapheme)
     }
-}
-
-pub(crate) fn raw_cell_layout() -> Option<RawCellLayout> {
-    static LAYOUT: OnceLock<Option<RawCellLayout>> = OnceLock::new();
-    *LAYOUT.get_or_init(|| {
-        let document = type_json().ok()?;
-        RawCellLayout::from_types(layout_types(&document).ok()?)
-    })
 }
 
 fn cell_flag(cell: sys::GhosttyCell, data: sys::GhosttyCellData) -> Option<bool> {
@@ -284,7 +299,100 @@ fn build_info_string(kind: sys::GhosttyBuildInfo) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::{
+        DisplayTerminal, SnapshotDecoder, SnapshotRestore, TerminalAppearance, WindowSize,
+    };
+
+    const THREADS: usize = 8;
+    const OPENINGS_PER_THREAD: usize = 3;
+
+    static DESCRIPTION_READS: AtomicUsize = AtomicUsize::new(0);
+    static OTHER_DESCRIPTION: OnceLock<CString> = OnceLock::new();
+
+    pub(super) fn published_description() -> *const c_char {
+        DESCRIPTION_READS.fetch_add(1, Ordering::SeqCst);
+        OTHER_DESCRIPTION.get().map_or_else(
+            || unsafe { sys::ghostty_type_json() },
+            |description| description.as_ptr(),
+        )
+    }
+
+    fn new_terminal() -> Result<DisplayTerminal> {
+        let size = WindowSize::new(40, 6, 8, 16)?;
+        DisplayTerminal::new(size, 100, TerminalAppearance::default())
+    }
+
+    fn open_copy(copy: &[u8]) -> Result<DisplayTerminal> {
+        let mut decoder = SnapshotDecoder::from_bytes(copy)?;
+        decoder.decode(SnapshotRestore {
+            max_scrollback: Some(100),
+            cell_width: 8,
+            cell_height: 16,
+            appearance: TerminalAppearance::default(),
+        })?;
+        Ok(decoder.into_terminal().expect("a decoded terminal"))
+    }
+
+    fn on_threads_at_once(open: impl Fn() + Sync) {
+        let start = Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..OPENINGS_PER_THREAD {
+                        open();
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn terminals_and_copies_opened_at_once_read_the_library_description_once() {
+        on_threads_at_once(|| {
+            let mut terminal = new_terminal().expect("a terminal");
+            terminal.feed(b"kept").expect("output");
+            let copy = terminal.encode_snapshot().expect("a copy");
+            let opened = open_copy(&copy).expect("the copy opens");
+            assert_eq!(opened.encode_snapshot().expect("a copy"), copy);
+        });
+        assert!(raw_cell_layout().is_some());
+        assert_eq!(DESCRIPTION_READS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_library_that_differs_is_refused_at_every_opening_after_one_read() {
+        let mut document: serde_json::Value = serde_json::from_slice(
+            unsafe { CStr::from_ptr(sys::ghostty_type_json()) }.to_bytes(),
+        )
+        .expect("the pinned description");
+        document["types"]["GhosttyOscTerminator"]["values"]["ST"] = 100.into();
+        OTHER_DESCRIPTION
+            .set(CString::new(document.to_string()).expect("a description"))
+            .expect("the first description of this process");
+
+        let assert_refused = |opened: Result<DisplayTerminal>| {
+            let error = opened.err().expect("a library that differs must be refused");
+            assert!(matches!(error, GhosttyError::AbiMismatch(_)), "{error:?}");
+            let message = error.to_string();
+            assert!(
+                message.starts_with(
+                    "libghostty ABI mismatch: GhosttyOscTerminator value GHOSTTY_OSC_TERMINATOR_ST expected 100"
+                ),
+                "{message}"
+            );
+        };
+        on_threads_at_once(|| {
+            assert_refused(new_terminal());
+            assert_refused(open_copy(&[]));
+        });
+        assert_eq!(DESCRIPTION_READS.load(Ordering::SeqCst), 1);
+    }
 
     fn pinned_types() -> serde_json::Value {
         let document = type_json().expect("the pinned library has a type JSON");
