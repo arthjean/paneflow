@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use paneflow_host::bootstrap::OwnerLock;
 use paneflow_host::manifest::manifest_path;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, SessionSummary};
@@ -1202,6 +1203,75 @@ fn slow_disk(home: &Path) -> (PathBuf, Server) {
         ],
     );
     (held, server)
+}
+
+#[test]
+fn a_home_is_left_as_it_is_once_its_lock_is_free() {
+    const FILES: usize = 3000;
+    let home = configured(&json!({}));
+    let mut server = Server::start(home.path(), &["--restore=false"], &[]);
+    let link = server.link();
+    let (_, surface) = workspace(&link, home.path());
+    server.live(&session(&link, surface));
+    link.close();
+    let host = paneflow_home::host_dir_in(home.path());
+    let apart = until("the sessions are kept apart", || {
+        std::fs::read_dir(&host)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("unsaved"))
+            })
+    });
+    for file in 0..FILES {
+        std::fs::write(apart.join(format!("{file}.left")), "").unwrap();
+    }
+    server
+        .host()
+        .shut_down(json!({"force": true, "save": true}))
+        .unwrap();
+    let owner = OwnerLock::acquire(home.path(), PATIENCE).unwrap();
+    let left = std::fs::read_dir(&apart).map_or(0, |entries| entries.count());
+    drop(owner);
+    server.child.take().unwrap().wait().unwrap();
+    assert_eq!(left, 0, "files the stopped server had not deleted yet");
+}
+
+#[test]
+fn a_server_stops_on_a_disk_that_never_answers_and_writes_nothing_afterwards() {
+    let home = configured(&json!({}));
+    let held = home.path().join("the-disk-is-stuck");
+    let mut owner = Command::new(shell())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = Server::start(
+        home.path(),
+        &["--exit-with", &owner.id().to_string()],
+        &[
+            ("PANEFLOW_TEST_HELD_WRITES", held.display().to_string()),
+            ("PANEFLOW_TEST_SHUTDOWN_BUDGET_MS", "3000".into()),
+        ],
+    );
+    let link = server.link();
+    let (_, surface) = workspace(&link, home.path());
+    let shown = session(&link, surface);
+    server.live(&shown);
+    until("the terminal is saved", || saved(home.path(), surface));
+    link.close();
+    std::fs::write(&held, "").unwrap();
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let mut stopped = server.child.take().unwrap();
+    until("the server stops", || stopped.try_wait().unwrap());
+    let manifest = manifest_of(home.path(), &shown);
+    let before = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(held).unwrap();
+    drop(OwnerLock::acquire(home.path(), PATIENCE).unwrap());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
 fn manifest_of(home: &Path, session: &str) -> PathBuf {

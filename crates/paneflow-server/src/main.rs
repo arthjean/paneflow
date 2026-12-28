@@ -627,6 +627,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             return EXIT_RUNTIME;
         }
     };
+    host.own_home_until_this_process_ends();
     client_scripts::run_scripts_in_this_program(build_name());
     if let Some(controller) = &controller
         && !host

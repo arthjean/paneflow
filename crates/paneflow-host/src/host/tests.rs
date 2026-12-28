@@ -1507,6 +1507,49 @@ fn after_a_stop() -> HostTimings {
 }
 
 #[test]
+fn a_home_is_free_only_once_the_last_write_of_its_stopped_server_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let timings = HostTimings {
+        critical_write_deadline: Duration::from_millis(500),
+        ..HostTimings::DEFAULT
+    };
+    let host = SessionHost::open(home.path(), Path::new("first"), timings).unwrap();
+    let (entered, under_way) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    host.persistence.spawn_exclusive(move || {
+        let _ = entered.send(());
+        let _ = held.recv();
+        Ok(())
+    });
+    under_way.recv_timeout(PATIENCE).unwrap();
+    let gone = Arc::downgrade(&host);
+    host.retire();
+    drop(host);
+    assert!(wait_until(PATIENCE, || gone.strong_count() == 0));
+    assert!(matches!(
+        OwnerLock::acquire(home.path(), Duration::ZERO),
+        Err(OwnerLockError::Held(_))
+    ));
+    drop(release);
+    OwnerLock::acquire(home.path(), PATIENCE).unwrap();
+}
+
+#[test]
+fn a_server_owns_its_home_until_its_process_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
+    host.own_home_until_this_process_ends();
+    let gone = Arc::downgrade(&host);
+    host.retire();
+    drop(host);
+    assert!(wait_until(PATIENCE, || gone.strong_count() == 0));
+    assert!(matches!(
+        OwnerLock::acquire(home.path(), Duration::from_millis(100)),
+        Err(OwnerLockError::Held(_))
+    ));
+}
+
+#[test]
 fn two_hosts_cannot_own_one_home_at_the_same_time() {
     let home = tempfile::tempdir().unwrap();
     let first = SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();

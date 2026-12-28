@@ -427,7 +427,7 @@ pub struct SessionHost {
     #[cfg(test)]
     checkpoint_estimate_floor: AtomicUsize,
     weak: Weak<Self>,
-    _owner: OwnerLock,
+    owner: Arc<OwnerLock>,
 }
 
 pub struct ForwardedSshAgent {
@@ -613,7 +613,8 @@ impl SessionHost {
                 crate::program_resume::TOKEN_ENV
             );
         }
-        let persistence = Persistence::start(home).map_err(|error| {
+        let owner = Arc::new(owner);
+        let persistence = Persistence::start_owning(home, Arc::clone(&owner)).map_err(|error| {
             HostError::Storage(format!("cannot start the persistence service: {error}"))
         })?;
         let host = Arc::new_cyclic(|weak| Self {
@@ -665,7 +666,7 @@ impl SessionHost {
             checkpoint_estimate_floor: AtomicUsize::new(0),
             port_watch: crate::port_watch::PortWatch::new(),
             weak: weak.clone(),
-            _owner: owner,
+            owner,
         });
         crate::pane_endpoint::remove_stale_pane_dirs(home);
         host.adopt_previous_records(host.opens_by);
@@ -945,7 +946,12 @@ impl SessionHost {
             .collect()
     }
 
+    pub fn own_home_until_this_process_ends(&self) {
+        std::mem::forget(Arc::clone(&self.owner));
+    }
+
     pub fn retire(&self) {
+        let write_by = Instant::now() + self.timings.critical_write_deadline;
         let path = paneflow_home::host_instance_record_path_in(&self.home);
         let removed =
             self.persistence
@@ -962,7 +968,15 @@ impl SessionHost {
         match removed {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("paneflow-host: {error}"),
+            Err(PersistError::Stopped) => {}
+            Err(PersistError::Timeout(waited)) => {
+                log::warn!("paneflow-host: instance record not removed within {waited:?}");
+            }
             Err(error) => log::warn!("paneflow-host: instance record not retired: {error}"),
+        }
+        let left = write_by.saturating_duration_since(Instant::now());
+        if let Err(error) = self.persistence.end_within(left) {
+            log::warn!("paneflow-host: the last writes did not all end: {error}");
         }
         if let Some(room) = &self.sleep_room {
             room.empty_within(self.timings.critical_write_deadline);

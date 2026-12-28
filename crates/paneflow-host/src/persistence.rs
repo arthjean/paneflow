@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{SessionGeneration, SessionId};
@@ -15,6 +16,8 @@ pub const QUEUE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 pub const FINAL_RESERVE_BYTES: usize = 16 * 1024;
 
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+const LAST_WRITES_LIMIT: Duration = crate::HostTimings::DEFAULT.critical_write_deadline;
 
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -31,6 +34,10 @@ pub enum PersistError {
     QueueFull { queued: usize, budget: usize },
     #[error("persistence did not complete within {0:?}; the revision remains queued")]
     Timeout(Duration),
+    #[error(
+        "the disk did not finish the write under way in time, and {discarded} queued job(s) were discarded"
+    )]
+    GivenUp { discarded: usize },
     #[error("the persistence service has stopped")]
     Stopped,
     #[error("a later record of this session has taken the place of this one")]
@@ -216,6 +223,10 @@ struct Queue {
 }
 
 impl Queue {
+    fn jobs(&self) -> usize {
+        self.ordered.len() + self.metadata.len() + self.pending_final.len()
+    }
+
     fn has_work(&self) -> bool {
         !self.ordered.is_empty() || !self.metadata.is_empty()
     }
@@ -289,10 +300,18 @@ struct Shared {
 
 pub struct Persistence {
     shared: Arc<Shared>,
+    writer: ThreadId,
+    writer_ended: Mutex<Receiver<()>>,
+    given_up: AtomicBool,
 }
 
 impl Persistence {
+    #[cfg(test)]
     pub fn start(home: &Path) -> std::io::Result<Self> {
+        Self::start_owning(home, ())
+    }
+
+    pub fn start_owning(home: &Path, owner: impl Send + 'static) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
@@ -300,10 +319,20 @@ impl Persistence {
         });
         let worker = Arc::clone(&shared);
         let worker_home = home.to_path_buf();
-        std::thread::Builder::new()
+        let (running, writer_ended) = sync_channel::<()>(0);
+        let writer = std::thread::Builder::new()
             .name("paneflow-host-persist".into())
-            .spawn(move || writer_loop(&worker_home, &worker))?;
-        Ok(Self { shared })
+            .spawn(move || {
+                let _running = running;
+                let _owner = owner;
+                writer_loop(&worker_home, &worker);
+            })?;
+        Ok(Self {
+            shared,
+            writer: writer.thread().id(),
+            writer_ended: Mutex::new(writer_ended),
+            given_up: AtomicBool::new(false),
+        })
     }
 
     pub fn report(&self) -> QueueReport {
@@ -326,10 +355,40 @@ impl Persistence {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(test)]
     pub(crate) fn stop_writer(&self) {
         self.lock().stopped = true;
         self.shared.wake.notify_all();
+    }
+
+    pub fn end_within(&self, limit: Duration) -> Result<(), PersistError> {
+        self.stop_writer();
+        if std::thread::current().id() == self.writer {
+            return Ok(());
+        }
+        let limit = if self.given_up.load(Ordering::Acquire) {
+            Duration::ZERO
+        } else {
+            limit
+        };
+        let ended = self
+            .writer_ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv_timeout(limit);
+        if ended != Err(RecvTimeoutError::Timeout) {
+            return Ok(());
+        }
+        self.given_up.store(true, Ordering::Release);
+        let unwritten = std::mem::replace(
+            &mut *self.lock(),
+            Queue {
+                stopped: true,
+                ..Queue::default()
+            },
+        );
+        Err(PersistError::GivenUp {
+            discarded: unwritten.jobs(),
+        })
     }
 
     pub fn reserve_final(&self, state: &SessionPersistence) {
@@ -510,7 +569,9 @@ impl Persistence {
     }
 
     pub fn remove(&self, session: &SessionId, state: &Arc<SessionPersistence>) {
-        let _ = self.enqueue_remove(session, state, None);
+        if let Err(error) = self.enqueue_remove(session, state, None) {
+            log::warn!("paneflow-host: the record of session {session} is not deleted: {error}");
+        }
     }
 
     fn enqueue_remove(
@@ -585,6 +646,13 @@ impl Persistence {
         {
             let mut queue = self.lock();
             if queue.stopped {
+                drop(queue);
+                let session =
+                    owner.map_or_else(String::new, |(session, _)| format!(" of session {session}"));
+                log::warn!(
+                    "paneflow-host: a write{session} is not done: {}",
+                    PersistError::Stopped
+                );
                 return;
             }
             queue.ordered.push_back(Job::Exclusive {
@@ -639,8 +707,11 @@ impl Persistence {
 
 impl Drop for Persistence {
     fn drop(&mut self) {
-        self.lock().stopped = true;
-        self.shared.wake.notify_all();
+        if !self.given_up.load(Ordering::Acquire)
+            && let Err(error) = self.end_within(LAST_WRITES_LIMIT)
+        {
+            log::warn!("paneflow-host: the last writes did not all end: {error}");
+        }
     }
 }
 
@@ -1006,6 +1077,18 @@ mod tests {
         class: WriteClass,
     ) -> ManifestRevision {
         ManifestRevision::encode(manifest, state.next_revision(), state, class).unwrap()
+    }
+
+    fn hold_the_writer(service: &Persistence) -> SyncSender<()> {
+        let (entered, under_way) = sync_channel(1);
+        let (release, held) = sync_channel::<()>(0);
+        service.spawn_exclusive(move || {
+            let _ = entered.send(());
+            let _ = held.recv();
+            Ok(())
+        });
+        under_way.recv_timeout(CRITICAL_DEADLINE).unwrap();
+        release
     }
 
     fn stored_title(home: &Path, session: &SessionId) -> Option<String> {
@@ -1379,6 +1462,70 @@ mod tests {
         });
         assert_eq!(drained, Ok(()));
         assert!(!manifest::manifest_path(home.path(), &session).exists());
+    }
+
+    #[test]
+    fn a_write_still_under_way_ends_before_the_service_does() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Persistence::start(home.path()).unwrap();
+        let session = SessionId::new();
+        let state = Arc::new(SessionPersistence::default());
+        let release = hold_the_writer(&service);
+        service
+            .submit(encode(
+                &sample(&session, "late"),
+                &state,
+                WriteClass::Metadata,
+            ))
+            .unwrap();
+        let folder = home.path().to_path_buf();
+        let named = session.clone();
+        let stopping = std::thread::spawn(move || {
+            drop(service);
+            stored_title(&folder, &named)
+        });
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !stopping.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(release);
+        assert_eq!(stopping.join().unwrap().as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn a_stuck_write_outlives_the_service_with_its_owner_and_nothing_follows_it() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = Arc::new(());
+        let owned = Arc::downgrade(&owner);
+        let service = Persistence::start_owning(home.path(), owner).unwrap();
+        let session = SessionId::new();
+        let state = Arc::new(SessionPersistence::default());
+        let release = hold_the_writer(&service);
+        let queued = service
+            .submit_awaited(encode(
+                &sample(&session, "late"),
+                &state,
+                WriteClass::Critical,
+            ))
+            .unwrap();
+        let limit = Duration::from_millis(50);
+        assert_eq!(
+            service.end_within(limit),
+            Err(PersistError::GivenUp { discarded: 1 })
+        );
+        assert_eq!(queued.wait(CRITICAL_DEADLINE), Err(PersistError::Stopped));
+        drop(service);
+        assert!(
+            owned.upgrade().is_some(),
+            "the stuck write still owns the home"
+        );
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while owned.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "the writer never ends");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(stored_title(home.path(), &session), None);
     }
 
     #[test]
