@@ -76,9 +76,7 @@ pub fn run(command: HostCommand) -> Result<i32, CliError> {
     if let HostCommand::Stop { .. } = command {
         return Err(CliError::runtime(RETIRED_STOP));
     }
-    let home = paneflow_home::paneflow_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })?;
+    let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     match command {
         HostCommand::Start(asked) => start(&home, asked),
         HostCommand::Status => status(&home),

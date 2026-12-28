@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use paneflow_home::NoStateHome;
 use paneflow_relay::{AccessList, Config, InvalidAccessList, Ready, default_path};
 use paneflow_relay_protocol::Identity;
 use std::io::ErrorKind;
@@ -72,10 +73,15 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Failure> {
-    let path = cli
-        .config
-        .or_else(default_path)
-        .ok_or_else(|| Failure::usage("no home folder here: name the settings with --config"))?;
+    let path = match cli.config {
+        Some(path) => path,
+        None => default_path().map_err(|error| match error {
+            NoStateHome::Refused(refused) => Failure::usage(refused),
+            NoStateHome::NoUserHome => {
+                Failure::usage("no home folder here: name the settings with --config")
+            }
+        })?,
+    };
     let config = Config::read(&path)
         .map_err(|error| Failure::usage(format_args!("{}: {error}", path.display())))?;
     match cli.command {

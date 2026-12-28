@@ -43,9 +43,7 @@ pub fn run(command: ServeCommand) -> Result<i32, CliError> {
 }
 
 fn resolve_home() -> Result<PathBuf, CliError> {
-    paneflow_home::paneflow_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })
+    paneflow_home::state_home().map_err(CliError::runtime)
 }
 
 fn start(home: &Path) -> Result<i32, CliError> {

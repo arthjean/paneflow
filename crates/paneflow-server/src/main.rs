@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 use clap::{Parser, Subcommand};
 use logging::{LogFormat, LogLevel, LogSize};
+use paneflow_home::NoStateHome;
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::server::{BuildInfo, OriginPattern, ServeOptions};
 use paneflow_host::{HostClient, HostClientError, HostError};
@@ -408,13 +409,15 @@ fn main() {
         }
         _ => logging::start(None, LogFormat::Text, LogSize::default()),
     }
-    let home = cli
-        .home
-        .or_else(paneflow_home::paneflow_home)
-        .unwrap_or_else(|| {
-            eprintln!("paneflow-server: no state home could be resolved; set PANEFLOW_HOME");
-            std::process::exit(EXIT_USAGE);
-        });
+    let home = match (paneflow_home::refused_home(), cli.home) {
+        (Some(refused), _) => Err(NoStateHome::Refused(refused)),
+        (None, Some(home)) => Ok(home),
+        (None, None) => paneflow_home::state_home(),
+    };
+    let home = home.unwrap_or_else(|error| {
+        eprintln!("paneflow-server: {error}");
+        std::process::exit(EXIT_USAGE);
+    });
     let home = std::path::absolute(&home).unwrap_or(home);
     paneflow_home::serve_from(&home);
     let code = match cli.command {
@@ -615,6 +618,10 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             return EXIT_UNREACHABLE;
         }
         Err(error) => {
+            if let Some(refused) = paneflow_home::refused_after(home, &error) {
+                eprintln!("paneflow-server: {refused}");
+                return EXIT_USAGE;
+            }
             eprintln!("paneflow-server: cannot open {}: {error}", home.display());
             return EXIT_RUNTIME;
         }

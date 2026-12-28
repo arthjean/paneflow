@@ -139,8 +139,14 @@ mod tests {
 
     #[test]
     fn an_unresolvable_home_fails_the_uninstall() {
-        let (code, _, err) = run(&["uninstall"], Err("cannot resolve PANEFLOW_HOME".into()));
+        let (code, _, err) = run(
+            &["uninstall"],
+            Err("cannot resolve the Paneflow state home".into()),
+        );
         assert_eq!(code, 1);
-        assert!(err.contains("cannot resolve PANEFLOW_HOME"), "{err}");
+        assert!(
+            err.contains("cannot resolve the Paneflow state home"),
+            "{err}"
+        );
     }
 }

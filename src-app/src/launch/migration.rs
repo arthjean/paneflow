@@ -100,6 +100,29 @@ fn restored(window: &mut Window, cx: &mut App) {
     cx.quit();
 }
 
+pub(super) fn centered(ui: crate::theme::ColorPalette) -> gpui::Div {
+    div()
+        .size_full()
+        .bg(ui.background)
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
+pub(super) fn card(
+    id: &'static str,
+    ui: crate::theme::ColorPalette,
+    content: gpui::Div,
+) -> gpui::Stateful<gpui::Div> {
+    modal_card(
+        id,
+        px(460.),
+        crate::app::constants::PANE_CARD_RADIUS,
+        ui,
+        content,
+    )
+}
+
 impl Render for Migration {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = crate::theme::active_palette();
@@ -130,29 +153,15 @@ impl Render for Migration {
                 "Restoring your workspaces.",
             ))
         };
-        div()
-            .size_full()
-            .bg(ui.background)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                modal_card(
-                    "legacy-migration",
-                    px(460.),
-                    crate::app::constants::PANE_CARD_RADIUS,
-                    ui,
-                    content,
-                )
+        centered(ui).child(
+            card("legacy-migration", ui, content)
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(
-                    |this, event: &gpui::KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" && !this.restarting() {
-                            cx.quit();
-                        }
-                    },
-                )),
-            )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && !this.restarting() {
+                        cx.quit();
+                    }
+                })),
+        )
     }
 }
 

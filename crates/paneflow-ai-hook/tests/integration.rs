@@ -396,6 +396,38 @@ fn hand_typed_claude_events_use_the_host_protocol() {
 }
 
 #[test]
+fn a_hook_reports_in_silence_under_a_home_paneflow_refuses() {
+    let host = MockHost::start();
+    let folder = tempfile::tempdir().expect("working folder");
+    let mut hook = Command::new(HOOK_BIN)
+        .arg("UserPromptSubmit")
+        .env_clear()
+        .envs(non_paneflow_environment())
+        .env("PANEFLOW_HOME", "state/home")
+        .env("PANEFLOW_HOST_ENDPOINT", &host.endpoint)
+        .env("PANEFLOW_SESSION_ID", SESSION_ID)
+        .current_dir(folder.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("reporter process");
+    hook.stdin
+        .take()
+        .expect("stdin")
+        .write_all(br#"{"session_id":"provider-session"}"#)
+        .expect("stdin payload");
+    let output = hook.wait_with_output().expect("reporter output");
+    assert!(output.status.success());
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(host.event()["params"]["kind"], "ai.prompt_submit");
+    assert_eq!(std::fs::read_dir(folder.path()).expect("folder").count(), 0);
+}
+
+#[test]
 fn a_hook_that_names_no_tool_reaches_the_host_unattributed() {
     let host = MockHost::start();
     let (status, _, _) = run_reporter(

@@ -2,10 +2,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use paneflow_agent_integrations::IntegrationBinaries;
+use paneflow_home::RefusedHome;
 
 use crate::{CliError, Edition, tmux_shim};
 
 const USAGE: i32 = 2;
+
+pub const REFUSED_HOME: i32 = USAGE;
 
 pub fn enter() {
     let argv: Vec<_> = std::env::args_os().collect();
@@ -55,9 +58,13 @@ fn verb_after_server_options(args: &[String]) -> Option<&str> {
     None
 }
 
-fn integration_is_read_only(args: &[String]) -> bool {
+fn asks_for_help(args: &[String]) -> bool {
     args.iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+}
+
+fn integration_is_read_only(args: &[String]) -> bool {
+    asks_for_help(args)
         || matches!(args, [action, ..] if action == "list")
         || matches!(args, [action, rest @ ..] if matches!(action.as_str(), "install" | "remove")
             && rest.iter().any(|arg| arg == "--dry-run"))
@@ -78,18 +85,35 @@ fn make_home(home: &Path, args: &[String]) -> std::io::Result<()> {
     make()
 }
 
-pub fn open_home(args: &[String]) {
-    if matches!(args, [_, verb, rest @ ..] if verb == "integrations" && integration_is_read_only(rest))
+pub fn open_home(args: &[String]) -> Result<(), RefusedHome> {
+    let integration = match args {
+        [_, verb, rest @ ..] if verb == "integrations" => Some(rest),
+        _ => None,
+    };
+    if integration.is_some_and(asks_for_help)
         || matches!(
             verb_after_server_options(args),
             Some("terminfo" | "version" | "--version" | "-v")
         )
     {
-        return;
+        return Ok(());
+    }
+    if let Some(refused) = paneflow_home::refused_home() {
+        return if Invocation::of(args).is_some_and(Invocation::is_about) {
+            Ok(())
+        } else {
+            Err(refused)
+        };
+    }
+    if integration.is_some_and(integration_is_read_only) {
+        return Ok(());
     }
     if let Some(home) = paneflow_home::paneflow_home()
         && let Err(error) = make_home(&home, args)
     {
+        if let Some(refused) = paneflow_home::refused_after(&home, &error) {
+            return Err(refused);
+        }
         eprintln!("paneflow: cannot secure {}: {error}", home.display());
     }
     for migrated in paneflow_home::migrate_legacy_home() {
@@ -98,6 +122,7 @@ pub fn open_home(args: &[String]) {
             migrated.display()
         );
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,7 +220,10 @@ impl Invocation {
 pub fn headless() -> i32 {
     enter();
     let args: Vec<String> = std::env::args().collect();
-    open_home(&args);
+    if let Err(refused) = open_home(&args) {
+        eprintln!("paneflow: {refused}");
+        return REFUSED_HOME;
+    }
     let Some(invocation) = Invocation::of(&args) else {
         eprintln!(
             "{}",

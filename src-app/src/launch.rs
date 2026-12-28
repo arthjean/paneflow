@@ -200,7 +200,9 @@ pub(crate) fn run() {
     cli_launch::enter();
     startup_trace::begin();
     let args: Vec<String> = std::env::args().collect();
-    cli_launch::open_home(&args);
+    if let Err(refused) = cli_launch::open_home(&args) {
+        refused_home::exit(&args, &refused);
+    }
     startup_trace::mark("home_migrated");
     #[cfg(target_os = "windows")]
     if external_open::is_open_url_helper_invocation(&args) {
@@ -362,6 +364,7 @@ pub(crate) fn run() {
 }
 
 mod migration;
+mod refused_home;
 
 #[cfg(target_os = "linux")]
 fn linux_window_failure_message(underlying: &str) -> String {

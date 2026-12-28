@@ -72,9 +72,7 @@ pub(super) fn home_named(state_dir: Option<PathBuf>) -> Result<PathBuf, CliError
     match state_dir {
         Some(folder) => std::path::absolute(&folder)
             .map_err(|error| CliError::runtime(format!("{}: {error}", folder.display()))),
-        None => paneflow_home::paneflow_home().ok_or_else(|| {
-            CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-        }),
+        None => paneflow_home::state_home().map_err(CliError::runtime),
     }
 }
 
@@ -508,9 +506,7 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
             "this pane's own endpoint did not answer".to_string(),
         ));
     }
-    let home = paneflow_home::paneflow_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })?;
+    let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
     if !autostarts() {
@@ -532,8 +528,7 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
 }
 
 pub(super) fn dial_stdio() -> io::Result<()> {
-    let home = paneflow_home::paneflow_home()
-        .ok_or_else(|| io::Error::other("cannot resolve the Paneflow state home"))?;
+    let home = paneflow_home::state_home().map_err(io::Error::other)?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
     let connect = move || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
     let reach = move || {
@@ -555,9 +550,12 @@ pub(super) fn dial_stdio() -> io::Result<()> {
 }
 
 fn local_endpoint() -> Result<PathBuf, CliError> {
-    paneflow_home::host_endpoint_path_for_current_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })
+    match paneflow_home::pane_endpoint_for_current_home() {
+        Some(own) => Ok(own),
+        None => paneflow_home::state_home()
+            .map(|home| paneflow_home::host_endpoint_path(&home))
+            .map_err(CliError::runtime),
+    }
 }
 
 fn local(start: bool) -> Result<Server, CliError> {
@@ -617,8 +615,7 @@ fn saved_observing(
     questions: &Questions,
     observe: impl FnMut(&str, Option<&str>),
 ) -> Result<(Server, String, Vec<String>), CliError> {
-    let home = paneflow_home::paneflow_home()
-        .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
+    let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     paneflow_host::remote::connect_observing(
         host,
         &home,

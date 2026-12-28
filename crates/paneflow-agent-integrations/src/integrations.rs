@@ -185,10 +185,7 @@ struct ConfigPaths {
 
 impl ConfigPaths {
     fn current() -> Result<Self> {
-        Self::resolve(
-            paneflow_home::paneflow_home()
-                .ok_or_else(|| anyhow!("cannot resolve PANEFLOW_HOME"))?,
-        )
+        Self::resolve(paneflow_home::state_home()?)
     }
 
     fn resolve(marker_home: PathBuf) -> Result<Self> {

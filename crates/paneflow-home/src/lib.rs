@@ -16,6 +16,7 @@ mod places;
 #[path = "../../paneflow-peer/src/process_list.rs"]
 mod process_list;
 mod read;
+mod refused;
 mod rights;
 mod sandboxed;
 mod write;
@@ -48,6 +49,7 @@ pub use read::{
     open_regular_for_reading, read_regular_capped, read_regular_string_capped, secure_home_dir,
     too_large,
 };
+pub use refused::{NoStateHome, RefusedHome, refused_after, refused_home, state_home};
 pub use rights::{
     MissingRights, Remedy, explained, make_writable, missing_rights, same_in_every_shell,
 };
@@ -218,12 +220,29 @@ pub fn serve_from(home: &Path) {
 }
 
 pub fn paneflow_home() -> Option<PathBuf> {
+    state_home().ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StateHome {
+    path: PathBuf,
+    requested: bool,
+}
+
+fn state_home_of_this_process() -> Result<StateHome, NoStateHome> {
     if let Some(home) = HOME_OF_THIS_PROCESS.get() {
-        return Some(home.clone());
+        return Ok(StateHome {
+            path: home.clone(),
+            requested: false,
+        });
     }
+    state_home_of_the_environment()
+}
+
+fn state_home_of_the_environment() -> Result<StateHome, NoStateHome> {
     resolve_home(
         std::env::var_os(HOME_ENV),
-        dirs::home_dir(),
+        user_home(),
         RESERVED_HOME_DIR_NAME,
     )
 }
@@ -232,21 +251,46 @@ fn resolve_home(
     requested: Option<std::ffi::OsString>,
     user_home: Option<PathBuf>,
     reserved_dir_name: Option<&str>,
-) -> Option<PathBuf> {
-    let reserved = reserved_dir_name.and_then(|name| Some(user_home.as_ref()?.join(name)));
-    let requested = requested
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .filter(|path| {
-            !reserved
-                .as_deref()
-                .is_some_and(|reserved| same_home(path, reserved))
-        });
-    requested.or_else(|| user_home.map(|home| home.join(HOME_DIR_NAME)))
+) -> Result<StateHome, NoStateHome> {
+    if let Some(value) = requested.filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(&value);
+        if !path.is_absolute() {
+            return Err(NoStateHome::Refused(RefusedHome::not_absolute(value)));
+        }
+        let reserved = reserved_dir_name.and_then(|name| Some(user_home.as_ref()?.join(name)));
+        if !reserved.is_some_and(|reserved| same_home(&path, &reserved)) {
+            return Ok(StateHome {
+                requested: !pane::was_given_the_home(&path),
+                path,
+            });
+        }
+    }
+    let user_home = user_home.ok_or(NoStateHome::NoUserHome)?;
+    Ok(StateHome {
+        path: user_home.join(HOME_DIR_NAME),
+        requested: false,
+    })
+}
+
+#[cfg(debug_assertions)]
+pub const TEST_USER_HOME_ENV: &str = "PANEFLOW_TEST_USER_HOME";
+
+#[cfg(debug_assertions)]
+fn user_home_of_a_test() -> Option<PathBuf> {
+    std::env::var_os(TEST_USER_HOME_ENV).map(PathBuf::from)
+}
+
+#[cfg(not(debug_assertions))]
+fn user_home_of_a_test() -> Option<PathBuf> {
+    None
+}
+
+fn user_home() -> Option<PathBuf> {
+    user_home_of_a_test().or_else(dirs::home_dir)
 }
 
 pub fn is_default_home(home: &Path) -> bool {
-    dirs::home_dir().is_some_and(|user| same_home(home, &user.join(HOME_DIR_NAME)))
+    user_home().is_some_and(|user| same_home(home, &user.join(HOME_DIR_NAME)))
 }
 
 fn same_home(left: &Path, right: &Path) -> bool {
@@ -454,7 +498,7 @@ pub fn host_endpoint_path_for_current_home() -> Option<PathBuf> {
 
 pub fn reserved_host_endpoint() -> Option<PathBuf> {
     let reserved = RESERVED_HOME_DIR_NAME?;
-    Some(host_endpoint_path(&dirs::home_dir()?.join(reserved)))
+    Some(host_endpoint_path(&user_home()?.join(reserved)))
 }
 
 pub const USAGE_DIR_NAME: &str = "usage";
@@ -564,7 +608,7 @@ pub fn legacy_data_dir() -> Option<PathBuf> {
 }
 
 pub fn migrate_legacy_home() -> Vec<PathBuf> {
-    let Some(home) = paneflow_home() else {
+    let Some(home) = paneflow_home().filter(|_| user_home_of_a_test().is_none()) else {
         return Vec::new();
     };
     let legacy_session = legacy_session_path().filter(|_| !state_database_path_in(&home).exists());
@@ -734,52 +778,84 @@ mod tests {
         let release = user.join(RELEASE_HOME_DIR_NAME);
         let isolated = user.join(".paneflow-dev-review");
 
-        assert_eq!(
+        let resolved = |requested: Option<PathBuf>, reserved: Option<&str>| {
             resolve_home(
-                Some(release.clone().into_os_string()),
+                requested.map(PathBuf::into_os_string),
                 Some(user.clone()),
-                Some(RELEASE_HOME_DIR_NAME)
-            ),
-            Some(own.clone()),
+                reserved,
+            )
+            .map(|home| home.path)
+        };
+
+        assert_eq!(
+            resolved(Some(release.clone()), Some(RELEASE_HOME_DIR_NAME)),
+            Ok(own.clone()),
             "a pane of the installed app exports its home; a dev build falls back to its own"
         );
         let mut release_with_separator = release.clone().into_os_string();
         release_with_separator.push(std::path::MAIN_SEPARATOR_STR);
         assert_eq!(
-            resolve_home(
-                Some(release_with_separator),
-                Some(user.clone()),
+            resolved(
+                Some(release_with_separator.into()),
                 Some(RELEASE_HOME_DIR_NAME)
             ),
-            Some(own.clone())
+            Ok(own)
         );
         assert_eq!(
-            resolve_home(
-                Some(isolated.clone().into_os_string()),
-                Some(user.clone()),
-                Some(RELEASE_HOME_DIR_NAME)
-            ),
-            Some(isolated),
+            resolved(Some(isolated.clone()), Some(RELEASE_HOME_DIR_NAME)),
+            Ok(isolated),
             "an explicit isolated home is honored"
         );
         assert_eq!(
-            resolve_home(
-                Some(release.clone().into_os_string()),
-                Some(user.clone()),
-                None
-            ),
-            Some(release),
+            resolved(Some(release.clone()), None),
+            Ok(release),
             "a release build keeps honoring its own home"
         );
         assert_eq!(
-            resolve_home(
-                Some("relative/home".into()),
-                Some(user.clone()),
-                Some(RELEASE_HOME_DIR_NAME)
-            ),
-            Some(own)
+            resolve_home(None, None, Some(RELEASE_HOME_DIR_NAME)),
+            Err(NoStateHome::NoUserHome)
         );
-        assert_eq!(resolve_home(None, None, Some(RELEASE_HOME_DIR_NAME)), None);
+    }
+
+    #[test]
+    fn a_home_that_is_not_a_full_path_is_refused_and_never_replaced_by_the_default_one() {
+        let user = tempfile::tempdir().expect("a user folder");
+        let resolved = |requested: Option<&str>| {
+            resolve_home(
+                requested.map(Into::into),
+                Some(user.path().to_path_buf()),
+                RESERVED_HOME_DIR_NAME,
+            )
+        };
+        let foreign = if cfg!(windows) {
+            ["/c/Users/you/home", r"\home", "C:home"]
+        } else {
+            [r"C:\Users\you\home", "~/home", "$HOME/home"]
+        };
+        for value in ["home", "./home", "../home", ".", " "]
+            .into_iter()
+            .chain(foreign)
+        {
+            let said = resolved(Some(value)).expect_err(value).to_string();
+            assert!(
+                said.starts_with(&format!("{HOME_ENV} is \"{value}\", ")),
+                "{said}"
+            );
+            assert!(
+                said.contains("Set it to the full path of a folder"),
+                "{said}"
+            );
+        }
+        for unset in [None, Some("")] {
+            assert_eq!(
+                resolved(unset),
+                Ok(StateHome {
+                    path: user.path().join(HOME_DIR_NAME),
+                    requested: false,
+                }),
+                "an absent or empty variable keeps the default home"
+            );
+        }
     }
 
     #[test]

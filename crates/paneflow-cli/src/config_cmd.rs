@@ -172,9 +172,9 @@ fn check(path: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
     }
     let path = match path.or_else(|| Some(chosen.as_ref()?.1.clone())) {
         Some(path) => path,
-        None => paneflow_home::init_lua_path().ok_or_else(|| {
-            CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-        })?,
+        None => paneflow_home::init_lua_path_in(
+            &paneflow_home::state_home().map_err(CliError::runtime)?,
+        ),
     };
     let source = std::fs::read(&path)
         .map_err(|error| CliError::runtime(format!("{}: {error}", path.display())))?;

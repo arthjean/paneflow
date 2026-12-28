@@ -12,12 +12,8 @@ pub struct ConfigLock {
 }
 
 pub fn lock_config(path: &Path) -> Result<ConfigLock> {
-    let paneflow_dir = paneflow_home::paneflow_home().ok_or_else(|| {
-        Error::new(
-            ErrorKind::NotFound,
-            "could not resolve the Paneflow home directory",
-        )
-    })?;
+    let paneflow_dir =
+        paneflow_home::state_home().map_err(|error| Error::new(ErrorKind::NotFound, error))?;
     lock_config_in(&paneflow_dir, path)
 }
 

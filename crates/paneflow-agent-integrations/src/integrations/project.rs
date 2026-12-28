@@ -21,8 +21,7 @@ struct Project {
 impl Project {
     fn current() -> Result<Self> {
         let current = std::env::current_dir()?.canonicalize()?;
-        let home = paneflow_home::paneflow_home()
-            .ok_or_else(|| anyhow!("cannot resolve PANEFLOW_HOME"))?;
+        let home = paneflow_home::state_home()?;
         Ok(Self {
             root: Folder::at(&current)?,
             records: home.join("integrations").join("projects"),

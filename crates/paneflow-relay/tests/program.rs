@@ -59,3 +59,32 @@ fn a_relay_without_a_usable_access_list_does_not_start() {
     let listed = String::from_utf8(relay.run(&["list"]).stdout).unwrap();
     assert_eq!(listed, format!("{identity} home\n"));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_relay_refuses_a_relative_home_only_when_its_settings_would_come_from_there() {
+    if cfg!(unix) && std::path::Path::new("/etc/paneflow-relay/relay.toml").exists() {
+        return;
+    }
+    let user = tempfile::tempdir().unwrap();
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-relay"))
+            .args(arguments)
+            .current_dir(user.path())
+            .env(paneflow_home::TEST_USER_HOME_ENV, user.path())
+            .env(paneflow_home::HOME_ENV, "state")
+            .env_remove("PANEFLOW_RELAY_CONFIG")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let refused = run(&["check"]);
+    assert!(
+        refused.starts_with("error: PANEFLOW_HOME is \"state\", which is not a full path."),
+        "{refused}"
+    );
+    let named = run(&["--config", "named.toml", "check"]);
+    assert!(named.contains("named.toml"), "{named}");
+    assert!(!named.contains("PANEFLOW_HOME"), "{named}");
+}

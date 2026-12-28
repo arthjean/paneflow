@@ -34,9 +34,7 @@ pub enum ResumeCommand {
 }
 
 pub fn run(command: ResumeCommand) -> Result<i32, CliError> {
-    let home = paneflow_home::paneflow_home().ok_or_else(|| {
-        CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })?;
+    let home = paneflow_home::state_home().map_err(CliError::runtime)?;
     match command {
         ResumeCommand::Records { json, session } => records(&home, session.as_deref(), json),
         ResumeCommand::Rules { json } => rules(&home, json),

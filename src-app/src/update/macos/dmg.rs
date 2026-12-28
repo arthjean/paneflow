@@ -39,7 +39,7 @@ pub fn install(asset_url: &str, bundle_path: &Path) -> Result<PathBuf> {
         return Err(anyhow::Error::new(UpdateError::InstallDeclined { message }));
     }
 
-    let cache_dir = dmg_cache_dir(&home);
+    let cache_dir = dmg_cache_dir();
     install_in(asset_url, bundle_path, &cache_dir, &HdiutilProcessRunner)?;
     Ok(bundle_path.to_path_buf())
 }
@@ -56,9 +56,8 @@ fn is_translocated_path(path: &Path) -> bool {
     s.contains("/AppTranslocation/") || s.contains("/var/folders/")
 }
 
-fn dmg_cache_dir(home: &Path) -> PathBuf {
-    crate::runtime_paths::cache_dir()
-        .unwrap_or_else(|| home.join(paneflow_home::HOME_DIR_NAME).join("cache"))
+fn dmg_cache_dir() -> PathBuf {
+    crate::runtime_paths::cache_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 #[cfg(target_os = "macos")]

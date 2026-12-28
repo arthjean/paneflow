@@ -8,6 +8,7 @@ pub const PROTECTED_ENV_KEYS: &[&str] = &[
     "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION",
     "SHLVL",
+    "PANEFLOW_HOME",
     "PANEFLOW_WORKSPACE_ID",
     "PANEFLOW_SURFACE_ID",
     "PANEFLOW_BIN_DIR",
@@ -542,6 +543,39 @@ mod tests {
         );
 
         assert_eq!(merged.as_deref(), Some("GOOD_VAR/u:_ALSO_2/u"));
+    }
+
+    #[test]
+    fn a_state_home_set_in_the_settings_never_crosses_into_wsl_as_a_windows_path() {
+        let home = tempfile::tempdir().expect("temporary Paneflow home");
+        let config = paneflow_config::schema::PaneFlowConfig {
+            default_shell: Some("wsl.exe".to_owned()),
+            terminal: Some(paneflow_config::schema::TerminalConfig {
+                env: Some(HashMap::from([
+                    ("PANEFLOW_HOME".to_owned(), r"C:\state".to_owned()),
+                    ("MINE".to_owned(), "kept".to_owned()),
+                ])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let spec = LaunchSpec {
+            shell: Some("wsl.exe"),
+            config: &config,
+            working_directory: None,
+            workspace_id: 1,
+            surface_id: 1,
+            initial_size: None,
+            space_env: None,
+            user_env: None,
+        };
+        let env = resolve(spec, test_home(home.path())).0.env;
+        assert!(!env.contains_key("PANEFLOW_HOME"), "{env:?}");
+        if cfg!(windows) {
+            let forwarded = env.get("WSLENV").expect("a WSL terminal forwards names");
+            assert!(forwarded.contains("MINE/u"), "{forwarded}");
+            assert!(!forwarded.contains("PANEFLOW_HOME"), "{forwarded}");
+        }
     }
 
     #[test]

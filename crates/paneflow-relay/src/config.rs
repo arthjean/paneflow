@@ -1,3 +1,4 @@
+use paneflow_home::NoStateHome;
 use paneflow_relay_protocol::RelayAddress;
 use serde::Deserialize;
 use std::io;
@@ -57,12 +58,15 @@ pub enum InvalidConfig {
     TooSlow,
 }
 
-pub fn default_path() -> Option<PathBuf> {
+pub fn default_path() -> Result<PathBuf, NoStateHome> {
     let system = Path::new(SYSTEM_PATH);
     match std::env::var_os(CONFIG_ENV) {
-        Some(path) => Some(path.into()),
-        None if cfg!(unix) && system.exists() => Some(system.into()),
-        None => Some(paneflow_home::paneflow_home()?.join("relay/relay.toml")),
+        Some(path) => Ok(path.into()),
+        None if cfg!(unix) && system.exists() => Ok(system.into()),
+        None => match paneflow_home::refused_home() {
+            Some(refused) => Err(NoStateHome::Refused(refused)),
+            None => Ok(paneflow_home::state_home()?.join("relay/relay.toml")),
+        },
     }
 }
 

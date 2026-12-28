@@ -58,6 +58,7 @@ mod program_resume_windows;
 mod protocol_listeners;
 mod public_api;
 mod recorded_client;
+mod refused_home;
 mod remote_surfaces;
 mod restart;
 #[path = "../../paneflow-host/tests/restore_burst.rs"]

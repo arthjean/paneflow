@@ -27,6 +27,8 @@ mod cli_integrations_skill;
 mod cli_mcp_tombstone;
 #[path = "../../crates/paneflow-cli/tests/cli_read_scope.rs"]
 mod cli_read_scope;
+#[path = "../../crates/paneflow-cli/tests/cli_refused_home.rs"]
+mod cli_refused_home;
 #[path = "../../crates/paneflow-cli/tests/cli_relay.rs"]
 mod cli_relay;
 #[path = "../../crates/paneflow-cli/tests/cli_terminfo_profile.rs"]
@@ -39,6 +41,7 @@ mod worker_executable_lock;
 #[cfg(target_os = "linux")]
 mod dbus_newer_messages;
 mod dependency_source_policy;
+mod refused_home_exit_codes;
 mod vendored_wgsl_shaders;
 mod worker_layout;
 

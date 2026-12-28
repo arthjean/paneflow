@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 
-New-Item -ItemType Directory -Force -Path $SmokeDir | Out-Null
+$SmokeDir = (New-Item -ItemType Directory -Force -Path $SmokeDir).FullName
 $version = $Tag.TrimStart('v')
 $msiVersion = $MsiVersion.TrimStart('v')
 if ($env:RELEASE_MODE -eq 'release' -and $msiVersion -ne $version) {
