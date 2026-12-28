@@ -2235,6 +2235,7 @@ fn read_agent_bytes(agent: &mut paneflow_wire::Duplex, mut bytes: &mut [u8]) {
 }
 
 struct Outsider {
+    server: ServerProcess,
     home: tempfile::TempDir,
     work: tempfile::TempDir,
     surface: u64,
@@ -2242,7 +2243,6 @@ struct Outsider {
     programs: usize,
     target: String,
     session: String,
-    server: ServerProcess,
 }
 
 impl Outsider {

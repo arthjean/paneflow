@@ -8954,10 +8954,16 @@ paneflow.bind('y','broken')
             pane.screen_text()
                 .is_some_and(|screen| screen.contains("READ_AFTERWARDS"))
         });
-        cx.run_until_parked();
+        let last = "nothing left to read";
+        shell.types(&[&notifies(last)]);
+        eventually("the window never heard the last notification", || {
+            cx.run_until_parked();
+            notified.borrow().iter().any(|body| body == last)
+        });
 
         pane.shutdown();
-        let notified = notified.borrow().clone();
+        let mut notified = notified.borrow().clone();
+        assert_eq!(notified.pop().as_deref(), Some(last), "{notified:?}");
         (notified, copied(cx))
     }
 

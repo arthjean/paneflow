@@ -248,17 +248,26 @@ mod tests {
 
     #[test]
     fn continuous_demand_lists_at_most_once_per_interval() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let service = SharedListing::new(INTERVAL, counted(&calls, false));
-        let started = Instant::now();
-        let window = INTERVAL * 4;
+        const LISTINGS: usize = 4;
+        let listings = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&listings);
+        let service = SharedListing::new(
+            INTERVAL,
+            Box::new(move || {
+                let started_at = Instant::now();
+                std::thread::sleep(INTERVAL / 8);
+                recorded.lock().unwrap().push((started_at, Instant::now()));
+                Ok(SystemEntries::new())
+            }),
+        );
         let sessions: Vec<_> = (0..8)
             .map(|_| {
-                let service = Arc::clone(&service);
+                let (service, listings) = (Arc::clone(&service), Arc::clone(&listings));
                 std::thread::spawn(move || {
-                    while started.elapsed() < window {
-                        let (_, wake) = request(&service, Instant::now() + INTERVAL);
-                        let _ = wake.recv_timeout(Duration::from_secs(5));
+                    while listings.lock().unwrap().len() < LISTINGS {
+                        let (_, wake) = request(&service, Instant::now());
+                        wake.recv_timeout(Duration::from_secs(60))
+                            .expect("continuous demand keeps listing");
                     }
                 })
             })
@@ -266,14 +275,14 @@ mod tests {
         for session in sessions {
             session.join().unwrap();
         }
-        let elapsed = started.elapsed();
-        let budget = (elapsed.as_millis() / INTERVAL.as_millis()) as usize + 1;
-        let listings = calls.load(Ordering::SeqCst);
-        assert!(
-            listings <= budget,
-            "{listings} listings in {elapsed:?} exceed one per {INTERVAL:?}"
-        );
-        assert!(listings >= 2, "continuous demand keeps listing: {listings}");
+        for pair in listings.lock().unwrap().windows(2) {
+            let ((_, finished_at), (next_started_at, _)) = (pair[0], pair[1]);
+            assert!(
+                next_started_at >= finished_at + INTERVAL,
+                "a listing started {:?} after the previous one",
+                next_started_at.saturating_duration_since(finished_at)
+            );
+        }
     }
 
     #[test]

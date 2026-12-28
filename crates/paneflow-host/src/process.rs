@@ -1298,26 +1298,37 @@ pub(crate) mod tests {
         owner.signal(true);
         #[cfg(windows)]
         owner.terminate(Instant::now() + WINDOWS_PROCESS_TREE_TERMINATION_BUDGET);
-        let lives = spared.map(|process| process.is_provably_live());
-        for child in [
-            &mut shell,
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let stopped = loop {
+            let ended = program.try_wait().unwrap();
+            if ended.is_some() || Instant::now() >= deadline {
+                break ended.is_some_and(|status| !status.success());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let ended_by_themselves = [
             &mut older_than_the_shell,
             &mut older_than_the_program,
             &mut of_unknown_age,
-        ] {
+        ]
+        .map(|child| {
+            drop(child.stdin.take());
+            child.wait().unwrap().success()
+        });
+        for child in [&mut shell, &mut program] {
             let _ = child.kill();
             child.wait().unwrap();
         }
-        let stopped = !started.is_provably_live();
-        let _ = program.kill();
-        program.wait().unwrap();
 
         assert_eq!(
             (tracked, unresolved),
             (1, 1),
             "only the shell's program counts"
         );
-        assert_eq!(lives, [true; 3], "the stop never reaches a foreign process");
+        assert_eq!(
+            ended_by_themselves, [true; 3],
+            "the stop never reaches a foreign process"
+        );
         assert!(stopped, "the stop reaches the shell's program");
     }
 

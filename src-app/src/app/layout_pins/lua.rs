@@ -1558,14 +1558,16 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
     pump(cx, "East's floating pane shortcut", &|app, _| {
         app.shortcut_for_action("toggle_floating_pane") == Some(float_label.as_str())
     });
+    let floating = || {
+        let view = remote(0, "workspace.view", json!({"workspace_id": workspace[0]}));
+        view["tabs"][0]["floating"].as_array().map(Vec::len)
+    };
     press(cx, &[keys[0], float]);
+    pump(cx, "East's float chord lifting a pane", &|_, _| {
+        floating() == Some(1)
+    });
     settle(cx, [2, 1]);
-    let view = remote(0, "workspace.view", json!({"workspace_id": workspace[0]}));
-    assert_eq!(
-        view["tabs"][0]["floating"].as_array().map(Vec::len),
-        Some(1),
-        "East's float chord lifted a pane into a floating window: {view}"
-    );
+    assert_eq!(floating(), Some(1), "East's float chord ran once");
 
     let locals = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {

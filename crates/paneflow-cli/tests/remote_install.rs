@@ -7,10 +7,10 @@ use crate::ssh_questions::Terminal;
 use crate::support::ServerProcess;
 
 struct Lab {
+    _server: ServerProcess,
     home: tempfile::TempDir,
     bin: tempfile::TempDir,
     path: std::ffi::OsString,
-    _server: ServerProcess,
 }
 
 struct Ran {

@@ -313,7 +313,7 @@ pub(crate) fn try_call(
         |_, _| {},
     )
     .unwrap_or_else(|error| panic!("the server answers: {error}"));
-    let answered = link.call(method, params, patience);
+    let answered = link.call_once_placed(method, params, patience);
     link.close();
     answered.map_err(|error| error.to_string())
 }

@@ -1162,7 +1162,15 @@ fn a_link_in_a_long_pause_is_tried_as_soon_as_asked_and_a_longer_wait_changes_no
         },
     )
     .unwrap();
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
     link.drop_connection_for_test();
+    assert_eq!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Disconnected
+    );
     let deadline = Instant::now() + TIMEOUT;
     let next = loop {
         if let Some(next) = link.next_reconnect() {
@@ -1179,7 +1187,6 @@ fn a_link_in_a_long_pause_is_tried_as_soon_as_asked_and_a_longer_wait_changes_no
         link.next_reconnect(),
         Some(next.checked_sub(hour / 2).unwrap())
     );
-    while events.try_recv().is_ok() {}
     link.retry_within(Duration::ZERO);
     assert!(matches!(
         events.recv_timeout(TIMEOUT).unwrap(),
