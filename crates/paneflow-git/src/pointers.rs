@@ -22,10 +22,20 @@ pub(crate) fn read(pointer: &Path) -> Result<Option<String>, String> {
 }
 
 pub(crate) fn read_up_to(cap: u64, pointer: &Path) -> Result<Option<String>, String> {
-    refuse_a_way_to_a_share(pointer)?;
-    match look(pointer, |pointer| {
+    read_as(pointer, |pointer| {
         paneflow_home::read_regular_string_capped(pointer, cap)
-    }) {
+    })
+}
+
+pub(crate) fn read_bytes_up_to(cap: u64, pointer: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_as(pointer, |pointer| {
+        paneflow_home::read_regular_capped(pointer, cap)
+    })
+}
+
+fn read_as<T>(pointer: &Path, read: impl Fn(&Path) -> IoResult<T>) -> Result<Option<T>, String> {
+    refuse_a_way_to_a_share(pointer)?;
+    match look(pointer, read) {
         Ok(content) => Ok(Some(content)),
         Err(error) if is_absent(&error) => Ok(None),
         Err(error) => Err(cannot_read(pointer, &error)),

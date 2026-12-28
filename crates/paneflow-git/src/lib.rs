@@ -24,6 +24,7 @@ mod pointers;
 mod private_config;
 mod program_text;
 mod raw_diff;
+mod reference_tables;
 pub mod repo;
 mod saved_files;
 pub mod search_path;

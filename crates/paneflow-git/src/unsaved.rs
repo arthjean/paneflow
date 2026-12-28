@@ -359,6 +359,8 @@ enum History {
     Bare,
 }
 
+const EVERY_STASH: &str = "--glob=refs/stas[h]";
+
 const COMMITS: &str = "commits no remote holds";
 
 struct Repository<'a> {
@@ -399,10 +401,45 @@ impl Repository<'_> {
             }
             self.commit_no_remote_holds(deadline)?
         };
-        Ok(commit.map(|commit| {
-            let commit = commit.get(..10).unwrap_or(&commit).to_string();
-            format!("{shown} has {COMMITS} (such as {commit})")
-        }))
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
+        let stashes = if self.history == History::SharedWithAnotherFolder {
+            0
+        } else {
+            self.stashes_no_remote_holds(deadline)?
+        };
+        let commit = commit.get(..10).unwrap_or(&commit);
+        let listed = match stashes {
+            0 => String::new(),
+            1 => ", one entry of its git stash list included".to_string(),
+            _ => format!(", {stashes} entries of its git stash list included"),
+        };
+        Ok(Some(format!(
+            "{shown} has {COMMITS} (such as {commit}{listed})"
+        )))
+    }
+
+    fn stashes_no_remote_holds(&self, deadline: Instant) -> Result<usize, String> {
+        let list = ["log", "--walk-reflogs", "--format=%H", EVERY_STASH, "--"];
+        let output = self.run(&list, Vec::new(), REFLOG_CAP, deadline)?;
+        if !output.status.success() {
+            return Err(failure("git log", &output));
+        }
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let mut stashes: BTreeSet<&str> = listed.lines().collect();
+        if stashes.is_empty() {
+            return Ok(0);
+        }
+        let list = ["rev-list", "--stdin", "--not", "--remotes"];
+        let output = self.run(&list, output.stdout.clone(), REFLOG_CAP, deadline)?;
+        if !output.status.success() {
+            return Err(failure("git rev-list", &output));
+        }
+        let alone = String::from_utf8_lossy(&output.stdout);
+        let alone: HashSet<&str> = alone.lines().collect();
+        stashes.retain(|stash| alone.contains(stash));
+        Ok(stashes.len())
     }
 
     fn is_in_the_middle_of_something(&self, deadline: Instant) -> Result<bool, String> {
@@ -480,7 +517,7 @@ impl Repository<'_> {
             "--date=unix",
             "--format=%H %gD %gs",
         ];
-        let of_its_user = ["HEAD", "--branches", "--glob=refs/stash", "--"];
+        let of_its_user = ["HEAD", "--branches", EVERY_STASH, "--"];
         let list = [&list[..], &of_its_user].concat();
         let output = self.run(&list, Vec::new(), REFLOG_CAP, deadline)?;
         let recorded = String::from_utf8_lossy(&output.stdout);

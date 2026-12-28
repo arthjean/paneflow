@@ -1370,6 +1370,556 @@ fn a_commit_left_behind_on_a_detached_head_is_kept_and_comes_back_in_the_log() {
     }
 }
 
+const FORMATS: [&str; 2] = ["files", "reftable"];
+
+fn bench_that_keeps_its_references_in(format: &str) -> (Bench, PathBuf) {
+    let bench = Bench::with(&[("a.txt", "a\n")]);
+    std::fs::remove_dir_all(bench.repo.join(".git")).unwrap();
+    let format = format!("--ref-format={format}");
+    fixture::run(&bench.repo, &["init", "-q", &format]);
+    fixture::run(&bench.repo, &["config", "core.autocrlf", "false"]);
+    fixture::commit_all(&bench.repo, "init");
+    let checkout = bench.checkout();
+    (bench, checkout)
+}
+
+type Leaves = fn(&Bench, &Path) -> String;
+
+type Sees = fn(&Bench, &str);
+
+type Makes = fn() -> (Bench, PathBuf, PathBuf);
+
+type Spoils = fn(&str) -> Vec<u8>;
+
+type Removes = fn(&Bench, &Path) -> Result<Option<Snapshot>, String>;
+
+const WAYS_TO_REMOVE: [Case<Removes>; 3] = [
+    ("by hand", |bench, checkout| {
+        worktree::snapshot_and_remove(&bench.repo, checkout)
+    }),
+    ("by hand without a snapshot", |bench, checkout| {
+        worktree::remove_worktree(&bench.repo, checkout).map(|()| None)
+    }),
+    ("at closing", |bench, checkout| {
+        let closed = worktree::ManagedWorktree {
+            path: checkout.to_path_buf(),
+            repo_root: bench.repo.clone(),
+            branch: "feat/x".to_string(),
+            teardown: worktree::TeardownPolicy::Auto,
+        };
+        let seen = worktree::SessionsSeen::NoHost;
+        let outcome = worktree::close_teardown(vec![closed], true, seen, Vec::new());
+        assert_eq!(outcome.kept.is_empty(), outcome.messages.is_empty());
+        match outcome.messages.first() {
+            Some(told) => Err(told.clone()),
+            None => Ok(None),
+        }
+    }),
+];
+
+fn commit_on_a_detached_head(checkout: &Path) -> String {
+    fixture::run(checkout, &["switch", "-q", "--detach"]);
+    commit(checkout, "left behind\n", "left behind");
+    let commit = fixture::run(checkout, &["rev-parse", "HEAD"]);
+    commit.trim().to_string()
+}
+
+fn switch_to_a_branch_without_a_commit(checkout: &Path) {
+    fixture::run(checkout, &["switch", "-q", "--orphan", "empty"]);
+    assert_eq!(status(checkout), "");
+}
+
+#[test]
+fn a_clean_worktree_on_a_branch_without_a_commit_is_removed_with_its_reflog() {
+    for format in FORMATS {
+        for (how, remove) in WAYS_TO_REMOVE {
+            let (bench, checkout) = bench_that_keeps_its_references_in(format);
+            commit(&checkout, "work\n", "on the branch");
+            switch_to_a_branch_without_a_commit(&checkout);
+
+            let removed = remove(&bench, &checkout);
+
+            assert_eq!(removed, Ok(None), "{format}, {how}");
+            assert!(!checkout.exists(), "{format}, {how}");
+            assert_eq!(worktree::list_snapshots(&bench.repo).unwrap(), []);
+            let last = ["log", "-1", "--format=%s", "feat/x"];
+            let kept = fixture::run(&bench.repo, &last);
+            assert_eq!(kept, "on the branch\n", "{format}, {how}");
+        }
+    }
+}
+
+#[test]
+fn a_commit_only_the_reflog_holds_keeps_a_worktree_whose_branch_has_no_commit() {
+    let states: [Case<Leaves>; 2] = [
+        ("a new branch", |_, checkout| {
+            let left = commit_on_a_detached_head(checkout);
+            switch_to_a_branch_without_a_commit(checkout);
+            left
+        }),
+        ("a branch deleted elsewhere", |bench, checkout| {
+            fixture::run(checkout, &["rm", "-q", "a.txt"]);
+            fixture::commit_all(checkout, "empty");
+            let left = fixture::run(checkout, &["rev-parse", "HEAD"]);
+            let delete = ["update-ref", "-d", "refs/heads/feat/x"];
+            fixture::run(&bench.repo, &delete);
+            assert_eq!(status(checkout), "");
+            left.trim().to_string()
+        }),
+    ];
+    for format in FORMATS {
+        for (state, leave) in states {
+            for (how, remove) in WAYS_TO_REMOVE {
+                let (bench, checkout) = bench_that_keeps_its_references_in(format);
+                let left = leave(&bench, &checkout);
+                let when = format!("{format}, {state}, {how}");
+
+                let refused = remove(&bench, &checkout).expect_err(&when);
+
+                assert!(refused.contains(&left), "{when}: {refused}");
+                assert!(refused.contains("git branch <name> <commit>"), "{refused}");
+                assert!(checkout.join(".git").exists(), "{when}");
+                fixture::run(&bench.repo, &["branch", "kept", &left]);
+                assert_eq!(remove(&bench, &checkout), Ok(None), "{when}");
+                assert!(!checkout.exists(), "{when}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_commit_left_behind_is_saved_when_references_are_kept_in_a_table() {
+    let (bench, checkout) = bench_that_keeps_its_references_in("reftable");
+    let left = commit_on_a_detached_head(&checkout);
+    fixture::run(&checkout, &["switch", "-q", "feat/x"]);
+
+    let snapshot = bench.remove(&checkout).expect("the commit is kept");
+
+    let saved = fixture::run(&bench.repo, &["rev-list", &snapshot.commit]);
+    assert!(saved.contains(&left), "{saved}");
+}
+
+fn reflog_of(checkout: &Path) -> PathBuf {
+    let log = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "logs/HEAD",
+    ];
+    PathBuf::from(fixture::run(checkout, &log).trim())
+}
+
+#[test]
+fn a_commit_only_the_start_of_a_shortened_reflog_names_is_saved() {
+    let bench = Bench::with(&[("a.txt", "a\n")]);
+    let checkout = bench.checkout();
+    let left = commit_on_a_detached_head(&checkout);
+    fixture::run(&checkout, &["switch", "-q", "feat/x"]);
+    let log = reflog_of(&checkout);
+    let whole = std::fs::read_to_string(&log).unwrap();
+    let last = whole.lines().last().unwrap();
+    assert!(last.starts_with(&left), "{last}");
+    std::fs::write(&log, format!("{last}\n")).unwrap();
+
+    let snapshot = bench.remove(&checkout).expect("the commit is kept");
+
+    let saved = fixture::run(&bench.repo, &["rev-list", &snapshot.commit]);
+    assert!(saved.contains(&left), "{saved}");
+}
+
+#[test]
+fn a_damaged_reflog_keeps_the_worktree_whatever_its_head() {
+    let damages: [Case<Spoils>; 3] = [
+        ("cut in its last line", |log| {
+            log.as_bytes()[..log.len() - 30].to_vec()
+        }),
+        ("a line of zeros", |log| {
+            let (first, others) = log.split_once('\n').unwrap();
+            let zeros = "\0".repeat(first.len());
+            format!("{zeros}\n{others}").into_bytes()
+        }),
+        ("a commit cut short", |log| {
+            log.replacen(' ', "", 1).into_bytes()
+        }),
+    ];
+    let heads: [Case<fn(&Path)>; 3] = [
+        ("without a commit", switch_to_a_branch_without_a_commit),
+        ("on its branch", |checkout| {
+            fixture::run(checkout, &["switch", "-q", "feat/x"]);
+        }),
+        ("detached", |checkout| {
+            fixture::run(checkout, &["switch", "-q", "--detach", "feat/x"]);
+        }),
+    ];
+    for (damage, spoil) in damages {
+        for (head, leave) in heads {
+            for (how, remove) in WAYS_TO_REMOVE {
+                let bench = Bench::with(&[("a.txt", "a\n")]);
+                let checkout = bench.checkout();
+                commit_on_a_detached_head(&checkout);
+                leave(&checkout);
+                let log = reflog_of(&checkout);
+                let whole = std::fs::read_to_string(&log).unwrap();
+                std::fs::write(&log, spoil(&whole)).unwrap();
+                let when = format!("{damage}, {head}, {how}");
+
+                let refused = remove(&bench, &checkout).expect_err(&when);
+
+                assert!(refused.contains("is damaged"), "{when}: {refused}");
+                assert!(checkout.join(".git").exists(), "{when}");
+                assert_eq!(worktree::list_snapshots(&bench.repo).unwrap(), []);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reflog_that_names_a_missing_commit_keeps_the_worktree() {
+    for (how, remove) in WAYS_TO_REMOVE {
+        let bench = Bench::with(&[("a.txt", "a\n")]);
+        let checkout = bench.checkout();
+        let left = commit_on_a_detached_head(&checkout);
+        switch_to_a_branch_without_a_commit(&checkout);
+        let log = reflog_of(&checkout);
+        let whole = std::fs::read_to_string(&log).unwrap();
+        let missing = "1".repeat(left.len());
+        std::fs::write(&log, whole.replace(&left, &missing)).unwrap();
+
+        let refused = remove(&bench, &checkout).expect_err(how);
+
+        assert!(refused.contains(&missing), "{how}: {refused}");
+        assert!(checkout.join(".git").exists(), "{how}");
+    }
+}
+
+fn run_days_ago(days: u64, folder: &Path, args: &[&str]) {
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let date = format!("{} +0000", now - days * 24 * 60 * 60);
+    let done = fixture::command(folder, args)
+        .env("GIT_COMMITTER_DATE", date)
+        .status();
+    assert!(done.unwrap().success(), "{args:?}");
+}
+
+#[test]
+fn a_commit_amended_before_a_cleanup_by_git_never_stops_a_removal() {
+    for format in FORMATS {
+        for has_a_commit in [true, false] {
+            for (how, remove) in WAYS_TO_REMOVE {
+                let (bench, checkout) = bench_that_keeps_its_references_in(format);
+                let first = ["commit", "-q", "--allow-empty", "-m", "first"];
+                run_days_ago(31, &checkout, &first);
+                let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "second"];
+                run_days_ago(29, &checkout, &amend);
+                fixture::run(&bench.repo, &["gc", "-q"]);
+                if !has_a_commit {
+                    switch_to_a_branch_without_a_commit(&checkout);
+                }
+
+                let removed = remove(&bench, &checkout);
+
+                let when = format!("{format}, {how}, with a commit: {has_a_commit}");
+                assert_eq!(removed, Ok(None), "{when}");
+                assert_eq!(worktree::list_snapshots(&bench.repo).unwrap(), [], "{when}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_other_reflogs_of_the_repository_name_never_stops_a_removal() {
+    let elsewhere: [Case<fn(&Bench)>; 4] = [
+        ("stashes", |bench| {
+            for text in ["one\n", "two\n"] {
+                write(&bench.repo, "a.txt", text);
+                fixture::run(&bench.repo, &["stash", "-q"]);
+            }
+        }),
+        ("notes", |bench| {
+            for text in ["one", "two"] {
+                let log = ["-c", "core.logAllRefUpdates=always"];
+                let add = ["notes", "append", "-m", text];
+                fixture::run(&bench.repo, &[&log[..], &add].concat());
+            }
+        }),
+        ("a remote branch written again", |bench| {
+            for text in ["one", "two"] {
+                let made = ["commit-tree", "-m", text, "HEAD^{tree}"];
+                let made = fixture::run(&bench.repo, &made);
+                let fetched = "refs/remotes/origin/main";
+                fixture::run(&bench.repo, &["update-ref", fetched, made.trim()]);
+            }
+        }),
+        ("a detached commit of the repository", |bench| {
+            commit_on_a_detached_head(&bench.repo);
+            fixture::run(&bench.repo, &["switch", "-q", "main"]);
+        }),
+    ];
+    for format in FORMATS {
+        for (what, leave) in elsewhere {
+            for has_a_commit in [true, false] {
+                let (bench, checkout) = bench_that_keeps_its_references_in(format);
+                leave(&bench);
+                if !has_a_commit {
+                    switch_to_a_branch_without_a_commit(&checkout);
+                }
+
+                let removed = worktree::snapshot_and_remove(&bench.repo, &checkout);
+
+                assert_eq!(removed, Ok(None), "{format}, {what}, {has_a_commit}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_commit_left_behind_under_a_stash_is_still_saved() {
+    for format in FORMATS {
+        let (bench, checkout) = bench_that_keeps_its_references_in(format);
+        let left = commit_on_a_detached_head(&checkout);
+        write(&checkout, "a.txt", "set aside\n");
+        fixture::run(&checkout, &["stash", "-q"]);
+        fixture::run(&checkout, &["switch", "-q", "feat/x"]);
+
+        let snapshot = bench.remove(&checkout).expect("the commit is kept");
+
+        let saved = fixture::run(&bench.repo, &["rev-list", &snapshot.commit]);
+        assert!(saved.contains(&left), "{format}: {saved}");
+    }
+}
+
+#[test]
+fn a_commit_that_only_passing_reflogs_name_too_is_never_lost_unsaid() {
+    let seen: [Case<Sees>; 2] = [
+        ("looked at from the repository", |bench, left| {
+            fixture::run(&bench.repo, &["switch", "-q", "--detach", left]);
+            fixture::run(&bench.repo, &["switch", "-q", "main"]);
+        }),
+        ("pushed, then replaced by force", |bench, left| {
+            for pushed in [left, "main"] {
+                let update = ["update-ref", "refs/remotes/origin/topic", pushed];
+                fixture::run(&bench.repo, &update);
+            }
+        }),
+    ];
+    for format in FORMATS {
+        for (how, see) in seen {
+            let (bench, checkout) = bench_that_keeps_its_references_in(format);
+            let left = commit_on_a_detached_head(&checkout);
+            see(&bench, &left);
+            fixture::run(&checkout, &["switch", "-q", "feat/x"]);
+
+            let snapshot = bench.remove(&checkout);
+
+            let snapshot = snapshot.unwrap_or_else(|| panic!("{format}, {how}: lost"));
+            let saved = fixture::run(&bench.repo, &["rev-list", &snapshot.commit]);
+            assert!(saved.contains(&left), "{format}, {how}: {saved}");
+            let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+            switch_to_a_branch_without_a_commit(&restored);
+            bench.refuses_to_remove(&restored, &left);
+        }
+    }
+}
+
+#[test]
+fn a_stash_looked_at_in_a_worktree_and_still_listed_never_stops_a_removal() {
+    for format in FORMATS {
+        let (bench, checkout) = bench_that_keeps_its_references_in(format);
+        write(&bench.repo, "a.txt", "set aside\n");
+        fixture::run(&bench.repo, &["stash", "-q"]);
+        fixture::run(&checkout, &["switch", "-q", "--detach", "stash@{0}"]);
+        switch_to_a_branch_without_a_commit(&checkout);
+
+        assert_eq!(bench.remove(&checkout), None, "{format}");
+    }
+}
+
+#[test]
+fn every_stash_of_a_repository_inside_counts_until_a_remote_holds_it() {
+    let places: [Case<Makes>; 2] = [
+        ("a submodule", || {
+            let (bench, checkout) = bench_with_a_submodule();
+            let inside = checkout.join("libs/sub");
+            (bench, checkout, inside)
+        }),
+        ("an ignored clone", || {
+            let bench = Bench::with(&[(".gitignore", "cache/\n")]);
+            let origin = bench.at("origin");
+            fixture::committed_repo(&origin, &[("lib.rs", "lib\n")]);
+            let checkout = bench.checkout();
+            let inside = checkout.join("cache/lib");
+            std::fs::create_dir(checkout.join("cache")).unwrap();
+            clone(&origin, &inside);
+            (bench, checkout, inside)
+        }),
+    ];
+    for (place, make) in places {
+        let (bench, checkout, inside) = make();
+        for text in ["one\n", "two\n", "three\n"] {
+            write(&inside, "lib.rs", text);
+            fixture::run(&inside, &["stash", "-q"]);
+        }
+        for told in [
+            "commits no remote holds",
+            "2 entries of its git stash list",
+            "one entry of its git stash list",
+        ] {
+            bench.refuses_to_remove(&checkout, told);
+            let left = ["rev-list", "--walk-reflogs", "refs/stash"];
+            let stashes = fixture::run(&inside, &left);
+            let is_pushed = |stash: &&str| {
+                let holds = ["branch", "--remotes", "--contains", stash];
+                !fixture::run(&inside, &holds).is_empty()
+            };
+            let next = stashes.lines().find(|stash| !is_pushed(stash)).unwrap();
+            let push = format!("{next}:refs/heads/saved-{next}");
+            fixture::run(&inside, &["push", "-q", "origin", &push]);
+        }
+        assert_eq!(bench.remove(&checkout), None, "{place}");
+    }
+}
+
+const PRIVATE_REFERENCES: [&str; 3] = [
+    "refs/bisect/bad",
+    "refs/rewritten/mine",
+    "refs/worktree/mine",
+];
+
+#[test]
+fn a_commit_only_a_private_reference_holds_is_never_lost_unsaid() {
+    for format in FORMATS {
+        for reference in PRIVATE_REFERENCES {
+            let (bench, checkout) = bench_that_keeps_its_references_in(format);
+            let made = ["commit-tree", "-m", "mine", "HEAD^{tree}", "-p", "HEAD"];
+            let left = fixture::run(&checkout, &made).trim().to_string();
+            fixture::run(&checkout, &["update-ref", reference, &left]);
+
+            let snapshot = bench.remove(&checkout).expect("the commit is kept");
+            let saved = fixture::run(&bench.repo, &["rev-list", &snapshot.commit]);
+            assert!(saved.contains(&left), "{format}, {reference}: {saved}");
+            let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+
+            fixture::run(&restored, &["update-ref", reference, &left]);
+            switch_to_a_branch_without_a_commit(&restored);
+            for (how, remove) in WAYS_TO_REMOVE {
+                let refused = remove(&bench, &restored).expect_err(how);
+                assert!(refused.contains(&left), "{format}, {how}: {refused}");
+            }
+            fixture::run(&bench.repo, &["branch", "kept", &left]);
+            assert_eq!(bench.remove(&restored), None, "{format}, {reference}");
+        }
+    }
+}
+
+#[test]
+fn a_bisect_or_a_rebase_left_on_commits_a_branch_holds_never_stops_a_removal() {
+    for format in FORMATS {
+        for has_a_commit in [true, false] {
+            let (bench, checkout) = bench_that_keeps_its_references_in(format);
+            for text in ["one\n", "two\n", "three\n", "four\n"] {
+                commit(&checkout, text, "on the branch");
+            }
+            fixture::run(&checkout, &["bisect", "start", "HEAD", "HEAD~3"]);
+            fixture::run(&checkout, &["update-ref", "refs/rewritten/onto", "HEAD"]);
+            fixture::run(
+                &checkout,
+                &["switch", "-q", "--ignore-other-worktrees", "feat/x"],
+            );
+            if !has_a_commit {
+                switch_to_a_branch_without_a_commit(&checkout);
+            }
+            let left = ["for-each-ref", "refs/bisect", "refs/rewritten"];
+            assert!(fixture::run(&checkout, &left).lines().count() >= 3);
+
+            assert_eq!(bench.remove(&checkout), None, "{format}, {has_a_commit}");
+        }
+    }
+}
+
+#[test]
+fn a_private_reference_git_cannot_read_keeps_the_worktree() {
+    let missing = "1".repeat(40);
+    for (content, because) in [("zeros", "refs/worktree/mine"), (&missing, &missing)] {
+        let bench = Bench::with(&[("a.txt", "a\n")]);
+        let checkout = bench.checkout();
+        fixture::run(&checkout, &["update-ref", "refs/worktree/mine", "HEAD"]);
+        let git_dir = fixture::run(&checkout, &["rev-parse", "--absolute-git-dir"]);
+        let reference = Path::new(git_dir.trim()).join("refs/worktree/mine");
+        std::fs::write(&reference, format!("{content}\n")).unwrap();
+
+        bench.refuses_to_remove(&checkout, because);
+
+        if content == "zeros" {
+            std::fs::remove_file(&reference).unwrap();
+        } else {
+            fixture::run(&checkout, &["update-ref", "-d", "refs/worktree/mine"]);
+        }
+        assert_eq!(bench.remove(&checkout), None);
+    }
+}
+
+#[test]
+fn what_a_refusal_advises_for_a_missing_commit_of_head_lets_the_removal_pass() {
+    for is_detached in [true, false] {
+        for (how, remove) in WAYS_TO_REMOVE {
+            let bench = Bench::with(&[("a.txt", "a\n")]);
+            let checkout = bench.checkout();
+            let good = fixture::run(&checkout, &["rev-parse", "HEAD"]);
+            let head = if is_detached {
+                fixture::run(&checkout, &["switch", "-q", "--detach"]);
+                let git_dir = fixture::run(&checkout, &["rev-parse", "--absolute-git-dir"]);
+                Path::new(git_dir.trim()).join("HEAD")
+            } else {
+                bench.repo.join(".git/refs/heads/feat/x")
+            };
+            let missing = "1".repeat(good.trim().len());
+            std::fs::write(head, format!("{missing}\n")).unwrap();
+
+            let refused = remove(&bench, &checkout).expect_err(how);
+
+            assert!(refused.contains(&missing), "{refused}");
+            assert!(
+                refused.contains("git update-ref HEAD <commit>"),
+                "{refused}"
+            );
+            assert!(!refused.contains("delete"), "{refused}");
+            fixture::run(&checkout, &["update-ref", "HEAD", good.trim()]);
+            let last = remove(&bench, &checkout).expect_err(how);
+            assert!(last.contains("delete that file"), "{last}");
+            std::fs::remove_file(reflog_of(&checkout)).unwrap();
+            assert_eq!(remove(&bench, &checkout), Ok(None), "{is_detached}, {how}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_table_of_references_keeps_the_worktree() {
+    let (bench, checkout) = bench_that_keeps_its_references_in("reftable");
+    commit_on_a_detached_head(&checkout);
+    switch_to_a_branch_without_a_commit(&checkout);
+    let git_dir = fixture::run(&checkout, &["rev-parse", "--absolute-git-dir"]);
+    let tables = Path::new(git_dir.trim()).join("reftable");
+    let tables = std::fs::read_dir(tables).unwrap();
+    let tables = tables.map(|table| table.unwrap().path());
+    let table = tables
+        .filter(|table| table.extension().is_some_and(|kind| kind == "ref"))
+        .max_by_key(|table| table.metadata().unwrap().len())
+        .unwrap();
+    let mut content = std::fs::read(&table).unwrap();
+    let middle = content.len() / 2;
+    content[middle..middle + 8].fill(0xff);
+    std::fs::remove_file(&table).unwrap();
+    std::fs::write(&table, content).unwrap();
+
+    for (how, remove) in WAYS_TO_REMOVE {
+        let refused = remove(&bench, &checkout).expect_err(how);
+
+        assert!(refused.contains("reflog"), "{how}: {refused}");
+        assert!(checkout.join(".git").exists(), "{how}");
+    }
+}
+
 fn bench_pinned_away_from_the_branch(shallow: bool) -> (Bench, PathBuf) {
     let bench = Bench::with(&[("a.txt", "a\n")]);
     let origin = bench.at("origin");

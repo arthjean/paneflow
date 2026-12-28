@@ -190,6 +190,16 @@ fn a_window_that_closes_undoes_and_closes_again_keeps_the_worktree_until_the_las
 }
 
 #[test]
+fn a_closed_worktree_on_a_branch_without_a_commit_is_removed() {
+    let bench = Bench::start();
+    git(&bench.path, &["switch", "-q", "--orphan", "empty"]);
+    bench.close(&bench.link, bench.feature, 0);
+    bench.is_removed();
+    assert_eq!(bench.recorded(), None);
+    assert_eq!(bench.snapshots(), Vec::<String>::new());
+}
+
+#[test]
 fn a_window_that_leaves_before_its_time_ends_leaves_no_worktree_behind() {
     let bench = Bench::start();
     let (window, _events) = open_link(&bench.server, "app");

@@ -15,6 +15,7 @@ use crate::hardening::{
 };
 use crate::pointers::{self, place_named_in, without_line_end};
 use crate::private_config::printed;
+use crate::reference_tables::ReferenceTables;
 use crate::saved_files::{Files, Seed, hides_files_from_status, index_records, parse_listing};
 use crate::snapshot::{IndexSnapshot, names_a_place_outside, private_scratch_folder};
 use crate::unsaved::{Removed, refuse_what_no_snapshot_saves};
@@ -25,6 +26,7 @@ pub(crate) const GIT_DEADLINE: Duration = crate::command::time_allowed(Duration:
 pub(crate) const ADD_DEADLINE: Duration = crate::command::time_allowed(Duration::from_secs(120));
 pub(crate) const STDOUT_CAP: u64 = 256 * 1024;
 const LISTING_STDOUT_CAP: u64 = 512 * 1024 * 1024;
+const COMMITS_TO_NAME: usize = 3;
 const REMOVE_ATTEMPTS: usize = 6;
 const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -333,14 +335,66 @@ impl Checkout<'_> {
         answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
     }
 
+    fn commit_of_head(&self) -> Result<Option<String>, String> {
+        let args = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        found(self.git(GitProfile::Probe, &args), &args)
+    }
+
+    fn refuse_a_missing_head(&self) -> Result<(), String> {
+        let head = self.commit_of_head()?;
+        let Some(missing) = self.missing_among(&head.into_iter().collect())? else {
+            return Ok(());
+        };
+        let log = self.reflog();
+        let such_as = if pointers::is_file(&log) {
+            format!(
+                "the last one in {} that still exists",
+                crate::work_tree::shown(&log)
+            )
+        } else {
+            "the one another branch is on".to_string()
+        };
+        Err(format!(
+            "HEAD names the commit {missing}, which is missing or damaged. Bring it back with git \
+             fetch if a remote holds it. Otherwise choose another commit, such as {such_as}, and \
+             run in this worktree: git update-ref HEAD <commit>, then try again"
+        ))
+    }
+
+    fn missing_among(&self, commits: &BTreeSet<String>) -> Result<Option<String>, String> {
+        if commits.is_empty() {
+            return Ok(None);
+        }
+        let named = one_per_line(commits);
+        let listed = self.list_fed_with(named, &["cat-file", "--batch-check"])?;
+        let mut missing = listed.lines().filter_map(|line| line.split_once(' '));
+        Ok(missing
+            .find(|(_, found)| *found == "missing")
+            .map(|(commit, _)| commit.to_string()))
+    }
+
     fn head_to_save(&self) -> Result<String, String> {
-        self.head().map_err(|error| match self.branch() {
-            Ok(Some(branch)) => format!(
+        self.head().map_err(|error| {
+            let Ok(Some(branch)) = self.branch() else {
+                return error;
+            };
+            let why = format!(
                 "its branch {branch} has no commit, or was deleted, so a snapshot has nothing to \
-                 build on. Commit the files in a terminal, or bring the branch back with: git \
-                 update-ref refs/heads/<branch> <commit>, then try again"
-            ),
-            Ok(None) | Err(_) => error,
+                 build on"
+            );
+            match self.commits_left_behind() {
+                Ok(commits) if commits.is_empty() => format!(
+                    "{why}. Commit the files in a terminal, or bring the branch back with: git \
+                     update-ref refs/heads/<branch> <commit>, then try again"
+                ),
+                Ok(commits) => format!(
+                    "{why}, and only the reflog or a private reference of this worktree still \
+                     holds {}. Keep each one with: git branch <name> <commit>, then try again. You \
+                     can delete that branch once the worktree is removed",
+                    named_at_most(COMMITS_TO_NAME, &commits)
+                ),
+                Err(error) => error,
+            }
         })
     }
 
@@ -372,42 +426,28 @@ impl Checkout<'_> {
     }
 
     fn commits_left_behind(&self) -> Result<Vec<String>, String> {
-        let is_recorded = pointers::is_there(&self.git_dir.join("logs").join("HEAD"))?
-            || pointers::is_there(&self.git_dir.join("reftable"))?;
-        if !is_recorded {
+        let mut recorded = self.commits_recorded_here()?;
+        recorded.extend(self.commits_of_private_references()?);
+        if !recorded.is_empty() {
+            let still_listed = self.commits_of_stashes()?;
+            recorded.retain(|commit| !still_listed.contains(commit));
+        }
+        if recorded.is_empty() {
             return Ok(Vec::new());
         }
-        let recorded_of = |references: &str| {
-            let list = ["log", "--walk-reflogs", "--format=%H", references, "--"];
-            let command = self.git(GitProfile::Probe, &list);
-            let listed = crate::command::run(command, ADD_DEADLINE, LISTING_STDOUT_CAP)
-                .map_err(|error| error.of("git log"))?;
-            succeeded(&listed, "git log --walk-reflogs")?;
-            let listed = String::from_utf8_lossy(&listed.stdout);
-            Ok::<BTreeSet<String>, String>(listed.lines().map(str::to_string).collect())
-        };
+        let has_a_commit = self.commit_of_head()?.is_some();
         let held_by_none = |commits: String| {
             let list = ["rev-list", "--parents", "--ignore-missing", "--stdin"];
-            let held = ["--not", "HEAD", "--branches", "--remotes", "--tags"];
-            let (listed, truncated) = crate::command::run_feeding_stdin_keeping_stdout_head(
-                self.git(GitProfile::Probe, &[&list[..], &held].concat()),
-                commits.into_bytes(),
-                ADD_DEADLINE,
-                LISTING_STDOUT_CAP,
-            )
-            .map_err(|error| error.of("git rev-list"))?;
-            succeeded(&listed, "git rev-list")?;
-            if truncated {
-                return Err("git rev-list listed too many commits".to_string());
-            }
-            Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
+            let held = ["--not", "--branches", "--remotes", "--tags"];
+            let head = has_a_commit.then_some("HEAD");
+            let list: Vec<&str> = list.into_iter().chain(held).chain(head).collect();
+            self.list_fed_with(commits, &list)
         };
-        let of_head = recorded_of("HEAD")?;
-        let mut commits: String = of_head.iter().map(|commit| format!("{commit}\n")).collect();
-        if commits.is_empty() || held_by_none(commits.clone())?.is_empty() {
+        let mut commits = one_per_line(&recorded);
+        if held_by_none(commits.clone())?.is_empty() {
             return Ok(Vec::new());
         }
-        for commit in recorded_of("--branches")? {
+        for commit in self.commits_in_reflogs_of_branches()? {
             commits.push_str(&format!("^{commit}\n"));
         }
         let listed = held_by_none(commits)?;
@@ -420,9 +460,195 @@ impl Checkout<'_> {
             .collect())
     }
 
+    fn reflog(&self) -> PathBuf {
+        self.git_dir.join("logs").join("HEAD")
+    }
+
+    fn commits_recorded_here(&self) -> Result<BTreeSet<String>, String> {
+        let mut commits = BTreeSet::new();
+        let mut left = vec![self.git_dir.join("logs")];
+        while let Some(log) = left.pop() {
+            if !pointers::is_there(&log)? {
+                continue;
+            }
+            let found = pointers::look(&log, Path::symlink_metadata)
+                .map_err(|error| pointers::cannot_read(&log, &error))?;
+            if found.is_dir() {
+                left.extend(pointers::folder_entries(&log)?);
+                continue;
+            }
+            let advice = || {
+                format!(
+                    "Look in {} for the commits you need, keep each one with: git branch <name> \
+                     <commit>, then delete that file and try again",
+                    crate::work_tree::shown(&log)
+                )
+            };
+            let recorded = pointers::read_bytes_up_to(LISTING_STDOUT_CAP, &log)?
+                .as_deref()
+                .and_then(commits_in_a_reflog)
+                .ok_or_else(|| {
+                    format!(
+                        "a reflog of this worktree is damaged, so a commit that only it holds \
+                         would not show. {}",
+                        advice()
+                    )
+                })?;
+            if let Some(missing) = self.missing_among(&recorded)? {
+                return Err(format!(
+                    "a reflog of this worktree names the commit {missing}, which is missing or \
+                     damaged. {}",
+                    advice()
+                ));
+            }
+            commits.extend(recorded);
+        }
+        if ReferenceTables::are_in(&self.git_dir)? {
+            let objects = self.repository()?.join("objects");
+            let format = self.object_format()?;
+            let tables = ReferenceTables::copied_from(&self.git_dir, &objects, &format)?;
+            commits.extend(tables.commits_in_reflogs()?);
+        }
+        Ok(commits)
+    }
+
+    fn commits_in_reflogs_of_branches(&self) -> Result<BTreeSet<String>, String> {
+        let repository = self.repository()?;
+        let list = ["for-each-ref", "--format=%(refname)", "refs/heads"];
+        let branches = self.list_fed_with(String::new(), &list)?;
+        let mut commits = BTreeSet::new();
+        for branch in branches.lines() {
+            let log = repository.join("logs").join(branch);
+            let content = pointers::read_bytes_up_to(LISTING_STDOUT_CAP, &log);
+            let content = content.ok().flatten().unwrap_or_default();
+            let lines = content.split(|byte| *byte == b'\n');
+            commits.extend(lines.filter_map(commits_in_a_line).flatten());
+        }
+        if ReferenceTables::are_in(&repository)? {
+            let objects = repository.join("objects");
+            let format = self.object_format()?;
+            let tables = ReferenceTables::copied_from(&repository, &objects, &format)?;
+            commits.extend(tables.commits_in_reflogs_of_branches()?);
+        }
+        Ok(commits)
+    }
+
+    fn repository(&self) -> Result<PathBuf, String> {
+        crate::repo::resolve_main_git_dir(&self.git_dir)
+            .filter(|shared| !same_directory(shared, &self.git_dir))
+            .ok_or_else(|| "Paneflow cannot find the repository of this worktree".to_string())
+    }
+
+    fn object_format(&self) -> Result<String, String> {
+        let ask = ["rev-parse", "--show-object-format"];
+        answer(self.git(GitProfile::Probe, &ask), &ask, GIT_DEADLINE)
+    }
+
+    fn commits_of_stashes(&self) -> Result<BTreeSet<String>, String> {
+        const ONLY_THE_STASH: &str = "--glob=refs/stas[h]";
+        let list = ["log", "--walk-reflogs", "--format=%H", ONLY_THE_STASH, "--"];
+        let command = self.git(GitProfile::Probe, &list);
+        let listed = crate::command::run(command, ADD_DEADLINE, LISTING_STDOUT_CAP)
+            .map_err(|error| error.of("git log"))?;
+        succeeded(&listed, "git log --walk-reflogs")?;
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        Ok(listed.lines().map(str::to_string).collect())
+    }
+
+    fn commits_of_private_references(&self) -> Result<BTreeSet<String>, String> {
+        const BROKEN: &str = "broken ref";
+        let list = [
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/bisect",
+            "refs/rewritten",
+            "refs/worktree",
+        ];
+        let mut command = self.git(GitProfile::Probe, &list);
+        command.envs(ANSWER_IN_ENGLISH.iter().copied());
+        let listed = crate::command::run(command, GIT_DEADLINE, LISTING_STDOUT_CAP)
+            .map_err(|error| error.of("git for-each-ref"))?;
+        succeeded(&listed, "git for-each-ref")?;
+        let warned = String::from_utf8_lossy(&listed.stderr);
+        if let Some(broken) = warned.lines().find(|line| line.contains(BROKEN)) {
+            return Err(format!(
+                "Git cannot read a private reference of this worktree: {broken}. If you do not \
+                 need it, delete its file in {}, then try again",
+                crate::work_tree::shown(&self.git_dir)
+            ));
+        }
+        let commits = String::from_utf8_lossy(&listed.stdout);
+        let commits = commits.lines().map(str::to_string).collect();
+        match self.missing_among(&commits)? {
+            Some(missing) => Err(format!(
+                "a private reference of this worktree (refs/bisect, refs/rewritten or \
+                 refs/worktree) names the commit {missing}, which is missing or damaged. If you do \
+                 not need that reference, delete it in this worktree with: git update-ref -d \
+                 <reference>, then try again"
+            )),
+            None => Ok(commits),
+        }
+    }
+
+    fn list_fed_with(&self, stdin: String, list: &[&str]) -> Result<String, String> {
+        let what = what_git_was_asked(list);
+        let (listed, truncated) = crate::command::run_feeding_stdin_keeping_stdout_head(
+            self.git(GitProfile::Probe, list),
+            stdin.into_bytes(),
+            ADD_DEADLINE,
+            LISTING_STDOUT_CAP,
+        )
+        .map_err(|error| error.of(&what))?;
+        succeeded(&listed, &what)?;
+        if truncated {
+            return Err(format!("{what} listed too many commits"));
+        }
+        Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
+    }
+
     fn branch(&self) -> Result<Option<String>, String> {
         let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
         found(self.git(GitProfile::Probe, &args), &args)
+    }
+}
+
+fn commits_in_a_reflog(content: &[u8]) -> Option<BTreeSet<String>> {
+    if content.is_empty() {
+        return Some(BTreeSet::new());
+    }
+    let lines = content.strip_suffix(b"\n")?.split(|byte| *byte == b'\n');
+    let commits: Option<Vec<Vec<String>>> = lines.map(commits_in_a_line).collect();
+    Some(commits?.into_iter().flatten().collect())
+}
+
+fn commits_in_a_line(line: &[u8]) -> Option<Vec<String>> {
+    const LENGTHS: [usize; 2] = [40, 64];
+    let mut words = line.splitn(3, |byte| *byte == b' ');
+    let (before, after, _who) = (words.next()?, words.next()?, words.next()?);
+    let is_whole =
+        |commit: &[u8]| LENGTHS.contains(&commit.len()) && commit.iter().all(u8::is_ascii_hexdigit);
+    if before.len() != after.len() || !is_whole(before) || !is_whole(after) {
+        return None;
+    }
+    let is_a_commit = |commit: &&[u8]| commit.iter().any(|digit| *digit != b'0');
+    let commits = [before, after].into_iter().filter(is_a_commit);
+    Some(
+        commits
+            .map(|commit| String::from_utf8_lossy(commit).into_owned())
+            .collect(),
+    )
+}
+
+fn one_per_line(commits: &BTreeSet<String>) -> String {
+    commits.iter().map(|commit| format!("{commit}\n")).collect()
+}
+
+fn named_at_most(most: usize, commits: &[String]) -> String {
+    let named = commits.iter().take(most).map(String::as_str);
+    let named = named.collect::<Vec<_>>().join(", ");
+    match commits.len().saturating_sub(most) {
+        0 => named,
+        others => format!("{named} and {others} more"),
     }
 }
 
@@ -568,6 +794,7 @@ fn holds_nothing_to_save(
         path: worktree_path,
         git_dir: registered_git_dir(repo_root, worktree_path)?,
     };
+    checkout.refuse_a_missing_head()?;
     Ok(left_out.is_empty()
         && is_clean(worktree_path)?
         && !hides_files_from_status(worktree_path, GIT_DEADLINE)?
@@ -2345,6 +2572,11 @@ pub fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), String> {
     let left_out = links_out_of(&hold)?;
     refuse_a_removal_that_loses_work(&hold, &left_out)?;
     if !holds_nothing_to_save(hold.repository(), hold.work_tree(), &left_out)? {
+        let checkout = Checkout {
+            path: hold.work_tree(),
+            git_dir: registered_git_dir(hold.repository(), hold.work_tree())?,
+        };
+        checkout.head_to_save()?;
         return Err(format!(
             "{} contains work that only a snapshot would keep",
             path.display()
