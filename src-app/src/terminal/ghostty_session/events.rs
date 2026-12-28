@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use super::*;
 
 #[derive(Debug)]
@@ -64,7 +66,7 @@ pub(in crate::terminal) struct ProgramFolder {
 #[derive(Debug)]
 pub(in crate::terminal) struct ProgramCopy {
     pub(in crate::terminal) text: String,
-    pub(in crate::terminal) skipped_since: Option<Instant>,
+    pub(in crate::terminal) copied_within: Option<RangeInclusive<Instant>>,
 }
 
 #[derive(Debug, Default)]
@@ -316,7 +318,11 @@ pub(super) fn queue_notification(inner: &SessionInner, notification: ProgramNoti
         .unbounded_send(GhosttyUiEvent::Notification(inner.ui_events.clone()));
 }
 
-pub(super) fn queue_clipboard(inner: &SessionInner, text: String, skipped_since: Option<Instant>) {
+pub(super) fn queue_clipboard(
+    inner: &SessionInner,
+    text: String,
+    copied_within: Option<RangeInclusive<Instant>>,
+) {
     if !inner.clipboard_gate.allows_store() {
         return;
     }
@@ -330,7 +336,7 @@ pub(super) fn queue_clipboard(inner: &SessionInner, text: String, skipped_since:
     }
     slot.pending.push_back(ProgramCopy {
         text,
-        skipped_since,
+        copied_within,
     });
     if !slot.queued {
         slot.queued = true;
@@ -360,7 +366,7 @@ pub(super) fn deliver_missed_requests(
     if let Some(asked) = missed.last_copy.filter(|asked| asked.number > already_seen)
         && let Some(skipped_since) = asked_for_at.checked_sub(Duration::from_millis(asked.age_ms))
     {
-        queue_clipboard(inner, asked.text, Some(skipped_since));
+        queue_clipboard(inner, asked.text, Some(skipped_since..=skipped_since));
     }
 }
 

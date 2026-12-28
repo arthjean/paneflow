@@ -2028,11 +2028,11 @@ fn spawn_event_pump_task(
 
                             let clipboard_ops =
                                 std::mem::take(&mut view.terminal.pending_clipboard_ops);
-                            #[expect(clippy::disallowed_methods)]
                             for text in clipboard_ops {
-                                cx.write_to_clipboard(ClipboardItem::new_string(sanitize_osc52(
-                                    &text,
-                                )));
+                                crate::user_clipboard::copy_for_a_program(
+                                    cx,
+                                    ClipboardItem::new_string(sanitize_osc52(&text)),
+                                );
                             }
 
                             for notice in std::mem::take(&mut view.terminal.host_notices_over) {

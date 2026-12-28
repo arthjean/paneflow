@@ -161,6 +161,14 @@ fn named_shell() -> (SessionId, CreateSession) {
     (session, request)
 }
 
+fn shell_that_may_have_started_any_caller() -> (SessionId, CreateSession) {
+    let (session, mut request) = named_shell();
+    request
+        .env
+        .insert("PANEFLOW_TEST_CHILD_START_UNDATED".into(), "1".into());
+    (session, request)
+}
+
 #[test]
 fn a_window_is_told_that_a_pane_is_still_launching_until_its_program_runs() {
     let served = Served::start();
@@ -257,10 +265,31 @@ fn a_launch_whose_process_does_not_exist_yet_delays_no_caller() {
     served.release(held, &slow);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_program_older_than_a_pane_that_is_slow_to_start_is_answered_without_waiting_for_it() {
+    let served = Served::start();
+    std::thread::sleep(Duration::from_secs(2));
+    let (starting, request) = named_shell();
+    let held = served.hold_at(Barrier::ChildStarting, served.create(request));
+
+    let mut caller = served.connection_kept_when_refused();
+    let answered = caller.call("host.status", json!({})).unwrap();
+    assert!(answered["payload"]["resources"].is_object(), "{answered}");
+    let younger = Program::start();
+    let doubtful = classify(&mut served.outsider(), younger.identity());
+    assert!(doubtful["unverified"].is_string(), "{doubtful}");
+    let (pid, started_at) = younger.identity();
+    let made_older = classify(&mut served.outsider(), (pid, started_at / 2));
+    assert_eq!(made_older, json!({"in_pane": false, "stale": true}));
+    assert!(served.is_pending(&starting));
+    served.release(held, &starting);
+}
+
 #[test]
 fn a_caller_refused_while_a_pane_process_is_being_created_is_placed_once_the_doubt_is_gone() {
     let served = Served::start();
-    let (starting, request) = named_shell();
+    let (starting, request) = shell_that_may_have_started_any_caller();
     let held = served.hold_at(Barrier::ChildStarting, served.create(request));
 
     let mut caller = served.connection_kept_when_refused();
@@ -321,7 +350,7 @@ fn a_caller_is_placed_when_its_own_launch_is_recorded_while_another_stays_in_dou
     let (own, request) = named_shell();
     let own_launch = served.hold_at(Barrier::LaunchCommit, served.create(request));
     let shell = served.unrecorded_leader(&own);
-    let (stuck, request) = named_shell();
+    let (stuck, request) = shell_that_may_have_started_any_caller();
     let stuck_launch = served.hold_at(Barrier::ChildStarting, served.create(request));
 
     let host = Arc::clone(&served.host);

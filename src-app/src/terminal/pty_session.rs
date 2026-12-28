@@ -508,6 +508,7 @@ impl TerminalState {
         rows: usize,
         shell_quoting: ShellQuoting,
     ) -> (Self, PendingTerminalBackend) {
+        crate::user_clipboard::look();
         let clipboard_gate = Arc::new(ClipboardGate::default());
         let (ghostty, runtime_pending, events_rx) = GhosttySession::pending_with_clipboard_gate(
             TerminalWindowSize::new(cols, rows, 0, 0),
@@ -706,8 +707,9 @@ impl TerminalState {
             GhosttyUiEvent::Clipboard(events) => {
                 for copy in events.take_clipboard() {
                     if copy
-                        .skipped_since
-                        .is_none_or(|since| self.held_the_clipboard_since(since))
+                        .copied_within
+                        .as_ref()
+                        .is_none_or(|copied| self.held_the_clipboard_since(copied))
                     {
                         self.deliver_clipboard_text(copy.text);
                     }
@@ -763,9 +765,13 @@ impl TerminalState {
         }
     }
 
-    fn held_the_clipboard_since(&self, moment: Instant) -> bool {
-        self.focused_since.is_some_and(|since| since <= moment)
-            && crate::user_clipboard::untouched_since(moment)
+    fn held_the_clipboard_since(&self, copied: &std::ops::RangeInclusive<Instant>) -> bool {
+        let (earliest, latest) = (*copied.start(), *copied.end());
+        crate::user_clipboard::untouched_since(earliest)
+            && self.focused_since.is_some_and(|since| {
+                since <= earliest
+                    || (since <= latest && crate::user_clipboard::surely_unchanged_since(earliest))
+            })
     }
 
     fn deliver_clipboard_text(&mut self, text: String) {
@@ -1021,6 +1027,7 @@ impl TerminalState {
     pub(super) fn set_terminal_focused(&mut self, focused: bool) {
         self.focused_since = focused.then(|| self.focused_since.unwrap_or_else(Instant::now));
         self.clipboard_gate.set_focused(focused);
+        crate::user_clipboard::look();
     }
 
     fn set_osc52_mode(&mut self, mode: Osc52Mode) {

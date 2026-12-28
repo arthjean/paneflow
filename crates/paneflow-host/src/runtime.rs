@@ -115,7 +115,7 @@ pub struct CompletedRecord {
 #[derive(Debug, Clone)]
 pub enum RuntimeNotice {
     SandboxFolderOpened(PathBuf),
-    ChildStarting,
+    ChildStarting(Option<paneflow_peer::StartBound>),
     ChildStarted(paneflow_peer::PaneLeader),
     Title(String, Option<crate::pane_facts::ProcessRef>),
     WorkingDirectory(String, Option<crate::pane_facts::ProcessRef>),
@@ -1526,7 +1526,9 @@ struct Started {
 }
 
 fn start_far(spec: &SpawnSpec, far: &Arc<crate::far::Far>, observer: &RuntimeObserver) -> Started {
-    observer(RuntimeNotice::ChildStarting);
+    observer(RuntimeNotice::ChildStarting(
+        paneflow_peer::StartBound::now(),
+    ));
     let started = Started {
         master: Box::new(crate::far::FarPty(Arc::clone(far))),
         child: Box::new(crate::far::FarChild(Arc::clone(far))),
@@ -1616,7 +1618,7 @@ fn start_child(
         std::thread::sleep(delay);
     }
     hold_at_test_gate(&spec.env, "PANEFLOW_TEST_SPAWN_GATE");
-    observer(RuntimeNotice::ChildStarting);
+    observer(RuntimeNotice::ChildStarting(start_bound(&spec.env)));
     hold_at_test_gate(&spec.env, "PANEFLOW_TEST_CHILD_START_GATE");
     let crate::peer::PaneStart {
         child,
@@ -3698,6 +3700,19 @@ fn test_delay(env: &BTreeMap<String, String>, name: &str) -> Option<Duration> {
 #[cfg(not(debug_assertions))]
 fn test_delay(_env: &BTreeMap<String, String>, _name: &str) -> Option<Duration> {
     None
+}
+
+#[cfg(debug_assertions)]
+fn start_bound(env: &BTreeMap<String, String>) -> Option<paneflow_peer::StartBound> {
+    if env.contains_key("PANEFLOW_TEST_CHILD_START_UNDATED") {
+        return None;
+    }
+    paneflow_peer::StartBound::now()
+}
+
+#[cfg(not(debug_assertions))]
+fn start_bound(_env: &BTreeMap<String, String>) -> Option<paneflow_peer::StartBound> {
+    paneflow_peer::StartBound::now()
 }
 
 #[cfg(debug_assertions)]

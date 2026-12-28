@@ -25,7 +25,9 @@ use parking_lot::RwLock;
 use paneflow_host::{HostClient, HostClientError, InputOrigin};
 
 use super::clipboard_gate::ClipboardGate;
-use super::host_link::{CheckpointPayload, HostAttachment, HostLinkEnd, HostLinkState};
+use super::host_link::{
+    CheckpointPayload, HostAttachment, HostLinkEnd, HostLinkEndKind, HostLinkState,
+};
 use super::marks::{CommandMark, Osc133Scanner, RawMark, SharedMarkRing};
 use super::pty_session::SelectionCopy;
 use super::scroll_motion::ScrollRefusal;

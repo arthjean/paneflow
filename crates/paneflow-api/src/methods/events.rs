@@ -263,7 +263,7 @@ logged_events! {
         "A program in a terminal reported its progress with OSC 9;4. Quick reports arrive as one event with the last of them, and one that repeats itself is sent every five seconds.",
         ProgressReport { state: ProgressState::Set, progress: Some(40), id: EXAMPLE_TS };
     TerminalExited(TerminalEnd) = "terminal.exited", Terminal, Session,
-        "The program in a terminal ended, or the server lost it.",
+        "The program in a terminal ended, or the server lost it. An end the server could not verify has lifecycle unverified, and a second event follows once the server knows it.",
         TerminalEnd { lifecycle: LifecycleStage::Exited, exit_code: Some(0), signal: None };
     TerminalStarted(TerminalStart) = "terminal.started", Terminal, Session,
         "A session runs for the first time. A window can name a session in the layout before it starts it: this event tells when to attach.",

@@ -125,6 +125,7 @@ struct Follower {
     signal: Arc<Signal>,
     newest_progress: Arc<Mutex<u64>>,
     last_copy: u64,
+    last_read_asked_at: Option<Instant>,
     unanswered_take: Option<String>,
 }
 
@@ -153,6 +154,7 @@ pub(super) fn follow_announcements(
         signal: Arc::clone(&signal),
         newest_progress: Arc::default(),
         last_copy: 0,
+        last_read_asked_at: None,
         unanswered_take: None,
     };
     let watch = follower.watch(&link);
@@ -301,6 +303,8 @@ impl Follower {
         let newest_before = *lock(&self.newest_progress);
         let asked_at = Instant::now();
         let told = self.ask(link, read_of(&self.session))?;
+        let answered_at = Instant::now();
+        let previous_read_asked_at = self.last_read_asked_at.replace(asked_at);
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
@@ -320,8 +324,11 @@ impl Follower {
             && copy.id > self.last_copy
         {
             self.last_copy = copy.id;
-            if let Some(copied_at) = since(copy.age_ms) {
-                queue_clipboard(&inner, copy.text, Some(copied_at));
+            let latest =
+                answered_at.checked_sub(Duration::from_millis(copy.age_ms.saturating_sub(1)));
+            let earliest = since(copy.age_ms).max(previous_read_asked_at);
+            if let (Some(earliest), Some(latest)) = (earliest, latest) {
+                queue_clipboard(&inner, copy.text, Some(earliest..=latest));
             }
         }
         if told.notifications.is_empty() {
@@ -356,6 +363,7 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(30);
     const LONGER_THAN_BETWEEN_TWO_COPIES: Duration = Duration::from_secs(1);
+    const LONGER_THAN_A_PROGRAM_TAKES_TO_COPY: Duration = Duration::from_secs(2);
     const LONGER_THAN_THE_OWNER_WAIT: Duration = Duration::from_secs(3);
 
     struct Announcer {
@@ -454,7 +462,15 @@ mod tests {
         ) {
             let (workspace, surface, session) =
                 (self.workspace, self.surface, self.session.clone());
+            let notified = Rc::new(RefCell::new(Vec::new()));
+            let heard = Rc::clone(&notified);
             let (view, cx) = cx.add_window_view(|_, cx| {
+                cx.subscribe_self(move |_, event: &TerminalEvent, _| {
+                    if let TerminalEvent::ProgramNotification { body, .. } = event {
+                        heard.borrow_mut().push(body.clone());
+                    }
+                })
+                .detach();
                 TerminalView::attach_existing(
                     workspace,
                     None,
@@ -463,16 +479,6 @@ mod tests {
                     Some((surface, link)),
                     cx,
                 )
-            });
-            let notified = Rc::new(RefCell::new(Vec::new()));
-            let heard = Rc::clone(&notified);
-            cx.update(|_, cx| {
-                cx.subscribe(&view, move |_, event: &TerminalEvent, _| {
-                    if let TerminalEvent::ProgramNotification { body, .. } = event {
-                        heard.borrow_mut().push(body.clone());
-                    }
-                })
-                .detach();
             });
             until("the window never attached", cx, |cx| {
                 view.read_with(cx, |view, _| {
@@ -487,14 +493,28 @@ mod tests {
         peer: paneflow_wire::Peer,
         reader: Mutex<RecvHalf>,
         writer: Mutex<SendHalf>,
+        slow: Arc<Slow>,
+    }
+
+    #[derive(Default)]
+    struct Slow {
+        sends: AtomicBool,
+        reads: AtomicBool,
     }
 
     impl RemoteStream for Tunnel {
         fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
-            lock(&self.reader).recv(buffer, Instant::now() + timeout)
+            let read = lock(&self.reader).recv(buffer, Instant::now() + timeout);
+            if self.slow.reads.load(Ordering::Acquire) && read.is_ok() {
+                std::thread::sleep(LONGER_THAN_A_PROGRAM_TAKES_TO_COPY);
+            }
+            read
         }
 
         fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+            if self.slow.sends.load(Ordering::Acquire) {
+                std::thread::sleep(LONGER_THAN_A_PROGRAM_TAKES_TO_COPY);
+            }
             lock(&self.writer).send_all(payload, timeout)
         }
 
@@ -504,7 +524,16 @@ mod tests {
     }
 
     fn cuttable_endpoint(server: &TestServer, cut: &Arc<AtomicBool>) -> paneflow_wire::Endpoint {
+        tunnel_endpoint(server, cut, &Arc::default())
+    }
+
+    fn tunnel_endpoint(
+        server: &TestServer,
+        cut: &Arc<AtomicBool>,
+        slow: &Arc<Slow>,
+    ) -> paneflow_wire::Endpoint {
         let (path, cut) = (server.endpoint.clone(), Arc::clone(cut));
+        let slow = Arc::clone(slow);
         paneflow_wire::Endpoint::remote("lab", move |timeout| {
             if cut.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::ConnectionRefused.into());
@@ -516,6 +545,7 @@ mod tests {
                 peer,
                 reader: Mutex::new(reader),
                 writer: Mutex::new(writer),
+                slow: Arc::clone(&slow),
             })
         })
         .unwrap()
@@ -794,6 +824,95 @@ mod tests {
         keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
         assert_eq!(clipboard(cx), "another app");
         view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_copy_made_right_after_the_focus_arrives_over_a_slow_link(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let slow = Arc::new(Slow::default());
+        let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
+        let (view, notified, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        announcer.announces("ready", "\x1b]9;ready\x07");
+        until("the pane never read its announcements", cx, |_| {
+            !notified.borrow().is_empty()
+        });
+        slow.sends.store(true, Ordering::Release);
+        focus(&view, cx);
+        announcer.announces("copy", "\x1b]52;c;Y29waWVk\x07");
+        until("the copy never came", cx, |cx| clipboard(cx) == "copied");
+        slow.sends.store(false, Ordering::Release);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_copy_made_before_the_focus_never_replaces_what_another_app_copied_since(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let slow = Arc::new(Slow::default());
+        let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
+        let (view, notified, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        slow.reads.store(true, Ordering::Release);
+        announcer.announces("older", "\x1b]52;c;Y29waWVk\x07\x1b]9;older\x07");
+        cx.update(|_, cx| crate::user_clipboard::copied_in_another_app(cx, "theirs"));
+        focus(&view, cx);
+        until("the answer never came", cx, |_| {
+            !notified.borrow().is_empty()
+        });
+        keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+        assert_eq!(clipboard(cx), "theirs");
+        slow.reads.store(false, Ordering::Release);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_pane_whose_program_left_another_behind_shows_the_exit_once_that_one_ends(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::terminal::host_link::{HostLinkEndKind, HostLinkState};
+
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let (view, _, cx) = announcer.window(cx);
+        let shown = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| match &view.terminal.host_link {
+                HostLinkState::Ended(end) => Some(end.kind.clone()),
+                _ => None,
+            })
+        };
+        let home = announcer.home.path();
+        let leaves_one = if cfg!(windows) {
+            std::fs::write(
+                home.join("waits.cmd"),
+                "@echo off\r\n:next\r\nif exist go exit\r\nping -n 1 127.0.0.1 >nul\r\ngoto next\r\n",
+            )
+            .unwrap();
+            "start /b cmd /c .\\waits.cmd & exit 3\r"
+        } else {
+            "(trap '' HUP; while [ ! -e go ]; do sleep 0.05; done) & exit 3\r"
+        };
+        announcer
+            .server
+            .host()
+            .input(&announcer.session, None, leaves_one.into())
+            .unwrap();
+        until("the pane never showed what is unresolved", cx, |cx| {
+            shown(cx) == Some(HostLinkEndKind::Unverified)
+        });
+        keep_running(cx, LONGER_THAN_BETWEEN_TWO_COPIES);
+        std::fs::write(home.join("go"), "").unwrap();
+        until("the pane never showed the exit", cx, |cx| {
+            shown(cx)
+                == Some(HostLinkEndKind::Exited {
+                    code: 3,
+                    signal: None,
+                })
+        });
         announcer.link.close();
     }
 

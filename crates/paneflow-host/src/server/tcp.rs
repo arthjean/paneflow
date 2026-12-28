@@ -1393,7 +1393,10 @@ mod tests {
             let ticket = Ticket::decode(answer["payload"]["ticket"].as_str().unwrap()).unwrap();
             DataStream::hello(endpoint(), TERMINAL_SUBPROTOCOL, ticket, patience)
         };
-        let slow = request(json!({"PANEFLOW_TEST_CHILD_START_GATE": gate}));
+        let slow = request(json!({
+            "PANEFLOW_TEST_CHILD_START_GATE": gate,
+            "PANEFLOW_TEST_CHILD_START_UNDATED": "1",
+        }));
         thread::scope(|scope| {
             let starting = scope.spawn(|| machine.host.create(slow));
             let deadline = Instant::now() + patience;

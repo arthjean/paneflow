@@ -25,6 +25,7 @@ mod membership;
 mod parentage;
 #[cfg(windows)]
 mod process_list;
+mod start_bound;
 mod start_time;
 mod tcp;
 #[cfg(windows)]
@@ -39,6 +40,7 @@ pub use membership::{Membership, PaneLeader, classify};
 pub use parentage::{Lifetime, ParentLink};
 #[cfg(windows)]
 pub use process_list::{WindowsProcessEntry, windows_processes};
+pub use start_bound::StartBound;
 #[cfg(unix)]
 pub use start_time::process_session;
 pub use start_time::{parent_process, process_start_time};

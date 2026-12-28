@@ -136,7 +136,7 @@ impl From<paneflow_peer::Membership> for Placement {
 
 enum LaunchChild {
     NotStarted,
-    Starting,
+    Starting(Option<paneflow_peer::StartBound>),
     Started(paneflow_peer::PaneLeader),
 }
 
@@ -144,7 +144,17 @@ impl LaunchChild {
     fn leader(&self) -> Option<&paneflow_peer::PaneLeader> {
         match self {
             Self::Started(leader) => Some(leader),
-            Self::NotStarted | Self::Starting => None,
+            Self::NotStarted | Self::Starting(_) => None,
+        }
+    }
+
+    fn may_have_started(&self, (pid, started_at): (u32, u64)) -> bool {
+        match self {
+            Self::NotStarted => false,
+            Self::Starting(bound) => bound
+                .as_ref()
+                .is_none_or(|bound| !bound.is_after(pid, started_at)),
+            Self::Started(_) => true,
         }
     }
 }
@@ -4683,7 +4693,8 @@ impl SessionHost {
         use paneflow_peer::Membership;
         let deadline = Instant::now() + patience;
         let mut sessions = self.lock_sessions();
-        let may_have_started_the_caller = launches_with_a_child(&sessions);
+        let may_have_started_the_caller =
+            launches_that_may_have_started(&sessions, (pid, started_at));
         loop {
             let mut leaders = leaders_of(&sessions);
             leaders.extend(
@@ -5396,10 +5407,10 @@ impl SessionHost {
                 return;
             }
             match notice {
-                RuntimeNotice::ChildStarting => {
+                RuntimeNotice::ChildStarting(bound) => {
                     #[cfg(test)]
                     host.barrier(Barrier::ChildNotStarted);
-                    host.record_launch_child(&manifest, generation, LaunchChild::Starting);
+                    host.record_launch_child(&manifest, generation, LaunchChild::Starting(bound));
                     #[cfg(test)]
                     host.barrier(Barrier::ChildStarting);
                     return;
@@ -5478,7 +5489,7 @@ impl SessionHost {
                         guard.lifecycle = SessionLifecycle::Unverified { reason };
                     }
                     RuntimeNotice::SandboxFolderOpened(_)
-                    | RuntimeNotice::ChildStarting
+                    | RuntimeNotice::ChildStarting(_)
                     | RuntimeNotice::ChildStarted(_)
                     | RuntimeNotice::Completed(_)
                     | RuntimeNotice::ProgramResume(_)
@@ -5848,9 +5859,12 @@ fn pending_launches(
         .filter_map(|record| record.launch.as_ref())
 }
 
-fn launches_with_a_child(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<OperationId> {
+fn launches_that_may_have_started(
+    sessions: &BTreeMap<SessionId, SessionRecord>,
+    caller: (u32, u64),
+) -> Vec<OperationId> {
     pending_launches(sessions)
-        .filter(|launch| !matches!(launch.child, LaunchChild::NotStarted))
+        .filter(|launch| launch.child.may_have_started(caller))
         .map(|launch| launch.operation)
         .collect()
 }

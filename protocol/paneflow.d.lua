@@ -1299,7 +1299,7 @@ function buffer.unpack(b, offset, format) end
 ---@field title string Empty when the program gave none. The title and the body come from the program: show them as plain text
 ---@field type "terminal.desktop_notification"
 
----The program in a terminal ended, or the server lost it.
+---The program in a terminal ended, or the server lost it. An end the server could not verify has lifecycle unverified, and a second event follows once the server knows it.
 ---Example: `{ exit_code = 0, lifecycle = "exited", payload = { exit_code = 0, lifecycle = "exited" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.exited", workspace_id = 1 }`
 ---@class paneflow.event.terminal.exited: paneflow.event
 ---@field exit_code? integer Set when lifecycle is exited

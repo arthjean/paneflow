@@ -2,7 +2,7 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE,
@@ -12,23 +12,27 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT, PIPE_TYPE_BYTE,
 };
 
+const EVERY_WATCH: Duration = Duration::from_millis(1);
+const A_WATCHER_THAT_RUNS: Duration = Duration::from_secs(60);
+
 pub struct WatchedShare {
     name: String,
     visits: Arc<AtomicUsize>,
+    rounds: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WatchedShare {
     pub fn open() -> Self {
-        Self::watching(None)
+        Self::watching(None, EVERY_WATCH)
     }
 
     pub fn with_child(name: &str) -> Self {
-        Self::watching(Some(name))
+        Self::watching(Some(name), EVERY_WATCH)
     }
 
-    fn watching(child: Option<&str>) -> Self {
+    fn watching(child: Option<&str>, pause: Duration) -> Self {
         static OPENED: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
             "paneflow-share-{}-{}",
@@ -45,7 +49,9 @@ impl WatchedShare {
         let root = listen(&format!(r"\\.\pipe\{}", name.replace('/', r"\")));
         let visits = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
+        let rounds = Arc::new(AtomicUsize::new(0));
         let (seen, ended) = (Arc::clone(&visits), Arc::clone(&closed));
+        let watched = Arc::clone(&rounds);
         let watcher = std::thread::spawn(move || {
             while !ended.load(Ordering::Relaxed) {
                 for pipe in std::iter::once(&root).chain(child.as_ref()) {
@@ -54,12 +60,14 @@ impl WatchedShare {
                         unsafe { DisconnectNamedPipe(pipe.as_raw_handle()) };
                     }
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                watched.fetch_add(1, Ordering::Release);
+                std::thread::sleep(pause);
             }
         });
         Self {
             name,
             visits,
+            rounds,
             closed,
             watcher: Some(watcher),
         }
@@ -74,11 +82,21 @@ impl WatchedShare {
     }
 
     pub fn visits_during(&self, run: impl FnOnce()) -> usize {
-        std::thread::sleep(Duration::from_millis(50));
+        self.sees_every_visit_made_so_far();
         let before = self.visits();
         run();
-        std::thread::sleep(Duration::from_millis(50));
+        self.sees_every_visit_made_so_far();
         self.visits() - before
+    }
+
+    fn sees_every_visit_made_so_far(&self) {
+        std::thread::sleep(Duration::from_millis(50));
+        let one_begun_after_this = self.rounds.load(Ordering::Acquire) + 2;
+        let deadline = Instant::now() + A_WATCHER_THAT_RUNS;
+        while self.rounds.load(Ordering::Acquire) < one_begun_after_this {
+            assert!(Instant::now() < deadline, "the share is not watched");
+            std::thread::sleep(EVERY_WATCH);
+        }
     }
 
     pub fn this_computer_serves_it(&self) -> bool {
@@ -127,5 +145,19 @@ fn a_client_came_to(pipe: &OwnedHandle) -> bool {
     unsafe {
         ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) != 0
             || [ERROR_PIPE_CONNECTED, ERROR_NO_DATA].contains(&GetLastError())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_visit_counts_however_late_the_watcher_looks() {
+        let share = WatchedShare::watching(None, Duration::from_millis(500));
+        let visits = share.visits_during(|| {
+            std::fs::File::open(format!(r"\\.\pipe\{}", share.name)).unwrap();
+        });
+        assert_eq!(visits, 1);
     }
 }

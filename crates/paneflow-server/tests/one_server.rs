@@ -910,6 +910,30 @@ fn server_with_a_terminal_and_init(init_lua: Option<&str>) -> (tempfile::TempDir
     (home, server, session)
 }
 
+fn file_of(home: &Path, word: &str) -> PathBuf {
+    home.join(format!("{word}.written"))
+}
+
+fn into_its_file(home: &Path, word: &str) -> String {
+    format!(">\"{}\"", file_of(home, word).display())
+}
+
+fn command_writing(home: &Path, word: &str) -> String {
+    format!("echo {word}{}", into_its_file(home, word))
+}
+
+fn wait_until_written(home: &Path, word: &str, mut screen: impl FnMut() -> serde_json::Value) {
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::read_to_string(file_of(home, word)).map_or(true, |seen| seen.trim() != word) {
+        assert!(
+            Instant::now() < deadline,
+            "the terminal never ran the command that writes {word}: {}",
+            screen()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn with_no_window_open_the_server_writes_text_and_keystrokes_to_the_pty() {
     let (home, server, session) = server_with_a_terminal();
@@ -929,23 +953,11 @@ fn with_no_window_open_the_server_writes_text_and_keystrokes_to_the_pty() {
     );
     call(
         "surface.send_text",
-        json!({"session": session, "text": "", "submit": true}),
+        json!({"session": session, "text": into_its_file(home.path(), "pf-key"), "submit": true}),
     );
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let text = call("surface.read", json!({"session": session}))["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        if text.lines().any(|line| line.trim() == "pf-key") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the keystroke never reached the shell: {text}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_until_written(home.path(), "pf-key", || {
+        call("surface.read", json!({"session": session}))
+    });
     stop_server(server);
 }
 
@@ -1001,11 +1013,13 @@ fn a_lua_run_types_for_any_caller_and_performs_only_in_the_window_that_started_i
     let surface = surface_in_the_layout(&mut window, &session);
     let mut outside = control(home.path());
 
+    let typed = |word: String| command_writing(home.path(), &word);
+
     for origin in ["key", "palette"] {
         let claimed = outside
             .call(
                 "action.invoke",
-                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-outside-{origin}")},
+                json!({"name": "type_it", "args": {"surface_id": surface, "text": typed(format!("pf-outside-{origin}"))},
                        "ctx": {"origin": origin, "grant": "g-123"}}),
             )
             .expect("action.invoke answers");
@@ -1036,7 +1050,7 @@ fn a_lua_run_types_for_any_caller_and_performs_only_in_the_window_that_started_i
         let ran = window
             .call(
                 "action.invoke",
-                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-gesture-{origin}")},
+                json!({"name": "type_it", "args": {"surface_id": surface, "text": typed(format!("pf-gesture-{origin}"))},
                        "ctx": {"origin": origin}}),
             )
             .expect("action.invoke answers");
@@ -1047,28 +1061,18 @@ fn a_lua_run_types_for_any_caller_and_performs_only_in_the_window_that_started_i
             );
         }
     }
-    let deadline = Instant::now() + PATIENCE;
-    let text = loop {
-        let read = window
-            .call("surface.read", json!({"session": session}))
-            .expect("surface.read answers");
-        let text = read["payload"]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        if text.lines().any(|line| line.trim() == "pf-gesture-palette") {
-            break text;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the window's run never wrote: {text}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert!(
-        text.contains("pf-outside"),
-        "an outside run never wrote: {text}"
-    );
+    for word in [
+        "pf-outside-key",
+        "pf-outside-palette",
+        "pf-gesture-key",
+        "pf-gesture-palette",
+    ] {
+        wait_until_written(home.path(), word, || {
+            window
+                .call("surface.read", json!({"session": session}))
+                .expect("surface.read answers")
+        });
+    }
     window.set_timeout(Duration::from_millis(500));
     let quiet_until = Instant::now() + Duration::from_secs(2);
     while let (true, Ok(event)) = (Instant::now() < quiet_until, window.event()) {
@@ -1163,23 +1167,17 @@ impl DeferredRig {
         }
     }
 
-    fn text_once_written(&mut self, line: &str) -> String {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let read = self
-                .window
-                .call("surface.read", json!({"session": self.session}))
-                .expect("surface.read answers");
-            let text = read["payload"]["text"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            if text.lines().any(|seen| seen.trim() == line) {
-                return text;
-            }
-            assert!(Instant::now() < deadline, "{line} never landed: {text}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    fn typing(&self, word: &str) -> String {
+        command_writing(self.home.path(), word)
+    }
+
+    fn wait_until_written(&mut self, word: &str) {
+        let (window, session) = (&mut self.window, &self.session);
+        wait_until_written(self.home.path(), word, || {
+            window
+                .call("surface.read", json!({"session": session}))
+                .expect("surface.read answers")
+        });
     }
 
     fn stop(self) {
@@ -1197,18 +1195,19 @@ fn invoke_deferred(link: &mut Control, surface: u64, name: &str, text: &str) -> 
 }
 
 fn written_by_the_window_after(rig: &mut DeferredRig, refused: &str) {
-    let written = rig.invoke_from_window("defer_write", "echo pf-deferred-window");
+    let command = rig.typing("pf-deferred-window");
+    let written = rig.invoke_from_window("defer_write", &command);
     assert_eq!(written["payload"]["result"]["done"], true, "{written}");
-    let text = rig.text_once_written("pf-deferred-window");
-    assert!(!text.contains(refused), "{text}");
+    rig.wait_until_written("pf-deferred-window");
+    assert!(!file_of(rig.home.path(), refused).exists(), "{refused} ran");
 }
 
 #[test]
 fn a_deferred_write_of_a_run_an_outside_caller_started_still_writes() {
     let mut rig = DeferredRig::start();
-    let deferred = rig.invoke_from_outside("defer_write", "echo pf-deferred-outside");
+    let deferred = rig.invoke_from_outside("defer_write", &rig.typing("pf-deferred-outside"));
     assert_eq!(deferred["payload"]["result"]["done"], true, "{deferred}");
-    rig.text_once_written("pf-deferred-outside");
+    rig.wait_until_written("pf-deferred-outside");
     rig.stop();
 }
 
@@ -1222,7 +1221,8 @@ fn a_deferred_write_of_a_live_window_run_still_writes() {
 #[test]
 fn a_deferred_write_that_fires_after_its_run_ended_does_not_write() {
     let mut rig = DeferredRig::start();
-    let started = rig.invoke_from_window("write_later", "echo pf-deferred-late");
+    let command = rig.typing("pf-deferred-late");
+    let started = rig.invoke_from_window("write_later", &command);
     assert_eq!(started["payload"]["result"]["started"], true, "{started}");
     let late = rig.outcome_of("late_outcome");
     assert_eq!(late["payload"]["result"]["done"], false, "{late}");
@@ -1233,11 +1233,12 @@ fn a_deferred_write_that_fires_after_its_run_ended_does_not_write() {
 #[test]
 fn an_init_timer_no_run_started_writes_as_any_local_program_does() {
     let mut rig = DeferredRig::start();
-    let handed = rig.invoke_from_window("hand_to_init_timer", "echo pf-deferred-init");
+    let command = rig.typing("pf-deferred-init");
+    let handed = rig.invoke_from_window("hand_to_init_timer", &command);
     assert_eq!(handed["payload"]["result"]["started"], true, "{handed}");
     let booted = rig.outcome_of("init_timer_outcome");
     assert_eq!(booted["payload"]["result"]["done"], true, "{booted}");
-    rig.text_once_written("pf-deferred-init");
+    rig.wait_until_written("pf-deferred-init");
     rig.stop();
 }
 

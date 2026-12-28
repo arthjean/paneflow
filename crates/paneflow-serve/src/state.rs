@@ -106,6 +106,7 @@ pub struct TerminalFacts {
     pub bell_at_ms: Option<u64>,
     pub bell_known: bool,
     pub running: bool,
+    unverified: bool,
     title_owner: Option<ProcessRef>,
     signals: TerminalSignals,
     foreground_changes: u64,
@@ -124,6 +125,7 @@ impl TerminalFacts {
             bell_at_ms: None,
             bell_known: false,
             running: manifest.lifecycle.is_running(),
+            unverified: is_unverified(&manifest.lifecycle),
             title_owner: manifest.facts.title_owner.clone(),
             signals: TerminalSignals::default(),
             foreground_changes: 0,
@@ -151,6 +153,9 @@ impl TerminalFacts {
                 || held.is_some_and(|facts| facts.running),
                 SessionLifecycle::is_running,
             ),
+            unverified: lifecycle
+                .as_ref()
+                .map_or_else(|| held.is_some_and(|facts| facts.unverified), is_unverified),
             title_owner: serde_json::from_value(raw["facts"]["title_owner"].clone()).ok(),
             signals: serde_json::from_value(raw["terminal"].clone()).unwrap_or_default(),
             foreground_changes: held.map_or(0, |facts| facts.foreground_changes),
@@ -176,6 +181,10 @@ impl StateEvent {
     pub const fn kind(&self) -> &'static str {
         self.data.kind()
     }
+}
+
+fn is_unverified(lifecycle: &SessionLifecycle) -> bool {
+    matches!(lifecycle, SessionLifecycle::Unverified { .. })
 }
 
 fn terminal_events(
@@ -212,8 +221,9 @@ fn terminal_events(
     {
         events.push(EventData::TerminalBell(TerminalBellRung { bell_at_ms }));
     }
-    if before.running
-        && !after.running
+    let just_ended = before.running && !after.running;
+    let end_just_known = before.unverified && !after.unverified && !after.running;
+    if (just_ended || end_just_known)
         && let Some(lifecycle) = lifecycle
     {
         let (exit_code, signal) = match lifecycle {
@@ -2915,6 +2925,36 @@ mod tests {
             row["bell_at_ms"] = json!(bell);
         }
         row
+    }
+
+    #[test]
+    fn an_end_the_server_could_not_verify_is_announced_again_once_it_is_known() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[shell_row(&session, "/a", "sh", None)]);
+        let mut told_at = |lifecycle: SessionLifecycle| {
+            let mut row = exited(shell_row(&session, "/a", "sh", None));
+            row["lifecycle"] = json!(lifecycle);
+            state.apply_core_session(&row);
+            state
+                .drain_events()
+                .into_iter()
+                .filter(|event| event.kind() == TERMINAL_EXITED)
+                .map(|event| event.data.fields()["lifecycle"].clone())
+                .collect::<Vec<_>>()
+        };
+        let unverified = || SessionLifecycle::Unverified {
+            reason: "1 descendant process(es) remain unresolved".into(),
+        };
+        let exited = || SessionLifecycle::Exited {
+            code: 3,
+            signal: None,
+        };
+        assert_eq!(told_at(unverified()), ["unverified"]);
+        assert!(told_at(unverified()).is_empty());
+        assert_eq!(told_at(exited()), ["exited"]);
+        assert!(told_at(exited()).is_empty());
     }
 
     #[test]

@@ -1918,10 +1918,16 @@ mod tests {
             .manifest
             .session;
         let slow = request(
-            [(
-                "PANEFLOW_TEST_CHILD_START_GATE".to_string(),
-                gate.display().to_string(),
-            )]
+            [
+                (
+                    "PANEFLOW_TEST_CHILD_START_GATE".to_string(),
+                    gate.display().to_string(),
+                ),
+                (
+                    "PANEFLOW_TEST_CHILD_START_UNDATED".to_string(),
+                    "1".to_string(),
+                ),
+            ]
             .into(),
         );
         let Opened::Welcome(mut control) =

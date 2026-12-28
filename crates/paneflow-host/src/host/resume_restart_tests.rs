@@ -1446,6 +1446,7 @@ fn a_program_that_may_have_started_before_the_server_stopped_is_not_run_twice() 
     };
     let announced = resumed_after_a_stop_during_a_restart(
         |host, session| {
+            crate::resume_launch::remove_handoffs_except(&host.session_data_dir(session), None);
             let attempt = host.inspect(session).unwrap().resume_attempt.unwrap();
             host.resume_attempt(
                 session,
@@ -1746,7 +1747,7 @@ fn fill_every_launch_slot(host: &SessionHost) -> Vec<SessionId> {
                 cancelled: None,
                 fallback_owner: None,
                 early_start: None,
-                child: LaunchChild::Starting,
+                child: LaunchChild::Starting(None),
                 replaced_leader: None,
                 late_restore: false,
                 replaces_restore: false,

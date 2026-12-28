@@ -2,18 +2,20 @@ use super::*;
 
 use std::sync::Weak;
 
+use paneflow_api::methods::events::{SURFACE_EVENT, TERMINAL_EXITED};
 use paneflow_api::methods::host::{ClientKeysParams, KeyInCall, MAX_KEYS_PER_CALL};
 use paneflow_host::client::ServerClock;
 use paneflow_host::data_stream::{
     self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
 };
-use paneflow_wire::link::{Link, Watch};
+use paneflow_wire::link::{Link, News, Watch};
 
 use crate::terminal::host_link::HostStream;
 
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
+const VERDICT_STOP_CHECK: Duration = Duration::from_millis(250);
 const ACCESS_QUESTION_INTERVAL: Duration = Duration::from_secs(5);
 const CONTROL_REQUEST_SLOTS: usize = 64;
 const TYPED_KEY_SLOTS: usize = 512;
@@ -2805,7 +2807,54 @@ fn finish_after_close(
     mailbox: &RuntimeMailbox,
 ) {
     let end = settled_end(attachment, link).unwrap_or_else(HostLinkEnd::missing);
-    finish_host_link(link, mailbox, end);
+    finish_and_follow_the_verdict(attachment, link, mailbox, end);
+}
+
+fn finish_and_follow_the_verdict(
+    attachment: &HostAttachment,
+    link: &HostLinkShared,
+    mailbox: &RuntimeMailbox,
+    mut end: HostLinkEnd,
+) {
+    finish_host_link(link, mailbox, end.clone());
+    while end.kind == HostLinkEndKind::Unverified && !link.stopped() {
+        let Ok(control) = attachment.route.link() else {
+            std::thread::sleep(VERDICT_STOP_CHECK);
+            continue;
+        };
+        let (told, news) = std::sync::mpsc::channel();
+        let _watch = control.watch_with(
+            SURFACE_EVENT,
+            "session",
+            serde_json::json!(attachment.session.as_str()),
+            move |news| {
+                let may_settle = match news {
+                    News::Event(event) => event["type"] == TERMINAL_EXITED,
+                    News::Connected => true,
+                    News::Lost => false,
+                };
+                if may_settle {
+                    let _ = told.send(());
+                }
+            },
+        );
+        let mut asks = true;
+        while end.kind == HostLinkEndKind::Unverified && !link.stopped() && !control.is_closed() {
+            let later = asks
+                .then(|| attachment.route.client(&attachment.hello).ok())
+                .flatten()
+                .and_then(|mut client| end_from_host(&mut client, attachment))
+                .filter(|later| *later != end && later.kind != HostLinkEndKind::AttachRefused);
+            if let Some(later) = later {
+                end = later;
+                finish_host_link(link, mailbox, end.clone());
+            }
+            asks = news.recv_timeout(VERDICT_STOP_CHECK).is_ok();
+        }
+        if control.is_closed() {
+            std::thread::sleep(VERDICT_STOP_CHECK);
+        }
+    }
 }
 
 fn end_resumable_stream(attachment: &HostAttachment, token: data_stream::Token, count: u64) {
@@ -2945,7 +2994,7 @@ fn reopen_host_stream(
                 continue;
             };
             if inspected.is_none() {
-                finish_host_link(link, mailbox, end);
+                finish_and_follow_the_verdict(attachment, link, mailbox, end);
                 return None;
             }
             Some(end)
