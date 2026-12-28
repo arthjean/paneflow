@@ -74,6 +74,7 @@ impl DisplayTerminal {
     }
 
     pub fn set_scrollback_max_bytes(&mut self, bytes: Option<usize>) -> Result<()> {
+        self.history_room = None;
         self.invalidate_search_rail();
         let limit = bytes.unwrap_or(usize::MAX);
         let result = unsafe {
@@ -88,6 +89,9 @@ impl DisplayTerminal {
     }
 
     pub fn scrollback_max_bytes(&self) -> Result<Option<usize>> {
+        if let Some(room) = &self.history_room {
+            return Ok(Some(room.configured_bytes()));
+        }
         let mut limit = 0usize;
         let result = unsafe {
             sys::ghostty_terminal_get(

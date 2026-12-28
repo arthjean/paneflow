@@ -697,21 +697,83 @@ fn a_wide_terminal_with_a_full_history_sleeps_and_wakes_whole() {
     }
 }
 
+fn lines_with_links(lines: usize, links: usize) -> Vec<u8> {
+    (0..lines)
+        .map(|line| {
+            let links: String = (0..links)
+                .map(|link| format!("\x1b]8;;http://a/{line}/{link}\x07ab\x1b]8;;\x07 "))
+                .collect();
+            format!("{links}\r\n")
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
 #[test]
-fn a_history_that_would_come_back_shorter_never_sleeps() {
+fn a_full_history_with_links_on_every_line_sleeps_and_wakes_whole() {
     let (_home, room) = room();
-    let mut session = sleeper(&room);
-    for line in 0..10_020 {
-        let links: String = (0..25)
-            .map(|link| format!("\x1b]8;;http://a/{line}/{link}\x07ab\x1b]8;;\x07 "))
-            .collect();
-        session.feed(format!("{links}\r\n").as_bytes());
+    for (cols, links) in [(120, 3), (160, 1), (200, 2), (300, 3), (100, 25)] {
+        let wide = |spec: &mut SpawnSpec| spec.cols = cols;
+        let (mut slept, mut awake) = (sleeper_as(&room, wide), sleeper_as(&room, wide));
+        for session in [&mut slept, &mut awake] {
+            session.feed(&lines_with_links(10_020, links));
+        }
+        let text = full_text(&mut slept);
+        let what = format!("{cols} columns, {links} links");
+        assert!(try_to_sleep(&mut slept), "{what}");
+        assert!(full_text(&mut slept) == text, "{what}");
+        assert_same(&mut slept, &mut awake, &what);
     }
-    let text = full_text(&mut session);
-    assert!(!try_to_sleep(&mut session));
-    assert!(session.terminal.is_some());
-    until_empty(&room);
-    assert!(full_text(&mut session) == text);
+}
+
+#[test]
+fn naps_between_lines_with_links_and_a_wider_window_lose_no_line() {
+    let (_home, room) = room();
+    let wide = |spec: &mut SpawnSpec| spec.cols = 160;
+    let (mut slept, mut awake) = (sleeper_as(&room, wide), sleeper_as(&room, wide));
+    for session in [&mut slept, &mut awake] {
+        session.feed(&lines_with_links(12_000, 3));
+    }
+    let assert_no_line_lost = |slept: &mut Session, awake: &mut Session, what: &str| {
+        let (kept, expected) = (
+            full_text(slept).lines().count(),
+            full_text(awake).lines().count(),
+        );
+        assert!(
+            kept + 300 >= expected,
+            "{what}: {kept} lines against {expected}"
+        );
+    };
+    for nap in 0..30 {
+        assert!(try_to_sleep(&mut slept), "nap {nap}");
+        for session in [&mut slept, &mut awake] {
+            session.feed(&lines_with_links(150, 3));
+        }
+        assert_no_line_lost(&mut slept, &mut awake, &format!("nap {nap}"));
+    }
+    assert!(try_to_sleep(&mut slept));
+    for session in [&mut slept, &mut awake] {
+        session.wake();
+        let size = window_size(240, 30, session.cell).unwrap();
+        session.terminal.as_mut().unwrap().resize(size).unwrap();
+        session.cols = 240;
+    }
+    assert_no_line_lost(&mut slept, &mut awake, "a wider window");
+}
+
+#[test]
+fn an_attempt_to_sleep_keeps_every_line_of_a_terminal_over_its_limit() {
+    let (_home, room) = room();
+    for cols in [120, 160, 200, 240] {
+        let mut session = sleeper_as(&room, |spec| spec.cols = cols);
+        session.feed(&lines_with_links(10_020, 1));
+        for _ in 0..12 {
+            session.feed(&lines_with_links(20, 40));
+            let text = full_text(&mut session);
+            assert!(try_to_sleep(&mut session), "{cols} columns");
+            assert!(full_text(&mut session) == text, "{cols} columns");
+        }
+    }
 }
 
 #[test]

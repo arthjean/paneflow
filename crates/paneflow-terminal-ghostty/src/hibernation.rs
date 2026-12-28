@@ -6,10 +6,14 @@ use paneflow_libghostty_sys as sys;
 use crate::callbacks::{self, CallbackState};
 use crate::constructor::configure_safety_limits;
 use crate::engine::DisplayTerminal;
+use crate::history_room::{bytes_the_engine_allows, most_room};
 use crate::input_options::KeyEncoderOverrides;
 use crate::program_status::ProgramStatusRecords;
+use crate::snapshot_room::has_page_larger_than_smallest;
 use crate::snapshot_equality::hold_the_same;
-use crate::snapshot_fit::with_pages_no_larger_than_needed;
+use crate::snapshot_fit::{
+    announce_history_limit, announced_history_limit, with_pages_no_larger_than_needed,
+};
 use crate::{
     ColorScheme, GhosttyError, ImageLimits, RecentRequests, Result, SnapshotDecoder, WindowSize,
 };
@@ -54,6 +58,8 @@ pub struct WakeSettings {
     color_scheme: ColorScheme,
     limits: EngineLimits,
     scrollback_max_bytes: usize,
+    has_history_room: bool,
+    most_bytes_once_woken: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,13 +122,46 @@ impl SleepingState {
         settings: &WakeSettings,
         configure: impl Fn(&mut DisplayTerminal) -> Result<()>,
     ) -> std::result::Result<Self, SleepRefusal> {
-        if self.comes_back_whole(settings, &configure) {
-            return Ok(self);
-        }
-        with_pages_no_larger_than_needed(&self.copy)
-            .map(|copy| Self { copy, ..self })
-            .filter(|fitted| fitted.comes_back_whole(settings, &configure))
+        let configured = settings.scrollback_max_bytes;
+        let allowed =
+            bytes_the_engine_allows(configured, settings.size.cols, settings.size.rows);
+        let needs_room = settings.has_history_room
+            || has_page_larger_than_smallest(&self.copy).unwrap_or(true);
+        let room = if needs_room { most_room(allowed) } else { configured };
+        let whole_if_it_needs = |copy: &Self, most: usize, room: usize| {
+            copy.bytes_once_woken(settings)
+                .filter(|needed| *needed <= most)
+                .and_then(|_| copy.back_whole_within(room, settings, &configure))
+        };
+        let most = settings.most_bytes_once_woken;
+        whole_if_it_needs(&self, allowed.min(most), room)
+            .or_else(|| {
+                let fitted = Self {
+                    copy: with_pages_no_larger_than_needed(&self.copy)?,
+                    continuation: self.continuation.clone(),
+                };
+                whole_if_it_needs(&fitted, most, most_room(allowed))
+            })
+            .or_else(|| whole_if_it_needs(&self, most, most_room(allowed)))
             .ok_or(SleepRefusal::CopyIsNotFaithful)
+    }
+
+    fn back_whole_within(
+        &self,
+        bytes: usize,
+        settings: &WakeSettings,
+        configure: impl FnOnce(&mut DisplayTerminal) -> Result<()>,
+    ) -> Option<Self> {
+        let mut copy = self.clone();
+        announce_history_limit(&mut copy.copy, Some(bytes))?;
+        copy.comes_back_whole(settings, configure).then_some(copy)
+    }
+
+    fn bytes_once_woken(&self, settings: &WakeSettings) -> Option<usize> {
+        let mut unlimited = self.clone();
+        announce_history_limit(&mut unlimited.copy, None)?;
+        let twin = unlimited.decode(settings, false).ok()?;
+        usize::try_from(twin.memory_usage().ok()?.primary_resident_bytes).ok()
     }
 
     fn comes_back_whole(
@@ -131,7 +170,7 @@ impl SleepingState {
         configure: impl FnOnce(&mut DisplayTerminal) -> Result<()>,
     ) -> bool {
         self.restore(settings, configure)
-            .and_then(|mut twin| twin.encode_whole_history())
+            .and_then(|twin| twin.encode_with_history_limit(announced_history_limit(&self.copy)))
             .is_ok_and(|copy_of_twin| hold_the_same(&copy_of_twin, &self.copy))
     }
 
@@ -155,9 +194,16 @@ impl SleepingState {
         settings: &WakeSettings,
         configure: impl FnOnce(&mut DisplayTerminal) -> Result<()>,
     ) -> Result<DisplayTerminal> {
-        let mut terminal = self.decode(settings)?;
+        let mut terminal = self.decode(settings, true)?;
         configure(&mut terminal)?;
-        terminal.set_scrollback_max_bytes(Some(settings.scrollback_max_bytes))?;
+        let configured = settings.scrollback_max_bytes;
+        match terminal.scrollback_max_bytes()? {
+            None => terminal.set_scrollback_max_bytes(Some(configured))?,
+            Some(limit) if limit == configured => {}
+            Some(_) => {
+                terminal.keep_room_for_woken_history(configured)?;
+            }
+        }
         terminal.write_continuation(self.continuation());
         Ok(terminal)
     }
@@ -176,13 +222,13 @@ impl SleepingState {
         .concat()
     }
 
-    fn decode(&self, settings: &WakeSettings) -> Result<DisplayTerminal> {
+    fn decode(&self, settings: &WakeSettings, compress_history: bool) -> Result<DisplayTerminal> {
         let limits = settings.limits;
         let at_ground = self.at_ground();
         let mut decoder = SnapshotDecoder::from_bytes(&at_ground)?;
         decoder.set_max_continuation_bytes(limits.continuation_max_bytes)?;
         decoder.set_retain_continuation(true)?;
-        decoder.set_compress_history(true)?;
+        decoder.set_compress_history(compress_history)?;
         decoder.set_image_limits(limits.images)?;
         let terminal = decoder.decode_untouched()?;
         let mut callbacks =
@@ -210,12 +256,12 @@ impl DisplayTerminal {
         None
     }
 
-    pub fn copy_to_sleep(&mut self) -> std::result::Result<SleepingState, SleepRefusal> {
+    pub fn copy_to_sleep(&self) -> std::result::Result<SleepingState, SleepRefusal> {
         if let Some(refusal) = self.sleep_refusal() {
             return Err(refusal);
         }
         let cannot = |_| SleepRefusal::CannotBeCopied;
-        let copy = self.encode_whole_history().map_err(cannot)?;
+        let copy = self.encode_with_history_limit(None).map_err(cannot)?;
         SleepingState::from_bytes(copy).map_err(cannot)
     }
 
@@ -225,15 +271,16 @@ impl DisplayTerminal {
             color_scheme: self.callbacks.color_scheme(),
             limits,
             scrollback_max_bytes,
+            has_history_room: self.history_room.is_some(),
+            most_bytes_once_woken: self.most_bytes_once_woken(scrollback_max_bytes),
         }
     }
 
-    fn encode_whole_history(&mut self) -> Result<Vec<u8>> {
-        let limit = self.scrollback_max_bytes()?;
-        self.set_scrollback_max_bytes(None)?;
-        let copy = self.encode_snapshot();
-        self.set_scrollback_max_bytes(limit)?;
-        copy
+    fn encode_with_history_limit(&self, bytes: Option<usize>) -> Result<Vec<u8>> {
+        let mut copy = self.encode_snapshot()?;
+        announce_history_limit(&mut copy, bytes)
+            .ok_or_else(|| GhosttyError::InvalidSnapshot("it has no terminal record".into()))?;
+        Ok(copy)
     }
 
     pub fn into_kept_facts(self) -> KeptFacts {

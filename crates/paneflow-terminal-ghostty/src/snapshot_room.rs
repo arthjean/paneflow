@@ -1,6 +1,7 @@
 use std::io::{self, ErrorKind, Read};
 
 use crate::limits::MAX_RESTORED_SCREEN_BYTES;
+use crate::snapshot_equality::Bytes;
 use crate::{GhosttyError, Result};
 
 const MAGIC_AND_VERSION: [u8; 10] = *b"GHOSTSNP\x01\x00";
@@ -32,6 +33,7 @@ const STYLE: u64 = 32;
 const HYPERLINK: u64 = 48;
 const MAX_HYPERLINKS: u64 = u16::MAX as u64 / HYPERLINK;
 const LINKED_CELLS_PER_HYPERLINK: u64 = 16;
+pub(crate) const SMALLEST_PAGE_BYTES: usize = 97 * 4 * 1024;
 const GRAPHEME_CHUNK: u64 = 16;
 const STRING_CHUNK: u64 = 32;
 const PADDING: u64 = 512;
@@ -70,6 +72,14 @@ impl PageCapacity {
     }
 
     fn bytes(self) -> u64 {
+        (self.grid_bytes() + self.table_bytes() + PADDING).next_multiple_of(OS_PAGE)
+    }
+
+    fn grid_bytes(self) -> u64 {
+        self.rows * (ROW + self.cols * CELL)
+    }
+
+    fn table_bytes(self) -> u64 {
         let cells = self.cols * self.rows;
         let hyperlinks = self.hyperlink_bytes / HYPERLINK;
         let linked_cells = if hyperlinks >= MAX_HYPERLINKS {
@@ -78,15 +88,12 @@ impl PageCapacity {
             hyperlinks * LINKED_CELLS_PER_HYPERLINK
         };
         let graphemes = self.grapheme_bytes.div_ceil(GRAPHEME_CHUNK);
-        let content = self.rows * ROW
-            + cells * CELL
-            + set(self.styles, STYLE)
+        set(self.styles, STYLE)
             + chunks(self.grapheme_bytes, GRAPHEME_CHUNK)
             + map(graphemes, 4 + 16)
             + chunks(self.string_bytes, STRING_CHUNK)
             + set(hyperlinks, HYPERLINK)
-            + map((linked_cells * 5).div_ceil(4), 4 + 2);
-        (content + PADDING).next_multiple_of(OS_PAGE)
+            + map((linked_cells * 5).div_ceil(4), 4 + 2)
     }
 
     fn reserved(self) -> u64 {
@@ -109,6 +116,23 @@ fn map(count: u64, entry: u64) -> u64 {
 fn chunks(bytes: u64, chunk: u64) -> u64 {
     let words = bytes.div_ceil(chunk).div_ceil(64);
     words * (8 + 64 * chunk)
+}
+
+pub(crate) fn most_rows_in_smallest_page(columns: u16) -> usize {
+    let row = ROW + CELL * u64::from(columns);
+    let room = SMALLEST_PAGE_BYTES as u64 - POOLED.table_bytes();
+    usize::try_from(room / row).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn has_page_larger_than_smallest(snapshot: &[u8]) -> Option<bool> {
+    let mut records = Bytes(snapshot.get(MAGIC_AND_VERSION.len()..)?);
+    while !records.0.is_empty() {
+        let (tag, payload) = records.record()?;
+        if tag == PAGE && PageCapacity::announced(payload.first_chunk()?).bytes() > POOLED.bytes() {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn empty_screens(header: &[u8; TERMINAL_HEADER_BYTES]) -> u64 {

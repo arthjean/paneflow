@@ -3,6 +3,9 @@ use crate::snapshot_equality::{Bytes, Page};
 const ENVELOPE_BYTES: usize = 10;
 const RECORD_HEADER_BYTES: usize = 10;
 const CHECKSUM: std::ops::Range<usize> = 6..RECORD_HEADER_BYTES;
+const TERMINAL_TAG: u16 = 1;
+const HISTORY_LIMIT: std::ops::Range<usize> = 87..95;
+const UNLIMITED: u64 = u64::MAX;
 const PAGE_TAG: u16 = 3;
 const STYLE_ROOM: usize = 8;
 const LINK_ROOM: usize = 10;
@@ -117,6 +120,31 @@ fn checksum(covered: [&[u8]; 2]) -> u32 {
     })
 }
 
+fn seal(header: &mut [u8], payload: &[u8]) {
+    let sum = checksum([&header[..CHECKSUM.start], payload]);
+    header[CHECKSUM].copy_from_slice(&sum.to_le_bytes());
+}
+
+pub(crate) fn announced_history_limit(snapshot: &[u8]) -> Option<usize> {
+    let (_, payload) = Bytes(snapshot.get(ENVELOPE_BYTES..)?).record()?;
+    let limit = u64::from_le_bytes(payload.get(HISTORY_LIMIT)?.try_into().ok()?);
+    usize::try_from(limit).ok().filter(|_| limit != UNLIMITED)
+}
+
+pub(crate) fn announce_history_limit(snapshot: &mut [u8], bytes: Option<usize>) -> Option<()> {
+    let limit = bytes.map_or(Some(UNLIMITED), |bytes| u64::try_from(bytes).ok())?;
+    let (tag, payload) = Bytes(snapshot.get(ENVELOPE_BYTES..)?).record()?;
+    let record_bytes = RECORD_HEADER_BYTES + payload.len();
+    if tag != TERMINAL_TAG || payload.len() < HISTORY_LIMIT.end {
+        return None;
+    }
+    let (header, payload) = snapshot[ENVELOPE_BYTES..ENVELOPE_BYTES + record_bytes]
+        .split_at_mut(RECORD_HEADER_BYTES);
+    payload[HISTORY_LIMIT].copy_from_slice(&limit.to_le_bytes());
+    seal(header, payload);
+    Some(())
+}
+
 pub(crate) fn with_pages_no_larger_than_needed(snapshot: &[u8]) -> Option<Vec<u8>> {
     let mut fitted = snapshot.to_vec();
     let mut at = ENVELOPE_BYTES;
@@ -128,8 +156,7 @@ pub(crate) fn with_pages_no_larger_than_needed(snapshot: &[u8]) -> Option<Vec<u8
         if tag == PAGE_TAG {
             let (header, payload) = fitted[at..end].split_at_mut(RECORD_HEADER_BYTES);
             fit_page(payload)?;
-            let sum = checksum([&header[..CHECKSUM.start], payload]);
-            header[CHECKSUM].copy_from_slice(&sum.to_le_bytes());
+            seal(header, payload);
         }
         at = end;
     }

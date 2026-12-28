@@ -1,4 +1,5 @@
 use super::*;
+use crate::snapshot_room::SMALLEST_PAGE_BYTES;
 use crate::{BackendEvent, TerminalAppearance};
 
 const SCROLLBACK: usize = 10_000;
@@ -36,13 +37,22 @@ fn settings(terminal: &DisplayTerminal) -> WakeSettings {
     terminal.wake_settings(LIMITS, SCROLLBACK * 1024)
 }
 
-fn nap(mut terminal: DisplayTerminal) -> DisplayTerminal {
-    let state = faithful_copy(&mut terminal).unwrap();
-    wake_from(terminal, state)
+fn nap(terminal: DisplayTerminal) -> DisplayTerminal {
+    nap_under(terminal, SCROLLBACK * 1024)
+}
+
+fn nap_under(terminal: DisplayTerminal, limit: usize) -> DisplayTerminal {
+    let settings = terminal.wake_settings(LIMITS, limit);
+    let state = terminal.copy_to_sleep().unwrap().checked(&settings, configure).unwrap();
+    let state = SleepingState::from_bytes(state.into_bytes()).unwrap();
+    state
+        .wake(terminal.into_kept_facts(), &settings, configure)
+        .map_err(|failed| failed.1)
+        .unwrap()
 }
 
 fn faithful_copy(
-    terminal: &mut DisplayTerminal,
+    terminal: &DisplayTerminal,
 ) -> std::result::Result<SleepingState, SleepRefusal> {
     let state = terminal.copy_to_sleep()?;
     state.checked(&settings(terminal), configure)
@@ -58,12 +68,8 @@ fn wake_from(terminal: DisplayTerminal, state: SleepingState) -> DisplayTerminal
         .unwrap()
 }
 
-fn unlimited(terminal: &mut DisplayTerminal) -> Vec<u8> {
-    let limit = terminal.scrollback_max_bytes().unwrap();
-    terminal.set_scrollback_max_bytes(None).unwrap();
-    let bytes = plain(terminal);
-    terminal.set_scrollback_max_bytes(limit).unwrap();
-    bytes
+fn unlimited(terminal: &DisplayTerminal) -> Vec<u8> {
+    terminal.encode_with_history_limit(None).unwrap()
 }
 
 fn long_fixture() -> Vec<u8> {
@@ -131,14 +137,14 @@ fn a_long_history_and_a_cut_sequence_come_back_whole_nap_after_nap() {
             terminal.drain_events();
         }
         let rows = slept.snapshot().unwrap().history_size;
-        let before = unlimited(&mut slept);
+        let before = unlimited(&slept);
         let mut slept = nap(slept);
-        let after = unlimited(&mut slept);
+        let after = unlimited(&slept);
         assert_eq!(slept.snapshot().unwrap().history_size, rows);
         let limit = slept.scrollback_max_bytes().unwrap();
         slept = nap(nap(slept));
         assert_eq!(slept.scrollback_max_bytes().unwrap(), limit, "no drift");
-        assert_eq!(difference(&before, &unlimited(&mut slept)), None);
+        assert_eq!(difference(&before, &unlimited(&slept)), None);
         assert_eq!(difference(&before, &after), None);
         assert!(slept.drain_events().is_empty(), "waking has no effect");
         awake.feed(tail).unwrap();
@@ -225,15 +231,15 @@ fn every_cut_of_the_corpus_goes_on_as_if_the_terminal_never_slept() {
             if slept.sleep_refusal().is_some() {
                 continue;
             }
-            let before = unlimited(&mut slept);
-            let mut slept = match faithful_copy(&mut slept) {
+            let before = unlimited(&slept);
+            let mut slept = match faithful_copy(&slept) {
                 Ok(state) => wake_from(slept, state),
                 Err(refusal) => {
                     refusals.push((index, at, refusal));
                     continue;
                 }
             };
-            if let Some(difference) = difference(&before, &unlimited(&mut slept)) {
+            if let Some(difference) = difference(&before, &unlimited(&slept)) {
                 losses.push(format!("stream {index} cut at {at}: {:?}: {difference}", String::from_utf8_lossy(&stream[..at])));
                 continue;
             }
@@ -534,7 +540,7 @@ fn a_terminal_whose_styles_and_links_are_numbered_with_gaps_still_sleeps() {
     program.extend_from_slice("\x1b[H\x1b[2J\x1b[3J kept é🦀e\u{301}".as_bytes());
     let (terminal, state) = copy_of(&program);
     let twin = state
-        .decode(&settings(&terminal))
+        .decode(&settings(&terminal), true)
         .unwrap()
         .encode_snapshot()
         .unwrap();
@@ -590,27 +596,251 @@ fn a_program_that_changes_the_width_by_itself_keeps_its_history() {
     }
 }
 
+fn lines_with_links(lines: usize, links: usize) -> Vec<u8> {
+    (0..lines)
+        .map(|line| {
+            let links: String = (0..links)
+                .map(|link| format!("\x1b]8;;http://a/{line}/{link}\x07ab\x1b]8;;\x07 "))
+                .collect();
+            format!("{links}\r\n")
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
 #[test]
-fn a_history_that_its_limit_would_cut_after_a_nap_keeps_the_terminal_awake() {
-    let mut terminal = fresh();
-    terminal
-        .resize(WindowSize::new(200, 30, CELL.0, CELL.1).unwrap())
-        .unwrap();
-    for line in 0..5_000 {
-        let links: String = (0..50)
-            .map(|link| format!("\x1b]8;;http://a/{line}/{link}\x07ab\x1b]8;;\x07 "))
-            .collect();
-        terminal.feed(format!("{links}\r\n").as_bytes()).unwrap();
-    }
-    terminal.drain_events();
-    let before = unlimited(&mut terminal);
+fn a_history_that_needs_more_room_after_a_nap_comes_back_whole() {
+    let terminal = filled(200, SCROLLBACK * 1024, &lines_with_links(5_000, 50));
+    let before = unlimited(&terminal);
     let rows = terminal.scrollback_rows().unwrap();
+    let slept = nap(nap(terminal));
+    assert_eq!(slept.scrollback_rows().unwrap(), rows);
+    assert_eq!(slept.scrollback_max_bytes().unwrap(), Some(SCROLLBACK * 1024));
+    assert!(hold_the_same(&before, &unlimited(&slept)));
+}
+
+#[test]
+fn a_history_that_needs_over_twice_its_limit_after_a_nap_keeps_the_terminal_awake() {
+    let terminal = filled(200, SCROLLBACK * 1024, &lines_with_links(5_000, 50));
+    let before = unlimited(&terminal);
+    let rows = terminal.scrollback_rows().unwrap();
+    let too_little = terminal.wake_settings(LIMITS, SCROLLBACK * 1024 / 2);
     assert_eq!(
-        faithful_copy(&mut terminal).err(),
+        terminal.copy_to_sleep().unwrap().checked(&too_little, configure).err(),
         Some(SleepRefusal::CopyIsNotFaithful)
     );
     assert_eq!(terminal.scrollback_rows().unwrap(), rows);
-    assert!(unlimited(&mut terminal) == before);
+    assert!(unlimited(&terminal) == before);
+}
+
+fn page_bytes(terminal: &DisplayTerminal) -> usize {
+    let usage = terminal.memory_usage().unwrap();
+    assert_eq!(usage.primary_compressed_pages, 0);
+    usage.primary_resident_bytes.try_into().unwrap()
+}
+
+#[test]
+fn a_full_history_with_links_on_every_line_sleeps_and_comes_back_whole() {
+    let limit = SCROLLBACK * 1024 / 4;
+    for cols in (120..=300).step_by(20) {
+        for links in 1..=3 {
+            let what = format!("{cols} columns, {links} links");
+            let output = lines_with_links(4_000, links);
+            let full = || filled(cols, limit, &output);
+            let (mut awake, mut slept) = (full(), full());
+            let rows = slept.scrollback_rows().unwrap();
+            let before = unlimited(&slept);
+            for nap in ["first", "second"] {
+                let settings = slept.wake_settings(LIMITS, limit);
+                let state = slept.copy_to_sleep().unwrap().checked(&settings, configure);
+                assert_eq!(state.as_ref().err(), None, "{what}, {nap} nap");
+                let state = SleepingState::from_bytes(state.unwrap().into_bytes()).unwrap();
+                slept = state.wake(slept.into_kept_facts(), &settings, configure).unwrap();
+                assert_eq!(slept.scrollback_max_bytes().unwrap(), Some(limit), "{what}");
+                assert_eq!(slept.scrollback_rows().unwrap(), rows, "{what}, {nap} nap");
+                assert!(hold_the_same(&before, &unlimited(&slept)), "{what}, {nap} nap");
+            }
+            for terminal in [&mut awake, &mut slept] {
+                terminal.feed(&output).unwrap();
+                terminal.drain_events();
+            }
+            assert_no_line_lost(&slept, &awake, &what);
+        }
+    }
+}
+
+fn assert_no_line_lost(slept: &DisplayTerminal, awake: &DisplayTerminal, what: &str) {
+    let columns = awake.callbacks.size().cols;
+    let one_page = SMALLEST_PAGE_BYTES / (8 * usize::from(columns));
+    let (kept, expected) = (slept.scrollback_rows().unwrap(), awake.scrollback_rows().unwrap());
+    assert!(kept + one_page >= expected, "{what}: {kept} rows against {expected}");
+}
+
+fn assert_naps_lose_no_line(links: usize, lines_between_naps: usize) {
+    let limit = SCROLLBACK * 1024;
+    let output = lines_with_links(12_000, links);
+    let more = lines_with_links(lines_between_naps, links);
+    let (mut awake, mut slept) = (filled(160, limit, &output), filled(160, limit, &output));
+    for round in 0..100 {
+        slept = nap_under(slept, limit);
+        for terminal in [&mut awake, &mut slept] {
+            terminal.feed(&more).unwrap();
+            terminal.drain_events();
+        }
+        assert_no_line_lost(&slept, &awake, &format!("round {round}"));
+    }
+    for terminal in [&mut awake, &mut slept] {
+        terminal.feed(&output).unwrap();
+        terminal.drain_events();
+    }
+    assert_no_line_lost(&slept, &awake, "after more output");
+}
+
+#[test]
+fn a_hundred_naps_with_one_link_a_line_and_little_output_lose_no_line() {
+    assert_naps_lose_no_line(1, 5);
+}
+
+#[test]
+fn a_hundred_naps_with_one_link_a_line_lose_no_line() {
+    assert_naps_lose_no_line(1, 30);
+}
+
+#[test]
+fn a_hundred_naps_with_three_links_a_line_lose_no_line() {
+    assert_naps_lose_no_line(3, 30);
+}
+
+#[test]
+fn a_hundred_naps_with_three_links_a_line_and_much_output_lose_no_line() {
+    assert_naps_lose_no_line(3, 150);
+}
+
+#[test]
+fn a_window_widened_after_a_nap_loses_no_line() {
+    let limit = SCROLLBACK * 1024;
+    let output: String = (0..10_020)
+        .map(|line| {
+            let tail = "word ".repeat(line % 60);
+            format!("\x1b]8;;http://a/{line}\x07file{line}\x1b]8;;\x07 \x1b]8;;http://b/{line}\x07b\x1b]8;;\x07 {tail}\r\n")
+        })
+        .collect();
+    for (cols, wider) in [(100, 200), (120, 160), (120, 240)] {
+        let what = format!("{cols} to {wider} columns");
+        let full = || filled(cols, limit, output.as_bytes());
+        let (mut awake, mut slept) = (full(), nap_under(full(), limit));
+        for terminal in [&mut awake, &mut slept] {
+            terminal.resize(WindowSize::new(wider, 30, CELL.0, CELL.1).unwrap()).unwrap();
+        }
+        assert_eq!(slept.scrollback_rows().unwrap(), awake.scrollback_rows().unwrap(), "{what}");
+        for _ in 0..60 {
+            for terminal in [&mut awake, &mut slept] {
+                terminal.feed(&lines_with_links(50, 2)).unwrap();
+                terminal.drain_events();
+            }
+            assert_no_line_lost(&slept, &awake, &what);
+        }
+    }
+}
+
+#[test]
+fn a_small_history_of_plain_text_keeps_its_lines_nap_after_nap() {
+    let text = |lines: std::ops::Range<usize>| -> Vec<u8> {
+        lines.flat_map(|line| format!("plain {line}\r\n").into_bytes()).collect()
+    };
+    for (lines, cols, resizes) in [
+        (500, 120, false),
+        (500, 200, false),
+        (500, 120, true),
+        (1_000, 120, true),
+        (1_000, 200, true),
+    ] {
+        let limit = lines * 1024;
+        let full = || {
+            let size = WindowSize::new(cols, 30, CELL.0, CELL.1).unwrap();
+            let mut terminal =
+                DisplayTerminal::new(size, lines, TerminalAppearance::default()).unwrap();
+            configure(&mut terminal).unwrap();
+            terminal.set_scrollback_max_bytes(Some(limit)).unwrap();
+            terminal.feed(&text(0..lines + 2_000)).unwrap();
+            terminal.drain_events();
+            terminal
+        };
+        let (mut awake, mut slept) = (full(), full());
+        for round in 0..40 {
+            slept = nap_under(slept, limit);
+            let wider = if round % 16 < 8 { cols * 3 / 2 } else { cols };
+            let written = lines + 2_000 + round * 40;
+            for terminal in [&mut awake, &mut slept] {
+                if resizes && round % 8 == 7 {
+                    terminal.resize(WindowSize::new(wider, 30, CELL.0, CELL.1).unwrap()).unwrap();
+                }
+                terminal.feed(&text(written..written + 40)).unwrap();
+                terminal.drain_events();
+            }
+            let (kept, expected) = (slept.scrollback_rows().unwrap(), awake.scrollback_rows().unwrap());
+            assert!(kept * 10 >= expected * 9, "{lines} lines, {cols} columns, round {round}: {kept} rows against {expected}");
+        }
+    }
+}
+
+#[test]
+fn an_idle_terminal_that_is_only_looked_at_sleeps_again_each_time() {
+    let limit = SCROLLBACK * 1024;
+    for (cols, links) in [(120, 3), (160, 1), (160, 3), (300, 3)] {
+        let mut slept = nap_under(filled(cols, limit, &lines_with_links(12_000, links)), limit);
+        let before = unlimited(&slept);
+        let rows = slept.scrollback_rows().unwrap();
+        for look in 0..8 {
+            slept.snapshot().unwrap();
+            slept = nap_under(slept, limit);
+            assert_eq!(slept.scrollback_rows().unwrap(), rows, "look {look}");
+            assert!(hold_the_same(&before, &unlimited(&slept)), "look {look}");
+        }
+    }
+}
+
+#[test]
+fn a_history_woken_behind_another_screen_or_erased_gives_its_room_back() {
+    let limit = SCROLLBACK * 1024 / 4;
+    let mut output = lines_with_links(4_000, 3);
+    output.extend_from_slice(b"\x1b[?1049h");
+    for (name, end) in [("replaced", lines_with_links(4_000, 3)), ("erased", b"\x1b[3J".to_vec()), ("reset", b"\x1bc".to_vec())] {
+        let mut slept = nap_under(nap_under(filled(160, limit, &output), limit), limit);
+        let enforced = |terminal: &DisplayTerminal| announced_history_limit(&plain(terminal)).unwrap();
+        assert!(enforced(&slept) > limit, "{name}");
+        slept.feed(b"\x1b[?1049l").unwrap();
+        assert!(enforced(&slept) > limit, "{name}");
+        slept.feed(&end).unwrap();
+        if name == "replaced" {
+            let used = slept.memory_usage().unwrap().primary_virtual_bytes;
+            assert!(usize::try_from(used).unwrap() <= limit * 2, "{name}: {used}");
+        } else {
+            assert_eq!(enforced(&slept), limit, "{name}");
+        }
+        assert_eq!(slept.scrollback_max_bytes().unwrap(), Some(limit), "{name}");
+    }
+}
+
+#[test]
+fn an_attempt_to_sleep_removes_no_line_from_the_awake_terminal() {
+    let mut over_the_limit = 0;
+    for cols in (120..=300).step_by(20) {
+        for links in 1..=3 {
+            let limit = SCROLLBACK * 1024 / 4;
+            let mut terminal = filled(cols, limit, &lines_with_links(4_000, links));
+            for _ in 0..12 {
+                terminal.feed(&lines_with_links(20, 40)).unwrap();
+                over_the_limit += usize::from(page_bytes(&terminal) > limit);
+                let rows = terminal.scrollback_rows().unwrap();
+                let before = plain(&terminal);
+                terminal.copy_to_sleep().unwrap();
+                assert_eq!(terminal.scrollback_rows().unwrap(), rows, "{cols} columns, {links} links");
+                assert!(plain(&terminal) == before);
+            }
+        }
+    }
+    assert!(over_the_limit > 0);
 }
 
 #[test]
@@ -673,7 +903,7 @@ fn a_history_that_fills_its_limit_to_the_last_byte_sleeps_and_comes_back_whole()
         let settings = |terminal: &DisplayTerminal| terminal.wake_settings(LIMITS, limit);
         let (mut awake, mut slept) = (filled(cols, limit, &output), filled(cols, limit, &output));
         let rows = slept.scrollback_rows().unwrap();
-        let before = unlimited(&mut slept);
+        let before = unlimited(&slept);
         for nap in ["first", "second"] {
             let settings = settings(&slept);
             let state = slept.copy_to_sleep().unwrap().checked(&settings, configure);
@@ -682,7 +912,7 @@ fn a_history_that_fills_its_limit_to_the_last_byte_sleeps_and_comes_back_whole()
             slept = state.wake(slept.into_kept_facts(), &settings, configure).unwrap();
             assert_eq!(slept.scrollback_max_bytes().unwrap(), Some(limit));
             assert_eq!(slept.scrollback_rows().unwrap(), rows, "{cols} columns, {nap} nap");
-            assert!(hold_the_same(&before, &unlimited(&mut slept)), "{cols} columns, {nap} nap");
+            assert!(hold_the_same(&before, &unlimited(&slept)), "{cols} columns, {nap} nap");
         }
         for terminal in [&mut awake, &mut slept] {
             terminal.feed(&output).unwrap();
@@ -713,7 +943,7 @@ fn pages_no_larger_than_needed_still_hold_every_link_letter_and_color() {
         );
     }
     let without_limit = 1 << 30;
-    let mut terminal = filled(120, without_limit, output.as_bytes());
+    let terminal = filled(120, without_limit, output.as_bytes());
     let settings = terminal.wake_settings(LIMITS, without_limit);
     let state = terminal.copy_to_sleep().unwrap();
     let copy = with_pages_no_larger_than_needed(&state.copy).unwrap();
