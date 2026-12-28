@@ -266,7 +266,7 @@ impl PaneFlowApp {
             .flex_none()
             .flex()
             .flex_col()
-            .rounded(SIDEBAR_TAB_CORNER_RADIUS)
+            .rounded(rail_row_radius())
             .child(row)
     }
 

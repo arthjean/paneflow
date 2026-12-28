@@ -109,12 +109,8 @@ pub(super) fn sidebar_selected_fill(ui: crate::theme::ColorPalette) -> gpui::Hsl
     rgb.into()
 }
 
-pub(super) fn sidebar_focused_tab(ui: crate::theme::ColorPalette) -> gpui::Div {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(SIDEBAR_TAB_CORNER_RADIUS)
-        .bg(sidebar_selected_fill(ui))
+pub(super) fn sidebar_focused_tab(ui: crate::theme::ColorPalette) -> AnyElement {
+    crate::ui_primitives::squircle::squircle_fill(rail_row_radius(), sidebar_selected_fill(ui))
 }
 
 pub(super) fn with_sidebar_row_shape<T>(build: impl FnOnce() -> T) -> T {
@@ -169,6 +165,15 @@ pub(super) fn sidebar_row_trailing(
         .pl(px(SIDEBAR_TITLE_ROW_GAP * lead))
         .child(revealed)
         .children(lane_slot)
+}
+
+pub(super) fn sidebar_tab_title(
+    title: gpui::Div,
+    branch: Option<AnyElement>,
+    has_icon: bool,
+) -> gpui::Div {
+    sidebar_title_with_trailing(title, branch, SIDEBAR_BRANCH_GAP)
+        .when(has_icon, |line| line.relative().top(px(-1.)))
 }
 
 pub(super) fn sidebar_title_with_trailing(
@@ -1152,25 +1157,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focused_tab_paints_one_fill_with_eight_pixel_corners(cx: &mut TestAppContext) {
+    fn focused_tab_paints_one_squircle(cx: &mut TestAppContext) {
+        use crate::ui_primitives::squircle::{squircle_builds, squircle_builds_since};
         let (_view, cx) = cx.add_window_view(|_, _| FocusedTab);
         cx.simulate_resize(size(px(240.), px(64.)));
-        let (quads, scale) = cx.update(|window, cx| {
+        let start = squircle_builds();
+        cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
-            (window.painted_quads(), window.scale_factor())
         });
-        let fills: Vec<_> = quads
-            .iter()
-            .filter(|quad| {
-                quad.corner_radii.top_left.0 > 0.
-                    && quad.content_mask.bounds.top() == quad.bounds.top()
-            })
-            .collect();
-        assert_eq!(fills.len(), 1);
         assert_eq!(
-            fills[0].corner_radii,
-            gpui::Corners::all(gpui::ScaledPixels(8. * scale))
+            squircle_builds_since(start),
+            vec![gpui::Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                size(px(200.), px(32.))
+            )]
         );
     }
 

@@ -14,8 +14,8 @@ use crate::ui_primitives::animation_clock;
 use super::SIDEBAR_ROW_LINE_HEIGHT;
 
 pub(super) const FAN_MAX_TILES: usize = 6;
-pub(super) const FAN_TILE_WIDTH: f32 = 20.;
-pub(super) const FAN_TILE_HEIGHT: f32 = 16.;
+pub(super) const FAN_TILE_WIDTH: f32 = 24.;
+pub(super) const FAN_TILE_HEIGHT: f32 = SIDEBAR_ROW_LINE_HEIGHT;
 const FAN_DEPTH_SCALE: f32 = 0.9;
 const FAN_FIRST_STEP: f32 = 6.;
 const FAN_STEP_DECAY: f32 = 0.85;
@@ -496,6 +496,7 @@ impl FanShuffles {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FanStyle {
+    pub(super) compact: bool,
     pub(super) light: bool,
     pub(super) needs_input: Hsla,
     pub(super) errored: Hsla,
@@ -540,7 +541,10 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
             .collect();
         &unflagged
     };
-    let ordered = fan_order(panes);
+    let mut ordered = fan_order(panes);
+    if style.compact {
+        ordered.truncate(1);
+    }
     let slots = fan_slots(ordered.len());
     let reduce_motion = crate::ui_primitives::reduce_motion();
     let target = ordered
@@ -707,6 +711,7 @@ mod tests {
             working: None,
             dot_ring: gpui::black(),
             on_screen,
+            compact: false,
             flagged: true,
             animated: true,
             lifted: false,
@@ -746,6 +751,28 @@ mod tests {
         bool,
     ) {
         draw_fan_with(cx, panes, test_style(false), "sidebar-pane-fan-done-dot")
+    }
+
+    #[gpui::test]
+    fn compact_rows_keep_only_the_leading_alert_card(cx: &mut gpui::TestAppContext) {
+        let style = FanStyle {
+            compact: true,
+            ..test_style(false)
+        };
+        let (fan, dot, _) = draw_fan_with(
+            cx,
+            vec![
+                pane(true, false),
+                FanPane {
+                    key: 1,
+                    ..pane(false, true)
+                },
+            ],
+            style,
+            "sidebar-pane-fan-done-dot",
+        );
+        assert_eq!(fan.expect("compact icon").size.width, px(FAN_TILE_WIDTH));
+        assert!(dot.is_some());
     }
 
     #[gpui::test]
@@ -1136,8 +1163,8 @@ mod tests {
         assert_eq!(slots[0].left, 0.);
         assert_eq!(
             (slots[0].width, slots[0].height),
-            (20., 16.),
-            "the front tile uses the 20 by 16 tab icon card"
+            (24., 20.),
+            "the front tile fills the title line"
         );
         for pair in slots.windows(2) {
             let (front, back) = (pair[0], pair[1]);

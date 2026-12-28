@@ -1084,11 +1084,14 @@ fn pin_a_row_badges_done_blocked_and_error_and_a_muted_idle_row_shows_volume_x(
 }
 
 #[gpui::test]
-fn pin_a_row_shows_one_icon_the_program_of_its_focused_pane(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_a_row_shows_one_icon_the_program_of_its_focused_pane) {
+fn pin_a_row_stacks_the_program_icons_of_its_panes(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_row_stacks_the_program_icons_of_its_panes) {
         return;
     }
     let mut shown = Shown::mount(cx);
+    shown.draw();
+    let single = shown.cx.debug_bounds("sidebar-pane-fan").expect("one pane");
+    assert_eq!(single.size, gpui::size(px(24.), px(20.)));
     shown.split();
     shown.split();
     shown.draw();
@@ -1096,11 +1099,14 @@ fn pin_a_row_shows_one_icon_the_program_of_its_focused_pane(cx: &mut TestAppCont
         .cx
         .debug_bounds("sidebar-pane-fan")
         .expect("the row draws its icon");
-    assert!(
-        fan.size.width <= px(21.),
-        "three panes draw one icon, not a fan: {:?}",
-        fan.size.width
-    );
+    assert_eq!(fan.size.width, px(36.), "three overlapping cards");
+    assert_eq!(fan.size.height, single.size.height);
+    let title = shown
+        .cx
+        .debug_bounds("sidebar-tab-title")
+        .expect("visible tab title");
+    assert_eq!(title.center().y + px(1.), fan.center().y);
+    assert_eq!(title.left() - fan.right(), px(6.));
     let terminal = shown.terminal(0, 2);
     let program = |shown: &mut Shown<'_>| {
         let terminal = terminal.clone();

@@ -10,13 +10,20 @@ pub(crate) const EMPTY_TAB_TEXT: &str = crate::app::pane_palette::PALETTE_TAB_TI
 pub(crate) struct TabText {
     pub(crate) raw: String,
     pub(crate) shown: String,
+    pub(crate) directory_start: Option<usize>,
 }
 
 impl TabText {
-    pub(crate) fn of_raw(raw: String) -> Self {
+    fn from_label(label: crate::pane_text::PaneText) -> Self {
+        let raw = label.text;
+        let shown = pretty(&raw);
+        let directory_start = label.directory_start.filter(|&start| {
+            shown == raw && start > 0 && start < shown.len() && shown.is_char_boundary(start)
+        });
         Self {
-            shown: pretty(&raw),
             raw,
+            shown,
+            directory_start,
         }
     }
 
@@ -42,14 +49,14 @@ pub(crate) fn shown_pane(tab: &Tab, focused: Option<EntityId>) -> Option<Entity<
 }
 
 pub(crate) fn of(tab: &Tab, focused: Option<EntityId>, cx: &App) -> TabText {
-    let raw = match tab.name() {
-        Some(name) => name.to_string(),
+    let label = match tab.name() {
+        Some(name) => crate::pane_text::PaneText::plain(name),
         None => shown_pane(tab, focused).map_or_else(
-            || EMPTY_TAB_TEXT.to_string(),
-            |pane| pane.read(cx).window_title(cx),
+            || crate::pane_text::PaneText::plain(EMPTY_TAB_TEXT),
+            |pane| pane.read(cx).active_pane().text(cx),
         ),
     };
-    TabText::of_raw(raw)
+    TabText::from_label(label)
 }
 
 pub(crate) fn surface_row_text(tab: &Tab, surface_id: u64, cx: &App) -> Option<String> {
@@ -124,6 +131,28 @@ const PRETTY_NAMES: [(&str, &str); 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_generated_directory_in_an_unchanged_title_is_dimmed() {
+        use crate::pane_text::{PaneText, program_with_directory};
+        let tab = TabText::from_label(program_with_directory(
+            "pwsh.exe",
+            Some(r"C:\dev\café"),
+            None,
+        ));
+        assert_eq!(&tab.shown[tab.directory_start.unwrap()..], r"C:\dev\café");
+        assert_eq!(
+            TabText::from_label(PaneText::plain(&tab.shown)).directory_start,
+            None
+        );
+        let changed = TabText::from_label(program_with_directory(
+            "pwsh",
+            Some(r"C:\bin\cmd.exe"),
+            None,
+        ));
+        assert_eq!(changed.shown, "Command Prompt");
+        assert_eq!(changed.directory_start, None);
+    }
 
     #[test]
     fn tab_labels_prettify_console_titles_and_shell_names() {

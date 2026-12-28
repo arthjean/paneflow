@@ -1128,6 +1128,11 @@ pub(crate) fn single_line_label() -> Div {
 }
 
 pub(crate) fn highlight_matches(text: String, query: &str) -> gpui::StyledText {
+    let ranges = match_ranges(&text, query);
+    highlight_ranges(text, ranges)
+}
+
+pub(crate) fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     if !query.is_empty() {
         let mut normalized = String::new();
@@ -1150,23 +1155,26 @@ pub(crate) fn highlight_matches(text: String, query: &str) -> gpui::StyledText {
             }
         }
     }
-    highlight_ranges(text, ranges)
+    ranges
+}
+
+pub(crate) fn filter_match_style() -> gpui::HighlightStyle {
+    gpui::HighlightStyle {
+        color: Some(crate::app::constants::filter_match_color()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn highlight_ranges(
     text: String,
     ranges: Vec<std::ops::Range<usize>>,
 ) -> gpui::StyledText {
-    gpui::StyledText::new(text).with_highlights(ranges.into_iter().map(|range| {
-        (
-            range,
-            gpui::HighlightStyle {
-                color: Some(crate::app::constants::filter_match_color()),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..Default::default()
-            },
-        )
-    }))
+    gpui::StyledText::new(text).with_highlights(
+        ranges
+            .into_iter()
+            .map(|range| (range, filter_match_style())),
+    )
 }
 
 pub(crate) fn section_eyebrow(label: impl Into<SharedString>, ui: ColorPalette) -> Div {

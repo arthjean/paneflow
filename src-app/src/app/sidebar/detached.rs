@@ -458,13 +458,10 @@ impl PaneFlowApp {
                         ui,
                         close,
                     );
+                    let title = sidebar_tab_title(title, None, logo.is_some());
                     sidebar_title_row(
                         content_width,
-                        div().children(logo).child(sidebar_title_with_trailing(
-                            title,
-                            None::<AnyElement>,
-                            0.,
-                        )),
+                        div().children(logo).child(title),
                         div()
                             .flex_none()
                             .flex()

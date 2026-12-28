@@ -7,7 +7,6 @@ use gpui::{
 
 use super::*;
 use crate::SidebarWidthAnimation;
-use crate::ui_primitives::AnimatedHoverExt as _;
 use crate::ui_primitives::resize_edge::{
     ResizeEdge, ResizeEdgeBounce, ResizeSettle, resize_drag_sample,
 };
@@ -18,9 +17,6 @@ const SIDEBAR_MAIN_PANEL_FLOOR: f32 = 200.;
 const SIDEBAR_DETENT_REACH: f32 = 12.;
 const SIDEBAR_RESIZE_REACH: f32 = 8.;
 const SIDEBAR_RESIZE_COLLAPSED_REACH: f32 = 16.;
-const SIDEBAR_RESIZE_LINE_WIDTH: f32 = 2.;
-const SIDEBAR_RESIZE_COLLAPSED_LINE_WIDTH: f32 = 6.;
-const SIDEBAR_RESIZE_HOVER_SHADE: f32 = 0.33;
 const _: () = assert!(SIDEBAR_WIDTH - SIDEBAR_DETENT_REACH > SIDEBAR_MIN_WIDTH);
 
 type ResizeSidebar = Rc<dyn Fn(SidebarResizeInput, &mut Window, &mut App)>;
@@ -286,37 +282,15 @@ impl PaneFlowApp {
         top: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = crate::theme::active_palette();
         let on_resize = Self::sidebar_resizer(cx);
-        let dragging = self.sidebar_resize.dragging();
         let collapsed = self.sidebar_resize.collapsed();
-        let held = ui.accent_color;
-        let hovered =
-            crate::ui_primitives::lerp_color(held, gpui::black(), SIDEBAR_RESIZE_HOVER_SHADE);
-        let (band_left, band_width, line_width) = if collapsed {
+        let (band_left, band_width) = if collapsed {
             (
                 (seam - SIDEBAR_RESIZE_REACH).max(0.),
                 SIDEBAR_RESIZE_COLLAPSED_REACH + seam.min(SIDEBAR_RESIZE_REACH),
-                SIDEBAR_RESIZE_COLLAPSED_LINE_WIDTH,
             )
         } else {
-            (
-                seam - SIDEBAR_RESIZE_REACH,
-                2. * SIDEBAR_RESIZE_REACH,
-                SIDEBAR_RESIZE_LINE_WIDTH,
-            )
-        };
-        let line_left = seam - band_left - line_width / 2.;
-        let line = move |color: gpui::Hsla| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(line_left))
-                .w(px(line_width))
-                .bg(color)
-                .debug_selector(|| "sidebar-resize-rule".into())
-                .into_any_element()
+            (seam - SIDEBAR_RESIZE_REACH, 2. * SIDEBAR_RESIZE_REACH)
         };
         let band = div()
             .id("sidebar-resize")
@@ -339,27 +313,19 @@ impl PaneFlowApp {
             .aria_max_numeric_value(f64::from(self.sidebar_resize.ceiling()))
             .debug_selector(|| "sidebar-resize".into());
         let press = on_resize.clone();
-        let band = band
-            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                window.prevent_default();
-                let input = if event.click_count >= 2 {
-                    SidebarResizeInput::Reset
-                } else {
-                    SidebarResizeInput::Press(f32::from(event.position.x))
-                };
-                press(input, window, cx);
-            })
-            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                on_resize(SidebarResizeInput::Release, window, cx);
-            });
-        if dragging {
-            return band.child(line(held)).into_any_element();
-        }
-        band.animated_hover_element(move |element, delta| {
-            element.extend([line(with_alpha(hovered, hovered.a * delta))]);
+        band.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+            let input = if event.click_count >= 2 {
+                SidebarResizeInput::Reset
+            } else {
+                SidebarResizeInput::Press(f32::from(event.position.x))
+            };
+            press(input, window, cx);
         })
-        .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+            on_resize(SidebarResizeInput::Release, window, cx);
+        })
         .into_any_element()
     }
 

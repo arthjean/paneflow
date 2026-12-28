@@ -2,7 +2,30 @@ use super::*;
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
-use crate::ui_primitives::interface_style::{self, Shape};
+use crate::ui_primitives::interface_style;
+
+fn tab_title_highlights(
+    title: &crate::tab_text::TabText,
+    query: &str,
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    let mut highlights = Vec::new();
+    let mut directory = title.directory_start.unwrap_or(title.shown.len());
+    let dim = gpui::HighlightStyle {
+        fade_out: Some(0.4),
+        ..Default::default()
+    };
+    for range in crate::ui_primitives::match_ranges(&title.shown, query) {
+        if directory < range.start {
+            highlights.push((directory..range.start, dim));
+        }
+        directory = directory.max(range.end);
+        highlights.push((range, crate::ui_primitives::filter_match_style()));
+    }
+    if directory < title.shown.len() {
+        highlights.push((directory..title.shown.len(), dim));
+    }
+    highlights
+}
 
 pub(super) fn tab_row_status_slot_width() -> f32 {
     (SIDEBAR_LANE_GLYPH_SIZE + SIDEBAR_GLYPH_EDGE_SPACE)
@@ -99,23 +122,6 @@ impl PaneFlowApp {
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let style = match interface_style::shape() {
-            Shape::Rounded => Shape::Classic,
-            style => style,
-        };
-        interface_style::scoped(style, || {
-            self.build_tab_row(ws_idx, tab_idx, cursor, ui, cx)
-        })
-    }
-
-    fn build_tab_row(
-        &self,
-        ws_idx: usize,
-        tab_idx: usize,
-        cursor: bool,
-        ui: crate::theme::ColorPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
         let row_style = interface_style::shape();
         let ws = &self.workspaces[ws_idx];
         let ws_id = ws.id;
@@ -139,28 +145,32 @@ impl PaneFlowApp {
             .first()
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
         let notifications = self.cached_config.notifications;
-        let tab_state = if notifications.tab_activity_enabled() {
-            crate::pane_state::of_tab(tab, cx)
-        } else {
-            crate::pane_state::PaneState::Idle
-        };
-        let alert = match tab_state {
-            crate::pane_state::PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
-            crate::pane_state::PaneState::Error => Some(pane_fan::FanAlert::Errored),
-            crate::pane_state::PaneState::Done => Some(pane_fan::FanAlert::Finished),
-            crate::pane_state::PaneState::Working | crate::pane_state::PaneState::Idle => None,
-        };
-        let fan_panes: Vec<pane_fan::FanPane> = crate::tab_text::shown_pane(tab, focused_pane)
-            .map(|pane| pane_fan::FanPane {
-                key: pane.entity_id().as_u64(),
-                agent: pane.read(cx).active_terminal_opt().and_then(|terminal| {
+        let mut tab_state = crate::pane_state::PaneState::Idle;
+        let mut fan_panes = Vec::with_capacity(panes.len());
+        for pane in &panes {
+            let id = pane.entity_id();
+            let pane = pane.read(cx);
+            let state = if notifications.tab_activity_enabled() {
+                crate::pane_state::of_pane(pane, cx)
+            } else {
+                crate::pane_state::PaneState::Idle
+            };
+            tab_state = tab_state.max(state);
+            let alert = match state {
+                crate::pane_state::PaneState::Blocked => Some(pane_fan::FanAlert::NeedsInput),
+                crate::pane_state::PaneState::Error => Some(pane_fan::FanAlert::Errored),
+                crate::pane_state::PaneState::Done => Some(pane_fan::FanAlert::Finished),
+                crate::pane_state::PaneState::Working | crate::pane_state::PaneState::Idle => None,
+            };
+            fan_panes.push(pane_fan::FanPane {
+                key: id.as_u64(),
+                agent: pane.active_terminal_opt().and_then(|terminal| {
                     crate::pane_text::program_of_terminal(&terminal.read(cx).terminal)
                 }),
-                focused: true,
+                focused: focused_pane == Some(id),
                 alert,
-            })
-            .into_iter()
-            .collect();
+            });
+        }
         let light = ui.background.l > 0.5;
         let compact = sidebar_is_compact(self.sidebar_width());
         let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
@@ -170,6 +180,7 @@ impl PaneFlowApp {
                 tab_id,
                 &fan_panes,
                 pane_fan::FanStyle {
+                    compact,
                     light,
                     needs_input: crate::app::constants::status_blocked_color(),
                     errored: ui.danger_color,
@@ -201,26 +212,30 @@ impl PaneFlowApp {
             ui.text_muted_color
         };
         let tab_group = SharedString::from(format!("tab-row-group-{tab_id}"));
-        let title_el = if is_renaming {
-            self.inline_rename_field(ui)
-        } else {
-            let title_text = div()
-                .flex_initial()
-                .max_w_full()
-                .min_w_0()
-                .overflow_x_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
-                .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
-                .font_weight(FontWeight::NORMAL);
-            title_text
-                .text_color(text_color)
-                .group_hover(tab_group.clone(), move |style| {
-                    style.text_color(ui.text_color)
-                })
-                .child(self.sidebar_filter_label(title.clone(), cx))
-        };
+        let title_el =
+            if is_renaming {
+                self.inline_rename_field(ui)
+            } else {
+                let title_text = div()
+                    .debug_selector(|| "sidebar-tab-title".into())
+                    .flex_initial()
+                    .max_w_full()
+                    .min_w_0()
+                    .overflow_x_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
+                    .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
+                    .font_weight(FontWeight::NORMAL);
+                title_text
+                    .text_color(text_color)
+                    .group_hover(tab_group.clone(), move |style| {
+                        style.text_color(ui.text_color)
+                    })
+                    .child(gpui::StyledText::new(title.clone()).with_highlights(
+                        tab_title_highlights(&tab_text, &self.sidebar_filter_query(cx)),
+                    ))
+            };
 
         let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled() && !compact;
         let title_indent = SIDEBAR_FOLDER_SLOT_WIDTH + SIDEBAR_TITLE_ROW_GAP;
@@ -270,12 +285,13 @@ impl PaneFlowApp {
         } else {
             (None, tab_logo)
         };
+        let has_icon = tab_logo.is_some();
         let title_main = div()
             .when_some(tab_logo, |row, logo| row.child(logo))
             .child(if is_renaming {
                 titled
             } else {
-                sidebar_title_with_trailing(titled, branch, SIDEBAR_BRANCH_GAP)
+                sidebar_tab_title(titled, branch, has_icon)
             })
             .children(diffstat.map(|chip| div().flex_none().ml_auto().child(chip)));
 
@@ -453,7 +469,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .relative()
-            .rounded(SIDEBAR_TAB_CORNER_RADIUS)
+            .rounded(rail_row_radius())
             .gap(px(SIDEBAR_ROW_SPACING))
             .child(
                 div()
@@ -466,7 +482,7 @@ impl PaneFlowApp {
                     .animated_toggle(raised, move |card, lift| {
                         card.style().opacity(lift);
                         if lift > 0. {
-                            card.extend([sidebar_focused_tab(ui).into_any_element()]);
+                            card.extend([sidebar_focused_tab(ui)]);
                         }
                     })
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),
@@ -587,6 +603,31 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_inherits_sixty_percent_of_the_row_alpha_except_for_filter_hits() {
+        let text = r"paneflow C:\dev\paneflow";
+        let title = crate::tab_text::TabText {
+            raw: text.into(),
+            shown: text.into(),
+            directory_start: Some(9),
+        };
+        let highlights = tab_title_highlights(&title, "");
+        assert_eq!(highlights.len(), 1);
+        assert_eq!(highlights[0].0, 9..text.len());
+        let mut style = gpui::TextStyle::default();
+        style.color.a = 0.8;
+        assert!((style.highlight(highlights[0].1).color.a - 0.48).abs() < 1e-6);
+        let hits = tab_title_highlights(&title, "dev");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].0, 9..12);
+        assert_eq!(hits[1].0, 12..15);
+        assert_eq!(
+            hits[1].1.color,
+            Some(crate::app::constants::filter_match_color())
+        );
+        assert_eq!(hits[2].0, 15..text.len());
+    }
 
     fn show(diffstat: bool) -> paneflow_config::schema::SidebarShow {
         paneflow_config::schema::SidebarShow {
