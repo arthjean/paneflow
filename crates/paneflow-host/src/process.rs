@@ -1683,6 +1683,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_process_that_ended_is_gone_before_its_parent_collects_it() {
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "cat" })
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended = ProcessIdentity::capture(child.id());
+        assert_eq!(ended.verify(), ProcessVerdict::Live);
+        child.kill().unwrap();
+        let give_up = Instant::now() + std::time::Duration::from_secs(60);
+        while ended.verify() != ProcessVerdict::Gone && Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let verdict = ended.verify();
+        child.wait().unwrap();
+        assert_eq!(verdict, ProcessVerdict::Gone);
+    }
+
+    #[test]
     fn a_process_that_ends_between_two_reads_of_its_state_is_gone() {
         let ending = ProcessIdentity {
             pid: 4_242,

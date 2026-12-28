@@ -80,7 +80,10 @@ pub fn process_record(pid: u32) -> io::Result<ProcessRecord> {
             started_at: started_at(&info),
             exited: info.pbi_status == libc::SZOMB,
         }),
-        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+        Err(error)
+            if error.raw_os_error() == Some(libc::EPERM)
+                || error.kind() == io::ErrorKind::NotFound =>
+        {
             kernel_process(signed).map(|process| process.record)
         }
         Err(error) => Err(error),

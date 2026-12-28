@@ -930,12 +930,13 @@ mod platform {
         let mut children = list_pids(PROC_PPID_ONLY, pid);
         children.retain(|child| {
             process_record(*child).is_ok_and(|record| {
-                ParentLink {
-                    pid: *child,
-                    parent_pid: record.parent_pid,
-                    started_at: Some(record.started_at),
-                }
-                .is_child_of(parent)
+                !record.exited
+                    && ParentLink {
+                        pid: *child,
+                        parent_pid: record.parent_pid,
+                        started_at: Some(record.started_at),
+                    }
+                    .is_child_of(parent)
             })
         });
         children.sort_unstable();
@@ -943,7 +944,10 @@ mod platform {
     }
 
     pub(super) fn process_group_of(pid: u32) -> Option<u32> {
-        process_record(pid).ok().map(|record| record.group)
+        process_record(pid)
+            .ok()
+            .filter(|record| !record.exited)
+            .map(|record| record.group)
     }
 
     fn list_pids(selector: u32, selected: u32) -> Vec<u32> {
