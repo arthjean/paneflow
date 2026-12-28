@@ -314,6 +314,10 @@ pub fn pane_job_name(session: &str, generation: u64) -> String {
     format!("Local\\paneflow-pane-{session}-{generation}")
 }
 
+pub fn server_job_name(pid: u32, started_at: u64) -> String {
+    format!("Local\\paneflow-server-{pid}-{started_at}")
+}
+
 fn wide_nul(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -471,11 +475,11 @@ impl PaneJob {
         Ok(job)
     }
 
-    pub fn that_follows_its_programs() -> io::Result<Self> {
-        Self::empty(None, 0)
+    pub fn that_follows_its_programs(name: &str) -> io::Result<Self> {
+        Self::empty(Some(name), 0)
     }
 
-    pub fn inherited(job: OwnedHandle) -> Self {
+    fn inherited(job: OwnedHandle) -> Self {
         Self {
             job,
             changes: Err("only the handle that created the job counts its changes".into()),

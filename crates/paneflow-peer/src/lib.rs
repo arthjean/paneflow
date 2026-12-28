@@ -47,8 +47,8 @@ pub use start_time::{parent_process, process_start_time};
 pub use tcp::{HiddenProcess, TcpPeers, is_address_of_this_machine, read_tcp_peers};
 #[cfg(windows)]
 pub use windows::{
-    PaneJob, console_host, has_started, pane_job_name, process_runs_as_this_user, uses_a_console,
-    wait_until_started,
+    PaneJob, console_host, has_started, pane_job_name, process_runs_as_this_user, server_job_name,
+    uses_a_console, wait_until_started,
 };
 
 #[cfg(target_os = "linux")]

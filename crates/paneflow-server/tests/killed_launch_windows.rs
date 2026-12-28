@@ -7,7 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_host::{ClientHello, CreateSession, HostClient};
-use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, WriteProcessMemory};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, FlushInstructionCache, GetThreadContext, WriteProcessMemory,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -19,8 +21,9 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenThread, PROCESS_SUSPEND_RESUME, ResumeThread, SuspendThread,
-    THREAD_SUSPEND_RESUME,
+    GetProcessHandleCount, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
+    THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 
 #[link(name = "ntdll")]
@@ -211,6 +214,19 @@ impl Bench {
         self.server.wait().unwrap();
     }
 
+    fn stop_server(&mut self) {
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(&self.root.path().join("home"));
+        HostClient::connect(&endpoint, &ClientHello::local("killed-launch-test"))
+            .unwrap()
+            .shut_down(serde_json::json!({"force": true}))
+            .unwrap();
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        while self.server.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the server never stopped");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn held_before_its_first_instruction(&self, program: &str) -> u32 {
         wait_for("the program held before its first instruction", || {
             self.everything.never_started(program)
@@ -241,19 +257,52 @@ impl Bench {
         }
     }
 
-    fn child_of_the_shell(&self, how: &str) -> u32 {
-        let pid = self.file("child");
-        let told = pid.display().to_string();
-        self.open(FIXTURE, &["start-child", how, &told], false, &[]);
+    fn open_a_shell_that_starts_a_child(&self, how: &str, env: &[(&str, &Path)]) {
+        let told = self.file("child").display().to_string();
+        self.open(FIXTURE, &["start-child", how, &told], false, env);
+    }
+
+    fn child_of_the_open_shell(&self) -> u32 {
         wait_for("the child of the shell", || {
-            std::fs::read_to_string(&pid).ok()?.parse().ok()
+            std::fs::read_to_string(self.file("child"))
+                .ok()?
+                .parse()
+                .ok()
         })
     }
 
+    fn child_of_the_shell(&self, how: &str) -> u32 {
+        self.open_a_shell_that_starts_a_child(how, &[]);
+        self.child_of_the_open_shell()
+    }
+
+    fn guards(&self) -> Vec<u32> {
+        let mut servers = self.everything.named(SERVER);
+        servers.retain(|pid| *pid != self.server.id());
+        servers
+    }
+
     fn guard(&self) -> u32 {
-        let servers = self.everything.named(SERVER);
-        let mut guards = servers.into_iter().filter(|pid| *pid != self.server.id());
-        guards.next().unwrap()
+        self.guards()[0]
+    }
+
+    fn another_guard_than(&self, ended: u32) -> u32 {
+        wait_for("another guard", || {
+            self.guards().into_iter().find(|pid| *pid != ended)
+        })
+    }
+
+    fn with_a_guard_held_at_its_first_instruction() -> (Self, u32) {
+        let bench = Self::new();
+        let gate = bench.file("gate");
+        bench.open_a_shell_that_starts_a_child("suspended", &[(CONSOLE_GATE, &gate)]);
+        wait_for("the held launch", || gate.exists().then_some(()));
+        let creating = bench.start_no_program_it_creates();
+        std::fs::remove_file(gate).unwrap();
+        let guard = bench.held_before_its_first_instruction(SERVER);
+        suspend_the_threads_of(guard);
+        creating.let_go();
+        (bench, guard)
     }
 
     fn kill_server_and_end_the_shell_of(&mut self, child: u32) {
@@ -298,6 +347,20 @@ impl<'a> Blocked<'a> {
     }
 
     fn for_good(self) {}
+
+    fn only_for_the_thread_in_it(self) {
+        wait_for("a thread in the blocked call", || {
+            threads_of(self.server.id()).into_iter().find(|thread| {
+                unsafe { SuspendThread(thread.as_raw_handle()) };
+                let is_in_it = instruction_of(thread) == self.call.addr() as u64;
+                if !is_in_it {
+                    unsafe { ResumeThread(thread.as_raw_handle()) };
+                }
+                is_in_it
+            })
+        });
+        self.let_go();
+    }
 
     fn let_go(self) {
         self.write(&self.kept);
@@ -450,6 +513,99 @@ fn a_program_never_started_by_a_shell_the_server_had_not_tied_ends_too() {
 }
 
 #[test]
+fn terminals_open_while_the_launch_of_their_guard_is_held() {
+    let mut bench = Bench::new();
+    let gate = bench.launch_held_at(CONSOLE_GATE, false);
+    let creating = bench.start_no_program_it_creates();
+    std::fs::remove_file(gate).unwrap();
+    bench.held_before_its_first_instruction(SERVER);
+    creating.only_for_the_thread_in_it();
+    for _ in 0..9 {
+        bench.open(SHELL, &["/D", "/Q"], false, &[]);
+    }
+    wait_for("the ten terminals", || {
+        (bench.everything.named(SHELL).len() == 10).then_some(())
+    });
+    bench.kill_server();
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_guard_held_as_it_starts_ends_what_a_killed_server_left() {
+    let (mut bench, guard) = Bench::with_a_guard_held_at_its_first_instruction();
+    let never_started = bench.child_of_the_open_shell();
+    bench.kill_server_and_end_the_shell_of(never_started);
+    if bench.guards().contains(&guard) {
+        resume_the_threads_of(guard);
+    }
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_guard_still_held_ends_with_a_server_that_ended_every_program() {
+    let (mut bench, _) = Bench::with_a_guard_held_at_its_first_instruction();
+    bench.child_of_the_open_shell();
+    bench.stop_server();
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_guard_still_held_outlives_a_stopped_server_that_left_a_console() {
+    let (mut bench, guard) = Bench::with_a_guard_held_at_its_first_instruction();
+    bench.child_of_the_open_shell();
+    let console = bench.everything.named(CONSOLE)[0];
+    suspend(console);
+    bench.stop_server();
+    assert!(bench.everything.named(CONSOLE).contains(&console));
+    assert_ne!(bench.guards(), [0_u32; 0]);
+    if bench.guards().contains(&guard) {
+        resume_the_threads_of(guard);
+    }
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_guard_that_stays_held_is_replaced_without_another_terminal() {
+    let (mut bench, held) = Bench::with_a_guard_held_at_its_first_instruction();
+    let never_started = bench.child_of_the_open_shell();
+    let replacement = bench.another_guard_than(held);
+    wait_for("the end of the held guard", || {
+        (bench.guards() == [replacement]).then_some(())
+    });
+    bench.kill_server_and_end_the_shell_of(never_started);
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_guard_ended_as_it_starts_is_replaced_without_another_terminal() {
+    let (mut bench, refused) = Bench::with_a_guard_held_at_its_first_instruction();
+    end(refused);
+    let never_started = bench.child_of_the_open_shell();
+    bench.another_guard_than(refused);
+    bench.kill_server_and_end_the_shell_of(never_started);
+    bench.everything.all_end();
+}
+
+#[test]
+fn a_replacement_held_as_the_server_dies_ends_what_the_open_terminals_left() {
+    let mut bench = Bench::new();
+    let never_started = bench.child_of_the_shell("suspended");
+    let creating = bench.start_no_program_it_creates();
+    end(bench.guard());
+    bench.open(SHELL, &["/D", "/Q"], false, &[]);
+    let replacement = bench.held_before_its_first_instruction(SERVER);
+    suspend_the_threads_of(replacement);
+    let held_by_it = handles_of(replacement);
+    creating.let_go();
+    wait_for("the server handing itself over to the guard", || {
+        (handles_of(replacement) > held_by_it).then_some(())
+    });
+    bench.kill_server_and_end_the_shell_of(never_started);
+    resume_the_threads_of(replacement);
+    bench.everything.all_end();
+}
+
+#[test]
 fn a_program_detached_from_its_console_outlives_a_killed_server() {
     let mut bench = Bench::new();
     let detached = bench.child_of_the_shell("detached");
@@ -542,21 +698,83 @@ fn resume(pid: u32) {
     assert_eq!(unsafe { NtResumeProcess(process.as_raw_handle()) }, 0);
 }
 
-fn times_suspended(pid: u32) -> u32 {
+fn end(pid: u32) {
+    let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    assert_ne!(unsafe { TerminateProcess(process.as_raw_handle(), 1) }, 0);
+}
+
+fn handles_of(pid: u32) -> u32 {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut count = 0;
+    let is_read = unsafe { GetProcessHandleCount(process.as_raw_handle(), &mut count) };
+    assert_ne!(is_read, 0, "{}", std::io::Error::last_os_error());
+    count
+}
+
+#[repr(align(16))]
+struct Aligned(CONTEXT);
+
+#[cfg(target_arch = "x86_64")]
+fn instruction_of(thread: &OwnedHandle) -> u64 {
+    use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_AMD64;
+    context_of(thread, CONTEXT_CONTROL_AMD64).Rip
+}
+
+#[cfg(target_arch = "aarch64")]
+fn instruction_of(thread: &OwnedHandle) -> u64 {
+    use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_ARM64;
+    context_of(thread, CONTEXT_CONTROL_ARM64).Pc
+}
+
+fn context_of(thread: &OwnedHandle, flags: u32) -> CONTEXT {
+    let mut context = Aligned(unsafe { std::mem::zeroed() });
+    context.0.ContextFlags = flags;
+    let is_read = unsafe { GetThreadContext(thread.as_raw_handle(), &mut context.0) };
+    assert_ne!(is_read, 0, "{}", std::io::Error::last_os_error());
+    context.0
+}
+
+fn threads_of(pid: u32) -> Vec<OwnedHandle> {
     let listed = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     let listed = unsafe { OwnedHandle::from_raw_handle(listed) };
     let mut entry = THREADENTRY32 {
         dwSize: size_of::<THREADENTRY32>() as u32,
         ..unsafe { std::mem::zeroed() }
     };
+    let mut threads = Vec::new();
     let mut is_read = unsafe { Thread32First(listed.as_raw_handle(), &mut entry) };
-    while is_read != 0 && entry.th32OwnerProcessID != pid {
+    while is_read != 0 {
+        if entry.th32OwnerProcessID == pid {
+            let access = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT;
+            let thread = unsafe { OpenThread(access, 0, entry.th32ThreadID) };
+            if !thread.is_null() {
+                threads.push(unsafe { OwnedHandle::from_raw_handle(thread) });
+            }
+        }
         is_read = unsafe { Thread32Next(listed.as_raw_handle(), &mut entry) };
     }
-    assert_ne!(is_read, 0, "{pid} has no thread");
-    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-    assert!(!thread.is_null(), "{}", std::io::Error::last_os_error());
-    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+    threads
+}
+
+fn suspend_the_threads_of(pid: u32) {
+    for thread in threads_of(pid) {
+        assert_ne!(unsafe { SuspendThread(thread.as_raw_handle()) }, u32::MAX);
+    }
+}
+
+fn resume_the_threads_of(pid: u32) {
+    for thread in threads_of(pid) {
+        assert_ne!(unsafe { ResumeThread(thread.as_raw_handle()) }, u32::MAX);
+    }
+}
+
+fn times_suspended(pid: u32) -> u32 {
+    let threads = threads_of(pid);
+    let thread = threads.first().expect("a process has a thread");
     let before = unsafe { SuspendThread(thread.as_raw_handle()) };
     unsafe { ResumeThread(thread.as_raw_handle()) };
     before

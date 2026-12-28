@@ -707,6 +707,10 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
         });
     worker.stop();
     host.retire();
+    #[cfg(windows)]
+    if host.is_shutting_down() {
+        paneflow_host::console_guard::end_an_unanswering_guard_with_nothing_left();
+    }
     paneflow_host::sandbox::close_folders(home);
     if service::was_asked_to_stop() {
         service::end_restoring(home);

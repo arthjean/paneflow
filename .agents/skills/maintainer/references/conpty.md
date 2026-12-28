@@ -63,9 +63,17 @@ the console misses it and stays, hidden, with its console. Two things cover it:
   program, or one with a console of its own, is not attached to that console and
   lives on. Windows reuses process IDs, so the guard keeps a handle on each
   program it links to the server: a doubtful link spares the program.
-  It inherits nothing, so it starts while another program is still being created:
-  it opens the server and takes its handles, then signals that it watches. Until
-  that signal it ends with the server.
+  It inherits nothing, so it starts while another program is still being created.
+  It is created suspended, receives a handle on the server and one on that second
+  job, then outlives the server: a guard that Windows or an antivirus holds back
+  still does its work once released. Do not create it running: Windows ends a
+  process that has not run yet with its creator when it was not created suspended.
+  One thread starts the guard, replaces it when it ends, and starts another when
+  it has not answered. Terminals opened before the first guard exists wait for it
+  once, all together, for two seconds at most. That is shorter than the five
+  seconds after which the host refuses a ninth pending launch. After an orderly
+  stop that ended every program and console, the server ends a guard that has not
+  answered: held back, it would keep `paneflow-server.exe` locked.
 
 The upstream sources are [microsoft/terminal](https://github.com/microsoft/terminal),
 particularly `src/host/_stream.cpp` (`WriteCharsVT`) and
