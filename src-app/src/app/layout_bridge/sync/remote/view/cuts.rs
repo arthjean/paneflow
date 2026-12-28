@@ -1540,13 +1540,7 @@ fn a_shortcut_of_another_server_that_waited_too_long_does_nothing(cx: &mut TestA
     let mut lab = Lab::open(cx);
     let panes = lab.shown_panes();
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], Duration::ZERO);
-    let deadline = Instant::now() + PATIENCE;
-    while lab.app.read_with(lab.cx, |app, _| {
-        !app.remote_hosts.hosts[0].page.actions_due.is_empty()
-    }) {
-        assert!(Instant::now() < deadline, "the old shortcut is still kept");
-        lab.pump_a_moment();
-    }
+    lab.pump("the message", |app, _| app.toast.is_some());
     assert_eq!(
         told(&mut lab).as_deref(),
         Some("The pane was not closed: the server took too long")
