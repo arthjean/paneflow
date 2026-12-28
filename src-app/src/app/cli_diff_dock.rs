@@ -839,17 +839,22 @@ impl PaneFlowApp {
                         window,
                         cx,
                     ))
-                    .when(flush_shell && grid != PaneGridLayout::Hidden, |dock| {
-                        dock.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(1.))
-                                .bg(ui.divider_color),
-                        )
-                    });
+                    .when(
+                        flush_shell
+                            && matches!(dock_frame, crate::layout::CardFrame::Flush(_))
+                            && grid != PaneGridLayout::Hidden,
+                        |dock| {
+                            dock.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(1.))
+                                    .bg(crate::pane_group::pane_edge_color(&ui)),
+                            )
+                        },
+                    );
                 match reveal {
                     Some(progress) => div()
                         .relative()

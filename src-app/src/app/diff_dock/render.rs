@@ -28,22 +28,6 @@ pub(super) fn dock_card_background(
     }
 }
 
-pub(super) fn dock_card_fill(
-    frame: CardFrame,
-    background: Hsla,
-    border: Option<Hsla>,
-) -> AnyElement {
-    CardShape::from(frame).background(background, border)
-}
-
-pub(super) fn dock_card_border(
-    frame: CardFrame,
-    background: Hsla,
-    ui: crate::theme::ColorPalette,
-) -> AnyElement {
-    CardShape::from(frame).border(background, ui.divider_color, true)
-}
-
 pub(super) fn render_diff_resize_handle(
     width: f32,
     max_width: f32,
@@ -488,8 +472,6 @@ pub(super) fn render_diff_file_header(
         .items_center()
         .gap(px(6.))
         .pr(px(8.))
-        .border_b_1()
-        .border_color(ui.divider_color)
         .child(crumbs)
         .children(position.map(|(line, column)| {
             div()
@@ -880,7 +862,7 @@ pub(super) fn render_diff_error_banner(error: &str, ui: crate::theme::ColorPalet
         .px(px(10.))
         .py(px(4.))
         .border_b_1()
-        .border_color(ui.divider_color)
+        .border_color(crate::pane_group::pane_edge_color(&ui))
         .bg(with_alpha(ui.deleted_color, 0.08))
         .child(
             svg()

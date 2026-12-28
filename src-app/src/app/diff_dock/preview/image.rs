@@ -535,7 +535,7 @@ impl ImageView {
             .gap(px(4.))
             .px(px(8.))
             .border_b_1()
-            .border_color(ui.divider_color)
+            .border_color(crate::pane_group::pane_edge_color(&ui))
             .text_size(crate::ui_primitives::BODY)
             .text_color(ui.text_muted_color)
             .child(

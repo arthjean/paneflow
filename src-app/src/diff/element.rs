@@ -25,6 +25,7 @@ const CODE_FONT_SIZE: f32 = 13.0;
 const HEADER_FONT_SIZE: f32 = 12.0;
 const SEPARATOR_FONT_SIZE: f32 = 11.0;
 const NOTE_PAD_X: f32 = 8.0;
+const FILE_CARD_RADIUS: Pixels = px(8.);
 const FILE_HEADER_CHEVRON_X: f32 = 8.0;
 const FILE_HEADER_ICON_X: f32 = 34.0;
 const FILE_HEADER_TITLE_X: f32 = 58.0;
@@ -273,7 +274,71 @@ fn sticky_header(
     (y + height > viewport_top).then_some((header_row, y))
 }
 
+fn visible_file_cards(
+    spans: &[FileSpan],
+    offsets: &[f32],
+    visible: Range<usize>,
+    sticky: Option<(usize, Pixels)>,
+    bounds: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    let mut cards = Vec::new();
+    let first = spans
+        .partition_point(|span| span.header_row <= visible.start)
+        .saturating_sub(1);
+    for (index, span) in spans.iter().enumerate().skip(first) {
+        let header = span.header_row;
+        if header >= visible.end {
+            break;
+        }
+        let end = spans
+            .get(index + 1)
+            .map_or(offsets.len() - 1, |next| next.header_row);
+        if end <= header + 1 {
+            continue;
+        }
+        let top = match sticky {
+            Some((row, y)) if row == header => y,
+            _ => bounds.top() + px(offsets[header + 1] - FILE_HEADER_HEIGHT),
+        };
+        let bottom = (bounds.top() + px(offsets[end])).max(top + px(FILE_HEADER_HEIGHT));
+        cards.push(Bounds::new(
+            point(bounds.left(), top),
+            size(bounds.size.width, bottom - top),
+        ));
+    }
+    cards
+}
+
+fn paint_file_card(bounds: Bounds<Pixels>, palette: &RowPalette, window: &mut Window) {
+    let radius = FILE_CARD_RADIUS.min(bounds.size.width / 2.);
+    let mut corners = PathBuilder::fill();
+    for (x, dx) in [(bounds.left(), radius), (bounds.right(), -radius)] {
+        for (y, dy) in [(bounds.top(), radius), (bounds.bottom(), -radius)] {
+            corners.move_to(point(x, y));
+            corners.line_to(point(x + dx, y));
+            corners.cubic_bezier_to(
+                point(x, y + dy),
+                point(x + dx * 0.447_715_25, y),
+                point(x, y + dy * 0.447_715_25),
+            );
+            corners.close();
+        }
+    }
+    if let Ok(path) = corners.build() {
+        window.paint_path(path, palette.header_bg);
+    }
+    window.paint_quad(quad(
+        bounds,
+        radius,
+        gpui::transparent_black(),
+        px(1.),
+        palette.card_border,
+        BorderStyle::Solid,
+    ));
+}
+
 pub struct DiffPrepaint {
+    cards: Vec<Bounds<Pixels>>,
     quads: Vec<Quad>,
     rounded_quads: Vec<RoundedQuad>,
     images: Vec<MaskIcon>,
@@ -605,7 +670,11 @@ impl DiffElement {
         let bounds = Bounds::new(origin, size(width, row_h));
         quads.push(Quad {
             bounds,
-            color: p.header_bg,
+            color: if collapsed {
+                p.header_bg
+            } else {
+                p.card_header
+            },
         });
         if hovered {
             quads.push(Quad {
@@ -1681,6 +1750,7 @@ impl Element for DiffElement {
         };
 
         Some(DiffPrepaint {
+            cards: visible_file_cards(&spans, &offsets, first..last, sticky, bounds),
             quads,
             rounded_quads,
             images,
@@ -1784,6 +1854,9 @@ impl Element for DiffElement {
                 } else {
                     let _ = g.line.paint(g.origin, lh, window, cx);
                 }
+            }
+            for card in layout.cards {
+                paint_file_card(card, &self.palette, window);
             }
             if !layout.scrollbars.is_empty() {
                 window.paint_layer(|window| {
@@ -2050,6 +2123,102 @@ mod tests {
             fold_new_start: None,
             fold_count: 0,
             folded_rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_scrolled_card_starts_at_its_sticky_header_and_ends_before_the_gap() {
+        let spans = [0, 4].map(|header_row| FileSpan {
+            header_row,
+            max_chars: 0,
+            right_max_chars: None,
+        });
+        let offsets = [0., 32., 52., 72., 92., 132.];
+        let bounds = Bounds::new(point(px(8.), px(-40.)), size(px(420.), px(140.)));
+        let sticky = sticky_header(&spans, &offsets, 1, 40., bounds.top(), px(0.));
+        assert_eq!(
+            visible_file_cards(&spans, &offsets, 1..5, sticky, bounds),
+            [Bounds::new(point(px(8.), px(0.)), size(px(420.), px(52.))),]
+        );
+    }
+
+    struct ChangedFiles(bool);
+
+    impl gpui::Render for ChangedFiles {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use super::super::rows::*;
+            use gpui::ParentElement;
+            let header =
+                |path| display_row(RowKind::FileHeader, Some((path, FileChange::Modified)));
+            let rows = vec![
+                header("one"),
+                display_row(RowKind::Added, None),
+                header("two"),
+                header("three"),
+                display_row(RowKind::Removed, None),
+            ];
+            let body = if self.0 {
+                let rows = rows
+                    .into_iter()
+                    .map(|row| match row.header {
+                        Some(parts) => SplitRow::Header(parts),
+                        None => SplitRow::Note("Changed".into()),
+                    })
+                    .collect::<Vec<_>>();
+                DiffBody::Split {
+                    offsets: Rc::new(split_offsets(&rows)),
+                    spans: Rc::new(split_file_spans(&rows)),
+                    rows: Rc::new(rows),
+                    h_offsets: Rc::default(),
+                    max_line_no: 1,
+                }
+            } else {
+                DiffBody::Unified {
+                    offsets: Rc::new(unified_offsets(&rows)),
+                    spans: Rc::new(unified_file_spans(&rows)),
+                    rows: Rc::new(rows),
+                    h_offsets: Rc::default(),
+                    max_line_no: 1,
+                }
+            };
+            gpui::div().child(DiffElement::new(
+                body,
+                palette(crate::theme::active_palette()),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn only_expanded_files_paint_cards_around_their_header_and_body(cx: &mut gpui::TestAppContext) {
+        for split in [false, true] {
+            let (_, view) = cx.add_window_view(|_, _| ChangedFiles(split));
+            view.simulate_resize(size(px(420.), px(240.)));
+            view.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                let cards: Vec<_> = window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| {
+                        q.border_widths.top.0 > 0.
+                            && q.corner_radii.top_left.0 > 0.
+                            && q.content_mask.bounds.top() == q.bounds.top()
+                    })
+                    .inspect(|q| {
+                        assert_eq!(
+                            q.border_color,
+                            crate::pane_group::pane_edge_color(&crate::theme::active_palette())
+                        )
+                    })
+                    .map(|q| (q.bounds.top().0 / scale, q.bounds.size.height.0 / scale))
+                    .collect();
+                assert_eq!(cards, [(0., 52.), (92., 52.)], "split={split}");
+            });
         }
     }
 

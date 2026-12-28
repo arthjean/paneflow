@@ -607,7 +607,7 @@ impl ArchiveView {
             .gap(px(4.))
             .px(px(8.))
             .border_b_1()
-            .border_color(ui.divider_color)
+            .border_color(crate::pane_group::pane_edge_color(&ui))
             .overflow_hidden()
             .text_size(crate::ui_primitives::BODY);
         let labels = std::iter::once(root).chain(self.dir.iter().cloned());
@@ -781,7 +781,7 @@ impl Render for ArchiveView {
             .flex_row()
             .items_center()
             .border_b_1()
-            .border_color(ui.divider_color)
+            .border_color(crate::pane_group::pane_edge_color(&ui))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(div().flex_none().w(px(22.)))
             .child(cell("Name", None, ui.text_muted_color))
@@ -801,7 +801,7 @@ impl Render for ArchiveView {
                     .py_1p5()
                     .text_xs()
                     .border_b_1()
-                    .border_color(ui.divider_color)
+                    .border_color(crate::pane_group::pane_edge_color(&ui))
                     .bg(ui.chrome_color)
                     .text_color(ui.text_muted_color)
                     .child(truncated_banner())

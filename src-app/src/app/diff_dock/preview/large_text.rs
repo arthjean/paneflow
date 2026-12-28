@@ -890,7 +890,7 @@ impl Render for LargeTextView {
             .py_1p5()
             .text_xs()
             .border_b_1()
-            .border_color(ui.divider_color)
+            .border_color(crate::pane_group::pane_edge_color(&ui))
             .bg(ui.chrome_color)
             .text_color(ui.text_muted_color)
             .child(

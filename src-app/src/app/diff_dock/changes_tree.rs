@@ -341,7 +341,7 @@ impl PaneFlowApp {
                 .flex()
                 .flex_col()
                 .border_l_1()
-                .border_color(ui.divider_color)
+                .border_color(crate::pane_group::pane_edge_color(&ui))
                 .child(header)
                 .child(
                     div()

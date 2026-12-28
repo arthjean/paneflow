@@ -277,13 +277,14 @@ impl TableView {
         header: bool,
         ui: crate::theme::ColorPalette,
     ) -> AnyElement {
+        let edge = crate::pane_group::pane_edge_color(&ui);
         let mut row = div()
             .flex()
             .flex_row()
             .h(px(ROW_HEIGHT))
             .flex_none()
             .border_b_1()
-            .border_color(ui.divider_color)
+            .border_color(edge)
             .child(
                 div()
                     .flex_none()
@@ -307,7 +308,7 @@ impl TableView {
                     .flex()
                     .items_center()
                     .border_l_1()
-                    .border_color(ui.divider_color)
+                    .border_color(edge)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -396,7 +397,7 @@ impl Render for TableView {
                 .py_1p5()
                 .text_xs()
                 .border_b_1()
-                .border_color(ui.divider_color)
+                .border_color(crate::pane_group::pane_edge_color(&ui))
                 .bg(ui.chrome_color)
                 .text_color(ui.text_muted_color)
                 .child(hidden_columns_banner(table.hidden_columns))

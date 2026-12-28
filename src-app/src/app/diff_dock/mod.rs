@@ -37,9 +37,8 @@ use self::branch::render_diff_branch_chip;
 use self::git::{build_diff_dock, colorize_diff_dock};
 use self::model::{DIFF_DOCK_PANEL_MAX_WIDTH, DiffChrome};
 use self::render::{
-    diff_panel_centered, dock_card_background, dock_card_border, dock_card_fill,
-    render_diff_error_banner, render_diff_file_header, render_diff_files_toolbar,
-    render_diff_resize_handle, render_diff_tab_strip,
+    diff_panel_centered, dock_card_background, render_diff_error_banner, render_diff_file_header,
+    render_diff_files_toolbar, render_diff_resize_handle, render_diff_tab_strip,
 };
 use self::surface_picker::{render_diff_picker_header, render_diff_surface_picker};
 use crate::PaneFlowApp;
@@ -474,7 +473,6 @@ impl PaneFlowApp {
             .min(self.diff_dock.diff_tabs.len().saturating_sub(1));
         let tabs = self.diff_dock.diff_tabs.clone();
         let maximized = self.diff_dock.maximized.is_some();
-        let fills_panel = self.diff_dock_fills_panel();
         let card_background = self.diff_dock_card_background(ui);
         let in_title_bar = self.diff_dock.title_bar_zone_left.is_some();
         let toolbar_clearance = self.diff_dock.toolbar_clearance;
@@ -585,8 +583,7 @@ impl PaneFlowApp {
         };
 
         let inset = f32::from(crate::app::constants::DIFF_DOCK_CONTENT_INSET);
-        let tree_width =
-            super::files_sidebar::files_tree_fit(self.files_tree_width, width - 2. * inset);
+        let tree_width = super::files_sidebar::files_tree_fit(self.files_tree_width, width - inset);
         let tree_beside = matches!(tabs.get(active), Some(DiffDockTab::File(_)));
         let tree = (tree_beside && files_progress > 0.)
             .then(|| self.render_files_tree_column(tree_width, files_progress, ui, window, cx));
@@ -597,10 +594,10 @@ impl PaneFlowApp {
             .flex()
             .overflow_hidden()
             .pl(crate::app::constants::DIFF_DOCK_CONTENT_INSET)
-            .pr(crate::app::constants::DIFF_DOCK_CONTENT_INSET)
             .pb(crate::app::constants::DIFF_DOCK_CONTENT_INSET)
             .child(
                 div()
+                    .debug_selector(|| "dock-viewport".into())
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -610,27 +607,8 @@ impl PaneFlowApp {
             )
             .children(tree);
 
-        div()
-            .relative()
-            .map(|panel| {
-                if fills_panel {
-                    panel.w_full()
-                } else {
-                    panel.w(px(width))
-                }
-            })
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(dock_card_fill(
-                frame,
-                card_background,
-                (!in_title_bar).then_some(ui.divider_color),
-            ))
-            .when(!fills_panel, |panel| {
-                panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
-            })
+        let (panel, border) = self.dock_panel_frame(width, max_width, frame, ui, cx);
+        panel
             .children(header)
             .children(toolbar.map(|toolbar| {
                 div()
@@ -640,9 +618,7 @@ impl PaneFlowApp {
                     .child(toolbar)
             }))
             .child(body)
-            .when(!in_title_bar, |panel| {
-                panel.child(dock_card_border(frame, card_background, ui))
-            })
+            .children(border)
             .into_any_element()
     }
 
@@ -683,17 +659,23 @@ impl PaneFlowApp {
         dock_card_background(&crate::theme::active_palette(), ui, self.backdrop)
     }
 
-    fn render_diff_dock_picker(
-        &mut self,
+    fn dock_panel_frame(
+        &self,
         width: f32,
         max_width: f32,
         frame: crate::layout::CardFrame,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (gpui::Div, Option<AnyElement>) {
         let fills_panel = self.diff_dock_fills_panel();
         let card_background = self.diff_dock_card_background(ui);
-        div()
+        let appearance =
+            crate::pane_group::PaneAppearance::new(&self.cached_config, frame.into(), &ui, false);
+        let edge = crate::pane_group::pane_edge_color(&ui);
+        let flush = self.diff_dock.title_bar_zone_left.is_some()
+            && matches!(frame, crate::layout::CardFrame::Flush(_));
+        let border = (!flush).then(|| appearance.border(card_background, edge, false));
+        let panel = div()
             .debug_selector(|| "diff-dock-panel".into())
             .relative()
             .map(|panel| {
@@ -707,17 +689,33 @@ impl PaneFlowApp {
             .flex_none()
             .flex()
             .flex_col()
-            .child(dock_card_fill(
-                frame,
-                card_background,
-                self.diff_dock
-                    .title_bar_zone_left
-                    .is_none()
-                    .then_some(ui.divider_color),
-            ))
+            .map(|panel| {
+                if flush {
+                    panel.child(
+                        crate::pane_group::CardShape::from(frame).background(card_background, None),
+                    )
+                } else {
+                    panel
+                        .child(appearance.background(card_background, edge))
+                        .children(appearance.glow(false))
+                }
+            })
             .when(!fills_panel, |panel| {
                 panel.child(render_diff_resize_handle(width, max_width, frame, ui, cx))
-            })
+            });
+        (panel, border)
+    }
+
+    fn render_diff_dock_picker(
+        &mut self,
+        width: f32,
+        max_width: f32,
+        frame: crate::layout::CardFrame,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (panel, border) = self.dock_panel_frame(width, max_width, frame, ui, cx);
+        panel
             .child(render_diff_picker_header())
             .child(render_diff_surface_picker(
                 self.diff_dock.picker_highlight,
@@ -725,9 +723,7 @@ impl PaneFlowApp {
                 ui,
                 cx,
             ))
-            .when(self.diff_dock.title_bar_zone_left.is_none(), |panel| {
-                panel.child(dock_card_border(frame, card_background, ui))
-            })
+            .children(border)
             .into_any_element()
     }
 

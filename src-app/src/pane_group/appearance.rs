@@ -36,7 +36,7 @@ pub(crate) fn pane_edge_color(theme: &ColorPalette) -> Hsla {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PaneAppearance {
+pub(crate) struct PaneAppearance {
     pub(super) style: InterfaceStyle,
     pub(super) glass: bool,
     pub(super) shape: CardShape,
@@ -45,6 +45,21 @@ pub(super) struct PaneAppearance {
 }
 
 impl PaneAppearance {
+    pub(crate) fn new(
+        config: &paneflow_config::schema::PaneFlowConfig,
+        shape: CardShape,
+        theme: &ColorPalette,
+        floating: bool,
+    ) -> Self {
+        Self {
+            style: config.resolved_interface_style(),
+            glass: config.glass_panes_enabled(),
+            shape,
+            light: theme.appearance == PaletteAppearance::Light,
+            floating,
+        }
+    }
+
     pub(super) fn shape_scope<T>(self, paint: impl FnOnce() -> T) -> T {
         interface_style::scoped(
             if self.glass_edge().is_some() {
@@ -67,7 +82,7 @@ impl PaneAppearance {
         }
     }
 
-    pub(super) fn background(self, color: Hsla, border: Hsla) -> AnyElement {
+    pub(crate) fn background(self, color: Hsla, border: Hsla) -> AnyElement {
         if let Some((radii, _)) = self.glass_edge() {
             return gpui::div()
                 .absolute()
@@ -82,7 +97,7 @@ impl PaneAppearance {
         self.shape_scope(|| self.shape.background(color, Some(border)))
     }
 
-    pub(super) fn glow(self, attention: bool) -> Option<AnyElement> {
+    pub(crate) fn glow(self, attention: bool) -> Option<AnyElement> {
         let (radii, strength) = self.glass_edge()?;
         if self.light || attention {
             return None;
@@ -100,7 +115,7 @@ impl PaneAppearance {
         )
     }
 
-    pub(super) fn border(self, background: Hsla, color: Hsla, attention: bool) -> AnyElement {
+    pub(crate) fn border(self, background: Hsla, color: Hsla, attention: bool) -> AnyElement {
         if let Some((radii, strength)) = self.glass_edge()
             && !attention
         {

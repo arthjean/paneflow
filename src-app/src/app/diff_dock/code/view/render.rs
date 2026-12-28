@@ -63,7 +63,7 @@ impl CodeView {
                 .py_1p5()
                 .text_xs()
                 .border_b_1()
-                .border_color(ui.divider_color)
+                .border_color(crate::pane_group::pane_edge_color(&ui))
         };
         let message = |text: SharedString| div().flex_1().min_w_0().child(text);
         if let Some(reason) = self

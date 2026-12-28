@@ -1346,6 +1346,13 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(kinds, ["changes", "file", "files"]);
+    let panel = cx.debug_bounds("diff-dock-panel").unwrap();
+    let viewport = cx.debug_bounds("dock-viewport").unwrap();
+    assert_eq!(viewport.right(), panel.right());
+    assert_eq!(
+        viewport.left(),
+        panel.left() + crate::app::constants::DIFF_DOCK_CONTENT_INSET
+    );
     let bounds = |cx: &mut VisualTestContext, selector: String| {
         cx.debug_bounds(Box::leak(selector.into_boxed_str()))
     };
@@ -1706,4 +1713,64 @@ fn paneflow_that_says(word: &str, folder: &std::path::Path) -> std::path::PathBu
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     program
+}
+
+#[gpui::test]
+fn dock_glass(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(dock_glass) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let rounded = paneflow_config::schema::InterfaceStyle::Rounded;
+            app.cached_config.interface_style = Some(rounded);
+            app.cached_config.comfortable_density = Some(true);
+            crate::ui_primitives::interface_style::set_interface_style(rounded, cx);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            app.cached_config.glass_panes = Some(true);
+            app.toggle_diff_dock(cx);
+        });
+    });
+    cx.run_until_parked();
+    let dock = cx.debug_bounds("diff-dock-panel").unwrap();
+    let glow = gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(gpui::white().opacity(0.045), 0.),
+        gpui::linear_color_stop(
+            gpui::white().opacity(0.0279),
+            (2. / dock.size.height.as_f32() * 100_000.).round() / 100_000.,
+        ),
+    );
+    let painted = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let bounds = dock.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.bounds == bounds && q.background == glow)
+        })
+    };
+    assert!(painted(cx));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.cached_config.glass_panes = Some(false);
+            cx.notify();
+        })
+    });
+    assert!(!painted(cx));
 }
