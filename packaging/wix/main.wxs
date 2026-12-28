@@ -253,21 +253,60 @@
                 function Remove-Each($items) {
                     foreach ($item in $items) { try { Remove-Item -LiteralPath $item.FullName -Force } catch { } }
                 };
-                function Clear-Retired {
+                function Get-Slots {
                     if (-not (Test-Path -LiteralPath $base)) { return };
                     if (-not (Test-Safe $base)) { throw 'unsafe folder' };
-                    $readable='ReadWrite, Delete';
                     foreach ($entry in Get-ChildItem -LiteralPath $base -Force) {
                         if ($entry.Attributes.value__ -band 1024) { throw 'reparse point' };
-                        if ($entry.PSIsContainer) {
-                            if (-not (Test-Guarded $entry.FullName $anyWrite)) { throw 'writable folder' };
-                            $tree=@(Get-Tree $entry.FullName);
-                            if (-not ($tree | Where-Object { -not $_.PSIsContainer -and -not (Test-Free $_ $readable) })) { Remove-Each (@($tree) + $entry) }
-                        } elseif (Test-Free $entry $readable) { Remove-Each $entry }
+                        if (-not $entry.PSIsContainer) { continue };
+                        if (-not (Test-Guarded $entry.FullName $anyWrite)) { throw 'writable folder' };
+                        $entry
+                    }
+                };
+                function Test-Replaced($entry) { Test-Path -LiteralPath (Join-Path $entry.FullName $replaced) -PathType Leaf };
+                function Test-Needed($entry) {
+                    if ($mode -eq 'remove') { return $false };
+                    foreach ($rel in $paths) {
+                        if ($former -contains $rel) { continue };
+                        if ((Test-Path -LiteralPath (Join-Path $entry.FullName $rel)) -and -not (Test-Path -LiteralPath (Join-Path $root $rel) -PathType Leaf)) { return $true }
                     };
+                    $false
+                };
+                function Remove-Empty($entry) {
+                    $tree=@(Get-Tree $entry.FullName);
+                    if (-not ($tree | Where-Object { -not $_.PSIsContainer -and $_.Name -ne $replaced })) { Remove-Each (@($tree) + $entry) }
+                };
+                function Remove-EmptyBase {
+                    if (-not (Test-Path -LiteralPath $base)) { return };
                     if (-not (Get-ChildItem -LiteralPath $base -Force)) { Remove-Each (Get-Item -LiteralPath $base -Force) }
                 };
+                function Clear-Replaced {
+                    $readable='ReadWrite, Delete';
+                    foreach ($entry in @(Get-Slots)) {
+                        if (-not (Test-Replaced $entry) -or (Test-Needed $entry)) { continue };
+                        $files=@(Get-Tree $entry.FullName | Where-Object { -not $_.PSIsContainer -and $_.Name -ne $replaced });
+                        if ($files | Where-Object { -not (Test-Free $_ $readable) }) { continue };
+                        Remove-Each $files;
+                        Remove-Empty $entry
+                    };
+                    Remove-EmptyBase
+                };
+                function Set-Replaced {
+                    foreach ($entry in @(Get-Slots)) {
+                        if ((Test-Replaced $entry) -or (Test-Needed $entry)) { continue };
+                        try { $null=New-Item -ItemType File -Path (Join-Path $entry.FullName $replaced) } catch { }
+                    }
+                };
+                function Clear-Partial {
+                    foreach ($rel in $paths) {
+                        $part=(Join-Path $root $rel) + $partial;
+                        if (Test-Path -LiteralPath $part -PathType Leaf) { Remove-Each (Get-Item -LiteralPath $part -Force) }
+                    }
+                };
                 function Move-Aside {
+                    $slot=Join-Path $base $slotName;
+                    $turn=1;
+                    while (Test-Path -LiteralPath $slot) { $turn++; $slot=Join-Path $base ($slotName + '.' + $turn) };
                     foreach ($rel in $paths) {
                         $from=Join-Path $root $rel;
                         if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue };
@@ -277,20 +316,46 @@
                         New-Safe $slot;
                         $to=Join-Path $slot $rel;
                         New-Safe (Split-Path -Parent $to);
-                        if (Test-Path -LiteralPath $to) { continue };
                         try { Move-Item -LiteralPath $from -Destination $to } catch { }
                     }
                 };
+                function Restore-File($from, $to) {
+                    $part=$to + $partial;
+                    while ($true) {
+                        try { Move-Item -LiteralPath $from -Destination $to; return } catch { };
+                        try {
+                            Copy-Item -LiteralPath $from -Destination $part -Force;
+                            Move-Item -LiteralPath $part -Destination $to;
+                            return
+                        } catch { };
+                        if ((Get-Date) -ge $deadline) { return };
+                        Start-Sleep -Milliseconds 250
+                    }
+                };
                 function Move-Back {
-                    if (-not (Test-Path -LiteralPath $slot)) { return };
-                    if (-not ((Test-Safe $base) -and (Test-Safe $slot))) { return };
-                    foreach ($rel in $paths) {
-                        $from=Join-Path $slot $rel;
-                        $to=Join-Path $root $rel;
-                        if (-not (Test-Path -LiteralPath $from -PathType Leaf) -or (Test-Path -LiteralPath $to)) { continue };
-                        if (-not (Test-Safe (Split-Path -Parent $from)) -or -not (Test-Plain $from)) { continue };
-                        New-Safe (Split-Path -Parent $to);
-                        try { Move-Item -LiteralPath $from -Destination $to } catch { }
+                    $deadline=(Get-Date).AddSeconds(10);
+                    $slots=@(Get-Slots | Sort-Object CreationTimeUtc -Descending);
+                    $newest=@();
+                    foreach ($entry in $slots) {
+                        $isReplaced=Test-Replaced $entry;
+                        foreach ($rel in $paths) {
+                            $from=Join-Path $entry.FullName $rel;
+                            $to=Join-Path $root $rel;
+                            if (-not (Test-Path -LiteralPath $from -PathType Leaf) -or ($newest -contains $rel)) { continue };
+                            $newest+=$rel;
+                            if ((Test-Path -LiteralPath $to) -or ($isReplaced -and $former -contains $rel)) { continue };
+                            if (-not (Test-Safe (Split-Path -Parent $from)) -or -not (Test-Plain $from)) { continue };
+                            New-Safe (Split-Path -Parent $to);
+                            Restore-File $from $to
+                        };
+                        Remove-Empty $entry
+                    };
+                    Clear-Partial;
+                    Remove-EmptyBase
+                };
+                function Remove-EmptyFolders {
+                    foreach ($dir in $folders) {
+                        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Each (Get-Item -LiteralPath $dir -Force) }
                     }
                 };
                 function Request-Removal {
@@ -318,16 +383,22 @@
                         $up=$parent
                     };
                     $base=Join-Path $root 'retired';
-                    $slot=Join-Path $base $slotName;
+                    $replaced='replaced';
+                    $partial='.restoring';
+                    $former=@('paneflow-host.exe');
                     $paths=@($images.Split(';') | Where-Object { $_ });
-                    foreach ($rel in $paths) {
-                        $dir=Split-Path -Parent (Join-Path $root $rel);
+                    $folders=@($paths | ForEach-Object { Split-Path -Parent (Join-Path $root $_) } | Sort-Object -Unique -Descending);
+                    foreach ($dir in $folders) {
                         if ((Test-Path -LiteralPath $dir) -and -not (Test-Safe $dir)) { exit 0 }
                     };
-                    if ($mode -eq 'restore') { Move-Back; Clear-Retired }
-                    elseif ($mode -eq 'retire') { Clear-Retired; Move-Aside }
-                    elseif ($mode -eq 'remove') { Clear-Retired; Request-Removal }
-                    else { Clear-Retired }
+                    if ($mode -eq 'restore') { Move-Back }
+                    elseif ($mode -eq 'retire') { Clear-Replaced; Move-Aside }
+                    elseif (Test-Path -LiteralPath $base) {
+                        Set-Replaced;
+                        Clear-Replaced;
+                        Clear-Partial;
+                        if ($mode -eq 'remove') { Remove-EmptyFolders; Request-Removal }
+                    }
                 } catch { exit 0 }"/>
 
         <CustomAction
@@ -347,10 +418,10 @@
             Return='ignore'/>
 
         <CustomAction
-            Id='SweepRetiredFiles'
+            Id='FinishRetiredFiles'
             Directory='System64Folder'
-            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $mode=&apos;sweep&apos;; $slotName=&apos;[ProductCode]&apos;; $images=&apos;[PackageImages]&apos;; [InUseFilesScript]"'
-            Execute='deferred'
+            ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $mode=&apos;finish&apos;; $slotName=&apos;[ProductCode]&apos;; $images=&apos;[PackageImages]&apos;; [InUseFilesScript]"'
+            Execute='commit'
             Impersonate='no'
             Return='ignore'/>
 
@@ -358,15 +429,15 @@
             Id='RemoveRetiredFiles'
             Directory='System64Folder'
             ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "&lt;#[APPLICATIONFOLDER]#&gt; $mode=&apos;remove&apos;; $slotName=&apos;[ProductCode]&apos;; $images=&apos;[PackageImages]&apos;; [InUseFilesScript]"'
-            Execute='deferred'
+            Execute='commit'
             Impersonate='no'
             Return='ignore'/>
 
         <InstallExecuteSequence>
             <Custom Action='RestoreRetiredFiles' After='InstallInitialize'>WIX_UPGRADE_DETECTED</Custom>
             <Custom Action='RetireInUseFiles' After='RestoreRetiredFiles'>WIX_UPGRADE_DETECTED</Custom>
-            <Custom Action='SweepRetiredFiles' After='RetireInUseFiles'>NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
-            <Custom Action='RemoveRetiredFiles' After='SweepRetiredFiles'>REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action='FinishRetiredFiles' After='RetireInUseFiles'>NOT Installed</Custom>
+            <Custom Action='RemoveRetiredFiles' After='FinishRetiredFiles'>REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
         </InstallExecuteSequence>
 
         <Icon Id='PaneflowICO' SourceFile='assets/PaneFlow.ico'/>

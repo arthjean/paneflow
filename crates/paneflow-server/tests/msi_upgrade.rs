@@ -17,13 +17,14 @@ const IN_USE_FILES_SCRIPT: &str = "InUseFilesScript";
 const PACKAGE_IMAGES: &str = "PackageImages";
 const RETIRE_ACTION: &str = "RetireInUseFiles";
 const RESTORE_ACTION: &str = "RestoreRetiredFiles";
-const SWEEP_ACTION: &str = "SweepRetiredFiles";
+const FINISH_ACTION: &str = "FinishRetiredFiles";
 const REMOVE_ACTION: &str = "RemoveRetiredFiles";
 const FIRST_SLOT: &str = "{6A1B2C3D-0000-4000-8000-000000000001}";
 const SECOND_SLOT: &str = "{6A1B2C3D-0000-4000-8000-000000000002}";
 const THIRD_SLOT: &str = "{6A1B2C3D-0000-4000-8000-000000000003}";
 const AUTHENTICATED_USERS: &str = "*S-1-5-11";
 const TARGET_COLUMN_WIDTH: usize = 255;
+const SHARE_NOTHING: u32 = 0;
 const SHARE_READ: u32 = 1;
 const SHARE_READ_AND_WRITE: u32 = 3;
 const SHARE_EVERYTHING: u32 = 7;
@@ -415,8 +416,8 @@ fn the_upgrade_moves_files_in_use_instead_of_stopping_the_old_host() {
     for (action, execute) in [
         (RESTORE_ACTION, "rollback"),
         (RETIRE_ACTION, "deferred"),
-        (SWEEP_ACTION, "deferred"),
-        (REMOVE_ACTION, "deferred"),
+        (FINISH_ACTION, "commit"),
+        (REMOVE_ACTION, "commit"),
     ] {
         let custom = element(&wix, "CustomAction", action);
         assert_eq!(attribute(custom, "Execute"), execute);
@@ -438,11 +439,9 @@ fn the_upgrade_moves_files_in_use_instead_of_stopping_the_old_host() {
         format!(
             "<Custom Action='{RETIRE_ACTION}' After='{RESTORE_ACTION}'>WIX_UPGRADE_DETECTED</Custom>"
         ),
+        format!("<Custom Action='{FINISH_ACTION}' After='{RETIRE_ACTION}'>NOT Installed</Custom>"),
         format!(
-            "<Custom Action='{SWEEP_ACTION}' After='{RETIRE_ACTION}'>NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>"
-        ),
-        format!(
-            "<Custom Action='{REMOVE_ACTION}' After='{SWEEP_ACTION}'>REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE</Custom>"
+            "<Custom Action='{REMOVE_ACTION}' After='{FINISH_ACTION}'>REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE</Custom>"
         ),
     ] {
         assert!(wix.contains(&scheduled), "{scheduled} is not scheduled");
@@ -465,6 +464,15 @@ fn every_packaged_and_released_image_can_be_moved_aside() {
         packaged.is_subset(&listed),
         "{:?}",
         packaged.difference(&listed).collect::<Vec<_>>()
+    );
+    let former: Vec<_> = listed
+        .difference(&packaged)
+        .filter(|image| *image != "paneflow-net-tailscale.exe")
+        .collect();
+    assert_eq!(former, ["paneflow-host.exe"]);
+    assert!(
+        property(IN_USE_FILES_SCRIPT).contains("$former=@('paneflow-host.exe');"),
+        "the script must know every image the package no longer installs"
     );
     for released in RELEASED_IMAGES {
         assert!(listed.contains(*released), "{released}");
@@ -500,6 +508,7 @@ fn an_upgrade_moves_running_images_aside_without_stopping_them() {
     std::fs::write(&install.agent, b"new agent shim").unwrap();
     std::fs::remove_file(&install.hook).unwrap();
     std::fs::remove_file(&install.license).unwrap();
+    run_action(FINISH_ACTION, &install.root, FIRST_SLOT);
 
     run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
 
@@ -523,6 +532,8 @@ fn old_files_that_a_scanner_reads_are_removed_all_the_same() {
     let mut running = Running::new();
     running.start(&install.agent, &["idle"]);
     run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    std::fs::write(&install.agent, b"new agent shim").unwrap();
+    run_action(FINISH_ACTION, &install.root, FIRST_SLOT);
     let old = install.slot(FIRST_SLOT).join("bin").join("codex.exe");
     running.stop();
     let _scanner = hold(&old, SHARE_EVERYTHING);
@@ -538,6 +549,8 @@ fn old_files_that_cannot_be_removed_never_keep_an_upgrade_from_moving_the_runnin
     let mut running = Running::new();
     running.start(&install.agent, &["idle"]);
     run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    std::fs::write(&install.agent, b"new agent shim").unwrap();
+    run_action(FINISH_ACTION, &install.root, FIRST_SLOT);
     running.stop();
     let _opened = hold(&install.slot(FIRST_SLOT).join("bin"), SHARE_READ_AND_WRITE);
     let server = install.start_server(&mut running);
@@ -571,6 +584,138 @@ fn a_rolled_back_upgrade_puts_the_running_images_back() {
     assert!(!install.retired().exists());
 }
 
+fn old_launcher(install: &Install, running: &mut Running) -> (PathBuf, Vec<u8>) {
+    let launcher = install.root.join("paneflow.exe");
+    place(
+        Path::new(env!("CARGO_BIN_EXE_paneflow-session-fixture")),
+        &launcher,
+    );
+    let program = std::fs::read(&launcher).unwrap();
+    running.start(&launcher, &["idle"]);
+    (launcher, program)
+}
+
+#[test]
+fn a_cancelled_upgrade_never_loses_a_program_that_could_not_be_put_back() {
+    let install = Install::new();
+    let mut running = Running::new();
+    let (launcher, program) = old_launcher(&install, &mut running);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    let kept = install.slot(FIRST_SLOT).join("paneflow.exe");
+    let reader = hold(&kept, SHARE_NOTHING);
+
+    run_action(RESTORE_ACTION, &install.root, FIRST_SLOT);
+
+    assert!(!launcher.exists(), "the reader did not block the rollback");
+    drop(reader);
+    assert_eq!(std::fs::read(&kept).unwrap(), program);
+
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+
+    assert!(kept.is_file(), "the only copy of the launcher was deleted");
+
+    run_action(RESTORE_ACTION, &install.root, SECOND_SLOT);
+
+    assert_eq!(std::fs::read(&launcher).unwrap(), program);
+    assert!(!install.retired().exists());
+}
+
+#[test]
+fn a_cancelled_upgrade_puts_back_a_program_that_a_reader_keeps_from_moving() {
+    let install = Install::new();
+    let mut running = Running::new();
+    let (launcher, program) = old_launcher(&install, &mut running);
+    let rights = sddl(&launcher);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    let kept = install.slot(FIRST_SLOT).join("paneflow.exe");
+    let reader = hold(&kept, SHARE_READ);
+
+    run_action(RESTORE_ACTION, &install.root, FIRST_SLOT);
+
+    assert!(running.all_alive());
+    assert_eq!(std::fs::read(&launcher).unwrap(), program);
+    assert_eq!(sddl(&launcher), rights);
+    drop(reader);
+    running.start(&launcher, &["idle"]);
+
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+
+    assert!(running.all_alive());
+    assert!(!launcher.exists(), "a retry left the running launcher");
+    std::fs::write(&launcher, b"new launcher").unwrap();
+    run_action(FINISH_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    run_action(FINISH_ACTION, &install.root, SECOND_SLOT);
+
+    assert_eq!(std::fs::read(&launcher).unwrap(), b"new launcher");
+    assert!(!install.retired().exists());
+}
+
+#[test]
+fn a_cancelled_upgrade_keeps_the_old_program_beside_a_new_one_left_in_its_place() {
+    let install = Install::new();
+    let mut running = Running::new();
+    let (launcher, program) = old_launcher(&install, &mut running);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    std::fs::write(&launcher, b"new launcher removed at the next restart").unwrap();
+
+    run_action(RESTORE_ACTION, &install.root, FIRST_SLOT);
+
+    let kept = install.slot(FIRST_SLOT).join("paneflow.exe");
+    assert_eq!(std::fs::read(&kept).unwrap(), program);
+    std::fs::remove_file(&launcher).unwrap();
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+    run_action(RESTORE_ACTION, &install.root, SECOND_SLOT);
+
+    assert_eq!(std::fs::read(&launcher).unwrap(), program);
+}
+
+#[test]
+fn an_update_that_left_no_new_program_never_deletes_the_old_one() {
+    let install = Install::new();
+    let mut running = Running::new();
+    let (launcher, program) = old_launcher(&install, &mut running);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    assert!(!launcher.exists());
+
+    run_action(FINISH_ACTION, &install.root, FIRST_SLOT);
+
+    let kept = install.slot(FIRST_SLOT).join("paneflow.exe");
+    assert!(kept.is_file(), "the only copy of the launcher was deleted");
+
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+    run_action(RESTORE_ACTION, &install.root, SECOND_SLOT);
+
+    assert_eq!(std::fs::read(&launcher).unwrap(), program);
+}
+
+#[test]
+fn a_cancelled_upgrade_never_puts_back_an_older_program_than_the_last_one() {
+    let install = Install::new();
+    let mut running = Running::new();
+    let (launcher, _) = old_launcher(&install, &mut running);
+    run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
+    running.stop();
+    std::fs::write(&launcher, b"second launcher").unwrap();
+    let used = hold(&launcher, SHARE_EVERYTHING);
+    run_action(RETIRE_ACTION, &install.root, SECOND_SLOT);
+    drop(used);
+    let kept = install.slot(SECOND_SLOT).join("paneflow.exe");
+    let reader = hold(&kept, SHARE_NOTHING);
+
+    run_action(RESTORE_ACTION, &install.root, SECOND_SLOT);
+
+    assert!(!launcher.exists(), "an older launcher took the place");
+    drop(reader);
+
+    run_action(RESTORE_ACTION, &install.root, SECOND_SLOT);
+
+    assert_eq!(std::fs::read(&launcher).unwrap(), b"second launcher");
+}
+
 #[test]
 fn a_junction_in_the_retired_folder_is_never_followed() {
     let install = Install::new();
@@ -585,7 +730,7 @@ fn a_junction_in_the_retired_folder_is_never_followed() {
     for (action, slot) in [
         (RETIRE_ACTION, FIRST_SLOT),
         (RESTORE_ACTION, FIRST_SLOT),
-        (SWEEP_ACTION, SECOND_SLOT),
+        (FINISH_ACTION, SECOND_SLOT),
         (REMOVE_ACTION, SECOND_SLOT),
     ] {
         run_action(action, &install.root, slot);
@@ -651,12 +796,15 @@ fn a_folder_writable_by_other_users_is_left_alone() {
 
 #[test]
 fn a_fresh_install_or_an_uninstall_removes_free_retired_files() {
-    for action in [SWEEP_ACTION, REMOVE_ACTION] {
+    for action in [FINISH_ACTION, REMOVE_ACTION] {
         let install = Install::new();
         let mut running = Running::new();
         install.start(&mut running);
         run_action(RETIRE_ACTION, &install.root, FIRST_SLOT);
         assert!(install.slot(FIRST_SLOT).join("paneflow-host.exe").is_file());
+        if action == FINISH_ACTION {
+            std::fs::write(&install.agent, b"new agent shim").unwrap();
+        }
 
         run_action(action, &install.root, SECOND_SLOT);
 
@@ -664,9 +812,12 @@ fn a_fresh_install_or_an_uninstall_removes_free_retired_files() {
         assert!(install.slot(FIRST_SLOT).join("paneflow-host.exe").is_file());
 
         running.stop();
+        std::fs::remove_file(&install.hook).unwrap();
+        std::fs::remove_file(&install.license).unwrap();
         run_action(action, &install.root, SECOND_SLOT);
 
         assert!(!install.retired().exists(), "{action}");
+        assert_eq!(install.root.exists(), action == FINISH_ACTION, "{action}");
         assert!(install.versioned.is_file(), "{action}");
     }
 }
