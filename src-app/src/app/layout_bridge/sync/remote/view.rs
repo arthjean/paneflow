@@ -20,7 +20,7 @@ use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER
 use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
 use crate::terminal::host_link::LaunchedProgram;
-use crate::terminal::{TerminalEvent, TerminalView};
+use crate::terminal::{ShownReceipt, TerminalEvent, TerminalView};
 use crate::ui_primitives::AccessibleControlExt as _;
 
 const LOCAL_ONLY: &str = "Available for workspaces on this machine.";
@@ -55,6 +55,31 @@ struct ActionDue {
     until: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dropped {
+    LeftBehind,
+    TookTooLong,
+    ConnectionLost,
+}
+
+pub(super) fn dropped_message(dropped: &[(String, Dropped)]) -> Option<String> {
+    let (action, why) = dropped.last()?;
+    let what = match (dropped.len(), action.as_str()) {
+        (1, "close_pane") => "The pane was not closed",
+        (1, "close_tab") => "The tab was not closed",
+        (1, "close_workspace") => "The workspace was not closed",
+        (1, "toggle_floating_pane") => "The pane was not floated or docked",
+        (1, _) => "The shortcut did nothing",
+        (count, _) => &format!("{count} shortcuts did nothing"),
+    };
+    let why = match why {
+        Dropped::LeftBehind => "you moved away first",
+        Dropped::TookTooLong => "the server took too long",
+        Dropped::ConnectionLost => "the connection was lost",
+    };
+    Some(format!("{what}: {why}"))
+}
+
 #[derive(Default)]
 pub(super) struct Page {
     opened_from: Option<FocusReturn>,
@@ -66,6 +91,7 @@ pub(super) struct Page {
     focus: Option<SurfaceId>,
     focus_asked: Option<SlotId>,
     actions_due: VecDeque<ActionDue>,
+    pub(super) unsaid: Vec<(String, Dropped)>,
     notice: bool,
 }
 
@@ -76,7 +102,7 @@ impl Page {
 
     pub(super) fn come_back(&mut self, same_server: bool) {
         self.focus_asked = None;
-        self.actions_due.clear();
+        self.drop_the_actions_due(Dropped::ConnectionLost);
         if self.opened_from.is_some() {
             self.back = Some(if same_server && self.back != Some(Return::AnotherServer) {
                 Return::SameServer
@@ -84,6 +110,11 @@ impl Page {
                 Return::AnotherServer
             });
         }
+    }
+
+    pub(super) fn drop_the_actions_due(&mut self, why: Dropped) {
+        let dropped = self.actions_due.drain(..);
+        self.unsaid.extend(dropped.map(|due| (due.action, why)));
     }
 
     pub(super) fn note_launch(&mut self, event: &serde_json::Value) {
@@ -163,6 +194,12 @@ impl Page {
         self.run_the_actions_due(sync)
     }
 
+    fn has_an_action_of_a_pane_left_behind(&self) -> bool {
+        self.actions_due
+            .front()
+            .is_some_and(|due| !self.uses_the_terminal(due.target))
+    }
+
     fn uses_the_terminal(&self, target: u64) -> bool {
         self.focus
             .and_then(|surface| self.terminals.get(&surface))
@@ -180,12 +217,20 @@ impl Page {
     pub(super) fn run_the_actions_due(&mut self, sync: &mut LayoutSync) -> Option<u64> {
         loop {
             let due = self.actions_due.front()?;
-            let is_current = self.uses_the_terminal(due.target) && Instant::now() < due.until;
-            if is_current && !self.shows_the_newest_view(sync) {
+            let dropped = if !self.uses_the_terminal(due.target) {
+                Some(Dropped::LeftBehind)
+            } else if Instant::now() >= due.until {
+                Some(Dropped::TookTooLong)
+            } else {
+                None
+            };
+            if dropped.is_none() && !self.shows_the_newest_view(sync) {
                 return None;
             }
             let ActionDue { action, .. } = self.actions_due.pop_front()?;
-            if is_current && let asked @ Some(_) = self.run_action(&action, sync) {
+            if let Some(why) = dropped {
+                self.unsaid.push((action, why));
+            } else if let asked @ Some(_) = self.run_action(&action, sync) {
                 return asked;
             }
         }
@@ -273,6 +318,24 @@ impl RemoteHosts {
         self.current.as_ref().map(|route| route.id.as_str())
     }
 
+    pub(crate) fn shown_tab_is_muted(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|route| self.hosts.iter().find(|item| item.host.id == route.id))
+            .and_then(|item| item.page.workspace.as_ref())
+            .is_some_and(|(_, ws)| {
+                ws.extras.muted || ws.active_tab().is_some_and(|tab| tab.extras.muted)
+            })
+    }
+
+    pub(crate) fn next_action_deadline(&self) -> Option<Instant> {
+        self.hosts
+            .iter()
+            .filter_map(|item| item.page.actions_due.front())
+            .map(|due| due.until)
+            .min()
+    }
+
     pub(crate) fn shortcuts(&self) -> Option<&ShortcutTable> {
         let route = self.current.as_ref()?;
         Some(
@@ -332,6 +395,8 @@ impl RemoteHosts {
         if let Some(Route { id, .. }) = self.current.take()
             && let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id)
         {
+            item.page.drop_the_actions_due(Dropped::LeftBehind);
+            self.unsaid.append(&mut item.page.unsaid);
             item.page = Page::default();
         }
     }
@@ -501,6 +566,21 @@ impl RemoteHosts {
                         });
                         let id = id.clone();
                         cx.subscribe(&terminal, move |app, source, event, cx| {
+                            if let TerminalEvent::ProgramNotification {
+                                title,
+                                body,
+                                receipt,
+                            } = event
+                            {
+                                ShownReceipt::show(receipt.as_ref(), || {
+                                    app.show_remote_notification(
+                                        (&id, sid.0),
+                                        &source,
+                                        (title, body),
+                                        cx,
+                                    );
+                                });
+                            }
                             if matches!(event, TerminalEvent::RemoteSessionMissing)
                                 && let Some(host) = app.remote_hosts.live(&id)
                                 && host
@@ -537,7 +617,9 @@ impl RemoteHosts {
         }
         if !reconnecting {
             page.follow_the_pane_in_use(&mut item.sync, window, cx);
-            if !page.actions_due.is_empty() && page.shows_the_newest_view(&item.sync) {
+            if page.has_an_action_of_a_pane_left_behind()
+                || (!page.actions_due.is_empty() && page.shows_the_newest_view(&item.sync))
+            {
                 let app = cx.entity();
                 cx.defer(move |cx| app.update(cx, |app, cx| app.process_layout_client(cx)));
             }

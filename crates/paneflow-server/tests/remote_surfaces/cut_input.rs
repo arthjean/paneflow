@@ -456,7 +456,10 @@ fn each_client_is_told_once_that_a_plugin_was_replaced() {
 
 #[test]
 fn an_older_far_server_takes_calls_and_long_pastes_as_before() {
-    let older = Some(paneflow_api::history::API_REVISION - 1);
+    let aimed = json!({"surface_id": 1, "method": "increment", "run": "r"});
+    let aimed_since =
+        paneflow_api::history::History::shipped().request_since("surface.call", &aimed);
+    let older = Some(aimed_since - 1);
     let (_near, mut far, _wire, mut client, _, increment) = counter_there(older);
     restart_the_counter(&mut far);
     let answer = first_answer_of_the_far_plugin(&mut client, &increment);

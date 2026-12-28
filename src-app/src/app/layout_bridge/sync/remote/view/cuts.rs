@@ -1497,6 +1497,12 @@ fn a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture(
     lab.leave();
 }
 
+fn told(lab: &mut Lab) -> Option<String> {
+    lab.app.read_with(lab.cx, |app, _| {
+        app.toast.as_ref().map(|toast| toast.message.clone())
+    })
+}
+
 fn press_close_pane_as_the_page_is_read_again(lab: &mut Lab, pane: u64, patience: Duration) {
     let target = lab.terminal_of(pane).entity_id().as_u64();
     let workspace = lab.workspace;
@@ -1541,6 +1547,10 @@ fn a_shortcut_of_another_server_that_waited_too_long_does_nothing(cx: &mut TestA
         assert!(Instant::now() < deadline, "the old shortcut is still kept");
         lab.pump_a_moment();
     }
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("The pane was not closed: the server took too long")
+    );
     lab.pump_a_moment();
     assert_eq!(lab.shown_panes(), panes);
     lab.leave();
@@ -1558,9 +1568,163 @@ fn a_shortcut_still_waiting_at_a_cut_closes_nothing_once_the_server_is_back(
     let panes = lab.shown_panes();
     press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
     lab.cut_the_control_link();
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("The pane was not closed: the connection was lost")
+    );
     lab.come_back();
     lab.wait_for_panes(2);
     lab.pump_a_moment();
     assert_eq!(lab.shown_panes(), panes);
+    lab.leave();
+}
+
+#[gpui::test]
+fn shortcuts_dropped_together_are_told_in_one_message(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(shortcuts_dropped_together_are_told_in_one_message) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
+    let target = lab.terminal_of(panes[0]).entity_id().as_u64();
+    lab.app.update(lab.cx, |app, _| {
+        app.remote_hosts.hosts[0].receive(super::super::Incoming::RemoteAction {
+            target,
+            action: "toggle_floating_pane".into(),
+        });
+    });
+    lab.cut_the_control_link();
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("2 shortcuts did nothing: the connection was lost")
+    );
+    lab.app
+        .read_with(lab.cx, |app, _| assert!(app.toast_queue.is_empty()));
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_shortcut_of_a_pane_left_before_its_page_came_closes_nothing_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(
+        a_shortcut_of_a_pane_left_before_its_page_came_closes_nothing_and_says_so,
+    ) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
+    lab.click_into(panes[1]);
+    lab.app.update(lab.cx, |_, cx| cx.notify());
+    lab.cx.run_until_parked();
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("The pane was not closed: you moved away first")
+    );
+    lab.click_into(panes[0]);
+    lab.pump_a_moment();
+    assert_eq!(lab.shown_panes(), panes);
+    assert_eq!(lab.pane_with_the_focus(), Some(panes[0]));
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_shortcut_of_a_workspace_left_before_its_page_came_says_so(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_shortcut_of_a_workspace_left_before_its_page_came_says_so) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
+    lab.app.update(lab.cx, |app, _| app.remote_hosts.local());
+    lab.pump("the message", |app, _| app.toast.is_some());
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("The pane was not closed: you moved away first")
+    );
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_shortcut_that_waits_too_long_says_so_without_any_other_event(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_shortcut_that_waits_too_long_says_so_without_any_other_event) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    let workspace = lab.workspace;
+    let waits = Duration::from_millis(200);
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], waits);
+    lab.app.update(lab.cx, |app, cx| {
+        let sync = &mut app.remote_hosts.hosts[0].sync;
+        sync.wanted.remove(&workspace);
+        sync.reading.insert(workspace);
+        app.process_layout_client(cx);
+    });
+    assert_eq!(told(&mut lab), None);
+    std::thread::sleep(waits);
+    lab.cx.executor().advance_clock(waits);
+    lab.cx.run_until_parked();
+    assert_eq!(
+        told(&mut lab).as_deref(),
+        Some("The pane was not closed: the server took too long")
+    );
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_notification_of_another_server_is_shown_once_unless_its_page_is_looked_at(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(
+        a_notification_of_another_server_is_shown_once_unless_its_page_is_looked_at,
+    ) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let pane = lab.shown_panes()[0];
+    let session = lab.session_of(pane);
+    let file = lab.home.path().join("note");
+    let print = if cfg!(windows) { "type" } else { "cat" };
+    crate::agents::notifications::take_offered_toasts();
+    for (looked_at, body) in [(true, "seen"), (false, "missed")] {
+        lab.cx.update(|window, _| {
+            crate::agents::notifications::set_window_active(
+                window.window_handle().window_id(),
+                looked_at,
+            );
+        });
+        std::fs::write(&file, format!("\x1b]9;{body}\x07{body}_PRINTED\r\n")).unwrap();
+        let host = lab.server.as_ref().unwrap().host();
+        host.input(&session, None, format!("{print} note\r").into())
+            .unwrap();
+        let link = lab.app.read_with(lab.cx, |app, _| {
+            let sync = &app.remote_hosts.hosts[0].sync;
+            sync.link.as_ref().unwrap().control().unwrap()
+        });
+        lab.pump("the notification settled", |app, cx| {
+            let printed = app.remote_hosts.hosts[0]
+                .page
+                .terminals
+                .values()
+                .any(|(_, view)| {
+                    let text = view.read(cx).all_text_for_test().unwrap_or_default();
+                    text.contains(&format!("{body}_PRINTED"))
+                });
+            let told = link
+                .call(
+                    "surface.announcements",
+                    json!({"session": session}),
+                    PATIENCE,
+                )
+                .unwrap();
+            printed && told["notifications"] == json!([]) && told["held"] != true
+        });
+    }
+    let offered = crate::agents::notifications::take_offered_toasts();
+    let bodies: Vec<_> = offered.iter().map(|toast| toast.body.as_str()).collect();
+    assert_eq!(bodies, ["missed"]);
     lab.leave();
 }

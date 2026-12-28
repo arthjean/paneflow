@@ -68,6 +68,7 @@ use typing_gap::*;
 use super::element;
 #[cfg(test)]
 use super::marks;
+pub(crate) use announcements::ShownReceipt;
 pub(super) use convert::{CellMirror, blank_content};
 pub(super) use events::{GhosttyUiEvent, ProgramNotification};
 #[cfg(test)]

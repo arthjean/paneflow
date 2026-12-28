@@ -3253,14 +3253,19 @@ paneflow.session.reconnect = function(params) end
 paneflow.surface.actions = function(params) end
 
 ---@class paneflow.surface.announcements.params
+---@field hold? string With take: you hold the notifications instead of having them for good. Nobody else gets them until you name them in shown, send release, or your client leaves. A random string of at most 128 bytes, the same one for as long as you show this terminal: a repeat gives what you still hold, and the new ones. For a client on a control connection
 ---@field name? string
+---@field pid? integer With hold: your own process ID. When you are connected without a relay, the server gives back what you hold as soon as this process has ended, instead of a minute after the connection was lost
+---@field release? boolean true, with hold and without take: you will not show what you still hold, and the next client that takes gets it
 ---@field session? string Name the session instead of the surface that shows it
+---@field shown? integer[] The ids of the notifications you showed to the user: nobody gets them again
 ---@field surface_id? integer
 ---@field take? boolean true: you show the notifications of the reply to the user, and nobody else gets them from this method again
 ---@field take_id? string Makes a take safe to send again when its answer was lost: a repeat with the same take_id gives the same notifications, and takes no other. A random string of at most 128 bytes, a new one after each answer; a connection that speaks an API revision before this field is refused
 
 ---@class paneflow.surface.announcements.result
 ---@field copy? table
+---@field held? boolean
 ---@field notifications table[]
 ---@field owner? string
 ---@field progress? table

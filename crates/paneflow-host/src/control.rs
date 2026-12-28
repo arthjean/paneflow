@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
+use paneflow_api::methods::announcements::AnnouncementsParams;
 use paneflow_api::retry::MAX_KEY_BYTES;
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
@@ -12,7 +13,7 @@ use paneflow_ipc_client::send_text::{
 };
 use serde_json::{Value, json};
 
-use crate::host::{HostError, SessionHost, SessionSummary, Take, WriteTarget};
+use crate::host::{Asked, Hold, HostError, SessionHost, SessionSummary, Take, WriteTarget};
 use crate::manifest::HookRecord;
 use crate::protocol::InputOrigin;
 use crate::runtime_observer::RuntimeObservation;
@@ -341,6 +342,69 @@ pub fn resolve_session(
     })
 }
 
+pub(crate) struct Listener<'a> {
+    pub client: &'a str,
+    pub process: Option<u32>,
+}
+
+pub(crate) fn announcements(
+    host: &SessionHost,
+    aliases: &ConnectionAliases,
+    params: &Value,
+    listener: Option<Listener<'_>>,
+) -> Result<Value, ControlError> {
+    let session = resolve_session(aliases, params)?;
+    let asked: AnnouncementsParams = serde_json::from_value(params.clone())
+        .map_err(|error| ControlError::Params(error.to_string()))?;
+    for (name, id) in [("take_id", &asked.take_id), ("hold", &asked.hold)] {
+        let bytes = id.as_ref().map_or(0, String::len);
+        if bytes > MAX_KEY_BYTES {
+            return Err(ControlError::Params(format!(
+                "{name} is {bytes} bytes, and the limit is {MAX_KEY_BYTES}"
+            )));
+        }
+    }
+    let named = |id: &'_ Option<String>| id.clone().filter(|id| !id.is_empty());
+    let (take_id, hold) = (named(&asked.take_id), named(&asked.hold));
+    let takes = asked.take == Some(true);
+    let gives_back = asked.release == Some(true);
+    if gives_back && (takes || hold.is_none()) {
+        return Err(ControlError::Params(
+            "release gives back what a hold has: send it with hold, without take".to_string(),
+        ));
+    }
+    let take = match (takes, &hold, &take_id) {
+        (false, ..) => Take::Nothing,
+        (true, Some(_), Some(_)) => {
+            return Err(ControlError::Params(
+                "a take has a take_id or a hold, not both".to_string(),
+            ));
+        }
+        (true, Some(id), None) => {
+            let listener = listener.as_ref().ok_or_else(|| {
+                ControlError::Params(
+                    "hold is for a client on a control connection, not for a single HTTP call"
+                        .to_string(),
+                )
+            })?;
+            Take::Held(Hold {
+                client: listener.client,
+                process: listener.process.filter(|own| asked.pid == Some(*own)),
+                id,
+            })
+        }
+        (true, None, Some(id)) => Take::Repeatable(id),
+        (true, None, None) => Take::Once,
+    };
+    let asked = Asked {
+        take,
+        hold: hold.as_deref(),
+        shown: asked.shown.as_deref().unwrap_or_default(),
+        gives_back,
+    };
+    Ok(json!(host.announcements(&session, &asked)?))
+}
+
 pub fn answer_about_surface(mut answer: Value, surface: Value) -> Value {
     if let Some(alias) = answer.get_mut("surface_id") {
         *alias = surface;
@@ -542,24 +606,7 @@ fn answer(
             };
             Ok(json!(ports))
         }
-        "surface.announcements" => {
-            let session = resolve_session(aliases, params)?;
-            let take = match (
-                params.get("take").and_then(Value::as_bool),
-                params.get("take_id").and_then(Value::as_str),
-            ) {
-                (_, Some(id)) if id.len() > MAX_KEY_BYTES => {
-                    return Err(ControlError::Params(format!(
-                        "take_id is {} bytes, and the limit is {MAX_KEY_BYTES}",
-                        id.len()
-                    )));
-                }
-                (Some(true), Some(id)) if !id.is_empty() => Take::Repeatable(id),
-                (Some(true), _) => Take::Once,
-                _ => Take::Nothing,
-            };
-            Ok(json!(host.announcements(&session, take)?))
-        }
+        "surface.announcements" => announcements(host, aliases, params, None),
         "fleet.list" => {
             let sessions = numbered_sessions(host);
             aliases.refresh(&sessions);

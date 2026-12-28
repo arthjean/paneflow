@@ -401,8 +401,14 @@ impl PaneFlowApp {
             terminal::TerminalEvent::TreeFileDropped { path, root, window } => {
                 self.tree_file_dropped(terminal, path.clone(), root.clone(), *window, cx);
             }
-            terminal::TerminalEvent::ProgramNotification { title, body } => {
-                self.show_terminal_notification(&terminal, title, body, cx);
+            terminal::TerminalEvent::ProgramNotification {
+                title,
+                body,
+                receipt,
+            } => {
+                terminal::ShownReceipt::show(receipt.as_ref(), || {
+                    self.show_terminal_notification(&terminal, title, body, cx);
+                });
             }
             terminal::TerminalEvent::BellRang => {
                 self.ring_terminal_bell(terminal.read(cx).surface_id(), cx);

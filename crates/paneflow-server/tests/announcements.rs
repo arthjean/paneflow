@@ -289,6 +289,166 @@ fn a_take_sent_again_after_a_cut_gives_the_same_notifications_and_leaves_the_nex
 }
 
 #[test]
+fn a_notification_held_by_a_client_that_leaves_goes_to_the_next_one_until_shown() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut watcher = Client::open(&server);
+    let terminal = watcher.open_terminal("telling", work.path());
+    watcher.order(&terminal, "9;held");
+    watcher.until("notification", |event| event["type"] == NOTIFICATION);
+    let ask = |mut fields: Value| {
+        fields["session"] = json!(terminal.session);
+        fields
+    };
+    let hold = |id: &str| ask(json!({"take": true, "hold": id}));
+    let ask_of = |client: &mut Client, params| client.call("surface.announcements", params);
+
+    let mut closing = Client::open(&server);
+    let held = ask_of(&mut closing, hold("a"));
+    assert_eq!(held["notifications"][0]["body"], "held");
+    assert_eq!(held["held"], Value::Null, "{held}");
+    for params in [hold("b"), ask(json!({"take": true})), ask(json!({}))] {
+        let other = ask_of(&mut watcher, params);
+        assert_eq!(other["notifications"], json!([]), "{other}");
+        assert_eq!(other["held"], true, "{other}");
+    }
+    closing.control.close();
+
+    let deadline = Instant::now() + PATIENCE;
+    let next = loop {
+        let next = ask_of(&mut watcher, hold("b"));
+        if next["notifications"] != json!([]) {
+            break next;
+        }
+        assert!(Instant::now() < deadline, "{next}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(next["notifications"], held["notifications"]);
+    let shown = ask(json!({"hold": "b", "shown": [held["notifications"][0]["id"]]}));
+    assert_eq!(ask_of(&mut watcher, shown)["notifications"], json!([]));
+    drop(watcher);
+    let mut last = Client::open(&server);
+    let nothing = ask_of(&mut last, hold("c"));
+    assert_eq!(nothing["notifications"], json!([]), "{nothing}");
+    assert_eq!(nothing["held"], Value::Null, "{nothing}");
+    for wrong in [
+        json!({"release": true}),
+        json!({"release": true, "hold": "c", "take": true}),
+        json!({"take": true, "hold": "c", "take_id": "d"}),
+        json!({"take": true, "hold": "x".repeat(129)}),
+    ] {
+        let refused = last.try_call("surface.announcements", ask(wrong));
+        assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    }
+}
+
+#[test]
+fn a_single_call_gets_what_a_client_that_left_held() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut watcher = Client::open(&server);
+    let terminal = watcher.open_terminal("telling", work.path());
+    watcher.order(&terminal, "9;held");
+    watcher.until("notification", |event| event["type"] == NOTIFICATION);
+    let mut closing = Client::open(&server);
+    let held = closing.call(
+        "surface.announcements",
+        json!({"session": terminal.session, "take": true, "hold": "a"}),
+    );
+    assert_eq!(held["notifications"][0]["body"], "held");
+    closing.control.close();
+    let deadline = Instant::now() + PATIENCE / 2;
+    loop {
+        let said = paneflow_ipc_client::call_lane::call_once(
+            &server.endpoint(),
+            "surface.announcements",
+            &json!({"session": terminal.session, "take": true}),
+            PATIENCE,
+        )
+        .unwrap();
+        if said["notifications"][0]["body"] == "held" {
+            assert_eq!(said["held"], Value::Null, "{said}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{said}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const HOLDS_AT: &str = "PANEFLOW_TEST_HOLDS_AT";
+const HOLDS_OF: &str = "PANEFLOW_TEST_HOLDS_OF";
+
+#[test]
+#[ignore = "the client that a_notification_held_by_a_client_that_crashes_goes_to_the_next_one runs"]
+fn a_client_that_holds_a_notification_and_crashes() {
+    let (Some(endpoint), Ok(session)) = (std::env::var_os(HOLDS_AT), std::env::var(HOLDS_OF))
+    else {
+        return;
+    };
+    let revision = paneflow_api::history::API_REVISION;
+    let endpoint = std::path::PathBuf::from(endpoint);
+    let opened = Control::open(&endpoint, &hello(revision, 1, None), PATIENCE);
+    let Opened::Welcome(mut control) = opened.unwrap() else {
+        panic!("the server did not welcome the client");
+    };
+    let hold = json!({
+        "session": session, "take": true, "hold": "crashes", "pid": std::process::id(),
+    });
+    let held = control.call("surface.announcements", hold).unwrap();
+    println!("HELD {held}");
+    std::process::exit(3);
+}
+
+#[test]
+fn a_notification_held_by_a_client_that_crashes_goes_to_the_next_one() {
+    let (_home, server) = start();
+    let work = tempfile::tempdir().unwrap();
+    let mut next = Client::open(&server);
+    let terminal = next.open_terminal("telling", work.path());
+    next.order(&terminal, "9;held");
+    next.until("notification", |event| event["type"] == NOTIFICATION);
+    let crashed = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "announcements::a_client_that_holds_a_notification_and_crashes",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(HOLDS_AT, server.endpoint())
+        .env(HOLDS_OF, &terminal.session)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&crashed.stdout);
+    assert!(
+        said.contains("HELD") && said.contains(r#""body":"held""#),
+        "{said}"
+    );
+
+    let deadline = Instant::now() + PATIENCE;
+    let given = loop {
+        let given = next.call(
+            "surface.announcements",
+            json!({"session": terminal.session, "take": true, "hold": "next"}),
+        );
+        if given["notifications"] != json!([]) {
+            break given;
+        }
+        assert!(Instant::now() < deadline, "{given}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(given["notifications"][0]["body"], "held");
+    let clients = next.call("client.list", json!({}));
+    assert!(
+        clients["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|client| client["connection_lost_at"].is_string()),
+        "the server waited until it forgot the client: {clients}"
+    );
+}
+
+#[test]
 fn a_program_that_floods_its_terminal_sends_few_events_and_always_its_last_copy() {
     let (_home, server) = start();
     let work = tempfile::tempdir().unwrap();

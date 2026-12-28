@@ -809,8 +809,19 @@ impl PaneFlowApp {
             self.remote_hosts.label_new_shortcuts(cx);
             cx.notify();
         }
-        if let Some(message) = self.remote_hosts.take_refusal() {
+        for message in self.remote_hosts.take_refusals() {
             self.show_toast(message, cx);
+        }
+        if let Some(until) = self.remote_hosts.action_to_watch() {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = app.update(cx, |app, cx| {
+                    app.remote_hosts.action_timer_ended();
+                    app.process_layout_client(cx);
+                });
+            })
+            .detach();
         }
         if let Some(asked) = self.remote_hosts.take_close_asked() {
             self.close_remote_workspace(asked, cx);

@@ -62,6 +62,10 @@ impl Known {
         &self.client_id
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub fn is_lost(&self) -> bool {
         self.lost_at.is_some()
     }
@@ -193,6 +197,14 @@ impl Roster {
 
     pub fn get(&self, client_id: &str) -> Option<Known> {
         self.lock().find(client_id).cloned()
+    }
+
+    pub fn has_left(&self, client_id: &str, own_process: Option<u32>) -> bool {
+        self.get(client_id).is_none_or(|known| {
+            known.is_lost()
+                && own_process
+                    .is_some_and(|pid| crate::process::process_is_running(pid) != Some(true))
+        })
     }
 
     pub fn declare(&self, client_id: &str, actions: Vec<ClientDeclaredAction>) {
@@ -576,6 +588,53 @@ impl Requester {
                     known.without_details()
                 }
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_has_left_once_its_process_ended_or_its_minute_passed() {
+        let mut ended = std::process::Command::new(if cfg!(windows) { "cmd.exe" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[]
+            })
+            .spawn()
+            .unwrap();
+        ended.wait().unwrap();
+        let known = |client_id: &str, lost_at: Option<u64>| Known {
+            client_id: client_id.into(),
+            description: None,
+            pid: Some(1),
+            identity: None,
+            connected_at: 0,
+            lost_at,
+            actions: None,
+            attached: BTreeMap::new(),
+            left: BTreeSet::new(),
+            reader: Reader::default(),
+        };
+        let own = std::process::id();
+        let gone = ended.id();
+        let roster = Roster::default();
+        roster.lock().known = vec![known("connected", None), known("cut", Some(1))];
+        for (client, process, left) in [
+            ("connected", Some(gone), false),
+            ("cut", Some(own), false),
+            ("cut", None, false),
+            ("cut", Some(gone), true),
+            ("forgotten", Some(own), true),
+        ] {
+            assert_eq!(
+                roster.has_left(client, process),
+                left,
+                "{client} {process:?}"
+            );
         }
     }
 }

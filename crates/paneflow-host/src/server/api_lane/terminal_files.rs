@@ -107,7 +107,7 @@ impl HostApi {
         let max_bytes = chunk_limit(asked.max_bytes)?.unwrap_or(DEFAULT_CHUNK_BYTES);
         let copy = self
             .host
-            .announcements(session, Take::Nothing)
+            .announcements(session, &Take::Nothing.into())
             .map_err(host_error)?
             .copy
             .filter(|copy| asked.id.is_none_or(|id| id == 0 || id == copy.id))

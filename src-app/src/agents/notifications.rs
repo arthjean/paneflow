@@ -63,6 +63,18 @@ pub(crate) fn surface_tag(surface_id: u64) -> String {
     format!("{TAG_PREFIX}-{}-{surface_id}", std::process::id())
 }
 
+pub(crate) fn remote_surface_tag(host: &str, surface_id: u64) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut place = DefaultHasher::new();
+    (host, surface_id).hash(&mut place);
+    format!(
+        "{TAG_PREFIX}-remote-{}-{:016x}",
+        std::process::id(),
+        place.finish()
+    )
+}
+
 fn surface_of_tag(tag: &str) -> Option<u64> {
     let (process, surface) = tag
         .strip_prefix(TAG_PREFIX)?

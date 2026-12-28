@@ -13,7 +13,8 @@ use super::program_feed::ProgramNews;
 use super::{HostError, SessionHost};
 use crate::announcement_feed::{MAX_NOTIFICATIONS, ProgramAnnouncement};
 
-pub const COPY_KEPT_FOR: Duration = Duration::from_secs(60);
+pub const SHOWN_WITHIN: Duration = Duration::from_secs(60);
+const COPY_KEPT_FOR: Duration = Duration::from_secs(60);
 const REMEMBERED_NOTIFICATIONS: usize = 8;
 const REMEMBERED_TAKES: usize = 16;
 
@@ -22,6 +23,36 @@ pub enum Take<'a> {
     Nothing,
     Once,
     Repeatable(&'a str),
+    Held(Hold<'a>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hold<'a> {
+    pub client: &'a str,
+    pub process: Option<u32>,
+    pub id: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked<'a> {
+    pub take: Take<'a>,
+    pub hold: Option<&'a str>,
+    pub shown: &'a [u64],
+    pub gives_back: bool,
+}
+
+impl<'a> From<Take<'a>> for Asked<'a> {
+    fn from(take: Take<'a>) -> Self {
+        Self {
+            take,
+            hold: match take {
+                Take::Held(hold) => Some(hold.id),
+                _ => None,
+            },
+            shown: &[],
+            gives_back: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,10 +124,30 @@ struct Copied {
     asked_at: Instant,
 }
 
+#[derive(Debug)]
+struct Holder {
+    since: Instant,
+    client: String,
+    process: Option<u32>,
+    id: String,
+}
+
+#[derive(Debug)]
+struct Waiting {
+    notification: DesktopNotification,
+    holder: Option<Holder>,
+}
+
+impl Waiting {
+    fn is_held_by(&self, id: &str) -> bool {
+        self.holder.as_ref().is_some_and(|holder| holder.id == id)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AnnouncementBook {
     last_id: u64,
-    waiting: VecDeque<DesktopNotification>,
+    waiting: VecDeque<Waiting>,
     taken: VecDeque<(String, Vec<DesktopNotification>)>,
     copy: Option<Copied>,
     progress: Option<(ProgressReport, Instant)>,
@@ -125,7 +176,10 @@ impl AnnouncementBook {
                 if self.waiting.len() == MAX_NOTIFICATIONS {
                     self.waiting.pop_front();
                 }
-                self.waiting.push_back(notification.clone());
+                self.waiting.push_back(Waiting {
+                    notification: notification.clone(),
+                    holder: None,
+                });
                 Announced::Notification(notification)
             }
             ProgramAnnouncement::Copy { text, asked_at } => {
@@ -167,6 +221,51 @@ impl AnnouncementBook {
         }))
     }
 
+    fn free(&self) -> Vec<DesktopNotification> {
+        self.waiting
+            .iter()
+            .filter(|waiting| waiting.holder.is_none())
+            .map(|waiting| waiting.notification.clone())
+            .collect()
+    }
+
+    fn take_for_good(&mut self) -> Vec<DesktopNotification> {
+        let given = self.free();
+        self.waiting.retain(|waiting| waiting.holder.is_some());
+        given
+    }
+
+    fn take_held(&mut self, hold: Hold<'_>) -> Vec<DesktopNotification> {
+        self.waiting
+            .iter_mut()
+            .filter(|waiting| waiting.holder.is_none() || waiting.is_held_by(hold.id))
+            .map(|waiting| {
+                let since = waiting.holder.as_ref().map(|holder| holder.since);
+                waiting.holder = Some(Holder {
+                    since: since.unwrap_or_else(Instant::now),
+                    client: hold.client.to_owned(),
+                    process: hold.process,
+                    id: hold.id.to_owned(),
+                });
+                waiting.notification.clone()
+            })
+            .collect()
+    }
+
+    fn settle(&mut self, asked: &Asked<'_>, has_left: &dyn Fn(&str, Option<u32>) -> bool) {
+        self.waiting
+            .retain(|waiting| !asked.shown.contains(&waiting.notification.id));
+        for waiting in &mut self.waiting {
+            let given_back =
+                asked.gives_back && asked.hold.is_some_and(|id| waiting.is_held_by(id));
+            waiting.holder.take_if(|holder| {
+                given_back
+                    || holder.since.elapsed() >= SHOWN_WITHIN
+                    || has_left(&holder.client, holder.process)
+            });
+        }
+    }
+
     fn take_repeatably(&mut self, id: &str) -> Vec<DesktopNotification> {
         if let Some((_, given)) = self.taken.iter().find(|(known, _)| known == id) {
             return given.clone();
@@ -174,19 +273,29 @@ impl AnnouncementBook {
         if self.taken.len() == REMEMBERED_TAKES {
             self.taken.pop_front();
         }
-        let given = Vec::from(std::mem::take(&mut self.waiting));
+        let given = self.take_for_good();
         self.taken.push_back((id.to_owned(), given.clone()));
         given
     }
 
-    fn read(&mut self, take: Take<'_>, owner: Option<String>) -> TerminalAnnouncements {
+    fn read(
+        &mut self,
+        asked: &Asked<'_>,
+        has_left: &dyn Fn(&str, Option<u32>) -> bool,
+        owner: Option<String>,
+    ) -> TerminalAnnouncements {
         self.drop_an_expired_copy();
+        self.settle(asked, has_left);
         TerminalAnnouncements {
-            notifications: match take {
-                Take::Nothing => self.waiting.iter().cloned().collect(),
-                Take::Once => std::mem::take(&mut self.waiting).into(),
+            notifications: match asked.take {
+                Take::Nothing => self.free(),
+                Take::Once => self.take_for_good(),
                 Take::Repeatable(id) => self.take_repeatably(id),
+                Take::Held(hold) => self.take_held(hold),
             },
+            held: self.waiting.iter().any(|waiting| {
+                waiting.holder.is_some() && !asked.hold.is_some_and(|id| waiting.is_held_by(id))
+            }),
             copy: self.copy.as_ref().map(|copy| HeldCopy {
                 id: copy.id,
                 text: copy.text.clone(),
@@ -295,7 +404,7 @@ impl SessionHost {
     pub fn announcements(
         &self,
         session: &SessionId,
-        take: Take<'_>,
+        asked: &Asked<'_>,
     ) -> Result<TerminalAnnouncements, HostError> {
         let owner = self
             .lock_sessions()
@@ -303,8 +412,10 @@ impl SessionHost {
             .ok_or_else(|| HostError::SessionNotFound(session.clone()))?
             .size()
             .owner;
+        let shared = self.control_shared();
+        let has_left = |client: &str, process: Option<u32>| shared.client_has_left(client, process);
         Ok(match self.lock_announcements().of.get_mut(session) {
-            Some(book) => book.read(take, owner),
+            Some(book) => book.read(asked, &has_left, owner),
             None => TerminalAnnouncements {
                 owner,
                 ..TerminalAnnouncements::default()
@@ -331,6 +442,10 @@ mod tests {
         }
     }
 
+    fn read<'a>(book: &mut AnnouncementBook, asked: impl Into<Asked<'a>>) -> TerminalAnnouncements {
+        book.read(&asked.into(), &|_, _| false, None)
+    }
+
     fn bodies(read: &TerminalAnnouncements) -> Vec<&str> {
         read.notifications
             .iter()
@@ -343,14 +458,14 @@ mod tests {
         let mut book = AnnouncementBook::default();
         book.note(notification("one"), 10);
         book.note(notification("two"), 10);
-        assert_eq!(bodies(&book.read(Take::Nothing, None)), ["one", "two"]);
-        assert_eq!(bodies(&book.read(Take::Once, None)), ["one", "two"]);
-        assert!(book.read(Take::Once, None).notifications.is_empty());
+        assert_eq!(bodies(&read(&mut book, Take::Nothing)), ["one", "two"]);
+        assert_eq!(bodies(&read(&mut book, Take::Once)), ["one", "two"]);
+        assert!(read(&mut book, Take::Once).notifications.is_empty());
         for body in ["three", "four", "five", "six"] {
             book.note(notification(body), 10);
         }
         assert_eq!(
-            bodies(&book.read(Take::Once, None)),
+            bodies(&read(&mut book, Take::Once)),
             ["four", "five", "six"]
         );
     }
@@ -359,17 +474,79 @@ mod tests {
     fn a_repeated_take_gives_the_same_notifications_and_takes_no_other() {
         let mut book = AnnouncementBook::default();
         book.note(notification("one"), 10);
-        assert_eq!(bodies(&book.read(Take::Repeatable("a"), None)), ["one"]);
+        assert_eq!(bodies(&read(&mut book, Take::Repeatable("a"))), ["one"]);
         book.note(notification("two"), 10);
-        assert_eq!(bodies(&book.read(Take::Repeatable("a"), None)), ["one"]);
-        assert_eq!(bodies(&book.read(Take::Nothing, None)), ["two"]);
-        assert_eq!(bodies(&book.read(Take::Repeatable("b"), None)), ["two"]);
+        assert_eq!(bodies(&read(&mut book, Take::Repeatable("a"))), ["one"]);
+        assert_eq!(bodies(&read(&mut book, Take::Nothing)), ["two"]);
+        assert_eq!(bodies(&read(&mut book, Take::Repeatable("b"))), ["two"]);
         for turn in 0..REMEMBERED_TAKES - 1 {
-            book.read(Take::Repeatable(&turn.to_string()), None);
+            read(&mut book, Take::Repeatable(&turn.to_string()));
         }
-        assert_eq!(bodies(&book.read(Take::Repeatable("b"), None)), ["two"]);
-        assert!(bodies(&book.read(Take::Repeatable("a"), None)).is_empty());
+        assert_eq!(bodies(&read(&mut book, Take::Repeatable("b"))), ["two"]);
+        assert!(bodies(&read(&mut book, Take::Repeatable("a"))).is_empty());
         assert_eq!(book.taken.len(), REMEMBERED_TAKES);
+    }
+
+    fn held_by<'a>(client: &'a str, id: &'a str) -> Take<'a> {
+        Take::Held(Hold {
+            client,
+            process: None,
+            id,
+        })
+    }
+
+    #[test]
+    fn a_held_notification_is_for_its_holder_until_shown_given_back_or_left_behind() {
+        let mut book = AnnouncementBook::default();
+        for (at, body) in [(10, "one"), (20, "two")] {
+            book.note(notification(body), at);
+        }
+        let held = read(&mut book, held_by("first", "a"));
+        assert_eq!(bodies(&held), ["one", "two"]);
+        assert!(!held.held, "a client is not told of its own hold");
+        for take in [
+            Take::Nothing,
+            Take::Once,
+            Take::Repeatable("old"),
+            held_by("second", "b"),
+        ] {
+            let other = read(&mut book, take);
+            assert!(other.notifications.is_empty(), "{take:?}");
+            assert!(other.held, "{take:?}");
+        }
+        let shown = Asked {
+            shown: &[10],
+            hold: Some("a"),
+            ..Take::Nothing.into()
+        };
+        assert!(!read(&mut book, shown).held);
+        assert_eq!(bodies(&read(&mut book, held_by("back", "a"))), ["two"]);
+
+        let left = |client: &str, _: Option<u32>| client == "back";
+        let next = book.read(&held_by("second", "b").into(), &left, None);
+        assert_eq!(bodies(&next), ["two"]);
+        let gives_back = |id| Asked {
+            hold: Some(id),
+            gives_back: true,
+            ..Take::Nothing.into()
+        };
+        assert!(bodies(&read(&mut book, gives_back("a"))).is_empty());
+        assert_eq!(bodies(&read(&mut book, gives_back("b"))), ["two"]);
+        assert_eq!(bodies(&read(&mut book, Take::Once)), ["two"]);
+        assert!(!read(&mut book, Take::Nothing).held);
+    }
+
+    #[test]
+    fn a_holder_that_stays_and_never_shows_a_notification_loses_it_after_a_minute() {
+        let mut book = AnnouncementBook::default();
+        book.note(notification("one"), 10);
+        read(&mut book, held_by("frozen", "a"));
+        assert!(read(&mut book, held_by("other", "b")).held);
+        let holder = book.waiting[0].holder.as_mut().unwrap();
+        holder.since = holder.since.checked_sub(SHOWN_WITHIN).unwrap();
+        let next = read(&mut book, held_by("other", "b"));
+        assert_eq!(bodies(&next), ["one"]);
+        assert!(read(&mut book, held_by("frozen", "a")).held);
     }
 
     #[test]
@@ -390,9 +567,9 @@ mod tests {
             bytes: 5_000,
         };
         assert_eq!(told, Announced::Clipboard(expected));
-        assert_eq!(book.read(Take::Once, None).copy.unwrap().text, text);
+        assert_eq!(read(&mut book, Take::Once).copy.unwrap().text, text);
         book.copy.as_mut().unwrap().asked_at = now.checked_sub(COPY_KEPT_FOR).unwrap();
-        assert_eq!(book.read(Take::Nothing, None).copy, None);
+        assert_eq!(read(&mut book, Take::Nothing).copy, None);
         assert!(book.copy.is_none());
     }
 

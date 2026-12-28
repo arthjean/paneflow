@@ -565,6 +565,40 @@ impl PaneFlowApp {
         );
     }
 
+    pub(crate) fn show_remote_notification(
+        &mut self,
+        (host, surface_id): (&str, u64),
+        terminal: &Entity<TerminalView>,
+        (title, body): (&str, &str),
+        cx: &mut Context<Self>,
+    ) {
+        let is_viewed = self.main_window_active(cx)
+            && self.settings_section.is_none()
+            && self.remote_hosts.shown_host() == Some(host);
+        if is_viewed
+            || self.remote_hosts.shown_tab_is_muted()
+            || !self
+                .cached_config
+                .notifications
+                .terminal_notifications_enabled()
+        {
+            return;
+        }
+        let title = toast_text(title)
+            .or_else(|| toast_text(&crate::pane::Pane::terminal_surface_title(terminal, cx)))
+            .unwrap_or_else(|| UNNAMED_TERMINAL.to_string());
+        self.play_sound(NotificationSound::Ready);
+        desktop::show(
+            Toast {
+                tag: desktop::remote_surface_tag(host, surface_id),
+                title,
+                body: toast_text(body).unwrap_or_default(),
+                urgent: false,
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn ring_terminal_bell(&mut self, surface_id: u64, cx: &App) {
         if self.cached_config.notifications.terminal_bell_enabled()
             && !self.tab_is_muted(surface_id, cx)

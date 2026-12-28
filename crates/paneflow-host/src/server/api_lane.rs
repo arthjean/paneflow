@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::{History, server_surfaces};
+use paneflow_api::methods::announcements::Announcements;
 use paneflow_api::methods::clients::{
     InspectClientParams, InspectedClient, LabelSet, SetLabelParams, SetScriptParams,
     WorkspaceClients, WorkspaceClientsParams, read_label,
@@ -327,6 +328,10 @@ pub(crate) struct ControlShared {
 }
 
 impl ControlShared {
+    pub(crate) fn client_has_left(&self, client: &str, own_process: Option<u32>) -> bool {
+        self.roster.has_left(client, own_process)
+    }
+
     pub(crate) fn forget_launch_screen(&self, session: &SessionId) {
         self.data.forget_launch(session);
     }
@@ -1839,16 +1844,27 @@ impl HostApi {
         (method, params): (&str, &Value),
     ) -> Result<Value, ApiError> {
         let aliases = self.aliases_of(client_id);
-        answer_request(
-            &self.host,
-            &aliases,
-            (&Value::Null, method, params),
-            &caller.principal,
-            crate::protocol::InputOrigin::of_principal(&caller.principal)
-                == crate::protocol::InputOrigin::Typed,
-            &caller.client,
-        )
-        .map_err(|envelope| {
+        let answered = if method == Announcements::SPEC.name {
+            let known = self.shared.roster.get(client_id);
+            let listener = known.map(|known| crate::control::Listener {
+                client: client_id,
+                process: known.pid(),
+            });
+            let aliases = aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            crate::control::announcements(&self.host, &aliases, params, listener)
+                .map_err(|error| super::control_error_to_envelope(&Value::Null, error))
+        } else {
+            answer_request(
+                &self.host,
+                &aliases,
+                (&Value::Null, method, params),
+                &caller.principal,
+                crate::protocol::InputOrigin::of_principal(&caller.principal)
+                    == crate::protocol::InputOrigin::Typed,
+                &caller.client,
+            )
+        };
+        answered.map_err(|envelope| {
             let error = api_error(&envelope);
             let names_a_surface = CATALOG
                 .as_ref()

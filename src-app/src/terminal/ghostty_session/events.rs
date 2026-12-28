@@ -75,10 +75,17 @@ struct ClipboardSlot {
     queued: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct ProgramNotification {
     pub(crate) title: String,
     pub(crate) body: String,
+    pub(crate) receipt: Option<ShownReceipt>,
+}
+
+impl ProgramNotification {
+    fn says_the_same_as(&self, other: &Self) -> bool {
+        self.title == other.title && self.body == other.body
+    }
 }
 
 #[derive(Debug, Default)]
@@ -101,7 +108,7 @@ impl NotificationSlot {
             || self
                 .accepted
                 .iter()
-                .any(|(_, accepted)| accepted == notification)
+                .any(|(_, accepted)| accepted.says_the_same_as(notification))
         {
             return false;
         }
@@ -292,6 +299,7 @@ pub(super) fn sanitized_notification(title: String, body: String) -> ProgramNoti
     ProgramNotification {
         title: crate::agents::notifications::sanitize_notification_message(&title),
         body: crate::agents::notifications::sanitize_notification_message(&body),
+        receipt: None,
     }
 }
 
@@ -301,7 +309,7 @@ pub(super) fn queue_notification(inner: &SessionInner, notification: ProgramNoti
         .notifications
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !slot.admit(&notification, Instant::now()) {
+    if notification.receipt.is_none() && !slot.admit(&notification, Instant::now()) {
         return;
     }
     if slot.pending.len() == MAX_NOTIFICATION_EVENTS {
@@ -710,6 +718,7 @@ mod tests {
         let notification = |body: &str| ProgramNotification {
             title: "build".into(),
             body: body.into(),
+            receipt: None,
         };
 
         assert!(slot.admit(&notification("one"), start));

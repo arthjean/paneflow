@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
@@ -16,7 +16,9 @@ use crate::keybindings::ShortcutTable;
 pub(crate) struct RemoteHosts {
     hosts: Vec<RemoteHost>,
     current: Option<view::Route>,
-    refusal: Option<String>,
+    refusals: Vec<String>,
+    unsaid: Vec<(String, view::Dropped)>,
+    action_timer: Option<Instant>,
     close_asked: Option<RemoteWorkspace>,
 }
 
@@ -49,6 +51,7 @@ pub(crate) struct RemoteHost {
     control: Option<Link>,
     shortcuts: ShortcutTable,
     pub(crate) error: Option<String>,
+    unsaid: Vec<(String, view::Dropped)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -148,6 +151,7 @@ impl RemoteHost {
 
     fn reset(&mut self) {
         self.stop_asking();
+        self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.dial = None;
         self.server = None;
         self.control = None;
@@ -159,8 +163,14 @@ impl RemoteHost {
         self.programs = Default::default();
     }
 
+    fn drop_the_actions_due(&mut self, why: view::Dropped) {
+        self.page.drop_the_actions_due(why);
+        self.unsaid.append(&mut self.page.unsaid);
+    }
+
     fn lost(&mut self, message: String) {
         let missing_at = self.missing_at.clone();
+        self.drop_the_actions_due(view::Dropped::ConnectionLost);
         if self.sync.phase == Phase::Connecting {
             self.reset();
             self.missing_at = missing_at;
@@ -189,6 +199,7 @@ impl RemoteHost {
     }
 
     fn stop_dialing(&mut self, reason: &str) {
+        self.drop_the_actions_due(view::Dropped::ConnectionLost);
         self.stop_asking();
         self.dial = None;
         self.delay = Duration::ZERO;
@@ -301,7 +312,10 @@ impl RemoteHost {
                 }
             }
             Incoming::Agent(event) => return Received::or_quiet(self.note_agent(&event)),
-            Incoming::RemoteAction { target, action } if sync.phase == Phase::Live => {
+            Incoming::RemoteAction { action, .. } if sync.phase != Phase::Live => {
+                self.unsaid.push((action, view::Dropped::ConnectionLost));
+            }
+            Incoming::RemoteAction { target, action } => {
                 if let Some(workspace) = self.page.action(target, &action, sync) {
                     return Received::CloseAsked(workspace);
                 }
@@ -313,8 +327,27 @@ impl RemoteHost {
 }
 
 impl RemoteHosts {
-    pub(super) fn take_refusal(&mut self) -> Option<String> {
-        self.refusal.take()
+    pub(super) fn take_refusals(&mut self) -> Vec<String> {
+        for item in &mut self.hosts {
+            self.unsaid.append(&mut item.unsaid);
+            self.unsaid.append(&mut item.page.unsaid);
+        }
+        self.refusals
+            .extend(view::dropped_message(&std::mem::take(&mut self.unsaid)));
+        std::mem::take(&mut self.refusals)
+    }
+
+    pub(super) fn action_timer_ended(&mut self) {
+        self.action_timer = None;
+    }
+
+    pub(super) fn action_to_watch(&mut self) -> Option<Instant> {
+        let until = self.next_action_deadline();
+        if self.action_timer == until {
+            return None;
+        }
+        self.action_timer = until;
+        until
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &RemoteHost> {
@@ -354,9 +387,14 @@ impl RemoteHosts {
                     missing_at: Arc::default(),
                     delay: Duration::ZERO,
                     error: None,
+                    unsaid: Vec::new(),
                 }
             })
             .collect();
+        for mut item in previous.into_values() {
+            item.drop_the_actions_due(view::Dropped::ConnectionLost);
+            self.unsaid.append(&mut item.unsaid);
+        }
     }
 
     pub(crate) fn install_started(&mut self, address: &str) {
@@ -454,7 +492,7 @@ impl RemoteHosts {
                             .as_ref()
                             .is_some_and(|route| route.matches(&item.host.id, workspace));
                         if shown {
-                            self.refusal = Some(message);
+                            self.refusals.push(message);
                         }
                     }
                     Received::CloseAsked(workspace) => {

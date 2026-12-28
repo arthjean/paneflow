@@ -17,6 +17,9 @@ const DESKTOP_NOTIFICATION: &str = "terminal.desktop_notification";
 const PROGRESS_REPORT: &str = "terminal.progress_report";
 const ASK_DEADLINE: Duration = Duration::from_secs(10);
 const LINK_RETRY: Duration = Duration::from_millis(500);
+const ANOTHER_CLIENT_SHOWS_WITHIN: Duration = Duration::from_secs(1);
+const GIVE_BACK_PATIENCE: Duration = Duration::from_secs(60);
+const ENDS_SHOWING_WITHIN: Duration = Duration::from_secs(5);
 const LAST_WORDS: Duration = Duration::from_secs(2);
 const OWNER_GOES_FIRST: Duration = Duration::from_millis(750);
 
@@ -35,9 +38,12 @@ pub(super) fn ask_for_every_terminal() {
     });
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Due {
     ask: bool,
+    showing: Vec<u64>,
+    shown: Vec<u64>,
+    gave_back: bool,
     link_changed: bool,
     ended_at: Option<Instant>,
     closed: bool,
@@ -45,10 +51,11 @@ struct Due {
 
 struct Asked {
     ask: bool,
+    shown: Vec<u64>,
     ended_for: Option<Duration>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Signal {
     due: Mutex<Due>,
     changed: Condvar,
@@ -64,12 +71,14 @@ impl Signal {
         self.changed.notify_all();
     }
 
-    fn next(&self, patience: Option<Duration>) -> Option<Asked> {
-        let idle = |due: &mut Due| !due.closed && !due.ask && !due.link_changed;
+    fn next(&self, patience: Option<Duration>, shows_some: bool) -> Option<Asked> {
+        let idle =
+            |due: &mut Due| !due.closed && !due.ask && !due.link_changed && due.shown.is_empty();
         let due = self.lock();
         let last_words = due
             .ended_at
-            .map(|ended_at| LAST_WORDS.saturating_sub(ended_at.elapsed()));
+            .map(|ended_at| LAST_WORDS.saturating_sub(ended_at.elapsed()))
+            .filter(|left| !(shows_some && left.is_zero()));
         let mut due = match last_words.or(patience) {
             Some(patience) => {
                 self.changed
@@ -84,12 +93,24 @@ impl Signal {
         };
         due.link_changed = false;
         let ended_for = due.ended_at.map(|ended_at| ended_at.elapsed());
-        let is_over =
-            due.closed || (!due.ask && ended_for.is_some_and(|elapsed| elapsed >= LAST_WORDS));
+        let is_over = due.closed
+            || (!due.ask && !shows_some && ended_for.is_some_and(|elapsed| elapsed >= LAST_WORDS));
         (!is_over).then(|| Asked {
             ask: std::mem::take(&mut due.ask),
+            shown: std::mem::take(&mut due.shown),
             ended_for,
         })
+    }
+
+    fn shown_before_giving_back(&self) -> Vec<u64> {
+        self.lock().gave_back = true;
+        let (mut due, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), ENDS_SHOWING_WITHIN, |due| {
+                !due.showing.is_empty()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut due.shown)
     }
 
     fn pause(&self, delay: Duration) -> bool {
@@ -98,6 +119,32 @@ impl Signal {
             .wait_timeout_while(self.lock(), delay, |due| !due.closed)
             .unwrap_or_else(PoisonError::into_inner);
         !due.closed
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ShownReceipt {
+    id: u64,
+    signal: Arc<Signal>,
+}
+
+impl ShownReceipt {
+    pub(crate) fn show(receipt: Option<&Self>, show: impl FnOnce()) {
+        let Some(Self { id, signal }) = receipt else {
+            return show();
+        };
+        {
+            let mut due = signal.lock();
+            if due.gave_back {
+                return;
+            }
+            due.showing.push(*id);
+        }
+        show();
+        signal.raise(|due| {
+            due.showing.retain(|showing| showing != id);
+            due.shown.push(*id);
+        });
     }
 }
 
@@ -127,10 +174,19 @@ struct Follower {
     last_copy: u64,
     last_read_asked_at: Option<Instant>,
     unanswered_take: Option<String>,
+    hold: String,
+    held: Vec<u64>,
+    shown: Vec<u64>,
+    hold_is_unanswered: bool,
+    others_hold_some: bool,
 }
 
 fn read_of(session: &str) -> Value {
     json!({"session": session, "take": false})
+}
+
+fn held_take_of(session: &str, hold: &str) -> Value {
+    json!({"session": session, "take": true, "hold": hold, "pid": std::process::id()})
 }
 
 fn take_of(session: &str, id: &str) -> Value {
@@ -156,6 +212,11 @@ pub(super) fn follow_announcements(
         last_copy: 0,
         last_read_asked_at: None,
         unanswered_take: None,
+        hold: uuid::Uuid::new_v4().to_string(),
+        held: Vec::new(),
+        shown: Vec::new(),
+        hold_is_unanswered: false,
+        others_hold_some: false,
     };
     let watch = follower.watch(&link);
     std::thread::Builder::new()
@@ -235,12 +296,18 @@ impl Follower {
     fn run(mut self, mut link: Link, mut watch: Watch) {
         let mut unanswered = false;
         loop {
-            let waits_for_a_link = unanswered || link.is_closed();
-            let Some(asked) = self.signal.next(waits_for_a_link.then_some(LINK_RETRY)) else {
+            let patience = if unanswered || link.is_closed() {
+                Some(LINK_RETRY)
+            } else {
+                self.others_hold_some.then_some(ANOTHER_CLIENT_SHOWS_WITHIN)
+            };
+            let Some(asked) = self.signal.next(patience, !self.held.is_empty()) else {
                 drop(watch);
+                self.leave(&link);
                 return;
             };
-            unanswered |= asked.ask;
+            self.shown.extend(asked.shown);
+            unanswered |= asked.ask || !self.shown.is_empty() || self.others_hold_some;
             if link.is_closed() {
                 if asked.ended_for.is_some() {
                     return;
@@ -292,6 +359,81 @@ impl Follower {
         Ok(taken)
     }
 
+    fn is_held(&self, link: &Link) -> bool {
+        link.supports(ANNOUNCEMENTS, &held_take_of(&self.session, &self.hold))
+    }
+
+    fn settle(&mut self, link: &Link, release: bool) -> Result<TerminalAnnouncements, LinkError> {
+        if release {
+            self.shown
+                .append(&mut self.signal.shown_before_giving_back());
+        }
+        let mut params = read_of(&self.session);
+        if self.is_held(link)
+            && let Some(fields) = params.as_object_mut()
+        {
+            fields.insert("hold".into(), json!(self.hold));
+            if !self.shown.is_empty() {
+                fields.insert("shown".into(), json!(self.shown));
+            }
+            if release {
+                fields.insert("release".into(), json!(true));
+            }
+        }
+        let told = self.ask(link, params)?;
+        let shown = std::mem::take(&mut self.shown);
+        self.held.retain(|id| !release && !shown.contains(id));
+        Ok(told)
+    }
+
+    fn leave(mut self, link: &Link) {
+        let until = Instant::now() + GIVE_BACK_PATIENCE;
+        while !(self.held.is_empty() && self.shown.is_empty() && !self.hold_is_unanswered)
+            && !link.is_closed()
+            && Instant::now() < until
+        {
+            match self.settle(link, true) {
+                Err(error) if error.is_transport() => std::thread::sleep(LINK_RETRY),
+                _ => return,
+            }
+        }
+    }
+
+    fn take_and_show(&mut self, link: &Link, inner: &SessionInner) -> Result<(), LinkError> {
+        if !self.is_held(link) {
+            for asked in self.take(link)? {
+                queue_notification(inner, sanitized_notification(asked.title, asked.body));
+            }
+            return Ok(());
+        }
+        self.hold_is_unanswered = true;
+        let given = self.ask(link, held_take_of(&self.session, &self.hold))?;
+        self.hold_is_unanswered = false;
+        self.others_hold_some = given.held;
+        let closes = inner.shutdown_sent.load(Ordering::Acquire);
+        for asked in given.notifications {
+            if self.held.contains(&asked.id) {
+                continue;
+            }
+            self.held.push(asked.id);
+            if !closes {
+                let receipt = ShownReceipt {
+                    id: asked.id,
+                    signal: Arc::clone(&self.signal),
+                };
+                let notification = ProgramNotification {
+                    receipt: Some(receipt),
+                    ..sanitized_notification(asked.title, asked.body)
+                };
+                queue_notification(inner, notification);
+            }
+        }
+        if closes {
+            self.settle(link, true)?;
+        }
+        Ok(())
+    }
+
     fn catch_up(&mut self, link: &Link) -> Result<(), LinkError> {
         if self.unanswered_take.is_some()
             && let Some(inner) = self.inner.upgrade()
@@ -302,7 +444,8 @@ impl Follower {
         }
         let newest_before = *lock(&self.newest_progress);
         let asked_at = Instant::now();
-        let told = self.ask(link, read_of(&self.session))?;
+        let told = self.settle(link, false)?;
+        self.others_hold_some = told.held;
         let answered_at = Instant::now();
         let previous_read_asked_at = self.last_read_asked_at.replace(asked_at);
         let Some(inner) = self.inner.upgrade() else {
@@ -331,20 +474,18 @@ impl Follower {
                 queue_clipboard(&inner, copy.text, Some(earliest..=latest));
             }
         }
-        if told.notifications.is_empty() {
+        if told.notifications.is_empty() && !self.hold_is_unanswered {
             return Ok(());
         }
-        let owned_elsewhere = told.owner.is_some_and(|owner| owner != link.client_id());
+        let owned_elsewhere =
+            !self.hold_is_unanswered && told.owner.is_some_and(|owner| owner != link.client_id());
         if owned_elsewhere && !self.signal.pause(OWNER_GOES_FIRST) {
             return Ok(());
         }
         if inner.shutdown_sent.load(Ordering::Acquire) {
             return Ok(());
         }
-        for asked in self.take(link)? {
-            queue_notification(&inner, sanitized_notification(asked.title, asked.body));
-        }
-        Ok(())
+        self.take_and_show(link, &inner)
     }
 }
 
@@ -460,14 +601,44 @@ mod tests {
             Rc<RefCell<Vec<String>>>,
             &'a mut VisualTestContext,
         ) {
+            self.window_that(true, link, cx)
+        }
+
+        fn is_waiting(&self) -> bool {
+            let read = json!({"session": self.session, "take": false});
+            let told = self.link.call(ANNOUNCEMENTS, read, PATIENCE).unwrap();
+            !told["notifications"].as_array().unwrap().is_empty()
+        }
+
+        fn is_held(&self) -> bool {
+            let read = json!({"session": self.session, "take": false});
+            self.link.call(ANNOUNCEMENTS, read, PATIENCE).unwrap()["held"] == true
+        }
+
+        fn window_that<'a>(
+            &self,
+            shows_what_it_takes: bool,
+            link: Link,
+            cx: &'a mut TestAppContext,
+        ) -> (
+            Entity<TerminalView>,
+            Rc<RefCell<Vec<String>>>,
+            &'a mut VisualTestContext,
+        ) {
             let (workspace, surface, session) =
                 (self.workspace, self.surface, self.session.clone());
             let notified = Rc::new(RefCell::new(Vec::new()));
             let heard = Rc::clone(&notified);
             let (view, cx) = cx.add_window_view(|_, cx| {
                 cx.subscribe_self(move |_, event: &TerminalEvent, _| {
-                    if let TerminalEvent::ProgramNotification { body, .. } = event {
-                        heard.borrow_mut().push(body.clone());
+                    if let TerminalEvent::ProgramNotification { body, receipt, .. } = event {
+                        if shows_what_it_takes {
+                            ShownReceipt::show(receipt.as_ref(), || {
+                                heard.borrow_mut().push(body.clone());
+                            });
+                        } else {
+                            heard.borrow_mut().push(body.clone());
+                        }
                     }
                 })
                 .detach();
@@ -500,6 +671,13 @@ mod tests {
     struct Slow {
         sends: AtomicBool,
         reads: AtomicBool,
+        holds_takes: AtomicBool,
+        has_a_take: AtomicBool,
+    }
+
+    fn takes(sent: &[u8]) -> bool {
+        let (_, content) = crate::test_server::frame_content(sent);
+        String::from_utf8_lossy(&content).contains(r#""take":true"#)
     }
 
     impl RemoteStream for Tunnel {
@@ -514,6 +692,10 @@ mod tests {
         fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
             if self.slow.sends.load(Ordering::Acquire) {
                 std::thread::sleep(LONGER_THAN_A_PROGRAM_TAKES_TO_COPY);
+            }
+            while self.slow.holds_takes.load(Ordering::Acquire) && takes(payload) {
+                self.slow.has_a_take.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(5));
             }
             lock(&self.writer).send_all(payload, timeout)
         }
@@ -664,6 +846,201 @@ mod tests {
         announcer.link.close();
     }
 
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[gpui::test]
+    fn a_notification_a_closing_window_took_is_shown_once_by_the_next_one(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut next_cx = cx.clone();
+        let mut last_cx = cx.clone();
+        let (closing, closing_heard, cx) = announcer.window(cx);
+        announcer.announces("taken", "\x1b]9;taken\x07");
+        wait_for("the window never took it", || !announcer.is_waiting());
+        assert!(closing_heard.borrow().is_empty());
+        closing.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+
+        let (next, next_heard, next_cx) = announcer.window(&mut next_cx);
+        until("the notification was lost", next_cx, |_| {
+            !next_heard.borrow().is_empty()
+        });
+        wait_for("it was never settled", || !announcer.is_held());
+        let (last, last_heard, last_cx) = announcer.window(&mut last_cx);
+        keep_running(last_cx, LONGER_THAN_THE_OWNER_WAIT);
+        next_cx.run_until_parked();
+        assert_eq!(*next_heard.borrow(), ["taken"]);
+        assert!(last_heard.borrow().is_empty());
+        for view in [&next, &last] {
+            view.read_with(last_cx, |view, _| {
+                view.terminal.ghostty_session().shutdown()
+            });
+        }
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn what_a_window_shows_while_its_next_take_waits_is_not_shown_again_once_it_closes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut next_cx = cx.clone();
+        let slow = Arc::new(Slow::default());
+        let endpoint = tunnel_endpoint(&announcer.server, &Arc::default(), &slow);
+        let (closing, closing_heard, cx) = announcer.window_over(window_link_through(endpoint), cx);
+        announcer.announces("first", "\x1b]9;first\x07");
+        wait_for("the first was never taken", || !announcer.is_waiting());
+        slow.holds_takes.store(true, Ordering::Release);
+        announcer.announces("second", "\x1b]9;second\x07");
+        wait_for("the second take never left", || {
+            slow.has_a_take.load(Ordering::Acquire)
+        });
+        until("the first was never shown", cx, |_| {
+            !closing_heard.borrow().is_empty()
+        });
+        closing.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        slow.holds_takes.store(false, Ordering::Release);
+
+        let (next, next_heard, next_cx) = announcer.window(&mut next_cx);
+        until("the second was lost", next_cx, |_| {
+            next_heard.borrow().iter().any(|body| body == "second")
+        });
+        keep_running(next_cx, LONGER_THAN_THE_OWNER_WAIT);
+        cx.run_until_parked();
+        assert_eq!(*closing_heard.borrow(), ["first"]);
+        assert_eq!(*next_heard.borrow(), ["second"]);
+        next.read_with(next_cx, |view, _| {
+            view.terminal.ghostty_session().shutdown()
+        });
+        announcer.link.close();
+    }
+
+    #[test]
+    fn a_window_gives_back_nothing_it_shows_and_shows_nothing_it_gave_back() {
+        let signal = Arc::new(Signal::default());
+        let receipt = |id| ShownReceipt {
+            id,
+            signal: Arc::clone(&signal),
+        };
+        let mut gives_back = None;
+        ShownReceipt::show(Some(&receipt(1)), || {
+            let given_back = Arc::clone(&signal);
+            gives_back = Some(std::thread::spawn(move || {
+                given_back.shown_before_giving_back()
+            }));
+            wait_for("nothing was given back", || signal.lock().gave_back);
+        });
+        assert_eq!(gives_back.unwrap().join().unwrap(), [1]);
+        ShownReceipt::show(Some(&receipt(2)), || {
+            panic!("a notification given back was shown")
+        });
+        assert!(signal.lock().shown.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_window_already_open_shows_what_another_took_and_left_without_showing(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut other_cx = cx.clone();
+        let link = window_link(&announcer.server);
+        let (_leaving, leaving_heard, cx) = announcer.window_that(false, link.clone(), cx);
+        announcer.announces("taken", "\x1b]9;taken\x07");
+        until("the window never took it", cx, |_| {
+            !leaving_heard.borrow().is_empty()
+        });
+        let (other, other_heard, other_cx) = announcer.window(&mut other_cx);
+        keep_running(other_cx, LONGER_THAN_THE_OWNER_WAIT);
+        assert!(other_heard.borrow().is_empty(), "both windows showed it");
+        link.close();
+        until("the notification was lost", other_cx, |_| {
+            !other_heard.borrow().is_empty()
+        });
+        keep_running(other_cx, LONGER_THAN_THE_OWNER_WAIT);
+        assert_eq!(*other_heard.borrow(), ["taken"]);
+        other.read_with(other_cx, |view, _| {
+            view.terminal.ghostty_session().shutdown()
+        });
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_window_of_an_older_server_still_shows_each_notification_once(cx: &mut TestAppContext) {
+        use paneflow_api::history::{API_REVISION, History, Revision};
+
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut hello = LinkHello::new(
+            "app",
+            crate::terminal::host_link::CLIENT_NAME,
+            env!("CARGO_PKG_VERSION"),
+        );
+        hello.history = History::new(
+            1,
+            API_REVISION,
+            vec![Revision {
+                requires: |_, params| !params["hold"].is_null(),
+                ..Revision::new(API_REVISION + 1)
+            }],
+        )
+        .unwrap();
+        let link = Link::open(announcer.server.endpoint.as_path(), hello, |_, _| {}).unwrap();
+        link.call(
+            "workspace.attach_all",
+            json!({"event_scope": "all"}),
+            PATIENCE,
+        )
+        .unwrap();
+        let (view, heard, cx) = announcer.window_over(link, cx);
+        for name in ["one", "two"] {
+            announcer.announces(name, &format!("\x1b]9;{name}\x07"));
+            until(name, cx, |_| {
+                heard.borrow().last().is_some_and(|body| body == name)
+            });
+        }
+        keep_running(cx, LONGER_THAN_THE_OWNER_WAIT);
+        assert_eq!(*heard.borrow(), ["one", "two"]);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        announcer.link.close();
+    }
+
+    #[gpui::test]
+    fn a_notification_shown_as_the_link_is_cut_is_not_shown_again(cx: &mut TestAppContext) {
+        fn settles(sent: &[u8]) -> bool {
+            let (_, content) = crate::test_server::frame_content(sent);
+            String::from_utf8_lossy(&content).contains(r#""shown":["#)
+        }
+        cx.executor().allow_parking();
+        let announcer = Announcer::start();
+        let mut other_cx = cx.clone();
+        let cuts = crate::test_server::AnswerCuts::to_what(settles);
+        let link = window_link_through(cuts.endpoint(&announcer.server.endpoint));
+        let (view, heard, cx) = announcer.window_over(link, cx);
+        cuts.plan(&[0, 1, 40]);
+        announcer.announces("shown", "\x1b]9;shown\x07");
+        until("the window never showed it", cx, |_| {
+            !heard.borrow().is_empty()
+        });
+        wait_for("no answer was cut", || cuts.made() == 3);
+        wait_for("it was never settled", || !announcer.is_held());
+        let (other, other_heard, other_cx) = announcer.window(&mut other_cx);
+        keep_running(other_cx, LONGER_THAN_THE_OWNER_WAIT);
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), ["shown"]);
+        assert!(other_heard.borrow().is_empty());
+        for view in [&view, &other] {
+            view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        }
+        announcer.link.close();
+    }
+
     #[gpui::test]
     fn a_copy_the_server_tells_reaches_the_clipboard_only_with_the_focus_and_the_policy(
         cx: &mut TestAppContext,
@@ -748,10 +1125,6 @@ mod tests {
     }
 
     fn cut_at_every_byte_from(start: usize, cx: &mut TestAppContext) {
-        fn takes(sent: &[u8]) -> bool {
-            let (_, content) = crate::test_server::frame_content(sent);
-            String::from_utf8_lossy(&content).contains(r#""take":true"#)
-        }
         const IN_A_ROW: usize = 8;
         const NOTIFICATIONS_IN_A_MINUTE: usize = 3;
         let cx = &mut cx.clone();

@@ -21495,9 +21495,32 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "hold": {
+            "description": "With take: you hold the notifications instead of having them for good. Nobody else gets them until you name them in shown, send release, or your client leaves. A random string of at most 128 bytes, the same one for as long as you show this terminal: a repeat gives what you still hold, and the new ones. For a client on a control connection",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "pid": {
+            "description": "With hold: your own process ID. When you are connected without a relay, the server gives back what you hold as soon as this process has ended, instead of a minute after the connection was lost",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "release": {
+            "description": "true, with hold and without take: you will not show what you still hold, and the next client that takes gets it",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -21505,6 +21528,18 @@
             "description": "Name the session instead of the surface that shows it",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "shown": {
+            "description": "The ids of the notifications you showed to the user: nobody gets them again",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -21649,6 +21684,10 @@
               }
             ],
             "description": "The last text a program copied, for a minute"
+          },
+          "held": {
+            "description": "true: another client holds notifications it has not shown yet. Ask again in a second: if it leaves without showing them, they are yours to take",
+            "type": "boolean"
           },
           "notifications": {
             "description": "The newest notifications nobody took yet, at most three, the oldest first",

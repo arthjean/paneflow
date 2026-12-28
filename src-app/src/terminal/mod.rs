@@ -8,7 +8,7 @@ mod file_drop;
 pub(crate) use file_drop::SurfaceFileDrag;
 mod find_bar;
 mod ghostty_session;
-pub(crate) use ghostty_session::note_ownership_scope_change;
+pub(crate) use ghostty_session::{ShownReceipt, note_ownership_scope_change};
 pub(crate) mod held_keys;
 pub(crate) mod host_link;
 mod input;

@@ -1689,6 +1689,7 @@ pub enum TerminalEvent {
     ProgramNotification {
         title: String,
         body: String,
+        receipt: Option<super::ghostty_session::ShownReceipt>,
     },
     BellRang,
     ProgressStarted,
@@ -2047,6 +2048,7 @@ fn spawn_event_pump_task(
                                 cx.emit(TerminalEvent::ProgramNotification {
                                     title: notification.title,
                                     body: notification.body,
+                                    receipt: notification.receipt,
                                 });
                             }
                             if std::mem::take(&mut view.terminal.bell_rang) {

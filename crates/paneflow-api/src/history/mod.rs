@@ -17,6 +17,7 @@ mod file_viewer;
 mod files;
 mod grouped_input;
 mod groups;
+mod held_notifications;
 mod host_edits;
 mod key_actions;
 mod key_modes;
@@ -61,7 +62,7 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = aimed_input::REVISION;
+pub const API_REVISION: u32 = held_notifications::REVISION;
 pub const CLOSE_EMPTY_WORKSPACE_REVISION: u32 = empty_workspace::REVISION;
 pub const TUNNEL_REVISION: u32 = tunnels::REVISION;
 pub const TERMINAL_LAUNCH_OPTIONS_REVISION: u32 = terminal_launch_options::REVISION;
@@ -346,6 +347,7 @@ impl History {
                 viewer_open::revision(),
                 pending_launches::revision(),
                 aimed_input::revision(),
+                held_notifications::revision(),
             ],
         }
     }
