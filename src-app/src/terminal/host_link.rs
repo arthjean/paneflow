@@ -2211,7 +2211,10 @@ mod tests {
         let reopened = paneflow_host::SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                owner_lock_wait: std::time::Duration::from_secs(30),
+                ..paneflow_host::HostTimings::default()
+            },
         )
         .unwrap();
         assert!(reopened.list(None).is_empty(), "no record survives on disk");
@@ -3082,7 +3085,10 @@ mod tests {
         let host = paneflow_host::SessionHost::open(
             home.path(),
             &endpoint,
-            paneflow_host::HostTimings::default(),
+            paneflow_host::HostTimings {
+                owner_lock_wait: std::time::Duration::from_secs(30),
+                ..paneflow_host::HostTimings::default()
+            },
         )
         .unwrap();
         assert!(host.list(None).is_empty(), "stop everything left no record");

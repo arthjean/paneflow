@@ -57,8 +57,18 @@ pub enum OwnerLockError {
     Io(#[from] io::Error),
 }
 
+struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            log::warn!("paneflow-host: a lock is released only once every copy closes: {error}");
+        }
+    }
+}
+
 pub struct OwnerLock {
-    _file: File,
+    _held: HeldLock,
 }
 
 impl OwnerLock {
@@ -75,7 +85,11 @@ impl OwnerLock {
         let deadline = Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => {
+                    return Ok(Self {
+                        _held: HeldLock(file),
+                    });
+                }
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(LOCK_RETRY);
                 }
@@ -116,7 +130,7 @@ fn step_of_the_lock_holder(home: &Path) -> StartupStep {
 }
 
 struct BootstrapLock<'a> {
-    _file: File,
+    _held: HeldLock,
     home: &'a Path,
     report: &'a dyn Fn(StartupStep),
     entered: Option<StartupStep>,
@@ -168,7 +182,7 @@ impl<'a> BootstrapLock<'a> {
             match file.try_lock() {
                 Ok(()) => {
                     return Ok(Self {
-                        _file: file,
+                        _held: HeldLock(file),
                         home,
                         report,
                         entered: None,
@@ -2555,6 +2569,58 @@ mod tests {
         ));
         drop(first);
         OwnerLock::acquire(home.path(), wait).unwrap();
+    }
+
+    #[test]
+    fn a_released_lock_is_free_even_while_a_copy_of_its_handle_lives() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = OwnerLock::acquire(home.path(), Duration::ZERO).unwrap();
+        let startup = BootstrapLock::acquire(home.path(), &|_| {}).unwrap();
+        let copies = [&owner._held, &startup._held].map(|held| held.0.try_clone().unwrap());
+
+        assert!(matches!(
+            OwnerLock::acquire(home.path(), Duration::ZERO),
+            Err(OwnerLockError::Held(_))
+        ));
+        assert!(BootstrapLock::is_held(home.path()));
+        drop((owner, startup));
+
+        OwnerLock::acquire(home.path(), Duration::ZERO).unwrap();
+        assert!(!BootstrapLock::is_held(home.path()));
+        drop(copies);
+    }
+
+    #[test]
+    fn a_program_started_while_a_home_is_owned_gets_no_copy_of_its_lock() {
+        use std::process::{Command, Stdio};
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(OWNER_LOCK_FILE_NAME);
+        let owned = open_lock_file(&path).unwrap();
+        owned.try_lock().unwrap();
+        let mut waiting = if cfg!(windows) {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/D", "/C", "set /p line="]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "read line"]);
+            command
+        };
+        let mut program = waiting
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        drop(owned);
+        let successor = OwnerLock::acquire_at(&path, Duration::ZERO);
+        let still_runs = program.try_wait().unwrap().is_none();
+        drop(program.stdin.take());
+        program.wait().unwrap();
+
+        assert!(still_runs, "the program outlives the lock");
+        assert!(successor.is_ok(), "{:?}", successor.err());
     }
 
     #[test]

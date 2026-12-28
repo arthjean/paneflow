@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paneflow_host::{ServerHandle, SessionHost};
+use paneflow_host::{HostTimings, ServerHandle, SessionHost};
 use paneflow_serve::{Launching, WorkerError, worker::RunningWorker};
 use paneflow_wire::client::{Control, Opened};
 use serde_json::{Value, json};
@@ -81,7 +81,11 @@ pub fn open_speaking(
     history: paneflow_api::history::History,
 ) -> Result<Server, WorkerError> {
     let endpoint = paneflow_home::host_endpoint_path(home);
-    let host = SessionHost::open(home, &endpoint, Default::default())
+    let timings = HostTimings {
+        owner_lock_wait: WAIT,
+        ..HostTimings::DEFAULT
+    };
+    let host = SessionHost::open(home, &endpoint, timings)
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     assert!(host.speak(history));
     let mut server = install(&host, launching)?;

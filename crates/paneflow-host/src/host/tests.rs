@@ -1328,7 +1328,7 @@ fn a_new_host_instance_marks_inherited_running_records_lost_and_never_signals_th
     let before = read_manifest(&manifest_path).unwrap();
     assert_eq!(before.lifecycle, SessionLifecycle::Running);
 
-    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("second"), after_a_stop()).unwrap();
     let adopted = host.inspect(&session).unwrap();
     assert!(!adopted.live);
     assert!(!adopted.owned);
@@ -1374,7 +1374,7 @@ fn a_session_that_waits_for_its_restoration_answers_that_it_is_starting() {
             SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
         host.create(shell_request(80, 24)).unwrap().manifest.session
     };
-    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("second"), after_a_stop()).unwrap();
     let refusals = || {
         [
             host.text(&session).err(),
@@ -1480,7 +1480,7 @@ fn a_record_owned_by_a_previous_host_reconnects_as_host_replaced() {
             SessionHost::open(home.path(), Path::new("first"), HostTimings::default()).unwrap();
         host.create(shell_request(80, 24)).unwrap().manifest.session
     };
-    let host = SessionHost::open(home.path(), Path::new("second"), HostTimings::default()).unwrap();
+    let host = SessionHost::open(home.path(), Path::new("second"), after_a_stop()).unwrap();
     let adopted = host.inspect(&session).unwrap();
     assert!(matches!(
         adopted.reconnection(host.instance()),
@@ -1499,6 +1499,13 @@ fn a_record_owned_by_a_previous_host_reconnects_as_host_replaced() {
     assert!(!paneflow_home::host_instance_record_path_in(home.path()).exists());
 }
 
+fn after_a_stop() -> HostTimings {
+    HostTimings {
+        owner_lock_wait: Duration::from_secs(30),
+        ..HostTimings::DEFAULT
+    }
+}
+
 #[test]
 fn two_hosts_cannot_own_one_home_at_the_same_time() {
     let home = tempfile::tempdir().unwrap();
@@ -1512,7 +1519,7 @@ fn two_hosts_cannot_own_one_home_at_the_same_time() {
         Err(HostError::OwnerBusy(_))
     ));
     drop(first);
-    SessionHost::open(home.path(), Path::new("third"), HostTimings::default()).unwrap();
+    SessionHost::open(home.path(), Path::new("third"), after_a_stop()).unwrap();
 }
 
 #[test]
@@ -4008,7 +4015,7 @@ fn a_program_exit_retires_its_declared_blocker_everywhere_it_is_published() {
     }));
 
     drop(host);
-    let reopened = SessionHost::open(home.path(), endpoint, HostTimings::default()).unwrap();
+    let reopened = SessionHost::open(home.path(), endpoint, after_a_stop()).unwrap();
     assert_eq!(
         reopened.inspect(&session).unwrap().manifest.declared_status,
         None,
@@ -4471,7 +4478,7 @@ fn a_server_lists_again_the_folders_of_its_sandboxed_panes_but_none_it_would_ref
     host.trust_folder(&folder).unwrap();
     let _ = host.request_shutdown(true);
     drop(host);
-    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    let host = SessionHost::open(home.path(), &endpoint, after_a_stop()).unwrap();
     assert_eq!(
         paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
         Vec::<PathBuf>::new(),

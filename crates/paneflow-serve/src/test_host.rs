@@ -12,7 +12,10 @@ pub(crate) fn host(home: &Path) -> Arc<SessionHost> {
     SessionHost::open(
         home,
         &paneflow_home::host_endpoint_path(home),
-        Default::default(),
+        paneflow_host::HostTimings {
+            owner_lock_wait: Duration::from_secs(30),
+            ..Default::default()
+        },
     )
     .expect("a host opens in the home")
 }

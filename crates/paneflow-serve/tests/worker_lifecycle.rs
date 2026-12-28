@@ -729,3 +729,29 @@ fn an_agy_process_drives_the_antigravity_row_from_its_osc_7501_reports() {
     owner.stop(&session, None).ok();
     unsafe { std::env::remove_var(paneflow_home::HOME_ENV) };
 }
+
+#[test]
+fn a_server_opens_after_the_stop_of_another_whose_last_task_still_holds_the_home() {
+    let home = tempfile::tempdir().unwrap();
+    let first = support::open(home.path()).unwrap();
+    let last_task = Arc::clone(first.host());
+    let instance = last_task.instance().clone();
+    let (refused, was_refused) = std::sync::mpsc::channel();
+    let finishing = std::thread::spawn(move || {
+        was_refused.recv().unwrap();
+        std::thread::sleep(paneflow_host::HostTimings::DEFAULT.owner_lock_wait * 4);
+        drop(last_task);
+    });
+
+    first.stop();
+    assert!(matches!(
+        paneflow_host::bootstrap::OwnerLock::acquire(home.path(), Duration::ZERO),
+        Err(paneflow_host::bootstrap::OwnerLockError::Held(_))
+    ));
+    refused.send(()).unwrap();
+    let second = support::open(home.path()).unwrap();
+
+    finishing.join().unwrap();
+    assert_ne!(*second.host().instance(), instance);
+    second.stop();
+}
