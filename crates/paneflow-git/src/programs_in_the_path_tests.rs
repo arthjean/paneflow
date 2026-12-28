@@ -18,8 +18,12 @@ fn use_path_before(bench: &Bench, first: &str, path: &str) {
 
 pub(super) fn plant_program(bench: &Bench, program: &Path, then: &str) {
     let name = program.file_name().unwrap().to_str().unwrap();
+    plant_program_that_says(bench, program, name, then);
+}
+
+fn plant_program_that_says(bench: &Bench, program: &Path, said: &str, then: &str) {
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    let script = format!("#!/bin/sh\n{}\n", bench.command(name, then));
+    let script = format!("#!/bin/sh\n{}\n", bench.command(said, then));
     std::fs::write(program, script).unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -58,37 +62,123 @@ const ENTRIES_OF_A_PANE: &[Entry] = &[
     },
 ];
 
-fn ran_from_the_path(entry: &Entry, listed: bool) -> Vec<String> {
-    let bench = Bench::new();
-    let repo = bench.repo("repo");
-    for folder in ["repo", "repo/tools"] {
-        plant_program(&bench, &bench.at(folder).join("cat"), "cd / && exec tr x x");
+struct GitInstalled {
+    said: &'static str,
+    folders: Vec<PathBuf>,
+    msystem: Option<String>,
+    puts_its_own_programs_first: bool,
+}
+
+#[cfg(unix)]
+fn every_way_git_is_installed() -> Vec<GitInstalled> {
+    vec![GitInstalled {
+        said: "the Git of the system",
+        folders: Vec::new(),
+        msystem: None,
+        puts_its_own_programs_first: false,
+    }]
+}
+
+#[cfg(windows)]
+fn every_way_git_is_installed() -> Vec<GitInstalled> {
+    let system = system_of_the_git_installed();
+    let root = system.parent().unwrap();
+    let name = system.file_name().unwrap().to_str().unwrap();
+    let from_windows = |said, folder: PathBuf| GitInstalled {
+        said,
+        folders: vec![folder],
+        msystem: None,
+        puts_its_own_programs_first: true,
+    };
+    vec![
+        from_windows("cmd", root.join("cmd")),
+        from_windows("bin", root.join("bin")),
+        from_windows("the real Git", system.join("bin")),
+        GitInstalled {
+            said: "the real Git from Git Bash",
+            folders: vec![system.join("bin"), root.join("usr").join("bin")],
+            msystem: Some(name.to_uppercase()),
+            puts_its_own_programs_first: false,
+        },
+    ]
+}
+
+const SHIPPED_WITH_GIT_FOR_WINDOWS: &str = "cat";
+
+const ONLY_IN_THE_PATH: &str = "git-crypt";
+
+fn switched_with_the_first_in_the_path(
+    bench: &Bench,
+    branch: &str,
+    entry: &Entry,
+    git: &GitInstalled,
+) -> Vec<String> {
+    match &git.msystem {
+        Some(msystem) => unsafe { std::env::set_var("MSYSTEM", msystem) },
+        None => unsafe { std::env::remove_var("MSYSTEM") },
     }
-    link(&bench.at("repo/tools"), &bench.at("linked"));
-    the_user_has(
-        &bench,
-        "[filter \"planted\"]\n\tsmudge = cat\n\tclean = cat\n",
-    );
-    use_path(&bench, &(entry.written)(&bench));
-    if listed {
-        bench.give_to_a_sandbox(&repo);
-    }
-    worktree::switch_checkout(&repo, "other", None).unwrap();
+    let of_the_tests = std::env::var_os("PATH").unwrap();
+    let folders = std::iter::once(bench.at("tools-of-the-user"))
+        .chain(git.folders.iter().cloned())
+        .chain(std::env::split_paths(&of_the_tests));
+    let path = std::env::join_paths(folders).unwrap();
+    use_path_before(bench, &(entry.written)(bench), path.to_str().unwrap());
+    let _ = std::fs::remove_file(bench.at("ran"));
+    let repo = bench.at("repo");
+    worktree::switch_checkout(&repo, branch, None).unwrap();
     let content = std::fs::read_to_string(repo.join("a.txt")).unwrap();
-    assert_eq!(content, "other\n", "{}", entry.said);
+    let expected = if branch == "main" { "a\n" } else { "other\n" };
+    assert_eq!(content, expected, "{}, {}", git.said, entry.said);
     bench.ran()
 }
 
 #[test]
 fn git_finds_no_program_a_pane_wrote_through_the_path_of_the_user() {
-    let mut wrong = Vec::new();
-    for entry in ENTRIES_OF_A_PANE {
-        if ran_from_the_path(entry, false).is_empty() {
-            wrong.push(format!("{}: Git no longer looks there", entry.said));
+    let installed = every_way_git_is_installed();
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let programs = [SHIPPED_WITH_GIT_FOR_WINDOWS, ONLY_IN_THE_PATH];
+    for (folder, whose) in [
+        ("repo", "of the pane"),
+        ("repo/tools", "of the pane"),
+        ("tools-of-the-user", "of the user"),
+    ] {
+        for program in programs {
+            let planted = bench.at(folder).join(program);
+            plant_program_that_says(&bench, &planted, whose, "cd / && exec tr x x");
         }
-        let ran = ran_from_the_path(entry, true);
-        if !ran.is_empty() {
-            wrong.push(format!("{}: {ran:?}", entry.said));
+    }
+    link(&bench.at("repo/tools"), &bench.at("linked"));
+    let mut branches = ["other", "main"].into_iter().cycle();
+    let mut wrong = Vec::new();
+    for listed in [false, true] {
+        if listed {
+            bench.give_to_a_sandbox(&repo);
+        }
+        for program in programs {
+            the_user_has(
+                &bench,
+                &format!("[filter \"planted\"]\n\tsmudge = {program}\n\tclean = {program}\n"),
+            );
+            for git in &installed {
+                let is_hidden_by_git =
+                    git.puts_its_own_programs_first && program == SHIPPED_WITH_GIT_FOR_WINDOWS;
+                let expected: &[&str] = match (is_hidden_by_git, listed) {
+                    (true, _) => &[],
+                    (false, false) => &["of the pane"],
+                    (false, true) => &["of the user"],
+                };
+                for entry in ENTRIES_OF_A_PANE {
+                    let branch = branches.next().unwrap();
+                    let ran = switched_with_the_first_in_the_path(&bench, branch, entry, git);
+                    if ran != expected {
+                        wrong.push(format!(
+                            "{}, {}, {program}, listed {listed}: {ran:?} instead of {expected:?}",
+                            git.said, entry.said
+                        ));
+                    }
+                }
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
