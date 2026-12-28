@@ -1,8 +1,9 @@
 use super::*;
 use std::io::{BufRead, BufReader, Cursor};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 
+const HANG: Duration = Duration::from_secs(90);
 const STALL: Duration = Duration::from_secs(5);
 const PAUSE_UNDER_STALL: Duration = Duration::from_millis(150);
 const SCALED_OLD_GLOBAL: Duration = Duration::from_millis(800);
@@ -25,6 +26,8 @@ enum Reply {
     NeverEnding {
         pause: Duration,
     },
+    NeverAnswering,
+    SilentUntil(Arc<Mutex<()>>),
     TricklingOnceReadInto {
         bytes: Vec<u8>,
         file: PathBuf,
@@ -144,6 +147,14 @@ fn serve(
                 std::thread::sleep(pause);
             }
         }
+        Some(Reply::NeverAnswering) => {
+            while stream.write_all(b"HTTP/1.1 103 \r\n\r\n").is_ok() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Some(Reply::SilentUntil(released)) => {
+            drop(released.lock());
+        }
         Some(Reply::TricklingOnceReadInto {
             bytes,
             file,
@@ -179,6 +190,34 @@ fn serve(
     }
 }
 
+pub(crate) fn never_answering_server() -> String {
+    Server::start(|_, _| Some(Reply::NeverAnswering)).base
+}
+
+fn outcome_of<T: Send + 'static>(request: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || done.send(request()));
+    result
+        .recv_timeout(HANG)
+        .expect("the request outlived its limits")
+}
+
+fn download_outcome(server: &Server, transfer: AssetTransfer) -> (anyhow::Error, Vec<PathBuf>) {
+    let url = server.url("/asset.tar.gz");
+    let key = Signer::new().public;
+    outcome_of(move || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("asset.tar.gz");
+        let error = download_verified_asset_with(&url, &dest, 1 << 20, "test", &transfer, &[key])
+            .expect_err("the download fails");
+        let left = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        (error, left)
+    })
+}
+
 fn loopback_http(url: &str) -> bool {
     url.starts_with("http://127.0.0.1:")
 }
@@ -186,12 +225,11 @@ fn loopback_http(url: &str) -> bool {
 fn test_transfer(total: Duration) -> AssetTransfer {
     AssetTransfer {
         http: HttpTimeouts {
-            global: None,
+            total,
             connect: Some(Duration::from_secs(5)),
             send_request: Some(Duration::from_secs(5)),
             stall: Some(STALL),
         },
-        total,
         redirect_allowed: loopback_http,
     }
 }
@@ -254,7 +292,7 @@ fn a_slow_transfer_longer_than_the_stall_limit_completes() {
 
     let old = get_following_redirects(
         &server.url("/never-ending"),
-        HttpTimeouts::whole_request(SCALED_OLD_GLOBAL),
+        HttpTimeouts::within(SCALED_OLD_GLOBAL),
         loopback_http,
     )
     .and_then(|mut answer| Ok(answer.body_mut().read_to_vec()?))
@@ -292,6 +330,83 @@ fn a_slow_transfer_longer_than_the_stall_limit_completes() {
     assert!(started.elapsed() > STALL);
     assert_eq!(std::fs::read(&dest).expect("dest"), payload);
     assert!(!dir.path().join("asset.tar.gz.partial").exists());
+}
+
+#[test]
+fn a_server_that_never_stops_answering_fails_at_the_request_limit() {
+    let server = Server::start(|_, _| Some(Reply::NeverAnswering));
+    let (error, left) = download_outcome(&server, test_transfer(HANG * 10));
+    assert!(
+        format!("{error:#}").contains("timeout: send request"),
+        "{error:#}"
+    );
+    assert_eq!(left, Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_server_silent_after_the_request_fails_at_the_request_limit() {
+    let released = Arc::new(Mutex::new(()));
+    let held = released.lock().expect("lock");
+    let silent = released.clone();
+    let server = Server::start(move |_, _| Some(Reply::SilentUntil(silent.clone())));
+    let (error, left) = download_outcome(&server, test_transfer(HANG * 10));
+    assert!(
+        format!("{error:#}").contains("timeout: send request"),
+        "{error:#}"
+    );
+    assert_eq!(left, Vec::<PathBuf>::new());
+    drop(held);
+}
+
+#[test]
+fn redirects_share_the_total_limit_of_their_request() {
+    let pause = Duration::from_secs(1);
+    let server = Server::start(move |base, path| {
+        std::thread::sleep(pause);
+        Some(Reply::Redirect(format!("{base}{path}/again")))
+    });
+    let url = server.url("/hop");
+    let error = outcome_of(move || {
+        get_following_redirects(&url, HttpTimeouts::within(pause * 5 / 2), loopback_http)
+            .map(drop)
+            .expect_err("the redirects take longer than the whole request may")
+    });
+    assert!(
+        format!("{error:#}").contains("timeout: global"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_body_that_still_arrives_after_the_total_limit_is_not_read_to_its_end() {
+    let size = 32 << 20;
+    let server = Server::start(move |_, _| {
+        Some(Reply::Body {
+            bytes: vec![b'.'; size],
+            chunks: 1,
+            pause: Duration::ZERO,
+        })
+    });
+    let url = server.url("/asset");
+    let error = outcome_of(move || {
+        let total = Duration::from_secs(3);
+        let deadline = Instant::now() + total;
+        let mut answer = get_following_redirects(&url, HttpTimeouts::within(total), loopback_http)
+            .expect("the answer starts in time");
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + total);
+        copy_bounded(
+            answer.body_mut().as_reader(),
+            &mut std::io::sink(),
+            size as u64,
+            "test",
+        )
+        .expect_err("the limit ends a body that never pauses")
+    });
+    assert_eq!(UpdateError::classify(&error), UpdateError::Timeout);
+    assert!(
+        format!("{error:#}").contains("took longer than"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -494,11 +609,10 @@ fn the_release_transfer_streams_without_a_whole_request_deadline() {
     ));
     assert!(!(ASSET_TRANSFER.redirect_allowed)("https://evil.example/x"));
     let http = ASSET_TRANSFER.http;
-    assert_eq!(http.global, None);
+    assert_eq!(http.total, Duration::from_secs(15 * 60));
     assert_eq!(http.connect, Some(Duration::from_secs(30)));
     assert_eq!(http.send_request, Some(Duration::from_secs(30)));
     assert_eq!(http.stall, Some(Duration::from_secs(60)));
-    assert_eq!(ASSET_TRANSFER.total, Duration::from_secs(15 * 60));
 }
 
 #[test]

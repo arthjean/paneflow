@@ -387,6 +387,17 @@ fn transient_update_error(e: &ureq::Error) -> bool {
     }
 }
 
+fn request_release(
+    feed_url: &str,
+    limit: Duration,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    paneflow_http::agent_within(limit)
+        .get(feed_url)
+        .header("User-Agent", &format!("paneflow/{CURRENT_VERSION}"))
+        .header("Accept", "application/vnd.github.v3+json")
+        .call()
+}
+
 pub(crate) fn check_github_release(
     telemetry: &crate::telemetry::client::TelemetryClient,
 ) -> UpdateStatus {
@@ -404,14 +415,7 @@ pub(crate) fn check_github_release(
         }
     }
 
-    let feed_url = update_feed_url();
-    let response = ureq::get(&feed_url)
-        .config()
-        .timeout_global(Some(UPDATE_HTTP_TIMEOUT))
-        .build()
-        .header("User-Agent", &format!("paneflow/{CURRENT_VERSION}"))
-        .header("Accept", "application/vnd.github.v3+json")
-        .call();
+    let response = request_release(&update_feed_url(), UPDATE_HTTP_TIMEOUT);
 
     let mut response = match response {
         Ok(r) => r,
@@ -507,6 +511,19 @@ mod tests {
             Err(std::sync::mpsc::TryRecvError::Empty),
             "queued requests collapse into one check"
         );
+    }
+
+    #[test]
+    fn a_feed_that_never_stops_answering_ends_the_check() {
+        let feed = crate::update::verified_download::tests::never_answering_server();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            done.send(request_release(&feed, Duration::from_secs(2)).map(drop))
+        });
+        let result = result
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the check outlived its limit");
+        assert!(matches!(result, Err(ureq::Error::Timeout(_))), "{result:?}");
     }
 
     fn available(version: &str) -> UpdateStatus {

@@ -671,7 +671,7 @@ fn latest_version(
     cli_timeout: Duration,
 ) -> Option<String> {
     if let Some(package) = update.npm_package {
-        return npm_latest_version(package);
+        return npm_latest_version(NPM_REGISTRY, package);
     }
     if let Some(package) = update.pypi_package {
         return pypi_latest_version(PYPI_SIMPLE_INDEX, package);
@@ -716,12 +716,10 @@ fn cli_latest_version(
     (!latest.is_empty()).then(|| latest.to_string())
 }
 
-fn npm_latest_version(package: &str) -> Option<String> {
-    let url = format!("{NPM_REGISTRY}/{}/latest", package.replace('/', "%2F"));
-    let mut response = ureq::get(&url)
-        .config()
-        .timeout_global(Some(REGISTRY_TIMEOUT))
-        .build()
+fn npm_latest_version(registry: &str, package: &str) -> Option<String> {
+    let url = format!("{registry}/{}/latest", package.replace('/', "%2F"));
+    let mut response = paneflow_http::agent_within(REGISTRY_TIMEOUT)
+        .get(&url)
         .header("Accept", "application/json")
         .call()
         .map_err(|error| tracing::debug!(target: "paneflow_app::agent_updates", %package, "npm registry lookup failed: {error}"))
@@ -735,10 +733,8 @@ fn pypi_project_url(index: &str, package: &str) -> String {
 }
 
 fn pypi_latest_version(index: &str, package: &str) -> Option<String> {
-    let mut response = ureq::get(&pypi_project_url(index, package))
-        .config()
-        .timeout_global(Some(REGISTRY_TIMEOUT))
-        .build()
+    let mut response = paneflow_http::agent_within(REGISTRY_TIMEOUT)
+        .get(&pypi_project_url(index, package))
         .header("Accept", PYPI_SIMPLE_JSON)
         .call()
         .map_err(|error| tracing::debug!(target: "paneflow_app::agent_updates", %package, "PyPI lookup failed: {error}"))
@@ -1282,6 +1278,19 @@ pub(crate) mod tests {
             request.contains("\r\naccept: application/vnd.pypi.simple.v1+json\r\n"),
             "{request}"
         );
+    }
+
+    #[test]
+    fn a_registry_that_never_stops_answering_offers_no_update() {
+        for lookup in [npm_latest_version, pypi_latest_version] {
+            let registry = crate::update::verified_download::tests::never_answering_server();
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(lookup(&registry, "mistral-vibe")));
+            let latest = result
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the lookup outlived its limit");
+            assert_eq!(latest, None);
+        }
     }
 
     #[test]

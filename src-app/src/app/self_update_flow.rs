@@ -7,6 +7,7 @@ use update::checker::UpdateStatus;
 const WATCHDOG_MARGIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 const DOWNLOAD_WATCHDOG: std::time::Duration = update::verified_download::ASSET_TRANSFER
+    .http
     .total
     .saturating_add(update::LONGEST_PLATFORM_INSTALL)
     .saturating_add(WATCHDOG_MARGIN);
@@ -746,7 +747,7 @@ mod tests {
     fn the_watchdog_outlives_the_longest_download_plus_install() {
         assert!(
             DOWNLOAD_WATCHDOG
-                > update::verified_download::ASSET_TRANSFER.total
+                > update::verified_download::ASSET_TRANSFER.http.total
                     + update::LONGEST_PLATFORM_INSTALL
         );
     }

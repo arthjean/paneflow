@@ -125,6 +125,7 @@ unicode-width.workspace = true
 ignore = "0.4"
 
 minisign-verify = "0.2.5"
+paneflow-http.workspace = true
 paneflow-minisign.workspace = true
 paneflow-sound.workspace = true
 

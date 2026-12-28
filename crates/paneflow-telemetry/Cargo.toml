@@ -11,9 +11,9 @@ repository.workspace = true
 [dependencies]
 serde_json.workspace = true
 log.workspace = true
+paneflow-http.workspace = true
 semver = "1"
 tempfile.workspace = true
-ureq.workspace = true
 uuid.workspace = true
 
 [lints]

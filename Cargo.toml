@@ -18,6 +18,7 @@ members = [
     "crates/paneflow-git",
     "crates/paneflow-home",
     "crates/paneflow-host",
+    "crates/paneflow-http",
     "crates/paneflow-launch",
     "crates/paneflow-layout",
     "crates/paneflow-libghostty-sys",
@@ -95,6 +96,7 @@ paneflow-highlights = { path = "crates/paneflow-highlights" }
 paneflow-git = { path = "crates/paneflow-git" }
 paneflow-home = { path = "crates/paneflow-home" }
 paneflow-host = { path = "crates/paneflow-host" }
+paneflow-http = { path = "crates/paneflow-http" }
 paneflow-peer = { path = "crates/paneflow-peer" }
 paneflow-plugin = { path = "crates/paneflow-plugin" }
 paneflow-program-resume = { path = "crates/paneflow-program-resume" }

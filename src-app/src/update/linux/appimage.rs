@@ -180,7 +180,6 @@ fn download_tool(url: &str, expected: &[u8; 32], dest: &Path) -> Result<()> {
             reader,
             &mut file,
             MAX_TOOL_BYTES,
-            transfer.total,
             "appimageupdatetool",
         )
         .and_then(|written| {

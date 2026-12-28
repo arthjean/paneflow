@@ -5827,6 +5827,7 @@ dependencies = [
  "paneflow-highlights",
  "paneflow-home",
  "paneflow-host",
+ "paneflow-http",
  "paneflow-ipc-client",
  "paneflow-launch",
  "paneflow-layout",
@@ -6111,6 +6112,13 @@ dependencies = [
  "windows-sys 0.59.0",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "paneflow-http"
+version = "0.1.0"
+dependencies = [
+ "ureq",
 ]
 
 [[package]]
@@ -6438,10 +6446,10 @@ name = "paneflow-telemetry"
 version = "0.20.0"
 dependencies = [
  "log",
+ "paneflow-http",
  "semver",
  "serde_json",
  "tempfile",
- "ureq",
  "uuid",
 ]
 

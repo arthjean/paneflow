@@ -312,10 +312,8 @@ fn post_batch(endpoint: &Endpoint, batch: &[Event], timeout: Duration) {
     }
     let body = build_batch_body(endpoint, batch);
     let url = format!("{}/batch", endpoint.host);
-    let outcome = ureq::post(&url)
-        .config()
-        .timeout_global(Some(timeout))
-        .build()
+    let outcome = paneflow_http::agent_within(timeout)
+        .post(&url)
         .header("Content-Type", "application/json")
         .send_json(&body);
 
@@ -344,6 +342,7 @@ mod tests {
     use super::*;
     use crate::event::TelemetryVersion;
     use std::cell::Cell;
+    use std::io::Write;
     use std::net::TcpListener;
     use std::sync::{mpsc, Arc};
 
@@ -620,6 +619,31 @@ mod tests {
         assert!(elapsed < Duration::from_secs(1), "elapsed={elapsed:?}");
         release_tx.send(()).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_that_never_stops_answering_does_not_hold_the_flush() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = stream.try_clone().unwrap();
+            std::thread::spawn(move || std::io::copy(&mut request, &mut std::io::sink()));
+            while stream.write_all(b"HTTP/1.1 103 \r\n\r\n").is_ok() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        let client = active_client_at(&host);
+        client.capture(TelemetryEvent::telemetry_reenabled());
+        let (flushed_tx, flushed_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            client.flush_blocking(Duration::from_secs(1));
+            flushed_tx.send(()).unwrap();
+        });
+        flushed_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the flush outlived its limit");
     }
 
     #[test]

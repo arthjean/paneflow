@@ -104,7 +104,7 @@ pub(crate) fn fetch_and_verify_with(
 fn fetch_signature_text(sig_url: &str, redirect_allowed: fn(&str) -> bool) -> Result<String> {
     let mut response = super::verified_download::get_following_redirects(
         sig_url,
-        super::verified_download::HttpTimeouts::whole_request(SIG_HTTP_TIMEOUT),
+        super::verified_download::HttpTimeouts::within(SIG_HTTP_TIMEOUT),
         redirect_allowed,
     )
     .with_context(|| "Could not fetch update signature. Try again when online.".to_string())?;

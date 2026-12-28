@@ -1,0 +1,12 @@
+[package]
+name = "paneflow-http"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "HTTP requests that end at their deadline whatever the server keeps sending"
+
+[dependencies]
+ureq.workspace = true
+
+[lints]
+workspace = true

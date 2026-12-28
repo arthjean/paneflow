@@ -13,16 +13,16 @@ const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpTimeouts {
-    pub(crate) global: Option<Duration>,
+    pub(crate) total: Duration,
     pub(crate) connect: Option<Duration>,
     pub(crate) send_request: Option<Duration>,
     pub(crate) stall: Option<Duration>,
 }
 
 impl HttpTimeouts {
-    pub(crate) const fn whole_request(limit: Duration) -> Self {
+    pub(crate) const fn within(total: Duration) -> Self {
         Self {
-            global: Some(limit),
+            total,
             connect: None,
             send_request: None,
             stall: None,
@@ -33,18 +33,16 @@ impl HttpTimeouts {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AssetTransfer {
     pub(crate) http: HttpTimeouts,
-    pub(crate) total: Duration,
     pub(crate) redirect_allowed: fn(&str) -> bool,
 }
 
 pub(crate) const ASSET_TRANSFER: AssetTransfer = AssetTransfer {
     http: HttpTimeouts {
-        global: None,
+        total: Duration::from_secs(15 * 60),
         connect: Some(Duration::from_secs(30)),
         send_request: Some(Duration::from_secs(30)),
         stall: Some(Duration::from_secs(60)),
     },
-    total: Duration::from_secs(15 * 60),
     redirect_allowed: super::checker::is_allowed_redirect_target,
 };
 
@@ -89,7 +87,7 @@ pub(crate) fn download_verified_asset_with(
         std::fs::File::create(&partial)
             .with_context(|| format!("create {}", partial.display()))
             .and_then(|mut file| {
-                let written = copy_bounded(reader, &mut file, max_bytes, transfer.total, label)?;
+                let written = copy_bounded(reader, &mut file, max_bytes, label)?;
                 file.sync_all()
                     .with_context(|| format!("flush {label} to disk"))?;
                 Ok(written)
@@ -130,16 +128,16 @@ pub(crate) fn get_following_redirects(
     timeouts: HttpTimeouts,
     redirect_allowed: fn(&str) -> bool,
 ) -> Result<ureq::http::Response<ureq::Body>> {
+    let deadline = Instant::now() + timeouts.total;
     let mut current = url.to_string();
     for hop in 0..=MAX_REDIRECTS {
-        let response = ureq::get(&current)
-            .config()
+        let config = ureq::Agent::config_builder()
             .max_redirects(0)
-            .timeout_global(timeouts.global)
             .timeout_connect(timeouts.connect)
             .timeout_send_request(timeouts.send_request)
-            .timeout_recv_body(timeouts.stall)
-            .build()
+            .timeout_recv_body(timeouts.stall);
+        let response = paneflow_http::agent_until(deadline, config)
+            .get(&current)
             .header(
                 "User-Agent",
                 &format!("paneflow/{}", env!("CARGO_PKG_VERSION")),
@@ -173,26 +171,27 @@ pub(crate) fn copy_bounded(
     mut reader: impl Read,
     writer: &mut impl Write,
     max_bytes: u64,
-    total: Duration,
     label: &str,
 ) -> Result<u64> {
-    let started = Instant::now();
     let mut buf = vec![0u8; COPY_CHUNK_BYTES];
     let mut written: u64 = 0;
     loop {
-        if started.elapsed() > total {
-            return Err(anyhow::Error::new(UpdateError::Timeout)
-                .context(format!("{label} download took longer than {total:?}")));
-        }
         let n = match reader.read(&mut buf) {
             Ok(0) => return Ok(written),
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if is_stall(&e) => {
+            Err(e) => {
+                let Some(limit) = reached_limit(&e) else {
+                    return Err(e).with_context(|| format!("stream {label} to disk"));
+                };
+                let outcome = if limit == ureq::Timeout::Global {
+                    "took longer than allowed"
+                } else {
+                    "stalled"
+                };
                 return Err(anyhow::Error::new(UpdateError::Timeout)
-                    .context(format!("{label} download stalled: {e}")));
+                    .context(format!("{label} download {outcome}: {e}")));
             }
-            Err(e) => return Err(e).with_context(|| format!("stream {label} to disk")),
         };
         writer
             .write_all(&buf[..n])
@@ -204,12 +203,14 @@ pub(crate) fn copy_bounded(
     }
 }
 
-fn is_stall(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::TimedOut
-        || error
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-            .is_some_and(|inner| matches!(inner, ureq::Error::Timeout(_)))
+fn reached_limit(error: &std::io::Error) -> Option<ureq::Timeout> {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        return Some(ureq::Timeout::RecvBody);
+    }
+    match error.get_ref()?.downcast_ref()? {
+        ureq::Error::Timeout(limit) => Some(*limit),
+        _ => None,
+    }
 }
 
 fn append_suffix(path: &Path, suffix: &str) -> Result<PathBuf> {
@@ -223,4 +224,4 @@ fn append_suffix(path: &Path, suffix: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 #[path = "verified_download_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -2,4 +2,12 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 disallowed-methods = [
     { path = "gpui::App::write_to_clipboard", reason = "call crate::user_clipboard::copy, so that a late program copy never replaces the user's" },
+    { path = "ureq::get", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::post", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::put", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::head", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::delete", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::patch", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::Agent::new_with_defaults", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
+    { path = "ureq::Agent::new_with_config", reason = "use paneflow_http, whose limits hold against a server that never stops sending" },
 ]
