@@ -1681,7 +1681,7 @@ fn a_creation_that_fails_while(
     act: impl FnOnce(PathBuf) + 'static,
     while_in_use: impl Fn() + 'static,
 ) -> String {
-    let worktrees = repo.join(".git").join("worktrees");
+    let worktrees = crate::repo::canonicalize_or(&repo.join(".git")).join("worktrees");
     let (of_the_user, act) = (repo.to_path_buf(), Cell::new(Some(act)));
     let _meanwhile = PaneAtWork::on(move |moment| {
         if moment == Moment::WhileAFolderIsInUse {

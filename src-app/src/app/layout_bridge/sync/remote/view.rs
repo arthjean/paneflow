@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, Role, SharedString, Window,
@@ -46,6 +47,14 @@ enum Return {
     AnotherServer,
 }
 
+const ACTION_PATIENCE: Duration = Duration::from_secs(2);
+
+struct ActionDue {
+    target: u64,
+    action: String,
+    until: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Page {
     opened_from: Option<FocusReturn>,
@@ -56,6 +65,7 @@ pub(super) struct Page {
     launched: HashMap<SessionId, LaunchedProgram>,
     focus: Option<SurfaceId>,
     focus_asked: Option<SlotId>,
+    actions_due: VecDeque<ActionDue>,
     notice: bool,
 }
 
@@ -66,6 +76,7 @@ impl Page {
 
     pub(super) fn come_back(&mut self, same_server: bool) {
         self.focus_asked = None;
+        self.actions_due.clear();
         if self.opened_from.is_some() {
             self.back = Some(if same_server && self.back != Some(Return::AnotherServer) {
                 Return::SameServer
@@ -144,17 +155,46 @@ impl Page {
         action: &str,
         sync: &mut LayoutSync,
     ) -> Option<u64> {
-        let (revision, ws) = self.workspace.as_ref()?;
+        self.actions_due.push_back(ActionDue {
+            target,
+            action: action.to_owned(),
+            until: Instant::now() + ACTION_PATIENCE,
+        });
+        self.run_the_actions_due(sync)
+    }
+
+    fn uses_the_terminal(&self, target: u64) -> bool {
+        self.focus
+            .and_then(|surface| self.terminals.get(&surface))
+            .is_some_and(|(_, terminal)| terminal.entity_id().as_u64() == target)
+    }
+
+    fn shows_the_newest_view(&self, sync: &LayoutSync) -> bool {
+        self.workspace.as_ref().is_some_and(|(revision, ws)| {
+            sync.held_revision(ws.id.0) == Some(*revision)
+                && !sync.wanted.contains(&ws.id.0)
+                && !sync.reading.contains(&ws.id.0)
+        })
+    }
+
+    pub(super) fn run_the_actions_due(&mut self, sync: &mut LayoutSync) -> Option<u64> {
+        loop {
+            let due = self.actions_due.front()?;
+            let is_current = self.uses_the_terminal(due.target) && Instant::now() < due.until;
+            if is_current && !self.shows_the_newest_view(sync) {
+                return None;
+            }
+            let ActionDue { action, .. } = self.actions_due.pop_front()?;
+            if is_current && let asked @ Some(_) = self.run_action(&action, sync) {
+                return asked;
+            }
+        }
+    }
+
+    fn run_action(&mut self, action: &str, sync: &mut LayoutSync) -> Option<u64> {
+        let (_, ws) = self.workspace.as_ref()?;
         let tab = ws.tabs.get(ws.active_tab)?;
         let surface = self.focus?;
-        let (_, terminal) = self.terminals.get(&surface)?;
-        if terminal.entity_id().as_u64() != target
-            || sync.held_revision(ws.id.0) != Some(*revision)
-            || sync.wanted.contains(&ws.id.0)
-            || sync.reading.contains(&ws.id.0)
-        {
-            return None;
-        }
         let op = match action {
             "close_pane" => tab.focused.map(|pane| Op::ClosePane {
                 pane,
@@ -497,6 +537,10 @@ impl RemoteHosts {
         }
         if !reconnecting {
             page.follow_the_pane_in_use(&mut item.sync, window, cx);
+            if !page.actions_due.is_empty() && page.shows_the_newest_view(&item.sync) {
+                let app = cx.entity();
+                cx.defer(move |cx| app.update(cx, |app, cx| app.process_layout_client(cx)));
+            }
         }
         page.show_launched_programs(cx);
         let Some((_, ws)) = page.workspace.as_ref() else {
@@ -1070,6 +1114,7 @@ mod tests {
         host.page.workspace.as_mut().unwrap().0 -= 1;
         receive_until(host, &|_, action| action);
         assert!(host.sync.is_drained(), "the displayed revision is stale");
+        assert_eq!(host.page.actions_due.drain(..).count(), 1);
         let (revision, workspace) = host.page.workspace.as_mut().unwrap();
         *revision += 1;
         let pane = pane_showing(&workspace.tabs[0], host.page.focus).unwrap();

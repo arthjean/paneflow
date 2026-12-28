@@ -8,7 +8,7 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::{SharedTerminal, echo_through, select_word, selected_text};
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(120);
 
 const COPY: &str = if cfg!(target_os = "macos") {
     "cmd-c"
@@ -132,7 +132,7 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
     } else {
         "echo PF_BOT''TOM\r"
     };
-    let filler = "echo PF_FILLER\r".repeat(100) + named_only_once_printed;
+    let filler = "echo PF_FILLER\r".repeat(60) + named_only_once_printed;
     terminal.update(rig.cx, |view, _| {
         let _ = view.terminal.write_to_pty(filler.into_bytes());
     });

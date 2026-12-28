@@ -1496,3 +1496,71 @@ fn a_window_selects_during_a_cut_the_text_its_server_gives_for_the_same_gesture(
     lab.relay.tell_the_server_who_hung_up();
     lab.leave();
 }
+
+fn press_close_pane_as_the_page_is_read_again(lab: &mut Lab, pane: u64, patience: Duration) {
+    let target = lab.terminal_of(pane).entity_id().as_u64();
+    let workspace = lab.workspace;
+    lab.app.update(lab.cx, |app, _| {
+        let host = &mut app.remote_hosts.hosts[0];
+        host.sync.wanted.insert(workspace);
+        host.receive(super::super::Incoming::RemoteAction {
+            target,
+            action: "close_pane".into(),
+        });
+        assert!(host.sync.is_drained(), "the page is not up to date yet");
+        let due = host.page.actions_due.front_mut().expect("a waiting action");
+        due.until = Instant::now() + patience;
+    });
+}
+
+#[gpui::test]
+fn a_shortcut_of_another_server_waits_for_the_page_and_acts(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_shortcut_of_another_server_waits_for_the_page_and_acts) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
+    lab.wait_for_panes(1);
+    assert_eq!(lab.shown_panes(), panes[1..]);
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_shortcut_of_another_server_that_waited_too_long_does_nothing(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_shortcut_of_another_server_that_waited_too_long_does_nothing) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], Duration::ZERO);
+    let deadline = Instant::now() + PATIENCE;
+    while lab.app.read_with(lab.cx, |app, _| {
+        !app.remote_hosts.hosts[0].page.actions_due.is_empty()
+    }) {
+        assert!(Instant::now() < deadline, "the old shortcut is still kept");
+        lab.pump_a_moment();
+    }
+    lab.pump_a_moment();
+    assert_eq!(lab.shown_panes(), panes);
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_shortcut_still_waiting_at_a_cut_closes_nothing_once_the_server_is_back(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(a_shortcut_still_waiting_at_a_cut_closes_nothing_once_the_server_is_back)
+    {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let panes = lab.shown_panes();
+    press_close_pane_as_the_page_is_read_again(&mut lab, panes[0], PATIENCE);
+    lab.cut_the_control_link();
+    lab.come_back();
+    lab.wait_for_panes(2);
+    lab.pump_a_moment();
+    assert_eq!(lab.shown_panes(), panes);
+    lab.leave();
+}

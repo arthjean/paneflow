@@ -272,14 +272,14 @@ pub(crate) fn scrollback_max_lines(terminal: sys::GhosttyTerminal) -> Result<Opt
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::BackendEvent;
     use std::alloc::{Layout, alloc, dealloc, realloc};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
-    struct AllocationState {
+    pub(crate) struct AllocationState {
         live: AtomicUsize,
         live_bytes: AtomicUsize,
         total: AtomicUsize,
@@ -612,7 +612,7 @@ mod tests {
         }
     }
 
-    fn tracked_allocator(state: &AllocationState) -> sys::GhosttyAllocator {
+    pub(crate) fn tracked_allocator(state: &AllocationState) -> sys::GhosttyAllocator {
         sys::GhosttyAllocator {
             ctx: (state as *const AllocationState).cast_mut().cast(),
             vtable: &TRACKED_ALLOCATOR_VTABLE,

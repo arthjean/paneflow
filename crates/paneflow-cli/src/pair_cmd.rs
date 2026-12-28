@@ -351,7 +351,16 @@ fn relay(
 }
 
 fn invite(name: Option<&str>, no_wait: bool, json: bool, client: &Server) -> Result<i32, CliError> {
+    let waits_for_an_answer = !json && !no_wait && io::stdin().is_terminal();
+    let is_interrupted = Arc::new(AtomicBool::new(false));
+    if waits_for_an_answer {
+        let flag = Arc::clone(&is_interrupted);
+        let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Release));
+    }
     let opened = call(client, "server.pairing.open", json!({"name": name}))?;
+    if is_interrupted.load(Ordering::Acquire) {
+        return stop_pairing(client);
+    }
     if json {
         print_json(&opened)?;
         return Ok(EXIT_OK);
@@ -360,7 +369,7 @@ fn invite(name: Option<&str>, no_wait: bool, json: bool, client: &Server) -> Res
     if let Some(error) = &pairing.error {
         eprintln!("{error} Only devices that reach this computer directly can use this link.\n");
     }
-    if no_wait || !io::stdin().is_terminal() {
+    if !waits_for_an_answer {
         println!("{link}");
         eprintln!(
             "The link works for 5 minutes. See the device that asks with `paneflow pair list`, then answer it with `paneflow pair confirm CODE` or `paneflow pair reject CODE`."
@@ -376,7 +385,7 @@ fn invite(name: Option<&str>, no_wait: bool, json: bool, client: &Server) -> Res
     }
     println!("  paneflow pair \"{link}\"\n");
     println!("The link works for 5 minutes, for one device. Press Ctrl+C to cancel it.");
-    answer(&pairing, client)
+    answer(&pairing, &is_interrupted, client)
 }
 
 pub(super) fn qr(link: &str) -> Option<String> {
@@ -412,19 +421,24 @@ fn typed_lines() -> Receiver<String> {
     lines
 }
 
-fn answer(opened: &PairingStatus, client: &Server) -> Result<i32, CliError> {
-    let is_interrupted = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&is_interrupted);
-    let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Release));
+fn stop_pairing(client: &Server) -> Result<i32, CliError> {
+    call(client, "server.pairing.close", json!({}))?;
+    println!("\nStopped. The link no longer works.");
+    Ok(EXIT_INTERRUPTED)
+}
+
+fn answer(
+    opened: &PairingStatus,
+    is_interrupted: &AtomicBool,
+    client: &Server,
+) -> Result<i32, CliError> {
     let started = SystemTime::now();
     let known: Vec<&str> = opened.devices.iter().map(|it| it.id.as_str()).collect();
     let mut asking: Option<PairingRequest> = None;
     let mut typed: Option<Receiver<String>> = None;
     loop {
         if is_interrupted.load(Ordering::Acquire) {
-            call(client, "server.pairing.close", json!({}))?;
-            println!("\nStopped. The link no longer works.");
-            return Ok(EXIT_INTERRUPTED);
+            return stop_pairing(client);
         }
         let now = status(client)?;
         if let Some(device) = now

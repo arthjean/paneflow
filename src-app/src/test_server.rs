@@ -234,13 +234,14 @@ impl TestServer {
         self.host.retire();
         self.host.wake_followers();
         let deadline = Instant::now() + OPEN_PATIENCE;
-        while Arc::strong_count(&self.host) > 1 && Instant::now() < deadline {
+        let mut owners = Arc::strong_count(&self.host);
+        while owners > 1 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+            owners = Arc::strong_count(&self.host);
         }
         if !std::thread::panicking() {
             assert_eq!(
-                Arc::strong_count(&self.host),
-                1,
+                owners, 1,
                 "a test server still shares its host after it stopped"
             );
         }

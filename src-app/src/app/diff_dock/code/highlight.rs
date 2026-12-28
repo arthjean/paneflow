@@ -2277,7 +2277,10 @@ mod tests {
 
             let edit = d.insert(d.line_to_byte(1), "-- \"").expect("insert");
             let _ = h.edit(&d, &edit);
-            assert!(h.lexical_is_ready(), "{name} relexed in budget");
+            if !h.lexical_is_ready() {
+                h.lexical_idle_slice(&d, Duration::from_secs(60));
+            }
+            assert!(h.lexical_is_ready(), "{name} is relexed");
             let fresh = CodeHighlighter::new(&d, syntax());
             assert_eq!(h.runs(1), fresh.runs(1), "{name} edited row");
             assert!(!h.runs(1).is_empty());

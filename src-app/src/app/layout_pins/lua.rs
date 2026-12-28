@@ -1355,9 +1355,23 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         }
     };
     let settle = |cx: &mut VisualTestContext, expected: [usize; 2]| {
-        pump(cx, "the pane counts", &|_, _| {
-            [panes(0), panes(1)] == expected
-        });
+        let deadline = Instant::now() + PATIENCE;
+        while [panes(0), panes(1)] != expected {
+            pump(cx, "a moment", &|_, _| true);
+            let held = cx.update(|_, cx| {
+                let app = app.read(cx);
+                format!(
+                    "target {}, toasts {:?}",
+                    app.remote_hosts.shortcut_target(cx).is_some(),
+                    app.toast_messages()
+                )
+            });
+            assert!(
+                Instant::now() < deadline,
+                "the servers keep {:?} panes, not {expected:?}: {held}",
+                [panes(0), panes(1)]
+            );
+        }
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
             pump(cx, "a quiet moment", &|_, _| true);

@@ -258,7 +258,11 @@ fn a_port_a_terminal_opens_then_closes_is_two_events_and_names_its_process() {
 
     let stop = json!({"session": serving.session});
     result(&mut bench.local, "session.stop", stop);
-    let ended = bench.next_change();
+    let mut ended = bench.next_change();
+    if ended["data"]["status"] == "ok" {
+        assert_eq!(numbers(&ended["data"]), [0_u64; 0], "{ended}");
+        ended = bench.next_change();
+    }
     let unsupported = json!({"status": "unsupported", "ports": [], "processes": []});
     assert_eq!(ended["data"], unsupported);
     assert_eq!(bench.ports(&serving), unsupported);

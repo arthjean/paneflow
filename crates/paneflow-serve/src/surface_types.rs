@@ -609,7 +609,8 @@ impl Worker {
         self: &Arc<Self>,
         plugin: &str,
         drivers: Vec<Arc<dyn SurfaceDriver>>,
-    ) -> Result<Vec<String>, String> {
+        before_they_run: impl FnOnce(Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut entries = Vec::new();
         let mut names = BTreeSet::new();
         for driver in drivers {
@@ -653,6 +654,7 @@ impl Worker {
                 },
             )?;
         }
+        before_they_run(names.iter().cloned().collect())?;
         {
             let mut types = self.surfaces.types();
             types.generation += (old.len() + names.len()) as u64;
@@ -670,7 +672,7 @@ impl Worker {
         if !self.settle_surfaces() {
             self.show_availability();
         }
-        Ok(names.into_iter().collect())
+        Ok(())
     }
 
     fn announce_surface_types(self: &Arc<Self>) {
@@ -739,5 +741,65 @@ mod tests {
         };
         assert_eq!(changes.generation, 4);
         assert_eq!(changes.types, ["notes", "worklog"]);
+    }
+
+    struct Ledger;
+
+    impl SurfaceDriver for Ledger {
+        fn describe(&self) -> SurfaceType {
+            SurfaceType {
+                name: "plugin_ledger".into(),
+                title: "Ledger".into(),
+                description: "Keeps a ledger.".into(),
+                plugin: Some("ledger".into()),
+                variants: vec![SurfaceVariant {
+                    name: "plain".into(),
+                    variant: "plugin_ledger.plain".into(),
+                    title: "Ledger".into(),
+                    description: "An empty ledger.".into(),
+                    ..SurfaceVariant::default()
+                }],
+                ..SurfaceType::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_is_said_to_run_before_its_surfaces_do() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let host = crate::test_host::host(home.path());
+        let running = crate::worker::open_with_build_id(
+            &host,
+            "test-build".to_string(),
+            crate::worker::Launching::default(),
+        )
+        .expect("the worker opens");
+        let worker = running.worker();
+        let shown = || {
+            let types = worker.surfaces.list().types;
+            let ledger = types.into_iter().find(|kind| kind.name == "plugin_ledger");
+            ledger.map(|kind| kind.availability.map(|now| now.reason))
+        };
+        let starting = Some(Some("plugin_starting".to_string()));
+
+        for before in [None, starting.clone()] {
+            let mut said = false;
+            worker
+                .replace_plugin_surface_types("ledger", vec![Arc::new(Ledger)], |names| {
+                    assert_eq!(names, ["plugin_ledger"]);
+                    assert_eq!(shown(), before);
+                    said = true;
+                    Ok(())
+                })
+                .expect("the types of the plugin");
+            assert!(said);
+            assert_eq!(shown(), Some(None));
+        }
+
+        let refused = worker.replace_plugin_surface_types("ledger", vec![Arc::new(Ledger)], |_| {
+            Err("the server stopped".into())
+        });
+        assert_eq!(refused, Err("the server stopped".to_string()));
+        assert_eq!(shown(), starting);
     }
 }

@@ -376,7 +376,7 @@ impl Plugins {
     fn retire(&self, worker: &Arc<Worker>, name: &str) {
         let old = self.entries().remove(name);
         if let Some(old) = old {
-            let _ = worker.replace_plugin_surface_types(name, Vec::new());
+            let _ = worker.replace_plugin_surface_types(name, Vec::new(), |_| Ok(()));
             if let Some(link) = old.link {
                 link.stop();
             }
@@ -452,44 +452,42 @@ impl Plugins {
             if let Some(failure) = loaded.connection.failure() {
                 return Err(failure.message);
             }
-            let names = worker.replace_plugin_surface_types(name, loaded.drivers)?;
-            Ok((loaded.connection, loaded.version, names))
+            let mut old = None;
+            worker.replace_plugin_surface_types(name, loaded.drivers, |names| {
+                let mut rows = self.entries();
+                if worker.shutdown.load(Ordering::Acquire) {
+                    return Err("the server stopped while the plugin started".into());
+                }
+                let entry = rows
+                    .entry(name.clone())
+                    .or_insert_with(|| Entry::new(declaration.clone()));
+                entry.status.pid = loaded.connection.pid();
+                old = entry.link.replace(loaded.connection);
+                entry.status.restarts += u64::from(entry.has_run);
+                entry.has_run = true;
+                entry.status.version = loaded.version;
+                entry.status.creators = names;
+                entry.status.availability = None;
+                entry.status.update_pending = false;
+                entry.retry = None;
+                entry.launched_at = Instant::now();
+                entry.program_stamp = stamp(&declaration);
+                entry.attempted_program_stamp = None;
+                entry.observed_lua_stamp = lua_stamp.flatten();
+                entry.declaration = declaration.clone();
+                entry.warned.clear();
+                if reset {
+                    entry.budget = Budget::default();
+                    entry.strikes.clear();
+                    entry.blocked = blocked;
+                }
+                Ok(())
+            })?;
+            Ok(old)
         });
         let starting = self.starting().remove(name);
         match result {
-            Ok((connection, version, names)) => {
-                let old = {
-                    let mut rows = self.entries();
-                    if worker.shutdown.load(Ordering::Acquire) {
-                        drop(rows);
-                        connection.cancel_start();
-                        return Err("the server stopped while the plugin started".into());
-                    }
-                    let entry = rows
-                        .entry(name.clone())
-                        .or_insert_with(|| Entry::new(declaration.clone()));
-                    let old = entry.link.replace(Arc::clone(&connection));
-                    entry.status.restarts += u64::from(entry.has_run);
-                    entry.has_run = true;
-                    entry.status.pid = connection.pid();
-                    entry.status.version = version;
-                    entry.status.creators = names;
-                    entry.status.availability = None;
-                    entry.status.update_pending = false;
-                    entry.retry = None;
-                    entry.launched_at = Instant::now();
-                    entry.program_stamp = stamp(&declaration);
-                    entry.attempted_program_stamp = None;
-                    entry.observed_lua_stamp = lua_stamp.flatten();
-                    entry.declaration = declaration;
-                    entry.warned.clear();
-                    if reset {
-                        entry.budget = Budget::default();
-                        entry.strikes.clear();
-                        entry.blocked = blocked;
-                    }
-                    old
-                };
+            Ok(old) => {
                 if let Some(old) = old {
                     old.stop();
                 }

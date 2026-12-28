@@ -396,6 +396,7 @@ impl ConfigRuntime {
         script: &Script,
         connection: ConnectionId,
     ) -> Arc<Shortcuts> {
+        self.wait_for_the_first_load();
         let (layers_serial, layers) = self.scripts.layers_of(connection).unwrap_or_default();
         let key = (
             self.lock().shortcuts.revision,

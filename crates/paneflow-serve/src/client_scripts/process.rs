@@ -443,7 +443,9 @@ mod tests {
     use std::time::Instant;
 
     use paneflow_api::Principal;
+    use paneflow_api::methods::config::{BindingTarget, KeyBindingRow, Keymap};
     use paneflow_host::departure::Departure;
+    use paneflow_host::worker_lane::{BindingOutcome, BindingRequest, KeyRequest, LaneCaller};
 
     use super::super::ClientScripts;
     use super::*;
@@ -460,14 +462,14 @@ mod tests {
             .to_string()
     }
 
-    fn ready_after(folder: &std::path::Path, delay: Duration) -> Program {
+    fn ready_after(folder: &std::path::Path, delay: Duration, keymap: Keymap) -> Program {
         let ready = line_of(&FromScript::Ready {
             build: SCRIPT_BUILD.into(),
         });
         let loaded = line_of(&FromScript::Loaded(Box::new(Loaded::new(
             true,
             None,
-            paneflow_api::methods::config::Keymap::default(),
+            keymap,
             Vec::new(),
         ))));
         let seconds = delay.as_secs();
@@ -511,7 +513,7 @@ mod tests {
 
     fn load_when_ready_after(delay: Duration) -> Result<(Arc<ScriptProcess>, Loaded), String> {
         let folder = tempfile::tempdir().unwrap();
-        let program = ready_after(folder.path(), delay);
+        let program = ready_after(folder.path(), delay, Keymap::default());
         assert!(PROGRAM.set(program).is_ok(), "one script program a process");
         let scripts = ClientScripts::default();
         let backend = Arc::new(ScriptBackend {
@@ -533,6 +535,100 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         loaded
+    }
+
+    #[test]
+    fn a_client_with_its_own_script_finds_what_init_lua_binds_while_it_loads() {
+        let home = tempfile::tempdir().unwrap();
+        let opens = home.path().join("opens");
+        let ran = |key: &str| home.path().join(format!("{key} ran"));
+        std::fs::write(
+            paneflow_home::init_lua_path_in(home.path()),
+            format!(
+                "while not paneflow.fs.exists({opens:?}) do end\n\
+                 for _, key in ipairs{{ 'f5', 'f6' }} do\n\
+                   paneflow.action{{ name = 'greet_' .. key, title = 'Greet', run = function()\n\
+                     paneflow.fs.write({:?} .. '/' .. key .. ' ran', 'yes') end }}\n\
+                 end\n\
+                 paneflow.bind('f5', 'greet_f5')",
+                home.path(),
+            ),
+        )
+        .unwrap();
+        let running = crate::test_host::open_quiet_worker(
+            home.path(),
+            crate::worker::Launching {
+                first_load_wait: Duration::from_secs(600),
+                ..Default::default()
+            },
+        );
+        let keymap = Keymap {
+            bindings: vec![KeyBindingRow {
+                key: "f6".into(),
+                keys: vec!["f6".into()],
+                mode: None,
+                action: "greet_f6".into(),
+                args: None,
+                source: "keys.lua:1".into(),
+                target: BindingTarget::Lua,
+                function: None,
+                of_the_client: false,
+            }],
+            ..Keymap::default()
+        };
+        let program = ready_after(home.path(), Duration::ZERO, keymap);
+        assert!(PROGRAM.set(program).is_ok(), "one script program a process");
+        let lane = running.control_lane();
+        let press = |key: &str| {
+            let caller = LaneCaller {
+                client_id: "client:scripted",
+                principal: &Principal::Window,
+                peer: None,
+                user: None,
+            };
+            let typed = KeyRequest {
+                chords: vec![paneflow_host::client_key::Chord::parse(key).unwrap()],
+                ..Default::default()
+            };
+            lane.handle_binding(&caller, 0, 0, BindingRequest::Key(typed))
+        };
+        let caller = LaneCaller {
+            client_id: "client:scripted",
+            principal: &Principal::Window,
+            peer: None,
+            user: None,
+        };
+        let source = paneflow_api::methods::clients::ClientScriptSource {
+            name: Some("keys.lua".into()),
+            source: "paneflow.bind('f6', 'greet_f6')".into(),
+        };
+        lane.set_script(
+            &caller,
+            vec![source],
+            Arc::new(|_, _| Ok(Value::Null)),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let pressed = ["f5", "f6"].map(|key| (key, scope.spawn(move || press(key))));
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(&opens, "").unwrap();
+            for (key, pressed) in pressed {
+                let outcome = pressed.join().unwrap();
+                assert!(
+                    outcome
+                        .as_ref()
+                        .is_ok_and(|outcome| *outcome != BindingOutcome::Unbound),
+                    "{key}: {outcome:?}"
+                );
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !ran(key).exists() {
+                    assert!(Instant::now() < deadline, "the action of {key} never ran");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        running.stop();
     }
 
     #[test]

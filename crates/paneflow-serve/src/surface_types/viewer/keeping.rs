@@ -1542,7 +1542,12 @@ mod tests {
                 Arc::clone(stored),
             );
             let elsewhere = Space::take(stored, MAX_STORED - LARGE, 0).unwrap();
-            let mut file = tempfile::tempfile().unwrap();
+            let mut file = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(bench.home.path().join("large"))
+                .unwrap();
             file.write_all(b"large content").unwrap();
             let content = ReceivedContent::File {
                 file: Mutex::new(file),

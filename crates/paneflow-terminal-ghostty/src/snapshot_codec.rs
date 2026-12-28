@@ -107,12 +107,19 @@ impl Drop for SnapshotDecoder<'_> {
 
 impl<'src> SnapshotDecoder<'src> {
     pub fn from_bytes(snapshot: &'src [u8]) -> Result<Self> {
+        unsafe { Self::from_bytes_with_allocator(snapshot, std::ptr::null()) }
+    }
+
+    pub(crate) unsafe fn from_bytes_with_allocator(
+        snapshot: &'src [u8],
+        allocator: *const sys::GhosttyAllocator,
+    ) -> Result<Self> {
         crate::abi::validate()?;
         let kept_until = measure(snapshot)?.kept_until;
         let mut raw: sys::GhosttySnapshotDecoder = std::ptr::null_mut();
         let result = unsafe {
             sys::ghostty_snapshot_decoder_new_buf(
-                std::ptr::null(),
+                allocator,
                 &mut raw,
                 snapshot.as_ptr(),
                 snapshot.len(),

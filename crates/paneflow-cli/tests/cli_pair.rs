@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -41,8 +42,51 @@ impl From<Output> for Said {
     }
 }
 
+fn said_in_time(mut command: Command) -> Said {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let kept = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).unwrap();
+            bytes
+        })
+    };
+    let out = kept(Box::new(child.stdout.take().unwrap()));
+    let err = kept(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + PATIENCE;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let (stdout, stderr) = (out.join().unwrap(), err.join().unwrap());
+    let Some(status) = status else {
+        panic!(
+            "{command:?} never ended: {}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+    };
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+    .into()
+}
+
 fn run(home: &Path, args: &[&str]) -> Said {
-    command(home, args).output().unwrap().into()
+    said_in_time(command(home, args))
 }
 
 fn ok(home: &Path, args: &[&str]) -> String {
@@ -125,8 +169,8 @@ fn waiting_device(owner: &Path) -> Value {
 }
 
 fn joining(home: &Path, args: &[&str]) -> std::thread::JoinHandle<Said> {
-    let mut command = command(home, args);
-    std::thread::spawn(move || command.output().unwrap().into())
+    let command = command(home, args);
+    std::thread::spawn(move || said_in_time(command))
 }
 
 #[test]
@@ -263,6 +307,19 @@ fn a_link_left_open_is_answered_by_other_commands_and_every_refusal_is_readable(
         "{shown}"
     );
     assert_eq!(run(laptop, &["pair", &interrupted]).code, 1);
+
+    let terminal = Terminal::running(studio, &["pair"]);
+    terminal.wait_for("paneflow://pair?");
+    terminal.press("\x03");
+    let (succeeded, shown) = terminal.finish();
+    assert!(
+        !succeeded && shown.contains("The link no longer works."),
+        "{shown}"
+    );
+    assert_eq!(
+        read(studio, &["pair", "list", "--json"])["open_until"],
+        Value::Null
+    );
 
     let damaged = run(laptop, &["pair", "https://example.com/"]);
     assert_eq!(damaged.code, 1);

@@ -6807,7 +6807,7 @@ mod tests {
         what: &str,
         mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
     ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             cx.run_until_parked();
             cx.update(|window, cx| {

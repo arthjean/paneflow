@@ -80,11 +80,20 @@ pub fn open_speaking(
     launching: Launching,
     history: paneflow_api::history::History,
 ) -> Result<Server, WorkerError> {
-    let endpoint = paneflow_home::host_endpoint_path(home);
     let timings = HostTimings {
         owner_lock_wait: WAIT,
         ..HostTimings::DEFAULT
     };
+    open_timed(home, launching, history, timings)
+}
+
+pub fn open_timed(
+    home: &Path,
+    launching: Launching,
+    history: paneflow_api::history::History,
+    timings: HostTimings,
+) -> Result<Server, WorkerError> {
+    let endpoint = paneflow_home::host_endpoint_path(home);
     let host = SessionHost::open(home, &endpoint, timings)
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     assert!(host.speak(history));

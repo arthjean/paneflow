@@ -331,6 +331,9 @@ impl Follower {
         if owned_elsewhere && !self.signal.pause(OWNER_GOES_FIRST) {
             return Ok(());
         }
+        if inner.shutdown_sent.load(Ordering::Acquire) {
+            return Ok(());
+        }
         for asked in self.take(link)? {
             queue_notification(&inner, sanitized_notification(asked.title, asked.body));
         }
@@ -605,14 +608,20 @@ mod tests {
         let heard = [first_heard.borrow().clone(), second_heard.borrow().clone()].concat();
         assert_eq!(heard, ["built"]);
 
-        for view in [&first, &second] {
-            view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
-        }
+        let held = [&first, &second].map(|view| {
+            view.read_with(cx, |view, _| {
+                let session = view.terminal.ghostty_session();
+                let held = session.hold_runtime_for_test();
+                session.shutdown();
+                held
+            })
+        });
         announcer.announces("alone", "\x1b]9;missed\x07\x1b]9;4;1;70\x07");
         let (reopened, reopened_heard, third_cx) = announcer.window(&mut third_cx);
         until("the reopened window never caught up", third_cx, |cx| {
             !reopened_heard.borrow().is_empty() && percent(&reopened, cx) == Some(70)
         });
+        drop(held);
         let (again, again_heard, last_cx) = announcer.window(&mut last_cx);
         keep_running(last_cx, LONGER_THAN_THE_OWNER_WAIT);
         assert_eq!(*reopened_heard.borrow(), ["missed"]);

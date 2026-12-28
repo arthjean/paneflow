@@ -613,7 +613,17 @@ impl Terminal {
     }
 
     pub(crate) fn finish(mut self) -> (bool, String) {
-        let status = self.child.wait().unwrap();
+        let until = Instant::now() + SETTLE;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= until {
+                let _ = self.child.kill();
+                panic!("the command never ended, and shows {}", self.text());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         std::thread::sleep(Duration::from_millis(200));
         drop(self.pty.take());
         (status.success(), self.text())

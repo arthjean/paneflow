@@ -166,7 +166,7 @@ impl RunningSurface for Entries {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let cut = |step: usize| {
-            if self.cut == Some(step) && lines.len() == 2 {
+            if self.cut == Some(step) && lines.len() == 3 {
                 println!("cut here");
                 loop {
                     std::thread::park();
@@ -193,11 +193,17 @@ fn open(home: &Path, types: &[&Ledger]) -> support::Server {
         .iter()
         .map(|ledger| Arc::new((*ledger).clone()) as Arc<dyn SurfaceDriver>)
         .collect();
-    let server = support::open_with(
+    let server = support::open_timed(
         home,
         Launching {
             surface_types,
             ..Launching::default()
+        },
+        paneflow_api::history::History::shipped(),
+        paneflow_host::HostTimings {
+            critical_write_deadline: WAIT,
+            owner_lock_wait: WAIT,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -577,14 +583,19 @@ fn a_server_killed_while_a_surface_saves_reads_the_version_before() {
         let mut asked = client(&home);
         let (_, terminal) = terminal(&home, &mut asked);
         let surface = beside(&mut asked, terminal, "ledger.plain");
-        lines(&mut asked, surface, Some("kept"));
+        lines(&mut asked, surface, Some("first"));
         soon("the first version is saved", || {
             files_of(&home, surface).len() == 2
         });
-        soon("the first version is named", || {
-            std::thread::sleep(Duration::from_millis(500));
-            true
-        });
+        lines(&mut asked, surface, Some("kept"));
+        soon(
+            "the second version is named, as the first one is gone",
+            || {
+                let left = files_of(&home, surface);
+                let second = format!("{surface}/contents/2/");
+                left.len() == 2 && left.iter().all(|file| file.starts_with(&second))
+            },
+        );
         lines(&mut asked, surface, Some("lost"));
         println!("surface {surface}");
         loop {
@@ -625,7 +636,7 @@ fn a_server_killed_while_a_surface_saves_reads_the_version_before() {
         let server = open(home.path(), &[&Ledger::named("ledger")]);
         assert_eq!(files_of(home.path(), surface).len(), 2, "cut {cut}");
         let mut asked = client(home.path());
-        assert_eq!(lines(&mut asked, surface, None), json!(["kept"]));
+        assert_eq!(lines(&mut asked, surface, None), json!(["first", "kept"]));
         server.stop();
     }
 }

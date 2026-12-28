@@ -472,6 +472,15 @@ impl RemoteHosts {
                     wake.notify();
                 }
             }
+            if item.sync.phase == Phase::Live
+                && let Some(workspace) = item.page.run_the_actions_due(&mut item.sync)
+            {
+                changed = true;
+                self.close_asked = Some(RemoteWorkspace {
+                    host: item.host.id.clone(),
+                    workspace,
+                });
+            }
             item.ask_for_the_programs();
             item.sync.converge();
         }

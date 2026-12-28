@@ -3,10 +3,11 @@ use std::io::{BufRead, BufReader, Cursor};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-const STALL: Duration = Duration::from_millis(400);
+const STALL: Duration = Duration::from_secs(5);
 const PAUSE_UNDER_STALL: Duration = Duration::from_millis(150);
 const SCALED_OLD_GLOBAL: Duration = Duration::from_millis(800);
 const SLOW_CHUNKS: usize = 10;
+const LONGER_THAN_THE_STALL: Duration = Duration::from_secs(6);
 
 #[derive(Clone)]
 enum Reply {
@@ -20,6 +21,15 @@ enum Reply {
         bytes: Vec<u8>,
         sent: usize,
         hold: Duration,
+    },
+    NeverEnding {
+        pause: Duration,
+    },
+    TricklingOnceReadInto {
+        bytes: Vec<u8>,
+        file: PathBuf,
+        lasts: Duration,
+        pause: Duration,
     },
 }
 
@@ -122,6 +132,50 @@ fn serve(
             let _ = stream.flush();
             std::thread::sleep(hold);
         }
+        Some(Reply::NeverEnding { pause }) => {
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    1 << 20
+                )
+                .as_bytes(),
+            );
+            while stream.write_all(b".").and_then(|()| stream.flush()).is_ok() {
+                std::thread::sleep(pause);
+            }
+        }
+        Some(Reply::TricklingOnceReadInto {
+            bytes,
+            file,
+            lasts,
+            pause,
+        }) => {
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                )
+                .as_bytes(),
+            );
+            let mut read_since = None;
+            let mut sent = 0;
+            while read_since.is_none_or(|since: Instant| since.elapsed() < lasts) {
+                assert!(sent < bytes.len(), "the client never read what it received");
+                if stream
+                    .write_all(&bytes[sent..=sent])
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    return;
+                }
+                sent += 1;
+                std::thread::sleep(pause);
+                if read_since.is_none() && std::fs::metadata(&file).is_ok_and(|it| it.len() > 0) {
+                    read_since = Some(Instant::now());
+                }
+            }
+            let _ = stream.write_all(&bytes[sent..]);
+        }
     }
 }
 
@@ -185,43 +239,57 @@ fn slow_asset_server(payload: Vec<u8>, signature: Vec<u8>) -> Server {
             chunks: 1,
             pause: Duration::ZERO,
         }),
+        "/never-ending" => Some(Reply::NeverEnding {
+            pause: PAUSE_UNDER_STALL,
+        }),
         _ => None,
     })
 }
 
 #[test]
-fn a_slow_transfer_longer_than_the_old_global_timeout_completes() {
+fn a_slow_transfer_longer_than_the_stall_limit_completes() {
     let signer = Signer::new();
     let payload = payload();
     let server = slow_asset_server(payload.clone(), signer.sign(&payload));
-    let url = server.url("/asset.tar.gz");
 
     let old = get_following_redirects(
-        &url,
+        &server.url("/never-ending"),
         HttpTimeouts::whole_request(SCALED_OLD_GLOBAL),
         loopback_http,
     )
-    .expect("headers arrive before the old global timeout")
-    .body_mut()
-    .read_to_vec();
-    assert!(
-        old.is_err(),
-        "the previous whole-request timeout aborts a transfer that never stalls"
-    );
+    .and_then(|mut answer| Ok(answer.body_mut().read_to_vec()?))
+    .expect_err("the previous whole-request timeout aborts a transfer that never stalls");
+    assert!(format!("{old:#}").contains("timeout: global"), "{old:#}");
 
     let dir = tempfile::tempdir().expect("tempdir");
     let dest = dir.path().join("asset.tar.gz");
+    let slow = Reply::TricklingOnceReadInto {
+        bytes: payload.clone(),
+        file: dir.path().join("asset.tar.gz.partial"),
+        lasts: LONGER_THAN_THE_STALL,
+        pause: PAUSE_UNDER_STALL,
+    };
+    let signature = Reply::Body {
+        bytes: signer.sign(&payload),
+        chunks: 1,
+        pause: Duration::ZERO,
+    };
+    let server = Server::start(move |_, path| match path {
+        "/asset.tar.gz" => Some(slow.clone()),
+        "/asset.tar.gz.minisig" => Some(signature.clone()),
+        _ => None,
+    });
     let started = Instant::now();
     download_verified_asset_with(
-        &url,
+        &server.url("/asset.tar.gz"),
         &dest,
         1 << 20,
         "test",
-        &test_transfer(Duration::from_secs(30)),
+        &test_transfer(Duration::from_secs(120)),
         std::slice::from_ref(&signer.public),
     )
     .expect("a transfer whose pauses stay under the stall limit completes");
-    assert!(started.elapsed() > SCALED_OLD_GLOBAL);
+    assert!(started.elapsed() > STALL);
     assert_eq!(std::fs::read(&dest).expect("dest"), payload);
     assert!(!dir.path().join("asset.tar.gz.partial").exists());
 }
@@ -231,7 +299,7 @@ fn a_server_that_stops_sending_fails_at_the_stall_limit() {
     let signer = Signer::new();
     let payload = payload();
     let signature = signer.sign(&payload);
-    let hold = Duration::from_secs(5);
+    let hold = Duration::from_secs(120);
     let server = Server::start(move |_, path| match path {
         "/asset.tar.gz" => Some(Reply::StallAfter {
             bytes: payload.clone(),
