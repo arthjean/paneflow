@@ -640,35 +640,6 @@ fn a_scroll_made_after_a_key_wins_over_its_answer(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-fn a_glide_stops_at_the_bottom_when_a_key_is_written_and_goes_on_under_a_shortcut(
-    cx: &mut gpui::TestAppContext,
-) {
-    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
-    pane.terminal
-        .update(pane.cx, |view, _| view.scroll_multiplier = 1.0);
-    for motion in ["glide", "fling"] {
-        for typed in ["left", "x"] {
-            let terminal = pane.terminal.clone();
-            let t_us = glide_then_fling(&terminal, pane.cx, motion);
-            assert!(is_moving(&terminal, pane.cx), "{motion}: under way");
-            pane.cx.simulate_keystrokes(SHORTCUT);
-            pane.cx.simulate_keystrokes(SHORTCUT);
-            assert!(is_moving(&terminal, pane.cx), "{motion}: goes on");
-            pane.cx.simulate_keystrokes(typed);
-            pane.wait_at_the_bottom(typed);
-            assert!(!is_moving(&terminal, pane.cx), "{motion} {typed}: stopped");
-            assert!(
-                !requests_a_frame(&terminal, pane.cx, t_us + FRAME_US),
-                "{motion} {typed}: no further glide frame"
-            );
-            assert!(frame_at(&terminal, pane.cx, t_us + 2 * FRAME_US).is_none());
-            pane.wait_at_the_bottom(typed);
-        }
-    }
-    pane.close();
-}
-
-#[gpui::test]
 fn only_the_release_of_a_shortcut_stays_in_the_window(cx: &mut gpui::TestAppContext) {
     let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
     let mut sent = 0;

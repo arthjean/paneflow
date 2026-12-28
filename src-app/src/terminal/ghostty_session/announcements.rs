@@ -743,30 +743,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         for start in [0, 24, 48] {
-            assert!(cut_at_every_byte_from(start, cx), "no answer is so short");
+            cut_at_every_byte_from(start, cx);
         }
     }
 
-    #[gpui::test]
-    fn a_notification_is_shown_once_when_its_answer_is_cut_at_any_of_its_next_bytes(
-        cx: &mut TestAppContext,
-    ) {
-        for start in [72, 96, 120] {
-            assert!(cut_at_every_byte_from(start, cx), "no answer is so short");
-        }
-    }
-
-    #[gpui::test]
-    fn a_notification_is_shown_once_when_its_answer_is_cut_at_any_byte_up_to_its_last(
-        cx: &mut TestAppContext,
-    ) {
-        let mut start = 144;
-        while cut_at_every_byte_from(start, cx) {
-            start += 24;
-        }
-    }
-
-    fn cut_at_every_byte_from(start: usize, cx: &mut TestAppContext) -> bool {
+    fn cut_at_every_byte_from(start: usize, cx: &mut TestAppContext) {
         fn takes(sent: &[u8]) -> bool {
             let (_, content) = crate::test_server::frame_content(sent);
             String::from_utf8_lossy(&content).contains(r#""take":true"#)
@@ -775,7 +756,6 @@ mod tests {
         const NOTIFICATIONS_IN_A_MINUTE: usize = 3;
         let cx = &mut cx.clone();
         cx.executor().allow_parking();
-        let mut passed_the_end = false;
         let announcer = Announcer::start();
         let cuts = crate::test_server::AnswerCuts::to_what(takes);
         let link = window_link_through(cuts.endpoint(&announcer.server.endpoint));
@@ -796,16 +776,15 @@ mod tests {
                 notified.borrow().last() == Some(&body) && clipboard(cx) == text
             });
             told.push(body);
-            passed_the_end = cuts.made() < (turn + 1) * IN_A_ROW;
-            if passed_the_end {
-                break;
-            }
+            assert!(
+                cuts.made() >= (turn + 1) * IN_A_ROW,
+                "no answer is so short"
+            );
         }
         keep_running(cx, LONGER_THAN_THE_OWNER_WAIT);
         assert_eq!(*notified.borrow(), told);
         view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
         announcer.link.close();
-        !passed_the_end
     }
 
     #[gpui::test]

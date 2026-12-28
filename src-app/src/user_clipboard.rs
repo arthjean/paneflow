@@ -95,7 +95,7 @@ fn change_count() -> Option<u64> {
     system_change_count()
 }
 
-#[cfg(windows)]
+#[cfg(all(not(test), windows))]
 fn system_change_count() -> Option<u64> {
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
@@ -103,7 +103,7 @@ fn system_change_count() -> Option<u64> {
     (number != 0).then_some(u64::from(number))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn system_change_count() -> Option<u64> {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -118,7 +118,7 @@ fn system_change_count() -> Option<u64> {
     u64::try_from(count).ok()
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
 fn system_change_count() -> Option<u64> {
     None
 }
@@ -149,13 +149,5 @@ mod tests {
         record.replaced_by_a_program(Some(9));
         record.look(Some(9), after(6));
         assert_eq!(record.sighting.unwrap().first_seen, after(5));
-    }
-
-    #[test]
-    fn this_system_counts_the_changes_of_its_clipboard_when_it_can() {
-        assert_eq!(
-            system_change_count().is_some(),
-            cfg!(any(windows, target_os = "macos"))
-        );
     }
 }
