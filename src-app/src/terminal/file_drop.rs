@@ -695,6 +695,20 @@ mod tests {
             if drawn_id.is_some() {
                 return (pane, cx);
             }
+            let view = pane.view.clone();
+            pane.until(
+                "the shell never got the size of the window",
+                cx,
+                |pane, cx| {
+                    let shown = view.read_with(cx, |view, _| view.window_size_for_test());
+                    let told = pane.server.host().inspect(&pane.session).unwrap();
+                    let launch = told.manifest.launch;
+                    shown.is_some_and(|shown| {
+                        (shown.cols, shown.rows)
+                            == (usize::from(launch.cols), usize::from(launch.rows))
+                    })
+                },
+            );
             pane.type_in(if cfg!(windows) {
                 "echo re^ady\r"
             } else {

@@ -38,6 +38,8 @@ paneflow.on('agent.projection', function(ctx, ev)
 end)
 "#;
 
+const LISTED_AFTER_THE_FRONT: &str = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
 struct Lookalikes {
     link: Link,
     events: Receiver<LinkEvent>,
@@ -70,26 +72,20 @@ impl Lookalikes {
         call(&link, "workspace.attach_all", json!({}));
         wait_for_init_lua(&link);
         let echo = format!("{} echo", fixture());
-        let workspace = create_workspace(&link, "lookalikes", Some(echo.clone()));
+        let workspace = create_workspace(&link, "lookalikes", Some(echo));
         let front = first_surface(&view(&link, workspace));
         let front_session = bound_session(&link, workspace);
         let pane = first_pane(&view(&link, workspace));
-        let mut opened = Vec::new();
-        let (other, other_session) = loop {
-            let definition =
-                json!({"surface_type": "terminal", "command": echo, "cwd": &elsewhere});
-            let turn = opened.len() as u64;
-            assert!(turn < 32, "no terminal took the host number {front}");
-            let (_, surface) = split_defined(&link, pane, PLACEHOLDER + 2 * turn, definition);
-            opened.push((surface, surface_session(&link, workspace, surface)));
-            let numbered = host_numbered(&link, front);
-            if let Some(found) = opened
-                .iter()
-                .find(|(_, session)| Some(session) == numbered.as_ref())
-            {
-                break found.clone();
-            }
-        };
+        let other_session = LISTED_AFTER_THE_FRONT.to_string();
+        call(
+            &link,
+            "session.create",
+            json!({"session": other_session, "shell": fixture(), "args": ["echo"], "cwd": &elsewhere}),
+        );
+        let definition = json!({"surface_type": "terminal", "session": other_session});
+        let (_, other) = split_defined(&link, pane, PLACEHOLDER, definition);
+        assert_eq!(surface_session(&link, workspace, other), other_session);
+        assert_eq!(host_numbered(&link, front), Some(other_session.clone()));
         let rig = Self {
             link,
             events,

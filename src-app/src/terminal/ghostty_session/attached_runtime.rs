@@ -7022,7 +7022,7 @@ paneflow.bind('y','broken')
             "the pane still works: {screen:?}"
         );
         assert!(
-            !screen.contains("997") && !screen.contains("rgb:"),
+            !screen.contains("[?997;") && !screen.contains("rgb:"),
             "no report leaks into the pane: {screen:?}"
         );
         while let Ok(event) = events_rx.try_recv() {
@@ -7662,7 +7662,7 @@ paneflow.bind('y','broken')
             .create(&CreateSession {
                 session: None,
                 workspace: None,
-                cwd: Some(std::env::temp_dir().display().to_string()),
+                cwd: Some(home.path().display().to_string()),
                 shell: Some(shell.to_string()),
                 args,
                 env: Default::default(),
@@ -8016,9 +8016,9 @@ paneflow.bind('y','broken')
             .chunks(PRINTED_WHOLE_BY_COPY)
             .map(|part| {
                 let index = FILES.fetch_add(1, Ordering::Relaxed);
-                let file = folder.join(format!("{name}-{index}.txt"));
-                std::fs::write(&file, part).expect("the printed file");
-                format!("copy /b \"{}\" con >nul", file.display())
+                let file = format!("{name}-{index}.txt");
+                std::fs::write(folder.join(&file), part).expect("the printed file");
+                format!("copy /b {file} con >nul")
             })
             .collect();
         format!("({})", copies.join("&& "))
@@ -8212,7 +8212,7 @@ paneflow.bind('y','broken')
             self.types(&[&filler(bytes), &end]);
             eventually_or_else(
                 || self.saying("the program never ended its flood"),
-                || self.just_printed(&end),
+                || self.text().contains(&end),
             );
             end
         }

@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -43,20 +42,13 @@ impl From<Output> for Said {
 }
 
 fn said_in_time(mut command: Command) -> Said {
+    let kept = tempfile::tempdir().unwrap();
+    let [out, err] = ["out", "err"].map(|name| kept.path().join(name));
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
         .unwrap();
-    let kept = |mut stream: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).unwrap();
-            bytes
-        })
-    };
-    let out = kept(Box::new(child.stdout.take().unwrap()));
-    let err = kept(Box::new(child.stderr.take().unwrap()));
     let deadline = Instant::now() + PATIENCE;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -69,7 +61,7 @@ fn said_in_time(mut command: Command) -> Said {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let (stdout, stderr) = (out.join().unwrap(), err.join().unwrap());
+    let [stdout, stderr] = [out, err].map(|path| std::fs::read(path).unwrap());
     let Some(status) = status else {
         panic!(
             "{command:?} never ended: {}{}",

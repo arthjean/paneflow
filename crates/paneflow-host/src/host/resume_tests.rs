@@ -333,9 +333,8 @@ fn two_metadata_changes_that_are_not_records_become_one_write() {
     assert_eq!(on_disk(&host, &session).cwd, before);
     let written = durability.written_revision();
     release_tx.send(()).unwrap();
-    assert!(wait_until(
-        || on_disk(&host, &session).cwd == "second-metadata"
-    ));
+    host.persistence.drain(OUTCOME_DEADLINE).unwrap();
+    assert_eq!(on_disk(&host, &session).cwd, "second-metadata");
     assert_eq!(durability.written_revision(), written + 2);
     host.stop(&session, None).unwrap();
 }
