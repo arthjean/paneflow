@@ -261,6 +261,7 @@ pub(super) enum AgentRowStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AgentRowDetails {
+    pub(super) glass: bool,
     pub(super) logo: bool,
     pub(super) workspace: bool,
     pub(super) shimmer: bool,
@@ -268,6 +269,7 @@ pub(super) struct AgentRowDetails {
 
 impl AgentRowDetails {
     pub(super) const ALL: Self = Self {
+        glass: false,
         logo: true,
         workspace: true,
         shimmer: true,
@@ -275,6 +277,7 @@ impl AgentRowDetails {
 
     pub(super) fn from_show(show: paneflow_config::schema::SidebarShow) -> Self {
         Self {
+            glass: false,
             logo: show.agent_logo_enabled(),
             workspace: show.agent_workspace_enabled(),
             shimmer: show.agent_shimmer_enabled(),
@@ -965,11 +968,15 @@ fn render_agent_row(
     let title_tooltip = (agent_row_shown_name(row).chars().count()
         > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS)
         .then(|| SharedString::from(agent_row_full_name(row)));
-    let shell = sidebar_row_shell()
+    let shell = sidebar_card_shell()
         .mx(px(SIDEBAR_ROW_MARGIN_X))
         .id(SharedString::from(format!("agent-row-{surface_id}")))
         .debug_selector(move || format!("agent-row-{surface_id}"));
-    with_sidebar_row_shape(|| squircle_skin(shell, group, sidebar_row_radius(), resting, hovered))
+    let radius = sidebar_tab_radius();
+    with_sidebar_row_shape(|| squircle_skin(shell, group, radius, None, hovered))
+        .when_some(resting, |shell, fill| {
+            shell.child(sidebar_focus_surface(ui, radius, fill, row.details.glass))
+        })
         .role(Role::ListItem)
         .aria_label(SharedString::from(agent_row_label(row)))
         .aria_selected(row.active)
@@ -1246,7 +1253,10 @@ impl PaneFlowApp {
             &self.workspaces,
             self.agent_scope(),
             self.shown_workspace_idx(),
-            AgentRowDetails::from_show(self.cached_config.sidebar_show),
+            AgentRowDetails {
+                glass: self.cached_config.glass_panes_enabled(),
+                ..AgentRowDetails::from_show(self.cached_config.sidebar_show)
+            },
             now,
             cx,
         );
@@ -1689,6 +1699,7 @@ mod tests {
         assert_eq!(
             AgentRowDetails::from_show(show),
             AgentRowDetails {
+                glass: false,
                 logo: true,
                 workspace: false,
                 shimmer: true,

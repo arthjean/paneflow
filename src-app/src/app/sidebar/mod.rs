@@ -600,10 +600,11 @@ impl PaneFlowApp {
             .pb(px(4.))
             .child(pane_fan::fan_stage());
 
-        if !self
-            .workspaces
-            .iter()
-            .any(|ws| crate::app::spaces::in_space(ws, self.active_space.as_ref()))
+        if !self.activity_rows_shown()
+            && !self
+                .workspaces
+                .iter()
+                .any(|ws| crate::app::spaces::in_space(ws, self.active_space.as_ref()))
         {
             list = list.child(if compact {
                 self.render_compact_empty_state(ui, cx)
@@ -614,7 +615,11 @@ impl PaneFlowApp {
 
         let edge_fade = EdgeFadeLine::default();
         list = self.render_workspace_rows(list, &edge_fade, ui, window, cx);
-        list = list.children(self.remote_hosts.iter().map(|item| {
+        let remote_hosts = self
+            .remote_hosts
+            .iter()
+            .filter(|_| !self.activity_rows_shown());
+        list = list.children(remote_hosts.map(|item| {
             if compact {
                 return self.render_compact_remote_host(item, ui, cx);
             }
@@ -712,7 +717,9 @@ impl PaneFlowApp {
                     let selected = self.remote_hosts.selected(&server, workspace);
                     let ports = item.ports_line(workspace);
                     let named = match &ports {
-                        Some(ports) => format!("{label}: {}, listening: {ports}", row.title),
+                        Some(ports) => {
+                            format!("{label}: {}, listening: {ports}", row.title)
+                        }
                         None => format!("{label}: {}", row.title),
                     };
                     let title = div()

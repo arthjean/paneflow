@@ -206,6 +206,7 @@ impl PaneFlowApp {
         });
         let focused_tab = is_active_tab && is_active_workspace;
         let raised = focused_tab && !is_renaming && picked <= 0.;
+        let glass = self.cached_config.glass_panes_enabled();
         let (resting_bg, hovered_bg) = if is_renaming || raised {
             (None, None)
         } else {
@@ -487,7 +488,12 @@ impl PaneFlowApp {
                     .animated_toggle(raised, move |card, lift| {
                         card.style().opacity(lift);
                         if lift > 0. {
-                            card.extend([sidebar_focused_tab(ui)]);
+                            card.extend([sidebar_focus_surface(
+                                ui,
+                                sidebar_tab_radius(),
+                                sidebar_selected_fill(ui),
+                                glass,
+                            )]);
                         }
                     })
                     .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic),

@@ -1,7 +1,7 @@
 use crate::ui_primitives::TooltipDelayExt;
 
 mod appearance;
-pub(crate) use appearance::{PaneAppearance, pane_edge_color};
+pub(crate) use appearance::{PaneAppearance, glass_card_edge, pane_edge_color};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;

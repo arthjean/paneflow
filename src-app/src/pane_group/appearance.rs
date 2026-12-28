@@ -137,6 +137,23 @@ impl PaneAppearance {
     }
 }
 
+pub(crate) fn glass_card_edge(radius: Pixels, appearance: PaletteAppearance) -> AnyElement {
+    let radii = Corners::all(radius);
+    let light = appearance == PaletteAppearance::Light;
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            if !light {
+                paint_glow(bounds, radii, 1., window);
+            }
+            paint_rim(bounds, radii, 1., light, window);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 fn edge_band(
     bounds: Bounds<Pixels>,
     from: Pixels,

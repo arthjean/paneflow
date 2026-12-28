@@ -5,6 +5,7 @@ use paneflow_config::schema::NotificationsConfig;
 use paneflow_host::pane_facts::ProgramRecord;
 
 use crate::PaneFlowApp;
+use crate::agent_launcher::TerminalAgent;
 use crate::app::status_alerts::status_shown;
 use crate::pane_state::{PaneState, Receipt, SeenRecords};
 use crate::terminal::TerminalView;
@@ -24,6 +25,9 @@ pub(crate) struct ActivityRow {
     pub(crate) state: PaneState,
     pub(crate) receipt: Receipt,
     pub(crate) label: String,
+    pub(crate) workspace: String,
+    pub(crate) agent: Option<TerminalAgent>,
+    pub(crate) has_message: bool,
     pub(crate) detail: String,
     pub(crate) focused: bool,
 }
@@ -97,9 +101,11 @@ pub(crate) fn headline<'a>(
     })
 }
 
-pub(crate) fn detail_of(record: &ProgramRecord, state: PaneState) -> String {
-    paneflow_host::program_status::one_line(&record.message)
-        .unwrap_or_else(|| state_wording(state).to_string())
+fn detail_of(record: &ProgramRecord, state: PaneState) -> (String, bool) {
+    match paneflow_host::program_status::one_line(&record.message) {
+        Some(message) => (message, true),
+        None => (state_wording(state).to_string(), false),
+    }
 }
 
 pub(crate) fn sort_rows(rows: &mut [ActivityRow]) {
@@ -113,6 +119,7 @@ pub(crate) fn sort_rows(rows: &mut [ActivityRow]) {
 #[derive(Default)]
 pub(crate) struct ActivityView {
     pub(crate) open: bool,
+    pub(crate) reveal: bool,
     pub(crate) kept: HashSet<Receipt>,
     pub(crate) age_refresh: Option<gpui::Task<()>>,
 }
@@ -153,12 +160,18 @@ impl PaneFlowApp {
                     ) else {
                         continue;
                     };
+                    let (detail, has_message) = detail_of(record, row_state);
                     rows.push(ActivityRow {
                         surface_id: view.surface_id(),
                         state: row_state,
                         receipt: Receipt::of(session, record),
                         label: crate::pane_text::of_terminal(state, prefer_generated).text,
-                        detail: detail_of(record, row_state),
+                        workspace: workspace.title.clone(),
+                        agent: TerminalAgent::from_status_app(&record.app)
+                            .or_else(|| TerminalAgent::from_binary(&record.app))
+                            .or_else(|| crate::pane_text::program_of_terminal(state)),
+                        has_message,
+                        detail,
                         focused: focused.as_ref() == Some(terminal),
                     });
                 }
@@ -207,14 +220,10 @@ impl PaneFlowApp {
         {
             let mut activity = self.activity.borrow_mut();
             activity.open = !activity.open;
+            activity.reveal = activity.open;
             activity.kept.clear();
         }
         self.sidebar_scroll.set_offset(gpui::Point::default());
-        self.notify_sidebar(cx);
-    }
-
-    pub(crate) fn clear_activity(&mut self, cx: &mut Context<Self>) {
-        self.activity.borrow_mut().kept.clear();
         self.notify_sidebar(cx);
     }
 
@@ -298,18 +307,18 @@ mod tests {
     #[test]
     fn an_empty_message_reads_as_the_state_wording() {
         let mut blocked = record("", "blocked", 1);
-        assert_eq!(detail_of(&blocked, PaneState::Blocked), "Needs input");
+        assert_eq!(detail_of(&blocked, PaneState::Blocked).0, "Needs input");
         assert_eq!(
-            detail_of(&record("", "error", 1), PaneState::Error),
+            detail_of(&record("", "error", 1), PaneState::Error).0,
             "Failed"
         );
         assert_eq!(
-            detail_of(&record("", "working", 1), PaneState::Working),
+            detail_of(&record("", "working", 1), PaneState::Working).0,
             "Working"
         );
-        assert_eq!(detail_of(&record("", "done", 1), PaneState::Done), "Done");
+        assert_eq!(detail_of(&record("", "done", 1), PaneState::Done).0, "Done");
         blocked.message = "Apply \u{202E}the plan?".to_string();
-        assert_eq!(detail_of(&blocked, PaneState::Blocked), "Apply the plan?");
+        assert_eq!(detail_of(&blocked, PaneState::Blocked).0, "Apply the plan?");
     }
 
     #[test]

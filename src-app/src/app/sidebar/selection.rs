@@ -429,7 +429,13 @@ pub(super) fn sidebar_row_hover_fill(
         .absolute()
         .inset_0()
         .opacity(reveal)
-        .child(squircle_corners_fill(shape.corners(), color))
+        .child(if shape.joined() {
+            squircle_corners_fill(shape.corners(), color)
+        } else {
+            with_sidebar_row_shape(|| {
+                crate::ui_primitives::squircle::squircle_fill(sidebar_tab_radius(), color)
+            })
+        })
         .into_any_element()
 }
 

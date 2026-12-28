@@ -223,14 +223,15 @@ fn pin_the_activity_view_lists_blocked_failed_working_done_across_two_workspaces
         let label = desk
             .painted(format!("activity-label-{id}"))
             .expect("the pane text is painted");
-        let detail = desk
-            .painted(format!("activity-detail-{id}"))
-            .expect("the msg is painted");
+        let project = desk
+            .painted(format!("activity-project-{id}"))
+            .expect("each surface names its workspace");
         let age = desk
             .painted(format!("activity-age-{id}"))
             .expect("the age is painted");
-        assert!(label.origin.y < detail.origin.y, "msg on the second line");
-        assert_eq!(detail.origin.y, age.origin.y, "age beside the msg");
+        assert!(label.origin.y < project.origin.y);
+        assert_eq!(project.origin.y, age.origin.y, "age beside the workspace");
+        assert!(desk.painted(format!("activity-detail-{id}")).is_none());
     }
     assert!(desk.painted("activity-empty".to_string()).is_none());
 
@@ -258,6 +259,160 @@ fn pin_the_activity_view_lists_blocked_failed_working_done_across_two_workspaces
 }
 
 #[gpui::test]
+fn pin_glass_and_interface_style_apply_to_all_three_sidebar_selections(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_glass_and_interface_style_apply_to_all_three_sidebar_selections,
+    ) {
+        return;
+    }
+    use paneflow_config::schema::InterfaceStyle::{Classic, Rounded};
+    let mut desk = Desk::mount(cx, &[("web", 2)]);
+    let terminal = desk.terminal(0, 0);
+    let app = desk.app.clone();
+    let (tab, surface) = desk.cx.update(|_, cx| {
+        crate::ui_primitives::set_reduce_motion(true, cx);
+        let surface = terminal.read(cx).surface_id();
+        let session = terminal.read(cx).terminal.session_id.to_string();
+        app.update(cx, |app, cx| {
+            app.apply_host_agent_event(&json!({
+                "session": session, "live": true,
+                "agent": {"tool": "claude", "state": "finished", "source": "hook", "updated_at_ms": 30},
+                "foreground_runtime_id": "com.anthropic.claude-code",
+                "program_status_capable": true,
+                "facts": {"program_records": [record("", "done", now_ms(), "Written")]},
+            }), cx);
+            (app.workspaces[0].tabs()[0].id, surface)
+        })
+    });
+    for (selectors, rounded_radius) in [
+        (
+            vec![format!("tab-row-{tab}"), format!("agent-row-{surface}")],
+            None,
+        ),
+        (vec![format!("activity-row-{surface}")], Some(16.)),
+    ] {
+        for (style, glass) in [
+            (Classic, false),
+            (Classic, true),
+            (Rounded, true),
+            (Rounded, false),
+        ] {
+            let expected_radius = |height: f32| match style {
+                Classic => 8.,
+                Rounded => rounded_radius.unwrap_or(height / 2.),
+            };
+            desk.select(0, 0);
+            desk.cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.cached_config.interface_style = Some(style);
+                    app.cached_config.glass_panes = Some(glass);
+                    crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                    cx.notify();
+                });
+            });
+            desk.draw();
+            for selector in &selectors {
+                let card = desk
+                    .painted(selector.clone())
+                    .unwrap_or_else(|| panic!("missing {selector}"));
+                let height = card.size.height.as_f32();
+                let radius = expected_radius(height);
+                let glow = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::white().opacity(0.045), 0.),
+                    gpui::linear_color_stop(
+                        gpui::white().opacity(0.0279),
+                        (2. / height * 100_000.).round() / 100_000.,
+                    ),
+                );
+                desk.cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let bounds = card.scale(scale);
+                    let quads = window.painted_quads();
+                    let mut layers = quads.iter().filter(|q| q.bounds == bounds);
+                    assert!(
+                        layers
+                            .clone()
+                            .any(|q| q.corner_radii.top_left.0 == radius * scale),
+                        "{selector} {style:?} radius {radius}"
+                    );
+                    assert_eq!(
+                        layers.any(|q| q.background == glow),
+                        glass,
+                        "{selector} {style:?}"
+                    );
+                });
+            }
+            desk.select(0, 1);
+            for selector in &selectors {
+                let card = desk.painted(selector.clone()).expect("inactive row");
+                desk.cx
+                    .simulate_mouse_move(card.center(), None, Modifiers::none());
+                desk.draw();
+                desk.cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let bounds = card.scale(scale);
+                    let radius = expected_radius(card.size.height.as_f32()) * scale;
+                    assert!(
+                        window.painted_quads().iter().any(|q| {
+                            q.bounds == bounds
+                                && q.content_mask.bounds.contains(&bounds.origin)
+                                && q.corner_radii.top_left.0 == radius
+                        }),
+                        "{selector} hover should match the {style:?} selection"
+                    );
+                });
+            }
+        }
+        desk.click("sidebar-activity");
+    }
+}
+
+#[gpui::test]
+fn pin_the_glass_edge_follows_the_focused_activity_row(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_glass_edge_follows_the_focused_activity_row) {
+        return;
+    }
+    let mut desk = Desk::mount(cx, &[("web", 2)]);
+    desk.cx.update(|_, cx| {
+        desk.app
+            .update(cx, |app, _| app.cached_config.glass_panes = Some(true))
+    });
+    let now = now_ms();
+    let first = desk.report(0, 0, vec![record("", "working", now, "Reading")]);
+    let second = desk.report(0, 1, vec![record("", "working", now, "Writing")]);
+    desk.open_activity();
+    for (tab, selected) in [(0, first), (1, second)] {
+        desk.select(0, tab);
+        for id in [first, second] {
+            let card = desk.painted(format!("activity-row-{id}")).expect("row");
+            let stop = (2. / card.size.height.as_f32() * 100_000.).round() / 100_000.;
+            for (angle, start, end) in [(180., 0.045, 0.0279), (0., 0.06, 0.0372)] {
+                let glow = gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(gpui::white().opacity(start), 0.),
+                    gpui::linear_color_stop(gpui::white().opacity(end), stop),
+                );
+                let painted = desk.cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let bounds = card.scale(window.scale_factor());
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|q| q.bounds == bounds && q.background == glow)
+                });
+                assert_eq!(painted, id == selected, "row {id}, angle {angle}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_the_later_of_two_working_panes_comes_first_with_its_msg) {
         return;
@@ -265,20 +420,71 @@ fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppC
     let mut desk = Desk::mount(cx, &[("alpha", 2)]);
     let now = now_ms();
     let earlier = desk.report(0, 0, vec![record("", "working", now - 9_000, "Reading")]);
-    let later = desk.report(0, 1, vec![record("", "working", now - 1_000, "Writing")]);
+    let mut report = record("", "working", now - 1_000, "Writing");
+    report["app"] = json!("claude");
+    let later = desk.report(0, 1, vec![report]);
     let rows = desk.rows();
     assert_eq!(
         rows.iter().map(|row| row.surface_id).collect::<Vec<_>>(),
         [later, earlier]
     );
     assert_eq!(rows[0].detail, "Writing");
+    assert_eq!(rows[0].workspace, "alpha");
+    assert_eq!(
+        rows[0].agent.expect("declared agent").display_name(),
+        "Claude Code"
+    );
+    desk.open_activity();
+    let bounds = |desk: &mut Desk<'_>, part: &str| {
+        desk.painted(format!("activity-{part}-{later}"))
+            .unwrap_or_else(|| panic!("missing {part}"))
+    };
+    let card = bounds(&mut desk, "row");
+    assert_eq!(card.size.height, gpui::px(69.));
+    let title = bounds(&mut desk, "label");
+    let logo = bounds(&mut desk, "logo");
+    let project = bounds(&mut desk, "project");
+    let message = bounds(&mut desk, "detail");
+    let age = bounds(&mut desk, "age");
+    assert!(logo.right() < title.left());
+    assert_eq!(title.left(), project.left());
+    assert_eq!(project.left(), message.left());
+    assert_eq!(project.top(), age.top());
+    assert!(project.bottom() <= message.top() && message.bottom() <= card.bottom());
+    assert!(desk.painted("sidebar-row-working-dots".into()).is_some());
+    assert!(desk.painted("activity-clear-button".into()).is_none());
 }
 
 #[gpui::test]
-fn pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows(cx: &mut TestAppContext) {
+fn pin_opening_activity_reveals_the_current_surface_past_other_groups(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
-        pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows,
+        pin_opening_activity_reveals_the_current_surface_past_other_groups,
     ) {
+        return;
+    }
+    let mut desk = Desk::mount(cx, &[("alpha", 16)]);
+    let now = now_ms();
+    for tab in 0..15 {
+        desk.report(0, tab, vec![record("", "blocked", now, "Needs input")]);
+    }
+    let current = desk.report(0, 15, vec![record("", "working", now, "Writing")]);
+    desk.select(0, 15);
+    desk.open_activity();
+    let viewport = desk
+        .cx
+        .update(|_, cx| desk.app.read(cx).sidebar_scroll.bounds());
+    let card = desk
+        .painted(format!("activity-row-{current}"))
+        .expect("current activity");
+    assert!(
+        card.top() >= viewport.top() && card.bottom() <= viewport.bottom(),
+        "{card:?} in {viewport:?}"
+    );
+}
+
+#[gpui::test]
+fn pin_a_seen_result_is_kept_until_the_activity_view_closes(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_seen_result_is_kept_until_the_activity_view_closes) {
         return;
     }
     let mut desk = Desk::mount(cx, &[("alpha", 3)]);
@@ -319,21 +525,19 @@ fn pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows(cx: &m
     );
     assert!(desk.painted(format!("activity-row-{kept}")).is_some());
 
-    desk.click("activity-clear-button");
+    desk.click("sidebar-activity");
+    desk.open_activity();
     assert!(
         desk.rows().is_empty(),
-        "Clear drops the kept rows whose records are seen"
+        "closing the view drops the kept rows whose records are seen"
     );
     assert!(desk.painted("activity-empty".to_string()).is_some());
 }
 
 #[gpui::test]
-fn pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_tree(
-    cx: &mut TestAppContext,
-) {
-    if super::ran_in_its_own_home(
-        pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_tree,
-    ) {
+fn pin_an_empty_activity_view_replaces_the_tree_until_the_next_click(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_an_empty_activity_view_replaces_the_tree_until_the_next_click)
+    {
         return;
     }
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
@@ -344,7 +548,7 @@ fn pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_
     desk.open_activity();
     assert!(desk.painted("activity-empty".to_string()).is_some());
     assert!(desk.painted(format!("tab-row-{tab_id}")).is_none());
-    assert_eq!(NOTHING_NEEDS_YOU, "Nothing needs you");
+    assert!(desk.painted("activity-clear-button".into()).is_none());
 
     desk.click("sidebar-activity");
     assert!(

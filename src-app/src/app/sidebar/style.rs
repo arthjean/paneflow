@@ -109,8 +109,26 @@ pub(super) fn sidebar_selected_fill(ui: crate::theme::ColorPalette) -> gpui::Hsl
     rgb.into()
 }
 
-pub(super) fn sidebar_focused_tab(ui: crate::theme::ColorPalette) -> AnyElement {
-    crate::ui_primitives::squircle::squircle_fill(rail_row_radius(), sidebar_selected_fill(ui))
+pub(super) fn sidebar_tab_radius() -> gpui::Pixels {
+    crate::ui_primitives::interface_style::pick(gpui::Pixels::MAX, rail_row_radius())
+}
+
+pub(super) fn sidebar_focus_surface(
+    ui: crate::theme::ColorPalette,
+    radius: gpui::Pixels,
+    fill: gpui::Hsla,
+    glass: bool,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(with_sidebar_row_shape(|| {
+            crate::ui_primitives::squircle::squircle_fill(radius, fill)
+        }))
+        .when(glass, |surface| {
+            surface.child(crate::pane_group::glass_card_edge(radius, ui.appearance))
+        })
+        .into_any_element()
 }
 
 pub(super) fn with_sidebar_row_shape<T>(build: impl FnOnce() -> T) -> T {
@@ -508,6 +526,10 @@ pub(super) fn sidebar_heading_button(
 }
 
 pub(super) fn sidebar_row_shell() -> gpui::Div {
+    sidebar_card_shell().overflow_x_hidden()
+}
+
+pub(super) fn sidebar_card_shell() -> gpui::Div {
     div()
         .pl(px(SIDEBAR_ROW_PADDING_LEFT))
         .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
@@ -516,7 +538,6 @@ pub(super) fn sidebar_row_shell() -> gpui::Div {
         .justify_center()
         .flex_none()
         .relative()
-        .overflow_x_hidden()
         .flex()
         .flex_col()
         .gap(px(SIDEBAR_ROW_GAP))
@@ -1148,31 +1169,50 @@ mod tests {
 
     impl gpui::Render for FocusedTab {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ui = crate::theme::active_palette();
             div()
                 .relative()
                 .w(px(200.))
                 .h(px(32.))
-                .child(sidebar_focused_tab(crate::theme::active_palette()))
+                .child(sidebar_focus_surface(
+                    ui,
+                    sidebar_tab_radius(),
+                    sidebar_selected_fill(ui),
+                    false,
+                ))
         }
     }
 
     #[gpui::test]
-    fn focused_tab_paints_one_squircle(cx: &mut TestAppContext) {
-        use crate::ui_primitives::squircle::{squircle_builds, squircle_builds_since};
+    fn focused_tab_paints_one_full_radius_fill_in_rounded(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::ui_primitives::interface_style::set_interface_style(
+                paneflow_config::schema::InterfaceStyle::Rounded,
+                cx,
+            )
+        });
         let (_view, cx) = cx.add_window_view(|_, _| FocusedTab);
         cx.simulate_resize(size(px(240.), px(64.)));
-        let start = squircle_builds();
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let bounds = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(200.), px(32.)))
+                .scale(scale);
+            let quads = window.painted_quads();
+            let fill =
+                gpui::Background::from(sidebar_selected_fill(crate::theme::active_palette()));
+            let mut fills = quads.iter().filter(|q| {
+                q.bounds == bounds
+                    && q.background == fill
+                    && q.content_mask.bounds.contains(&bounds.origin)
+            });
+            assert_eq!(
+                fills.next().expect("tab fill").corner_radii.top_left.0,
+                16. * scale
+            );
+            assert!(fills.next().is_none());
         });
-        assert_eq!(
-            squircle_builds_since(start),
-            vec![gpui::Bounds::new(
-                gpui::point(px(0.), px(0.)),
-                size(px(200.), px(32.))
-            )]
-        );
     }
 
     #[test]
