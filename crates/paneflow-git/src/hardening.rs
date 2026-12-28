@@ -15,7 +15,8 @@ use crate::command::{
 };
 use crate::leads::data::{Data, LeftOutOf};
 pub use crate::leads::says_a_filter_was_withheld;
-use crate::leads::{Search, UsersFiles, UsersSettings};
+use crate::leads::ssh::SshPlaces;
+use crate::leads::{Lead, Search, UsersFiles, UsersSettings};
 use crate::left_out::LeftOut;
 use crate::pointers::{
     is_absent, is_on_a_share, is_the_null_device, is_there, place_named_in, place_of,
@@ -312,6 +313,10 @@ impl<'a> Around<'a> {
         crate::left_out::rules_kept_on_a_share(default.as_deref(), ask, root)
     }
 
+    fn places_of_ssh(&self) -> SshPlaces {
+        SshPlaces::by(|name| self.variable(name))
+    }
+
     fn settings_of_the_user(&self) -> UsersFiles {
         let places = crate::shares::UsersPlaces::by(|name| self.variable(name));
         let has_no_system = self.variable("GIT_CONFIG_NOSYSTEM").is_some_and(|value| {
@@ -486,20 +491,48 @@ impl Repository {
             let value = around.variable(name)?;
             Some(value.to_string_lossy().into_owned())
         };
+        let is_for_a_setup = purpose == Purpose::ToRunAProgram;
         let mut own = Search::of(folders, bases, home, &holds, &variable);
+        own.weighs_every_setting = is_for_a_setup;
+        if matches!(reach, Reach::Itself) {
+            own.here = self.discovered_roots().into_iter().take(1).collect();
+            own.here.push(self.cwd.clone());
+        }
         if let Reach::Outside { followed, .. } = &reach {
             own.starts_from(followed);
         }
+        let through = |lead: &Lead| format!("{SANDBOX_REACHES_IT} through {lead}");
+        let mut lead_of_a_setup = None;
         let mut because = match reach {
             Reach::Itself => Some(SANDBOX_REACHES_IT.to_string()),
-            Reach::Outside { .. } => own
-                .in_the_repository(&git_dirs)
-                .err()
-                .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}")),
+            Reach::Outside { .. } => {
+                lead_of_a_setup = own.in_the_repository(&git_dirs).err().map(Arc::new);
+                lead_of_a_setup.as_deref().map(through)
+            }
         };
+        let reached_through_the_repository = because.is_some();
         let files = around.settings_of_the_user();
         let mut search = own.when(&holds_here);
         let users = search.in_the_settings_of_the_user(&files);
+        let may_use_ssh = [Purpose::ToAct, Purpose::ToRunAProgram].contains(&purpose);
+        let ssh = may_use_ssh
+            .then(|| {
+                let places = around.places_of_ssh();
+                let mut search = search.when(&holds_here);
+                search.weighs_every_setting = false;
+                let lead = search.in_what_ssh_uses(&places).err()?;
+                Some(SshLedIntoAPane {
+                    because: lead.told_of_ssh(folders),
+                    beside: if self.discovered_roots().is_empty() {
+                        Repositories::None
+                    } else if reached_through_the_repository {
+                        Repositories::OneAPaneWrites
+                    } else {
+                        Repositories::OneOfTheUser
+                    },
+                })
+            })
+            .flatten();
         let users = users.unwrap_or_else(|error| UsersSettings {
             failure: Some(error),
             ..UsersSettings::default()
@@ -509,15 +542,17 @@ impl Repository {
                 format!("a sandboxed pane can write your Git settings through {lead}")
             });
         }
-        if because.is_none()
-            && command.is_some_and(may_write_submodules)
-            && search.updates_submodules()
-        {
-            because = own
-                .in_the_submodules_of(&git_dirs, work_tree.clone())
-                .err()
-                .map(|lead| format!("{SANDBOX_REACHES_IT} through {lead}"));
+        let updates_submodules =
+            command.is_some_and(may_write_submodules) && search.updates_submodules();
+        if because.is_none() && (updates_submodules || is_for_a_setup) {
+            let lead = own.in_the_submodules_of(&git_dirs, work_tree.clone());
+            lead_of_a_setup = lead.err().map(Arc::new);
+            because = lead_of_a_setup.as_deref().map(through);
         }
+        let lead_of_a_setup = lead_of_a_setup.or_else(|| users.lead.clone());
+        let why_no_setup = lead_of_a_setup
+            .filter(|_| is_for_a_setup)
+            .map(|lead| lead.told_of_git(folders));
         let started_in = work_tree.clone().unwrap_or_else(|| self.cwd.clone());
         let shares = if because.is_some() {
             Shares::Kept
@@ -532,6 +567,8 @@ impl Repository {
             }),
             users,
             shares,
+            ssh,
+            why_no_setup,
             started_in: Some(started_in),
             kept_in_place: search.kept_in_place,
         }
@@ -544,7 +581,8 @@ impl Repository {
         around: &Around<'_>,
         purpose: Purpose,
     ) -> Shares {
-        if !cfg!(windows) || purpose == Purpose::OnlyToKnowWhoReachesIt {
+        let is_for_git = [Purpose::ToRead, Purpose::ToAct].contains(&purpose);
+        if !cfg!(windows) || !is_for_git {
             return Shares::Kept;
         }
         let path = around.variable("PATH").unwrap_or_default();
@@ -931,11 +969,27 @@ pub struct SettingsKept {
     _copies: Option<Arc<crate::snapshot::PrivateFolder>>,
     _in_place: Vec<Arc<File>>,
     left_out: crate::search_path::LeftOut,
+    ssh: Option<String>,
 }
 
 impl SettingsKept {
     pub fn explain(&self, output: &mut paneflow_process::BoundedOutput) {
         self.left_out.explain(output);
+        if let Some(told) = self.why_ssh_did_not_run(&output.stderr)
+            && !output.status.success()
+        {
+            let ended = output.stderr.trim_ascii_end().len();
+            output.stderr.truncate(ended);
+            output
+                .stderr
+                .extend_from_slice(format!("\n{told}\n").as_bytes());
+        }
+    }
+
+    pub(crate) fn why_ssh_did_not_run(&self, stderr: &[u8]) -> Option<&str> {
+        let told = self.ssh.as_deref()?;
+        let is_told = String::from_utf8_lossy(stderr).contains(told);
+        is_told.then_some(told)
     }
 }
 
@@ -944,6 +998,7 @@ enum Purpose {
     OnlyToKnowWhoReachesIt,
     ToRead,
     ToAct,
+    ToRunAProgram,
 }
 
 impl Purpose {
@@ -966,11 +1021,89 @@ enum Shares {
     Needed(String),
 }
 
+struct SshLedIntoAPane {
+    because: String,
+    beside: Repositories,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repositories {
+    None,
+    OneAPaneWrites,
+    OneOfTheUser,
+}
+
+fn has_a_remote_over_ssh(command: &Command) -> bool {
+    let ask = |question: &[&str]| {
+        let mut ask = git(GitProfile::Probe, question);
+        if let Some(folder) = command.get_current_dir() {
+            ask.current_dir(folder);
+        }
+        let around = Around {
+            command: Some(command),
+            of_the_folder: None,
+        };
+        around.give_to(&mut ask);
+        let answer = crate::shares::answer_to(ask).ok()?;
+        let is_answered = answer.status.success() || answer.status.code() == Some(1);
+        is_answered.then(|| String::from_utf8_lossy(&answer.stdout).into_owned())
+    };
+    let remotes = ask(&["remote", "-v"]);
+    let of_branches = ask(&["config", "--get-regexp", r"^branch\..*\.(push)?remote$"]);
+    let (Some(remotes), Some(of_branches)) = (remotes, of_branches) else {
+        return true;
+    };
+    let mut addresses = remotes
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .chain(
+            of_branches
+                .lines()
+                .filter_map(|line| line.rsplit(' ').next()),
+        );
+    addresses.any(is_an_address_of_ssh)
+}
+
+fn is_an_address_of_ssh(address: &str) -> bool {
+    if let Some((scheme, _)) = address.split_once("://") {
+        return scheme.to_lowercase().contains("ssh");
+    }
+    let host = address.split_once(':').map_or("", |(host, _)| host);
+    let is_a_drive = cfg!(windows) && host.len() == 1;
+    !host.is_empty() && !is_a_drive && !host.contains('/')
+}
+
+impl SshLedIntoAPane {
+    fn keep_out_of(&self, command: &mut Command) -> Result<String, String> {
+        let program = Path::new(command.get_program()).file_stem();
+        let asks_ssh_itself = program.is_some_and(|name| name.eq_ignore_ascii_case("gh"));
+        let may_ask = || match self.beside {
+            Repositories::None => false,
+            Repositories::OneAPaneWrites => true,
+            Repositories::OneOfTheUser => has_a_remote_over_ssh(command),
+        };
+        if asks_ssh_itself && may_ask() {
+            return Err(format!("Paneflow does not run gh, {}", self.because));
+        }
+        let told = format!("error: Paneflow does not run ssh for Git, {}", self.because);
+        let quoted = told.replace('\'', r"'\''");
+        command
+            .env(
+                "GIT_SSH_COMMAND",
+                format!("printf '%s\\n' '{quoted}' >&2; false"),
+            )
+            .env("GIT_SSH_VARIANT", "ssh");
+        Ok(told)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Judged {
     reached: Option<Reached>,
     users: UsersSettings,
     shares: Shares,
+    ssh: Option<SshLedIntoAPane>,
+    why_no_setup: Option<String>,
     started_in: Option<PathBuf>,
     kept_in_place: Vec<Arc<File>>,
 }
@@ -996,12 +1129,15 @@ impl Judged {
             return Err(failure.clone());
         }
         self.users.give_to(command);
+        let ssh = self.ssh.as_ref();
+        let ssh = ssh.map(|ssh| ssh.keep_out_of(command)).transpose()?;
         let started_in = self.started_in.as_deref();
         let left_out = crate::search_path::keep_panes_out_of_the_path_of(command, started_in);
         Ok(SettingsKept {
             _copies: self.users.copies.clone(),
             _in_place: self.kept_in_place.clone(),
             left_out: left_out.map_err(|error| error.to_string())?,
+            ssh,
         })
     }
 }
@@ -1030,6 +1166,25 @@ fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
     judged(repository, None, Purpose::OnlyToKnowWhoReachesIt).reached
 }
 
+pub(crate) fn keep_panes_out_of_a_setup(
+    command: &mut Command,
+    folder: &Path,
+) -> Result<Option<String>, String> {
+    let judged = judged(
+        &Repository::at(folder),
+        Some(command),
+        Purpose::ToRunAProgram,
+    );
+    if let Some(failure) = judged.users.failure {
+        return Err(failure);
+    }
+    if let Some(because) = judged.why_no_setup {
+        return Err(format!("Paneflow does not start this setup, {because}"));
+    }
+    let ssh = judged.ssh.map(|ssh| ssh.keep_out_of(command));
+    ssh.transpose()
+}
+
 pub(crate) fn judged_for(command: &Command, folder: &Path) -> Judged {
     judged(&Repository::at(folder), Some(command), Purpose::ToAct)
 }
@@ -1044,6 +1199,10 @@ fn judged(repository: &Repository, command: Option<&Command>, purpose: Purpose) 
             log::warn!("git: {error}");
             let because = format!("Paneflow has to assume that {SANDBOX_REACHES_IT} ({error})");
             Judged {
+                ssh: Some(SshLedIntoAPane {
+                    because: format!("because {because}. {}", crate::search_path::WAY_OUT),
+                    beside: Repositories::OneAPaneWrites,
+                }),
                 reached: Some(Reached {
                     because,
                     users: UsersSettings::default(),

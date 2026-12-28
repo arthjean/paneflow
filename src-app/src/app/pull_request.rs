@@ -90,6 +90,7 @@ pub(crate) struct PrStates {
     entries: HashMap<(String, String), Cached>,
     inflight: HashSet<(String, String)>,
     unavailable: HashMap<String, GhBackoff>,
+    refusals: HashMap<String, String>,
 }
 
 impl PrStates {
@@ -141,6 +142,7 @@ impl PrStates {
         let key = Self::key(repo_root, branch);
         self.inflight.remove(&key);
         self.unavailable.remove(repo_root);
+        self.refusals.remove(repo_root);
         let changed = self.entries.get(&key).map(|c| c.value) != Some(value);
         self.entries.insert(
             key,
@@ -151,6 +153,11 @@ impl PrStates {
             },
         );
         changed
+    }
+
+    fn is_a_new_refusal(&mut self, repo_root: &str, why: &str) -> bool {
+        let told = self.refusals.insert(repo_root.to_string(), why.to_string());
+        told.as_deref() != Some(why)
     }
 
     fn mark_unavailable(&mut self, repo_root: &str, branch: &str) {
@@ -174,26 +181,37 @@ impl PrStates {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum NoAnswer {
+    Refused(String),
+    Failed,
+}
+
 type ProbeTarget = (std::path::PathBuf, String, Vec<(String, String)>);
 
 fn lookup(
     repo_root: &std::path::Path,
     branch: &str,
     space_env: &[(String, String)],
-) -> Result<Option<PullRequest>, ()> {
+) -> Result<Option<PullRequest>, NoAnswer> {
     let cmd = pr_list_command(repo_root, branch, space_env);
     let (cmd, _kept) = paneflow_git::command::launch_where_a_pane_may_write(cmd, repo_root)
-        .map_err(|error| log::warn!("pull requests of {}: {error}", repo_root.display()))?;
-    let out = paneflow_process::run_with_timeout(cmd, DEADLINE, STDOUT_CAP).map_err(|_| ())?;
+        .map_err(|error| {
+            log::warn!("pull requests of {}: {error}", repo_root.display());
+            NoAnswer::Refused(error)
+        })?;
+    let out = paneflow_process::run_with_timeout(cmd, DEADLINE, STDOUT_CAP)
+        .map_err(|_| NoAnswer::Failed)?;
     if !out.status.success() {
         log::debug!(
             "gh pr list failed in {}: {}",
             repo_root.display(),
             String::from_utf8_lossy(&out.stderr).trim()
         );
-        return Err(());
+        return Err(NoAnswer::Failed);
     }
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| ())?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| NoAnswer::Failed)?;
     Ok(pick(parsed.as_array().map_or(&[], Vec::as_slice)))
 }
 
@@ -237,6 +255,14 @@ fn pick(rows: &[serde_json::Value]) -> Option<PullRequest> {
             Some(PullRequest { number, state })
         })
         .max_by_key(|pr| (pr.state.rank(), pr.number))
+}
+
+fn refusal_shown(repo_root: &std::path::Path, why: &str) -> String {
+    let name = repo_root.file_name().unwrap_or(repo_root.as_os_str());
+    format!(
+        "Pull requests of {} are not shown. {why}",
+        name.to_string_lossy()
+    )
 }
 
 impl PaneFlowApp {
@@ -310,7 +336,19 @@ impl PaneFlowApp {
                                         cx.notify();
                                     }
                                 }
-                                Err(()) => app.pr_states.mark_unavailable(&key, &branch),
+                                Err(no_answer) => {
+                                    app.pr_states.mark_unavailable(&key, &branch);
+                                    if let NoAnswer::Refused(why) = no_answer
+                                        && app.pr_states.is_a_new_refusal(&key, &why)
+                                    {
+                                        app.push_toast(
+                                            refusal_shown(&repo_root, &why),
+                                            Vec::new(),
+                                            crate::app::constants::NOTICE_HOLD_MS * 2,
+                                            cx,
+                                        );
+                                    }
+                                }
                             }
                         })
                     });
@@ -440,6 +478,20 @@ mod tests {
         );
         states.entries.clear();
         assert!(states.is_stale_at("/repo", "main", failed));
+    }
+
+    #[test]
+    fn a_refusal_is_shown_once_until_an_answer_comes() {
+        let mut states = super::PrStates::default();
+        assert!(states.is_a_new_refusal("/repo", "a pane"));
+        assert!(!states.is_a_new_refusal("/repo", "a pane"));
+        assert!(states.is_a_new_refusal("/repo", "another pane"));
+        states.store("/repo", "main", None);
+        assert!(states.is_a_new_refusal("/repo", "another pane"));
+        assert_eq!(
+            super::refusal_shown(std::path::Path::new("/work/repo"), "Why."),
+            "Pull requests of repo are not shown. Why."
+        );
     }
 
     #[test]

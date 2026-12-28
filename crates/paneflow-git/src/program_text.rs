@@ -2,6 +2,10 @@ pub(crate) const UNKNOWN: char = '\0';
 
 const MOST_NESTED_TEXTS: usize = 8;
 
+const COME_BEFORE_A_PROGRAM: &[&str] = &[
+    "!", "do", "elif", "else", "if", "then", "time", "until", "while", "{",
+];
+
 const SET_BY_GIT_OR_THE_SHELL: &[&str] = &["PATH", "PWD", "OLDPWD"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +51,15 @@ pub(crate) fn places_in(word: &str) -> Vec<&str> {
         .filter_map(without_its_option)
         .filter(|place| !place.is_empty())
         .collect()
+}
+
+pub(crate) fn is_an_assignment(text: &str) -> bool {
+    text.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .chars()
+                .all(|letter| letter.is_ascii_alphanumeric() || letter == '_')
+    })
 }
 
 fn without_its_option(part: &str) -> Option<&str> {
@@ -173,10 +186,11 @@ impl Reader<'_> {
             && !is_one_place;
         self.words.push(Word {
             text: text.clone(),
-            is_run: std::mem::take(is_run),
+            is_run: *is_run,
             is_one_place,
             holds_words,
         });
+        *is_run &= is_an_assignment(&text) || COME_BEFORE_A_PROGRAM.contains(&text.as_str());
         if holds_words {
             self.read_inside(&text);
         }
@@ -228,7 +242,8 @@ impl Reader<'_> {
                 letters.0 = ahead.0;
                 return self.value_of(&name).unwrap_or_else(|| {
                     self.is_plain = false;
-                    UNKNOWN.to_string()
+                    let is_here = name == "PWD" && !self.whole.contains("PWD=");
+                    if is_here { '.' } else { UNKNOWN }.to_string()
                 });
             }
             (_, Some(next)) if next.is_ascii_digit() || "@*#?!-$".contains(*next) => {
@@ -240,7 +255,7 @@ impl Reader<'_> {
         };
         letters.0 = ahead.0;
         self.read_inside(&asked);
-        UNKNOWN.to_string()
+        if asked.trim() == "pwd" { '.' } else { UNKNOWN }.to_string()
     }
 
     fn value_of(&self, name: &str) -> Option<String> {

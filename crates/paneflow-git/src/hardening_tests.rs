@@ -23,6 +23,12 @@ mod programs_in_the_path;
 #[path = "programs_in_settings_tests.rs"]
 mod programs_in_settings_tests;
 
+#[path = "settings_ssh_reads_tests.rs"]
+mod settings_ssh_reads;
+
+#[path = "programs_through_ssh_tests.rs"]
+mod programs_through_ssh;
+
 #[path = "led_into_a_pane_tests.rs"]
 mod led_into_a_pane;
 

@@ -14,7 +14,7 @@ use crate::hardening::listed_folders;
 use crate::leads::data::entries_of;
 use crate::pointers::{is_on_a_share, place_of, refused_unless_on_a_share};
 use crate::shares::variable_of;
-use crate::work_tree::{Way, shown};
+use crate::work_tree::{Way, readable, shown};
 
 #[cfg(windows)]
 #[path = "git_for_windows.rs"]
@@ -24,15 +24,28 @@ const PATH: &str = "PATH";
 
 const PLACES_PROGRAMS_ARE_READ_FROM: [&str; 2] = ["BASH_ENV", "GIT_EXEC_PATH"];
 
+const PROGRAMS_GIT_AND_SSH_START: [&str; 6] = [
+    "GIT_ASKPASS",
+    "SHELL",
+    "SSH_ASKPASS",
+    "SSH_PKCS11_HELPER",
+    "SSH_SK_HELPER",
+    "SSH_SK_PROVIDER",
+];
+
 const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
 const TIME_A_PLACE_IS_KNOWN: Duration = Duration::from_secs(5);
 
 pub const LEFT_OUT_OF_THE_PATH: &str = " (Paneflow left ";
 
-const WRITTEN_BY_A_PANE: &str = "a sandboxed pane can write that folder";
+pub(crate) const WAY_OUT: &str = "Close that pane, then trust its folder in Settings, Worktrees";
 
-const WAY_OUT: &str = "Close that pane, then trust its folder in Settings, Worktrees";
+pub(crate) const WAY_OUT_OTHERWISE: &str =
+    "Otherwise, close that pane, then trust its folder in Settings, Worktrees";
+
+const WAY_OUT_WITH_ANOTHER_GIT: &str = ". Or install Git for Windows, put it in your PATH, then \
+                                        restart Paneflow";
 
 #[derive(Default)]
 struct Known {
@@ -49,16 +62,64 @@ pub struct LeftOut(Vec<Refused>);
 #[derive(Clone, Debug)]
 struct Refused {
     folder: PathBuf,
-    because: &'static str,
+    because: String,
 }
 
-impl Refused {
-    fn written_by_a_pane(folder: PathBuf) -> Self {
-        Self {
-            folder,
-            because: WRITTEN_BY_A_PANE,
+#[derive(Clone, Debug)]
+enum Why {
+    PanesWrite(PathBuf),
+    #[cfg(windows)]
+    PanesWriteTheGitItStarts(PathBuf),
+    #[cfg(windows)]
+    ItsProgramsAreUnknown,
+}
+
+impl Why {
+    fn told(&self, panes: &[PathBuf]) -> String {
+        match self {
+            Self::PanesWrite(place) => {
+                format!("{} can write that folder", who_writes(place, panes))
+            }
+            #[cfg(windows)]
+            Self::PanesWriteTheGitItStarts(place) => format!(
+                "{} can write the folder of the Git it starts",
+                who_writes(place, panes)
+            ),
+            #[cfg(windows)]
+            Self::ItsProgramsAreUnknown => format!(
+                "Paneflow cannot tell which programs that Git starts, and {} may have written them",
+                one_of(panes)
+            ),
         }
     }
+}
+
+pub(crate) fn who_writes(place: &Path, panes: &[PathBuf]) -> String {
+    match Way::to(place).crossed(panes) {
+        Some(pane) => one_of(std::slice::from_ref(pane)),
+        None => one_of(panes),
+    }
+}
+
+fn one_of(panes: &[PathBuf]) -> String {
+    let named: Vec<String> = panes.iter().map(|pane| readable(&shown(pane))).collect();
+    match &named[..] {
+        [] => "a sandboxed pane".to_string(),
+        [pane] => format!("the sandboxed pane in {pane}"),
+        panes => format!("one of the sandboxed panes in {}", panes.join(", ")),
+    }
+}
+
+fn way_out(program: &Path) -> String {
+    let is_git = program
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("git"));
+    let another = if cfg!(windows) && is_git {
+        WAY_OUT_WITH_ANOTHER_GIT
+    } else {
+        ""
+    };
+    format!("{WAY_OUT}{another}")
 }
 
 impl LeftOut {
@@ -92,8 +153,9 @@ impl LeftOut {
             })?;
             Some(format!(
                 "Paneflow left {} out of the PATH, where {program} is, because {because}. \
-                 {WAY_OUT}",
-                shown(&folder.components().collect::<PathBuf>())
+                 {}",
+                shown(&folder.components().collect::<PathBuf>()),
+                way_out(Path::new(&program))
             ))
         })
     }
@@ -129,25 +191,74 @@ pub(crate) fn keep_panes_out_of_the_path_of(
             command.env_remove(name);
         }
     }
+    for name in PROGRAMS_GIT_AND_SSH_START {
+        let named = variable_of(command, name);
+        let is_run_from_where_ssh_starts = name == "SHELL"
+            && named.as_ref().is_some_and(|named| {
+                !named.is_empty() && !named.to_string_lossy().contains(std::path::is_separator)
+            });
+        let reads_a_file_of_a_pane = || {
+            let shell = named.as_deref().filter(|_| name == "SHELL");
+            let files = shell.map(|shell| files_a_shell_starts_with(shell, command));
+            files.into_iter().flatten().any(|file| is_in_a_pane(&file))
+        };
+        if is_run_from_where_ssh_starts || reads_a_file_of_a_pane() {
+            command.env_remove(name);
+            continue;
+        }
+        let program = named.and_then(|named| crate::leads::program_a_variable_names(&named));
+        if program.is_some_and(|program| !program.is_absolute() || is_in_a_pane(&program)) {
+            command.env_remove(name);
+        }
+    }
+    let told = |why: &Why| why.told(&panes);
+    let written_by_a_pane = |folder: PathBuf| Refused {
+        because: told(&Why::PanesWrite(folder.clone())),
+        folder,
+    };
     let mut left_out = Vec::new();
     if let Some(path) = variable_of(command, PATH) {
         let (in_a_pane, kept): (Vec<_>, Vec<_>) = whole_folders_of(&path, started_in)
             .into_iter()
             .partition(|folder| is_in_a_pane(folder));
-        left_out = in_a_pane
-            .into_iter()
-            .map(Refused::written_by_a_pane)
-            .collect();
+        left_out = in_a_pane.into_iter().map(written_by_a_pane).collect();
         #[cfg(windows)]
-        let kept =
-            git_for_windows::with_a_git_no_pane_wrote(command, kept, &is_in_a_pane, &mut left_out);
+        let kept = git_for_windows::with_a_git_no_pane_wrote(
+            command,
+            kept,
+            &is_in_a_pane,
+            &told,
+            &mut left_out,
+        );
         let safe = joined(kept);
         if safe != path {
             command.env(PATH, safe);
         }
     }
-    refuse_a_program_of_a_pane(command, &is_in_a_pane)?;
+    refuse_a_program_of_a_pane(command, &is_in_a_pane, &told)?;
     Ok(LeftOut(left_out))
+}
+
+fn files_a_shell_starts_with(shell: &OsStr, command: &Command) -> Vec<PathBuf> {
+    let home = crate::shares::home_git_uses(|name| variable_of(command, name)).unwrap_or_default();
+    let folder = |name: &str, default: PathBuf| {
+        let named = variable_of(command, name).filter(|named| !named.is_empty());
+        named.map_or(default, PathBuf::from)
+    };
+    let shell = shell.to_string_lossy();
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(&shell);
+    match name.strip_suffix(".exe").unwrap_or(name) {
+        "zsh" => vec![folder("ZDOTDIR", home).join(".zshenv")],
+        "csh" | "tcsh" => vec![home.join(".tcshrc"), home.join(".cshrc")],
+        "fish" => {
+            let settings = folder("XDG_CONFIG_HOME", home.join(".config")).join("fish");
+            let more = settings.join("conf.d");
+            let names = entries_of(&more).into_iter().map(|(_, name)| name);
+            let more: Vec<PathBuf> = names.map(|name| more.join(name)).collect();
+            [vec![settings.join("config.fish")], more].concat()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn whole_folders_of(path: &OsStr, started_in: Option<&Path>) -> Vec<PathBuf> {
@@ -172,6 +283,7 @@ fn joined(folders: Vec<PathBuf>) -> OsString {
 fn refuse_a_program_of_a_pane(
     command: &mut Command,
     is_in_a_pane: &dyn Fn(&Path) -> bool,
+    told: &dyn Fn(&Why) -> String,
 ) -> io::Result<()> {
     let own_folder = std::env::current_exe().ok();
     let own_folder = own_folder.as_deref().and_then(Path::parent);
@@ -181,7 +293,7 @@ fn refuse_a_program_of_a_pane(
         && git_for_windows::folder_of_a_pane_git_adds(command, is_in_a_pane).is_some();
     let refused_because = |folder: &Path| {
         if own_folder != Some(folder) && is_in_a_pane(folder) {
-            return Some(WRITTEN_BY_A_PANE);
+            return Some(Why::PanesWrite(folder.to_path_buf()));
         }
         #[cfg(windows)]
         if git_for_windows::is_git(&program) {
@@ -189,11 +301,13 @@ fn refuse_a_program_of_a_pane(
         }
         None
     };
-    let refusal = |kind: io::ErrorKind, folder: &Path, because: &str, program: &Path| {
+    let refusal = |kind: io::ErrorKind, folder: &Path, because: &Why, program: &Path| {
         let reason = format!(
-            "Paneflow does not run {} from {}, because {because}. {WAY_OUT}",
+            "Paneflow does not run {} from {}, because {}. {}",
             program.display(),
-            shown(folder)
+            shown(folder),
+            told(because),
+            way_out(program)
         );
         Err(io::Error::new(kind, reason))
     };
@@ -204,11 +318,11 @@ fn refuse_a_program_of_a_pane(
         let program = std::path::absolute(&program).unwrap_or(program);
         let folder = program.parent().unwrap_or(&program);
         let is_led_into_a_pane = || own_folder != Some(folder) && is_in_a_pane(&program);
-        let because =
-            refused_because(folder).or_else(|| is_led_into_a_pane().then_some(WRITTEN_BY_A_PANE));
+        let because = refused_because(folder)
+            .or_else(|| is_led_into_a_pane().then(|| Why::PanesWrite(program.clone())));
         return because.map_or(Ok(()), |because| {
             let name = Path::new(program.file_name().unwrap_or(program.as_os_str()));
-            refusal(io::ErrorKind::PermissionDenied, folder, because, name)
+            refusal(io::ErrorKind::PermissionDenied, folder, &because, name)
         });
     }
     let own_path = command
@@ -241,7 +355,7 @@ fn refuse_a_program_of_a_pane(
             !is_in_a_pane(folder) && is_there(folder) && refused_because(folder).is_none()
         });
     let Some(elsewhere) = elsewhere else {
-        return refusal(io::ErrorKind::NotFound, &whole, because, &program);
+        return refusal(io::ErrorKind::NotFound, &whole, &because, &program);
     };
     let own_path = own_path.unwrap_or_default();
     let folders = std::env::split_paths(&own_path).filter(|folder| folder.is_absolute());
@@ -295,8 +409,9 @@ fn is_in_a_pane(
             .insert(place.to_path_buf(), (Instant::now(), answer));
         if answer && known.told.insert(place.to_path_buf()) {
             log::info!(
-                "programs: Paneflow runs none from {}, because {WRITTEN_BY_A_PANE}",
-                shown(place)
+                "programs: Paneflow runs none from {}, because {}",
+                shown(place),
+                Why::PanesWrite(place.to_path_buf()).told(panes)
             );
         }
     }

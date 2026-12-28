@@ -5,8 +5,8 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::{
-    PATH, Refused, TIME_A_PLACE_IS_KNOWN, holds_program, refused_unless_on_a_share, variable_of,
-    whole_folders_of,
+    PATH, Refused, TIME_A_PLACE_IS_KNOWN, Why, holds_program, refused_unless_on_a_share,
+    variable_of, whole_folders_of,
 };
 
 const SYSTEMS: [&str; 5] = ["ucrt64", "mingw64", "clangarm64", "mingw32", "clang64"];
@@ -14,12 +14,6 @@ const SYSTEMS: [&str; 5] = ["ucrt64", "mingw64", "clangarm64", "mingw32", "clang
 const LIBRARIES_OF_A_GIT_THAT_ADDS_NOTHING: [&str; 2] = ["msys-2.0.dll", "cygwin1.dll"];
 
 const MAX_LAUNCHERS_IN_A_ROW: usize = 4;
-
-const ITS_GIT_IS_WRITTEN_BY_A_PANE: &str =
-    "a sandboxed pane can write the folder of the Git it starts";
-
-const UNKNOWN_LAYOUT: &str = "Paneflow cannot tell which programs that Git starts, and a sandboxed \
-                              pane may have written them";
 
 #[derive(Clone, Debug)]
 struct Install {
@@ -79,7 +73,7 @@ pub(super) fn refused_because(
     folder: &Path,
     adds_a_pane: bool,
     is_in_a_pane: &dyn Fn(&Path) -> bool,
-) -> Option<&'static str> {
+) -> Option<Why> {
     judged(folder, adds_a_pane, is_in_a_pane).err()
 }
 
@@ -87,6 +81,7 @@ pub(super) fn with_a_git_no_pane_wrote(
     command: &mut Command,
     mut kept: Vec<PathBuf>,
     is_in_a_pane: &dyn Fn(&Path) -> bool,
+    told: &dyn Fn(&Why) -> String,
     left_out: &mut Vec<Refused>,
 ) -> Vec<PathBuf> {
     let is_git = is_git(Path::new(command.get_program()));
@@ -107,7 +102,10 @@ pub(super) fn with_a_git_no_pane_wrote(
                 chosen = Some((folder, install));
                 break;
             }
-            Err(because) => refused.push(Refused { folder, because }),
+            Err(why) => refused.push(Refused {
+                folder,
+                because: told(&why),
+            }),
         }
     }
     let holds_any = chosen.is_some() || !refused.is_empty();
@@ -122,7 +120,10 @@ pub(super) fn with_a_git_no_pane_wrote(
         return kept;
     };
     if left_out.iter().all(|refused| refused.folder != added) {
-        left_out.push(Refused::written_by_a_pane(added));
+        left_out.push(Refused {
+            because: told(&Why::PanesWrite(added.clone())),
+            folder: added,
+        });
     }
     let Some((_, install)) = chosen else {
         return kept;
@@ -167,13 +168,13 @@ fn judged(
     folder: &Path,
     adds_a_pane: bool,
     is_in_a_pane: &dyn Fn(&Path) -> bool,
-) -> Result<Install, &'static str> {
-    let install = install_of(folder).ok_or(UNKNOWN_LAYOUT)?;
-    if install.programs.iter().any(|place| is_in_a_pane(place)) {
-        return Err(ITS_GIT_IS_WRITTEN_BY_A_PANE);
+) -> Result<Install, Why> {
+    let install = install_of(folder).ok_or(Why::ItsProgramsAreUnknown)?;
+    if let Some(place) = install.programs.iter().find(|place| is_in_a_pane(place)) {
+        return Err(Why::PanesWriteTheGitItStarts(place.clone()));
     }
     if adds_a_pane && !install.systems.is_empty() && !has_a_shell(&install.root) {
-        return Err(UNKNOWN_LAYOUT);
+        return Err(Why::ItsProgramsAreUnknown);
     }
     Ok(install)
 }

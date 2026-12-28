@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -17,6 +17,9 @@ use crate::work_tree::Way;
 
 #[path = "data_leads.rs"]
 pub(crate) mod data;
+
+#[path = "ssh_leads.rs"]
+pub(crate) mod ssh;
 
 const FILE_CAP: u64 = 16 * 1024 * 1024;
 
@@ -74,6 +77,21 @@ const SETTINGS_OF_A_NAME_THAT_NAME_A_PROGRAM: &[(&str, &str)] = &[
     ("remote", "uploadpack"),
     ("remote", "vcs"),
 ];
+
+const ENDS_WINDOWS_ADDS_TO_A_PROGRAM: [&str; 4] = [".exe", ".com", ".bat", ".cmd"];
+
+const MAY_NAME_A_PANE_IN_A_SETUP: &[&str] = &[
+    "commit.template",
+    "core.attributesfile",
+    "core.excludesfile",
+    "maintenance.repo",
+    "safe.directory",
+    "scalar.repo",
+    ssh::COMMAND_SETTING,
+];
+
+const START_THE_NAME_OF_A_PROGRAM_OF_GIT: [&str; 4] =
+    ["", "git-", "git-credential-", "git-remote-"];
 
 const SAYS_WHY_AND_STOPS: &str = "echo 'error: Paneflow does not run a filter this repository \
      needs while a sandboxed pane could change it. Close that pane, then trust its folder in \
@@ -134,6 +152,8 @@ pub(crate) enum Lead {
     Into(PathBuf),
     TooManyFolders(PathBuf),
     Named(String),
+    Unread(String),
+    TooManySettings(PathBuf),
 }
 
 impl std::fmt::Display for Lead {
@@ -153,6 +173,10 @@ impl std::fmt::Display for Lead {
                     "{place}, which holds too many folders to check (close that pane, then trust \
                      its folder in Settings, Worktrees)"
                 )
+            }
+            Self::Unread(text) => write!(out, "{text}, which only running it would tell"),
+            Self::TooManySettings(place) => {
+                write!(out, "{}, which leads to too many files", place.display())
             }
             Self::Named(key) => write!(
                 out,
@@ -198,6 +222,9 @@ type Variable<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 pub(crate) struct Search<'a> {
     bases: Vec<PathBuf>,
+    pub(crate) here: Vec<PathBuf>,
+    pub(crate) weighs_every_setting: bool,
+    led_from_the_path: Option<HashMap<String, PathBuf>>,
     home: Option<PathBuf>,
     panes: Rc<[FolderPlace]>,
     spellings: Vec<String>,
@@ -212,6 +239,7 @@ pub(crate) struct Search<'a> {
     fetches_objects: bool,
     recurses: bool,
     has_submodules: bool,
+    ssh_commands: Vec<String>,
 }
 
 impl<'a> Search<'a> {
@@ -224,6 +252,9 @@ impl<'a> Search<'a> {
     ) -> Self {
         Self {
             bases,
+            here: Vec::new(),
+            weighs_every_setting: false,
+            led_from_the_path: None,
             home,
             panes: panes.iter().map(|pane| place_of(pane)).collect(),
             spellings: panes.iter().flat_map(|pane| spellings_of(pane)).collect(),
@@ -238,6 +269,7 @@ impl<'a> Search<'a> {
             fetches_objects: false,
             recurses: false,
             has_submodules: false,
+            ssh_commands: Vec::new(),
         }
     }
 
@@ -262,6 +294,9 @@ impl<'a> Search<'a> {
     {
         Search {
             bases: self.bases.clone(),
+            here: self.here.clone(),
+            weighs_every_setting: self.weighs_every_setting,
+            led_from_the_path: None,
             home: self.home.clone(),
             panes: Rc::clone(&self.panes),
             spellings: self.spellings.clone(),
@@ -276,6 +311,7 @@ impl<'a> Search<'a> {
             fetches_objects: self.fetches_objects,
             recurses: self.recurses,
             has_submodules: self.has_submodules,
+            ssh_commands: self.ssh_commands.clone(),
         }
     }
 
@@ -304,6 +340,10 @@ impl<'a> Search<'a> {
     fn take_note_of(&mut self, settings: &[Setting]) {
         for Setting { entry, .. } in settings {
             let key = entry.key.as_str();
+            let command = entry.text();
+            if key == ssh::COMMAND_SETTING && !self.ssh_commands.iter().any(|it| it == command) {
+                self.ssh_commands.push(command.to_string());
+            }
             self.fetches_objects |= key.ends_with(".promisor") || key == "extensions.partialclone";
             self.recurses |= key == "submodule.recurse"
                 && !["false", "no", "off", "0"].contains(&entry.text().to_lowercase().as_str());
@@ -403,6 +443,10 @@ impl<'a> Search<'a> {
         files: &UsersFiles,
     ) -> Result<UsersSettings, String> {
         let mut found = UsersSettings::default();
+        if self.weighs_every_setting {
+            found.lead = self.in_what_a_setup_reads(files).err().map(Arc::new);
+            return Ok(found);
+        }
         for (variable, files) in [
             ("GIT_CONFIG_GLOBAL", &files.global),
             ("GIT_CONFIG_SYSTEM", &files.system),
@@ -450,6 +494,29 @@ impl<'a> Search<'a> {
         }
         found.copies = self.copies.take();
         Ok(found)
+    }
+
+    fn in_what_a_setup_reads(&mut self, files: &UsersFiles) -> Found {
+        let settings = self.settings_in([&files.system[..], &files.global].concat())?;
+        self.take_note_of(&settings);
+        self.weigh_all(&settings)?;
+        let settings = self.set_by_the_environment()?;
+        self.weigh_all(&settings)
+    }
+
+    fn set_by_the_environment(&mut self) -> Found<Vec<Setting>> {
+        let folder = self.bases.first().cloned().unwrap_or_default();
+        let (included, set): (Vec<Entry>, Vec<Entry>) = self
+            .settings_of_the_environment()?
+            .into_iter()
+            .partition(Entry::names_another_file);
+        let included = included.iter().map(|entry| self.expanded(entry.text()));
+        let mut settings = self.settings_in(included.collect())?;
+        settings.extend(set.into_iter().map(|entry| Setting {
+            entry,
+            folder: folder.clone(),
+        }));
+        Ok(settings)
     }
 
     fn keep(&mut self, text: &str) -> Result<PathBuf, String> {
@@ -544,6 +611,9 @@ impl<'a> Search<'a> {
                 entry,
                 folder: folder.clone(),
             };
+            if self.hold(conditions) {
+                self.take_note_of(std::slice::from_ref(&setting));
+            }
             if self.weigh(&setting).is_ok() {
                 kept += &setting.entry.written();
                 continue;
@@ -640,6 +710,9 @@ impl<'a> Search<'a> {
             .chain(&self.bases)
             .cloned()
             .collect();
+        if self.weighs_every_setting && entry.key != "core.hookspath" {
+            return self.weigh_whatever_its_key(entry, &bases);
+        }
         match role_of(entry) {
             Some(Role::Path) if !entry.text().is_empty() => {
                 let named = self.expanded(entry.text());
@@ -671,26 +744,153 @@ impl<'a> Search<'a> {
         }
     }
 
+    fn weigh_whatever_its_key(&mut self, entry: &Entry, bases: &[PathBuf]) -> Found {
+        let key = entry.key.as_str();
+        if MAY_NAME_A_PANE_IN_A_SETUP.contains(&key)
+            || crate::hardening::is_harmless(key, entry.value.as_deref())
+        {
+            return Ok(());
+        }
+        let address = key
+            .strip_prefix("url.")
+            .and_then(|key| key.rsplit_once('.'));
+        for text in [Some(entry.text()), address.map(|(address, _)| address)] {
+            let text = ssh::without_addresses(text.unwrap_or_default());
+            if !is_a_flag_or_a_number(text.trim()) {
+                let entry = Entry {
+                    key: key.to_string(),
+                    value: Some(text.trim().to_string()),
+                };
+                self.weigh_program(&entry, bases)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn look_in_the_path(&mut self, name: &str) -> Found {
+        if name.contains(['/', '\\', UNKNOWN]) {
+            return Ok(());
+        }
+        if self.led_from_the_path.is_none() {
+            let path = (self.variable)("PATH").unwrap_or_default();
+            let mut led = HashMap::new();
+            for folder in std::env::split_paths(&path) {
+                if !folder.is_absolute() || is_on_a_share(&folder) || self.is_led_away(&folder) {
+                    continue;
+                }
+                for (_, name) in entries_of(&folder)
+                    .into_iter()
+                    .filter(|(is_a_link, _)| *is_a_link)
+                {
+                    let program = folder.join(&name);
+                    if self.is_led_away(&program) {
+                        led.entry(name_of_a_program(&name)).or_insert(program);
+                    }
+                }
+            }
+            self.led_from_the_path = Some(led);
+        }
+        let led = self.led_from_the_path.as_ref();
+        let name = name_of_a_program(OsStr::new(name));
+        let place = led.and_then(|led| {
+            let mut starts = START_THE_NAME_OF_A_PROGRAM_OF_GIT.iter();
+            starts.find_map(|start| led.get(&format!("{start}{name}")))
+        });
+        place.map_or(Ok(()), |place| Err(Lead::Into(place.clone())))
+    }
+
+    fn is_led_away(&self, path: &Path) -> bool {
+        let way = Way::to(path);
+        way.places().iter().any(|place| self.is_in_a_pane(place))
+    }
+
+    fn look_here(&mut self, word: &Word) -> Found {
+        if self.here.is_empty() {
+            return Ok(());
+        }
+        let text = word.text.as_str();
+        if let Some(path) = text.strip_prefix("PATH=") {
+            let mut parts = path.split([':', ';']);
+            if parts.any(|part| ["", ".", "./"].contains(&part)) {
+                self.here
+                    .clone()
+                    .iter()
+                    .try_for_each(|here| self.go_to(here).map(drop))?;
+            }
+        }
+        let is_a_bare_program = word.is_run && !text.contains(['/', '\\', '=']);
+        let mut places = if is_a_bare_program {
+            Vec::new()
+        } else {
+            program_text::places_in(text)
+        };
+        if !word.is_run {
+            places.push(text);
+        }
+        let below_a_letter = text
+            .strip_prefix('-')
+            .and_then(|given| given.char_indices().nth(1));
+        places.extend(
+            below_a_letter
+                .map(|(at, _)| &text[at + 1..])
+                .filter(|rest| rest.len() > 1),
+        );
+        for place in places {
+            let place = place.trim_start_matches(['$', '@']);
+            let place = place.replace(ssh::TOKEN, "*");
+            let named = self.expanded(&place);
+            let is_a_pattern = place.contains(PATTERN_SIGNS);
+            if ["", "."].contains(&place.as_str())
+                || place.contains(UNKNOWN)
+                || is_whole(&named)
+                || is_a_pattern && !spells_a_part_of_a_name(&place)
+            {
+                continue;
+            }
+            for here in self.here.clone() {
+                for found in found_below(&here, &named) {
+                    let may_be_a_folder = text.starts_with("PATH=") || place.contains(['/', '\\']);
+                    if may_be_a_folder || !is_a_folder(&found) {
+                        self.go_to(&found)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bases_of(&self, place: &str, bases: &[PathBuf]) -> Vec<PathBuf> {
+        let is_bare = !place.contains(['/', '\\']) || place.contains(PATTERN_SIGNS);
+        if self.weighs_every_setting && is_bare && !is_whole(&self.expanded(place)) {
+            return self.bases.clone();
+        }
+        bases.to_vec()
+    }
+
     fn weigh_program(&mut self, entry: &Entry, bases: &[PathBuf]) -> Found {
         let text = entry.text();
         if self.spells_a_pane(text) {
             return Err(Lead::Into(PathBuf::from(text)));
         }
+        let is_of_ssh = entry.key == ssh::COMMAND_SETTING;
+        let may_be_in_the_path = is_of_ssh || self.weighs_every_setting;
+        let is_kept_in_a_pane = self.bases.is_empty() && !self.weighs_every_setting;
         if let Some(path) = run_without_a_shell(entry) {
             let named = self.expanded(path);
             let is_in_the_repository = path.contains(['/', '\\']) && !is_whole(&named);
-            if self.bases.is_empty() && is_in_the_repository {
+            if is_kept_in_a_pane && is_in_the_repository {
                 return Err(Lead::Into(named));
             }
-            return self.go_below(bases, &named);
+            if may_be_in_the_path {
+                self.look_in_the_path(path)?;
+            }
+            return self.go_below(&self.bases_of(path, bases), &named);
         }
         let text = text.strip_prefix('!').unwrap_or(text);
-        self.go_below(bases, &self.expanded(text))?;
+        self.go_below(&self.bases_of(text, bases), &self.expanded(text))?;
         let program = self.program_in(text);
-        if self.bases.is_empty()
-            && works_on_the_files_of_a_repository(entry)
-            && !runs_no_file_of_a_repository(&program)
-        {
+        let runs_no_file = runs_no_file_of_a_repository(&program);
+        if is_kept_in_a_pane && works_on_the_files_of_a_repository(entry) && !runs_no_file {
             return Err(Lead::Into(PathBuf::from(text)));
         }
         let mut starts_in_another_folder = false;
@@ -698,7 +898,13 @@ impl<'a> Search<'a> {
         let mut unknown = Vec::new();
         for word in &program.words {
             if !word.text.contains(UNKNOWN) {
-                self.go_below(bases, &self.expanded(&word.text))?;
+                self.go_below(
+                    &self.bases_of(&word.text, bases),
+                    &self.expanded(&word.text),
+                )?;
+            }
+            if is_kept_in_a_pane && !runs_no_file {
+                self.look_here(word)?;
             }
             if word.holds_words {
                 continue;
@@ -711,13 +917,18 @@ impl<'a> Search<'a> {
             };
             for place in places {
                 let named = self.expanded(place);
+                let bases = self.bases_of(place, bases);
+                if may_be_in_the_path {
+                    self.look_in_the_path(place)?;
+                }
                 let starts_here = [".", "..", "\0"].iter().any(|here| {
                     let below = place.strip_prefix(here);
                     below.is_some_and(|below| below.starts_with(['/', '\\']))
                 });
                 let is_in_the_repository =
                     place.contains(['/', '\\', UNKNOWN]) && !is_whole(&named);
-                if self.bases.is_empty()
+                if is_kept_in_a_pane
+                    && !is_of_ssh
                     && is_in_the_repository
                     && (program.is_plain || word.is_run || starts_here)
                 {
@@ -727,10 +938,10 @@ impl<'a> Search<'a> {
                     unknown.push(place);
                     continue;
                 }
-                if self.may_match_a_pane(bases, &named)? {
+                if self.may_match_a_pane(&bases, &named)? {
                     return Err(Lead::Into(named));
                 }
-                self.go_below(bases, &named)?;
+                self.go_below(&bases, &named)?;
                 let is_elsewhere = |base: &PathBuf| is_a_folder(&base.join(&named));
                 starts_in_another_folder |= place != "." && bases.iter().any(is_elsewhere);
                 if is_whole(&named) {
@@ -752,7 +963,8 @@ impl<'a> Search<'a> {
                         || program.words.iter().any(|word| holds(&word.text, name)))
             }) || unknown.iter().any(|place| self.holds_a_name(place))
                 || beside.iter().any(|(place, is_there)| {
-                    (!is_there || starts_in_another_folder) && self.holds_a_name(place)
+                    let may_be_elsewhere = !is_there && !self.weighs_every_setting;
+                    (may_be_elsewhere || starts_in_another_folder) && self.holds_a_name(place)
                 }));
         let is_named_in_a_list = |word: &Word| {
             let is_a_list_of_places =
@@ -917,7 +1129,7 @@ impl<'a> Search<'a> {
             below => Some(below.unwrap_or_default()),
         });
         if let Some((below, home)) = below.zip(self.home.as_ref()) {
-            return home.join(below);
+            return home.join(below.trim_start_matches(std::path::is_separator));
         }
         if names_the_home_of_another(named) || named.starts_with("%(") {
             return path_git_expands(named).unwrap_or_else(|| named.into());
@@ -998,18 +1210,52 @@ fn as_windows_finds_it(_: &str) -> Option<PathBuf> {
 #[cfg(windows)]
 fn as_windows_finds_it(named: &str) -> Option<PathBuf> {
     let below = named.strip_prefix('/')?;
-    let (first, rest) = below.split_once('/').unwrap_or((below, ""));
-    if first == "tmp" {
-        return Some(std::env::temp_dir().join(rest));
+    if below.starts_with('/') {
+        return None;
     }
-    let (drive, rest) = match first {
-        "cygdrive" => rest.split_once('/').unwrap_or((rest, "")),
-        _ => (first, rest),
+    let parts: Vec<&str> = below
+        .split('/')
+        .filter(|part| !["", "."].contains(part))
+        .collect();
+    let mut without_climbs: Vec<&str> = Vec::new();
+    let mut climbs_to_the_root = false;
+    for part in &parts {
+        if *part != ".." {
+            without_climbs.push(part);
+        } else if without_climbs.pop().is_none() || without_climbs.is_empty() {
+            climbs_to_the_root = true;
+        }
+    }
+    let parts = if climbs_to_the_root || mounted(&parts).is_none() {
+        without_climbs
+    } else {
+        parts
     };
-    match drive.as_bytes() {
-        [letter] if letter.is_ascii_alphabetic() => Some(PathBuf::from(format!("{drive}:/{rest}"))),
-        _ => None,
+    let (root, below) = mounted(&parts)?;
+    Some(root.join(below.join("/")))
+}
+
+#[cfg(windows)]
+fn mounted<'p>(parts: &'p [&'p str]) -> Option<(PathBuf, &'p [&'p str])> {
+    let (drive, below) = match parts {
+        ["tmp", below @ ..] => return Some((std::env::temp_dir(), below)),
+        ["proc", "cygdrive", drive, below @ ..]
+        | ["cygdrive", drive, below @ ..]
+        | [drive, below @ ..] => (drive, below),
+        [] => return None,
+    };
+    let is_a_drive =
+        drive.len() == 1 && drive.starts_with(|letter: char| letter.is_ascii_alphabetic());
+    is_a_drive.then(|| (PathBuf::from(format!("{drive}:/")), below))
+}
+
+pub(crate) fn program_a_variable_names(named: &OsStr) -> Option<PathBuf> {
+    let text = named.to_string_lossy();
+    if !text.contains(['/', '\\']) {
+        return None;
     }
+    let program = as_windows_finds_it(&text).unwrap_or_else(|| PathBuf::from(named));
+    (program.is_absolute() || !program.has_root()).then_some(program)
 }
 
 fn may_lead_somewhere(base: &Path, named: &Path) -> bool {
@@ -1230,6 +1476,47 @@ pub fn says_a_filter_was_withheld(stderr: &str) -> bool {
     stderr
         .split(['\r', '\n'])
         .any(|line| Some(line.trim()) == said)
+}
+
+fn found_below(folder: &Path, named: &Path) -> Vec<PathBuf> {
+    if is_on_a_share(folder) {
+        return Vec::new();
+    }
+    let mut found = vec![folder.to_path_buf()];
+    for part in named.components() {
+        let name = part.as_os_str().to_string_lossy();
+        let is_a_pattern = name.contains(PATTERN_SIGNS);
+        found = found
+            .into_iter()
+            .flat_map(|folder| -> Vec<PathBuf> {
+                if !is_a_pattern {
+                    let named = folder.join(part);
+                    let ends = ENDS_WINDOWS_ADDS_TO_A_PROGRAM.iter();
+                    let ends = ends.filter(|_| cfg!(windows));
+                    let added = ends.map(|end| named.with_added_extension(&end[1..]));
+                    return std::iter::once(named.clone()).chain(added).collect();
+                }
+                let names = entries_of(&folder).into_iter().map(|(_, name)| name);
+                names
+                    .filter(|name_there| {
+                        matches(&spelled(&name), &spelled(&name_there.to_string_lossy()))
+                    })
+                    .map(|name| folder.join(name))
+                    .collect()
+            })
+            .filter(|path| is_found(path))
+            .collect();
+    }
+    found
+}
+
+fn name_of_a_program(name: &OsStr) -> String {
+    let name = spelled(&name.to_string_lossy());
+    let without = ENDS_WINDOWS_ADDS_TO_A_PROGRAM
+        .iter()
+        .filter(|_| cfg!(windows))
+        .find_map(|end| name.strip_suffix(end));
+    without.map_or_else(|| name.clone(), str::to_string)
 }
 
 fn is_found(path: &Path) -> bool {

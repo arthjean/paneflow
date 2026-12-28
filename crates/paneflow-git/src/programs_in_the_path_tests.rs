@@ -251,7 +251,13 @@ fn a_program_only_a_pane_provides_is_not_found() {
         let error = answer(path).unwrap_err();
         let why = "Paneflow does not run only-in-the-pane from ";
         assert!(error.starts_with(why), "{error}");
-        assert!(error.contains("Settings, Worktrees"), "{error}");
+        let whose = format!("the sandboxed pane in {} can write", pane.display());
+        assert!(error.contains(&whose), "{error}");
+        assert!(
+            error.contains("trust its folder in Settings, Worktrees"),
+            "{error}"
+        );
+        assert!(!error.contains("Git for Windows"), "{error}");
     }
 }
 
@@ -341,6 +347,10 @@ fn system_of_the_git_installed() -> PathBuf {
 }
 
 #[cfg(windows)]
+const WHAT_TO_DO_ABOUT_A_GIT: &str = "Close that pane, then trust its folder in Settings, \
+     Worktrees. Or install Git for Windows, put it in your PATH, then restart Paneflow";
+
+#[cfg(windows)]
 #[test]
 fn a_git_paneflow_does_not_know_runs_no_program_of_a_pane() {
     let system = system_of_the_git_installed();
@@ -400,7 +410,13 @@ fn a_git_paneflow_does_not_know_runs_no_program_of_a_pane() {
                     wrong.push(format!("{case}: the program of the pane ran"));
                 }
                 let error = switched.err().unwrap_or_default();
-                if listed && !error.contains("Paneflow does not run git from") {
+                let whose = format!("the sandboxed pane in {}", bench.at("home/bin").display());
+                let told = [
+                    "Paneflow does not run git from",
+                    &whose.replace('/', "\\"),
+                    WHAT_TO_DO_ABOUT_A_GIT,
+                ];
+                if listed && !told.iter().all(|told| error.contains(told)) {
                     wrong.push(format!("{case}: {error}"));
                 }
             }
@@ -506,7 +522,12 @@ fn a_launcher_never_starts_the_git_a_pane_wrote() {
                 let is_right = match (&answer, listed, next) {
                     (Ok(said), false, _) => said.starts_with("bsdtar"),
                     (Ok(said), true, Some(_)) => said.starts_with("git version"),
-                    (Err(why), true, None) => why.contains("Paneflow does not run git from"),
+                    (Err(why), true, None) => {
+                        let whose = format!("the sandboxed pane in {}", pane.display());
+                        why.contains("Paneflow does not run git from")
+                            && why.replace('/', "\\").contains(&whose.replace('/', "\\"))
+                            && why.contains(WHAT_TO_DO_ABOUT_A_GIT)
+                    }
                     _ => false,
                 };
                 let is_right_for_another = match (listed, next) {

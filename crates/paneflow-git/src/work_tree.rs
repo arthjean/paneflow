@@ -211,7 +211,7 @@ impl Way {
         self.crossed(folders).is_some()
     }
 
-    fn crossed<'a>(&self, folders: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    pub(crate) fn crossed<'a>(&self, folders: &'a [PathBuf]) -> Option<&'a PathBuf> {
         let places = self.places();
         folders.iter().find(|folder| {
             let folder = place_of(folder);

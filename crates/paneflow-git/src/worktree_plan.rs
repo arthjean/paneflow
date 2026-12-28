@@ -348,6 +348,7 @@ fn run_setup_until(
     command.current_dir(cwd);
     let left_out = crate::search_path::keep_panes_out_of_the_search_of(&mut command)
         .map_err(|error| error.to_string())?;
+    let ssh = crate::hardening::keep_panes_out_of_a_setup(&mut command, cwd)?;
     let sink = tail.clone();
     let result = paneflow_process::run_cancelable_tapping_stderr(
         command,
@@ -367,7 +368,9 @@ fn run_setup_until(
         Ok(out) => {
             let reason = format!("exit {}", out.status.code().unwrap_or(-1));
             let said = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
-            Err(match left_out.explains(&String::from_utf8_lossy(&said)) {
+            let said = String::from_utf8_lossy(&said);
+            let ssh = ssh.filter(|told| said.contains(told));
+            Err(match left_out.explains(&said).or(ssh) {
                 Some(why) => format!("{reason}. {why}"),
                 None => reason,
             })
