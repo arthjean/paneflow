@@ -217,7 +217,7 @@ impl Scope {
             Scope::FontWeight => "Font weight",
             Scope::LineHeight => "Line height",
             Scope::CellWidth => "Cell width",
-            Scope::CursorShape => "Cursor shape",
+            Scope::CursorShape => "Cursor style",
             Scope::MinimumContrast => "Minimum contrast",
             Scope::DefaultShell | Scope::ListedShell => "Shell",
             Scope::DefaultEditor => "Editor",
@@ -640,25 +640,19 @@ fn cursor_shape_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
         .as_ref()
         .and_then(|terminal| terminal.cursor_shape)
         .unwrap_or_default();
-    [
-        ("Vintage (_▂)", "vintage"),
-        ("Bar (|)", "beam"),
-        ("Underline (_)", "underline"),
-        ("Double underline (‿)", "double_underline"),
-        ("Filled box (█)", "block"),
-        ("Empty box (□)", "hollow"),
-    ]
-    .into_iter()
-    .map(|(label, key)| ScopeValue {
-        label: label.to_string(),
-        current: cursor_shape_key(current) == key,
-        apply: Apply::Setting {
-            key: "cursor_shape",
-            nested: true,
-            value: json!(key),
-        },
-    })
-    .collect()
+    use crate::settings::tabs::terminal::{CURSOR_STYLES, cursor_style_label};
+    CURSOR_STYLES
+        .into_iter()
+        .map(|shape| ScopeValue {
+            label: cursor_style_label(shape).to_string(),
+            current: current == shape,
+            apply: Apply::Setting {
+                key: "cursor_shape",
+                nested: true,
+                value: json!(shape),
+            },
+        })
+        .collect()
 }
 
 fn minimum_contrast_values(terminal: &paneflow_config::schema::TerminalConfig) -> Vec<ScopeValue> {
@@ -680,18 +674,6 @@ fn minimum_contrast_values(terminal: &paneflow_config::schema::TerminalConfig) -
             },
         })
         .collect()
-}
-
-fn cursor_shape_key(shape: paneflow_config::schema::CursorShapeConfig) -> &'static str {
-    use paneflow_config::schema::CursorShapeConfig;
-    match shape {
-        CursorShapeConfig::Vintage => "vintage",
-        CursorShapeConfig::Beam => "beam",
-        CursorShapeConfig::Underline => "underline",
-        CursorShapeConfig::DoubleUnderline => "double_underline",
-        CursorShapeConfig::Block => "block",
-        CursorShapeConfig::Hollow => "hollow",
-    }
 }
 
 fn shell_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
@@ -1404,9 +1386,9 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Scope(Scope::CellWidth),
     },
     Command {
-        label: "Cursor shape",
+        label: "Cursor style",
         icon: Some("icons/palette/cursor-text.svg"),
-        keywords: "appearance caret block beam",
+        keywords: "appearance cursor shape caret block beam bar underline",
         needs: Needs::Always,
         section: Section::Appearance,
         kind: Kind::Scope(Scope::CursorShape),

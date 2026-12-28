@@ -42,7 +42,7 @@ pub use font::{
 };
 pub(crate) use font::{
     DEFAULT_CELL_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, apply_font_config,
-    normalize_font_weight_key,
+    configured_weight, normalize_font_weight_key,
 };
 use geometry::CellGeometry;
 pub use hyperlink::{

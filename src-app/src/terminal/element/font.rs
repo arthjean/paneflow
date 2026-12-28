@@ -48,6 +48,7 @@ static INSTALLED_MONO_FONTS: LazyLock<HashSet<String>> =
 
 #[derive(Clone, PartialEq)]
 pub(super) struct FontSettings {
+    styles: u8,
     pub(super) font: Font,
     pub(super) size: f32,
     pub(super) line_height: f32,
@@ -118,6 +119,21 @@ fn font_weight_from_key(key: &str) -> FontWeight {
     }
 }
 
+static STYLE_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
+
+pub(super) fn style_flags() -> u8 {
+    STYLE_FLAGS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn configured_weight(raw: Option<&str>) -> FontWeight {
+    raw.and_then(|key| key.parse::<u16>().ok())
+        .filter(|w| (100..=900).contains(w))
+        .map_or_else(
+            || font_weight_from_key(normalize_font_weight_key(raw)),
+            |w| FontWeight(f32::from(w)),
+        )
+}
+
 static FONT_CONFIG_CACHE: std::sync::Mutex<Option<FontSettings>> = std::sync::Mutex::new(None);
 
 pub(crate) fn default_font_family() -> &'static str {
@@ -141,7 +157,7 @@ pub fn resolve_font_family(configured: Option<&str>) -> String {
         return candidate.to_string();
     }
 
-    if !mono_family_is_installed(candidate) {
+    if crate::fonts::faces(candidate).is_empty() && !mono_family_is_installed(candidate) {
         let fallback = default_font_family();
         if first_fallback_for_family(candidate) {
             log::warn!(
@@ -179,6 +195,7 @@ pub(super) fn cached_font_config() -> FontSettings {
     let mut cache = FONT_CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache
         .get_or_insert_with(|| FontSettings {
+            styles: 3,
             font: build_font(EMBEDDED_MONO_FAMILY, FontWeight::NORMAL, false, None),
             size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
@@ -200,6 +217,7 @@ pub(crate) fn apply_font_config(config: &paneflow_config::schema::PaneFlowConfig
         settings.line_height,
         settings.cell_width
     );
+    STYLE_FLAGS.store(settings.styles, std::sync::atomic::Ordering::Relaxed);
     *cache = Some(settings);
     true
 }
@@ -210,11 +228,11 @@ fn font_settings_from_config(config: &paneflow_config::schema::PaneFlowConfig) -
     let size = config
         .font_size
         .map(|s| {
-            if (8.0..=32.0).contains(&s) {
+            if (1.0..=255.0).contains(&s) {
                 s
             } else {
                 log::warn!(
-                    "font_size {s}pt out of range [8.0, 32.0]; using default {DEFAULT_FONT_SIZE}pt"
+                    "font_size {s}pt out of range [1.0, 255.0]; using default {DEFAULT_FONT_SIZE}pt"
                 );
                 DEFAULT_FONT_SIZE
             }
@@ -224,11 +242,11 @@ fn font_settings_from_config(config: &paneflow_config::schema::PaneFlowConfig) -
     let line_height = config
         .line_height
         .map(|lh| {
-            if (0.8..=2.5).contains(&lh) {
+            if (0.75..=2.5).contains(&lh) {
                 lh
             } else {
                 log::warn!(
-                    "line_height {lh} out of range [0.8, 2.5]; using default {DEFAULT_LINE_HEIGHT}"
+                    "line_height {lh} out of range [0.75, 2.5]; using default {DEFAULT_LINE_HEIGHT}"
                 );
                 DEFAULT_LINE_HEIGHT
             }
@@ -249,12 +267,25 @@ fn font_settings_from_config(config: &paneflow_config::schema::PaneFlowConfig) -
         })
         .unwrap_or(DEFAULT_CELL_WIDTH);
 
-    let (font_weight_key, invalid_font_weight) =
-        font_weight_key_from_config(config.font_weight.as_deref());
-    if invalid_font_weight && let Some(raw) = config.font_weight.as_deref() {
-        log::warn!("font_weight '{raw}' is not supported; using default {DEFAULT_FONT_WEIGHT_KEY}");
+    let font_weight = configured_weight(config.font_weight.as_deref());
+    let faces = crate::fonts::faces(&family);
+    let italic = faces
+        .iter()
+        .any(|f| f.italic && Some(&f.name) == config.font_style.as_ref());
+    let mut styles = match config.render_bold_and_italic.as_deref() {
+        Some("neither") => 0,
+        Some("bold_only") => 1,
+        Some("italic_only") => 2,
+        _ => 3,
+    };
+    if !config.force_bold_and_italic_styles.unwrap_or(true) && !faces.is_empty() {
+        if !faces.iter().any(|f| f.weight >= 700) {
+            styles &= !1;
+        }
+        if !faces.iter().any(|f| f.italic) {
+            styles &= !2;
+        }
     }
-    let font_weight = font_weight_from_key(font_weight_key);
 
     let ligatures = config
         .terminal
@@ -264,8 +295,13 @@ fn font_settings_from_config(config: &paneflow_config::schema::PaneFlowConfig) -
 
     let fallbacks = sanitize_font_fallbacks(config.font_fallbacks.as_ref());
 
+    let mut font = build_font(&family, font_weight, ligatures, fallbacks);
+    if italic {
+        font.style = FontStyle::Italic;
+    }
     FontSettings {
-        font: build_font(&family, font_weight, ligatures, fallbacks),
+        styles,
+        font,
         size,
         line_height,
         cell_width,
@@ -659,6 +695,34 @@ mod tests {
         assert!(!first_fallback_for_family("Missing Mono A"));
         assert!(!first_fallback_for_family("Missing Mono A"));
         assert!(first_fallback_for_family("Missing Mono B"));
+    }
+
+    #[test]
+    fn typography_reaches_terminal_metrics_and_face_policy() {
+        for (mode, flags) in [
+            ("both", 3),
+            ("neither", 0),
+            ("bold_only", 1),
+            ("italic_only", 2),
+        ] {
+            let config = paneflow_config::schema::PaneFlowConfig {
+                font_size: Some(255.),
+                font_weight: Some("450".into()),
+                line_height: Some(0.75),
+                render_bold_and_italic: Some(mode.into()),
+                ..Default::default()
+            };
+            let settings = font_settings_from_config(&config);
+            assert_eq!(
+                (
+                    settings.size,
+                    settings.font.weight.0,
+                    settings.line_height,
+                    settings.styles
+                ),
+                (255., 450., 0.75, flags)
+            );
+        }
     }
 
     #[test]

@@ -344,6 +344,7 @@ struct PaneFlowApp {
     mono_font_names: Vec<String>,
     font_dropdown_open: bool,
     font_search: String,
+    font_size_input: String,
     theme_mode: ThemeMode,
     theme_strips: crate::settings::tabs::appearance::ThemeStrips,
     workspace_menu_open: Option<WorkspaceContextMenu>,

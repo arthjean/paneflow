@@ -18,14 +18,22 @@ use crate::{PaneFlowApp, TerminalDropdown};
 const ADD_ICON: &str = "icons/settings/add-01.svg";
 const REMOVE_ICON: &str = "icons/settings/remove-01.svg";
 
-const CURSOR_SHAPES: [(&str, CursorShapeConfig); 6] = [
-    ("Vintage (_▂)", CursorShapeConfig::Vintage),
-    ("Bar (|)", CursorShapeConfig::Beam),
-    ("Underline (_)", CursorShapeConfig::Underline),
-    ("Double underline (‿)", CursorShapeConfig::DoubleUnderline),
-    ("Filled box (█)", CursorShapeConfig::Block),
-    ("Empty box (□)", CursorShapeConfig::Hollow),
+pub(crate) const CURSOR_STYLES: [CursorShapeConfig; 3] = [
+    CursorShapeConfig::Block,
+    CursorShapeConfig::Beam,
+    CursorShapeConfig::Underline,
 ];
+
+pub(crate) fn cursor_style_label(shape: CursorShapeConfig) -> &'static str {
+    match shape {
+        CursorShapeConfig::Vintage => "Vintage",
+        CursorShapeConfig::DoubleUnderline => "Double underline",
+        CursorShapeConfig::Hollow => "Empty box",
+        CursorShapeConfig::Block => "Block",
+        CursorShapeConfig::Beam => "Caret",
+        CursorShapeConfig::Underline => "Underline",
+    }
+}
 
 const CURSOR_SHADERS: [(&str, CursorShader); 10] = [
     ("Off", CursorShader::Off),
@@ -40,18 +48,11 @@ const CURSOR_SHADERS: [(&str, CursorShader); 10] = [
     ("Frozen", CursorShader::Frozen),
 ];
 
-const FONT_WEIGHT_OPTIONS: [(&str, &str); 11] = [
-    ("Thin", "thin"),
-    ("Extra-light", "extra_light"),
-    ("Light", "light"),
-    ("Semi light", "semi_light"),
-    ("Normal", "normal"),
-    ("Medium", "medium"),
-    ("Semi-bold", "semi_bold"),
-    ("Bold", "bold"),
-    ("Extra-bold", "extra_bold"),
-    ("Black", "black"),
-    ("Extra-black", "extra_black"),
+const RENDER_OPTIONS: [(&str, &str); 4] = [
+    ("Both", "both"),
+    ("Bold Only", "bold_only"),
+    ("Italic Only", "italic_only"),
+    ("Neither", "neither"),
 ];
 
 pub(crate) const MINIMUM_CONTRAST_STEPS: [(&str, Option<f32>); 6] = [
@@ -144,31 +145,24 @@ impl PaneFlowApp {
         let scrollbar = terminal.resolved_scrollbar_visible();
         let current_font =
             crate::terminal::element::resolve_font_family(config.font_family.as_deref());
-        let font_weight_key =
-            crate::terminal::element::normalize_font_weight_key(config.font_weight.as_deref());
-        let font_size = config
+        let weight = crate::terminal::element::configured_weight(config.font_weight.as_deref()).0;
+        let size = config
             .font_size
-            .unwrap_or(crate::terminal::element::DEFAULT_FONT_SIZE) as f64;
-        let line_height = config
+            .unwrap_or(crate::terminal::element::DEFAULT_FONT_SIZE);
+        let height = config
             .line_height
-            .unwrap_or(crate::terminal::element::DEFAULT_LINE_HEIGHT)
-            as f64;
-        let cell_width = config
-            .cell_width
-            .unwrap_or(crate::terminal::element::DEFAULT_CELL_WIDTH)
-            as f64;
-
-        let shape_label = CURSOR_SHAPES
-            .iter()
-            .find_map(|(label, value)| (*value == shape).then_some(*label))
-            .unwrap_or("Filled box (█)");
-        let shape_opts: Vec<(String, Value, bool)> = CURSOR_SHAPES
-            .iter()
-            .map(|(label, value)| {
+            .unwrap_or(crate::terminal::element::DEFAULT_LINE_HEIGHT);
+        let faces = crate::fonts::faces(&current_font);
+        let selected = closest_face(faces, config.font_style.as_deref(), weight as u16);
+        let mode = config.render_bold_and_italic.as_deref().unwrap_or("both");
+        let shape_label = cursor_style_label(shape);
+        let shape_opts = CURSOR_STYLES
+            .into_iter()
+            .map(|value| {
                 (
-                    (*label).to_string(),
-                    serde_json::to_value(value).unwrap_or(Value::Null),
-                    *value == shape,
+                    cursor_style_label(value).to_string(),
+                    json!(value),
+                    value == shape,
                 )
             })
             .collect();
@@ -181,45 +175,68 @@ impl PaneFlowApp {
             .iter()
             .map(|(label, value)| (label.to_string(), json!(value), *value == shader))
             .collect();
-        let font_weight_label = FONT_WEIGHT_OPTIONS
-            .iter()
-            .find_map(|(label, key)| (*key == font_weight_key).then_some(*label))
-            .unwrap_or("Normal");
-        let font_weight_opts: Vec<(String, Value, bool)> = FONT_WEIGHT_OPTIONS
-            .iter()
-            .map(|(label, key)| ((*label).to_string(), json!(*key), *key == font_weight_key))
-            .collect();
-
-        let font_card = SearchCard::new()
+        let mut font_card = SearchCard::new()
             .row(
                 &search::FONT_FAMILY,
                 self.terminal_font_family_row(current_font, ink, ui, cx),
             )
             .row(
-                &search::FONT_SIZE,
-                self.terminal_number_row(
-                    "term-font-size",
-                    &search::FONT_SIZE,
-                    NumberStep {
-                        value: font_size,
-                        min: 8.0,
-                        max: 32.0,
-                        step: 1.0,
-                        decimals: 0,
-                    },
-                    "font_size",
+                &search::SHOW_ALL,
+                self.terminal_toggle_row(
+                    "show-all-fonts",
+                    &search::SHOW_ALL,
+                    config.font_show_all.unwrap_or(false),
+                    "font_show_all",
                     ink,
                     cx,
                 ),
-            )
+            );
+        if faces.len() >= 2
+            && let Some(face) = selected
+        {
+            font_card = font_card.row(
+                &search::FONT_STYLE,
+                self.terminal_enum_row(
+                    TerminalDropdown::FontStyle,
+                    &search::FONT_STYLE,
+                    face.name.clone(),
+                    faces
+                        .iter()
+                        .map(|f| (f.name.clone(), json!(f.name), f == face))
+                        .collect(),
+                    "font_style",
+                    false,
+                    ink,
+                    ui,
+                    cx,
+                ),
+            );
+        }
+        let font_card = font_card
+            .row(&search::FONT_SIZE, self.size_row(size, ink, cx))
             .row(
                 &search::FONT_WEIGHT,
+                self.slider_row(Slider::Weight, weight, ink, cx),
+            )
+            .row(
+                &search::LINE_HEIGHT,
+                self.slider_row(Slider::Height, height, ink, cx),
+            )
+            .row(
+                &search::RENDER_STYLES,
                 self.terminal_enum_row(
-                    TerminalDropdown::FontWeight,
-                    &search::FONT_WEIGHT,
-                    font_weight_label.to_string(),
-                    font_weight_opts,
-                    "font_weight",
+                    TerminalDropdown::RenderStyles,
+                    &search::RENDER_STYLES,
+                    RENDER_OPTIONS
+                        .iter()
+                        .find(|(_, k)| *k == mode)
+                        .map_or("Both", |(s, _)| s)
+                        .to_string(),
+                    RENDER_OPTIONS
+                        .iter()
+                        .map(|(s, k)| (s.to_string(), json!(k), *k == mode))
+                        .collect(),
+                    "render_bold_and_italic",
                     false,
                     ink,
                     ui,
@@ -227,35 +244,12 @@ impl PaneFlowApp {
                 ),
             )
             .row(
-                &search::LINE_HEIGHT,
-                self.terminal_number_row(
-                    "term-line-height",
-                    &search::LINE_HEIGHT,
-                    NumberStep {
-                        value: line_height,
-                        min: 1.0,
-                        max: 2.5,
-                        step: 0.1,
-                        decimals: 1,
-                    },
-                    "line_height",
-                    ink,
-                    cx,
-                ),
-            )
-            .row(
-                &search::CELL_WIDTH,
-                self.terminal_number_row(
-                    "term-cell-width",
-                    &search::CELL_WIDTH,
-                    NumberStep {
-                        value: cell_width,
-                        min: 0.3,
-                        max: 2.0,
-                        step: 0.1,
-                        decimals: 1,
-                    },
-                    "cell_width",
+                &search::FORCE_STYLES,
+                self.terminal_toggle_row(
+                    "force-styles",
+                    &search::FORCE_STYLES,
+                    config.force_bold_and_italic_styles.unwrap_or(true),
+                    "force_bold_and_italic_styles",
                     ink,
                     cx,
                 ),
@@ -357,7 +351,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .child(terminal_section(
-                "Font",
+                "Typography",
                 font_card,
                 kit::section_gap(&mut first),
                 ink,
@@ -374,6 +368,14 @@ impl PaneFlowApp {
                 kit::section_gap(&mut first),
                 ink,
             ))
+    }
+
+    pub(crate) fn terminal_font_names(&self) -> Vec<String> {
+        if self.cached_config.font_show_all.unwrap_or(false) {
+            crate::fonts::families().cloned().collect()
+        } else {
+            self.mono_font_names.clone()
+        }
     }
 
     fn terminal_font_family_row(
@@ -436,11 +438,12 @@ impl PaneFlowApp {
         .child(select_chevron(ui));
 
         if self.font_dropdown_open {
+            let names = self.terminal_font_names();
             let FontMatches {
                 default_label,
                 default_matches,
                 names: filtered,
-            } = FontMatches::new(&self.mono_font_names, &default_font, &self.font_search);
+            } = FontMatches::new(&names, &default_font, &self.font_search);
 
             let mut menu = select_menu("terminal-font-dropdown", ui).on_mouse_down_out(
                 cx.listener(|this, _, _w, cx| {
@@ -591,6 +594,21 @@ impl PaneFlowApp {
                     item,
                     cx.listener(move |this, _: &(), _w, cx| {
                         this.terminal_dropdown = None;
+                        if which == TerminalDropdown::FontStyle
+                            && let Some(face) =
+                                crate::fonts::faces(&crate::terminal::element::resolve_font_family(
+                                    this.cached_config.font_family.as_deref(),
+                                ))
+                                .iter()
+                                .find(|f| Some(f.name.as_str()) == value.as_str())
+                        {
+                            this.persist_setting(
+                                false,
+                                "font_weight",
+                                json!(rounded_weight(face.weight).to_string()),
+                                cx,
+                            );
+                        }
                         this.persist_setting(nested, config_key, value.clone(), cx);
                     }),
                 );
@@ -616,6 +634,7 @@ impl PaneFlowApp {
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let nested = !matches!(config_key, "font_show_all" | "force_bold_and_italic_styles");
         kit::row(
             ink,
             None,
@@ -623,7 +642,7 @@ impl PaneFlowApp {
             Some(
                 kit::switch(id, copy.title, current, ink)
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.persist_setting(true, config_key, Value::Bool(!current), cx);
+                        this.persist_setting(nested, config_key, Value::Bool(!current), cx);
                     }))
                     .into_any_element(),
             ),
@@ -631,61 +650,221 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn terminal_number_row(
+    fn size_row(&self, size: f32, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let button = |increase: bool| {
+            let (id, label, icon, delta, enabled) = if increase {
+                (
+                    "term-font-size-inc",
+                    "Increase font size",
+                    ADD_ICON,
+                    1.,
+                    size < 255.,
+                )
+            } else {
+                (
+                    "term-font-size-dec",
+                    "Decrease font size",
+                    REMOVE_ICON,
+                    -1.,
+                    size > 1.,
+                )
+            };
+            kit::step_button(id, label, icon, enabled, ink).when(enabled, |button| {
+                button.on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.font_size_input.clear();
+                    this.persist_setting(
+                        false,
+                        "font_size",
+                        json!((size + delta).clamp(1., 255.)),
+                        cx,
+                    );
+                }))
+            })
+        };
+        let control = kit::stepper(ink, format!("{size}"), button(false), button(true))
+            .id("term-font-size")
+            .accessible_control(gpui::accesskit::Role::SpinButton, "Font size")
+            .focusable()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| this.font_size_input.clear()),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, _| this.font_size_input.clear()))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key == "enter" || key == "escape" {
+                        this.font_size_input.clear();
+                        this.settings_focus.focus(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !key.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                        this.font_size_input.clear();
+                    }
+                    let value = match key {
+                        "up" => size + 1.,
+                        "down" => size - 1.,
+                        "backspace" => (size / 10.).floor(),
+                        k if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() => {
+                            this.font_size_input.push_str(k);
+                            let number = this.font_size_input.parse::<u16>().unwrap_or(256);
+                            if number > 255 || this.font_size_input.len() > 3 {
+                                this.font_size_input = k.to_owned();
+                                f32::from(k.as_bytes()[0] - b'0')
+                            } else {
+                                f32::from(number)
+                            }
+                        }
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.persist_setting(false, "font_size", json!(value.clamp(1., 255.)), cx);
+                }),
+            );
+        typography_row(ink, search::FONT_SIZE.title, control)
+    }
+
+    fn set_slider(&mut self, slider: Slider, index: f32, cx: &mut Context<Self>) {
+        let index = index.round().clamp(0., slider.steps());
+        match slider {
+            Slider::Height => {
+                let value = (75. + index * 5.) / 100.;
+                if self.cached_config.line_height != Some(value) {
+                    self.persist_setting(false, "line_height", json!(value), cx);
+                }
+            }
+            Slider::Weight => {
+                let weight = 100 + index as u16 * 50;
+                let cfg = &self.cached_config;
+                if crate::terminal::element::configured_weight(cfg.font_weight.as_deref()).0
+                    == f32::from(weight)
+                {
+                    return;
+                }
+                let family =
+                    crate::terminal::element::resolve_font_family(cfg.font_family.as_deref());
+                if let Some(face) = closest_face(
+                    crate::fonts::faces(&family),
+                    cfg.font_style.as_deref(),
+                    weight,
+                ) && Some(&face.name) != cfg.font_style.as_ref()
+                {
+                    self.persist_setting(false, "font_style", json!(face.name), cx);
+                }
+                self.persist_setting(false, "font_weight", json!(weight.to_string()), cx);
+            }
+        }
+    }
+
+    fn slider_row(
         &self,
-        id: &'static str,
-        copy: &'static search::SettingCopy,
-        number: NumberStep,
-        config_key: &'static str,
+        slider: Slider,
+        value: f32,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let NumberStep {
-            value,
-            min,
-            max,
-            step,
-            decimals,
-        } = number;
-        let factor = 10f64.powi(decimals as i32);
-        let round = move |v: f64| (v.clamp(min, max) * factor).round() / factor;
-        let can_decrease = value > min + f64::EPSILON;
-        let can_increase = value < max - f64::EPSILON;
-        let decrease = kit::step_button(
-            SharedString::from(format!("{id}-dec")),
-            format!("Decrease {}", copy.title.to_lowercase()),
-            REMOVE_ICON,
-            can_decrease,
-            ink,
-        )
-        .when(can_decrease, |button| {
-            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                this.persist_setting(false, config_key, json!(round(value - step)), cx);
-            }))
-        });
-        let increase = kit::step_button(
-            SharedString::from(format!("{id}-inc")),
-            format!("Increase {}", copy.title.to_lowercase()),
-            ADD_ICON,
-            can_increase,
-            ink,
-        )
-        .when(can_increase, |button| {
-            button.on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                this.persist_setting(false, config_key, json!(round(value + step)), cx);
-            }))
-        });
-        kit::row(
-            ink,
-            None,
-            Text::new(copy.title),
-            Some(
-                kit::stepper(ink, format!("{value:.decimals$}"), decrease, increase)
-                    .into_any_element(),
+        let (id, title, label, index) = match slider {
+            Slider::Weight => (
+                "font-weight",
+                search::FONT_WEIGHT.title,
+                format!("{value:.0}"),
+                (value - 100.) / 50.,
             ),
+            Slider::Height => (
+                "line-height",
+                search::LINE_HEIGHT.title,
+                format!("{value:.2}"),
+                (value * 100. - 75.) / 5.,
+            ),
+        };
+        let left = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
+        let origin = left.clone();
+        let offset = (index / slider.steps()).clamp(0., 1.) * 96.;
+        let track = div()
+            .id(id)
+            .accessible_control(gpui::accesskit::Role::Slider, title)
+            .focusable()
+            .relative()
+            .w(px(108.))
+            .h(px(24.))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| origin.set(bounds.origin.x),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    this.set_slider(slider, slider.at(f32::from(e.position.x - left.get())), cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, _, cx| {
+                let next = match e.keystroke.key.as_str() {
+                    "left" | "down" => index - 1.,
+                    "right" | "up" => index + 1.,
+                    "home" => 0.,
+                    "end" => slider.steps(),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.set_slider(slider, next, cx);
+            }))
+            .on_drag(slider, |_, _, _, cx| cx.new(|_| SliderGhost))
+            .on_drag_move::<Slider>(cx.listener(
+                move |this, e: &gpui::DragMoveEvent<Slider>, _, cx| {
+                    if *e.drag(cx) == slider {
+                        this.set_slider(
+                            slider,
+                            slider.at(f32::from(e.event.position.x - e.bounds.origin.x)),
+                            cx,
+                        );
+                    }
+                },
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(10.))
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(ink.tertiary)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(offset + 6.))
+                            .rounded_full()
+                            .bg(ink.accent),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .left(px(offset))
+                    .size(px(12.))
+                    .rounded_full()
+                    .bg(ink.primary),
+            );
+        typography_row(
+            ink,
+            title,
+            div()
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(kit::METER_GAP))
+                .text_size(px(kit::SIZE_SM))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(ink.primary)
+                .child(label)
+                .child(track),
         )
-        .into_any_element()
     }
 
     fn terminal_minimum_contrast_row(
@@ -736,13 +915,56 @@ impl PaneFlowApp {
     }
 }
 
-#[derive(Clone, Copy)]
-struct NumberStep {
-    value: f64,
-    min: f64,
-    max: f64,
-    step: f64,
-    decimals: usize,
+fn typography_row(ink: Ink, title: &'static str, control: impl IntoElement) -> AnyElement {
+    kit::row(
+        ink,
+        None,
+        Text::new(title),
+        Some(control.into_any_element()),
+    )
+    .into_any_element()
+}
+
+fn rounded_weight(weight: u16) -> u16 {
+    ((weight.clamp(100, 900) + 25) / 50) * 50
+}
+
+fn closest_face<'a>(
+    faces: &'a [crate::fonts::Face],
+    name: Option<&str>,
+    weight: u16,
+) -> Option<&'a crate::fonts::Face> {
+    let current = faces.iter().find(|f| Some(f.name.as_str()) == name);
+    if current.is_some_and(|f| f.weight.abs_diff(weight) <= 25) {
+        return current;
+    }
+    let italic = current.is_some_and(|f| f.italic);
+    faces
+        .iter()
+        .min_by_key(|f| (f.italic != italic, f.weight.abs_diff(weight)))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slider {
+    Weight,
+    Height,
+}
+impl Slider {
+    fn steps(self) -> f32 {
+        match self {
+            Self::Weight => 16.,
+            Self::Height => 25.,
+        }
+    }
+    fn at(self, x: f32) -> f32 {
+        ((x - 6.) / 96.).clamp(0., 1.) * self.steps()
+    }
+}
+struct SliderGhost;
+impl gpui::Render for SliderGhost {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 fn terminal_section(title: &'static str, card: SearchCard, top_gap: f32, ink: Ink) -> AnyElement {
@@ -757,6 +979,52 @@ fn terminal_section(title: &'static str, card: SearchCard, top_gap: f32, ink: In
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_style_choices_round_trip_through_terminal_config() {
+        assert_eq!(cursor_style_label(CursorShapeConfig::default()), "Block");
+        for (shape, (expected, key)) in CURSOR_STYLES.into_iter().zip([
+            ("Block", "block"),
+            ("Caret", "beam"),
+            ("Underline", "underline"),
+        ]) {
+            let label = cursor_style_label(shape);
+            assert_eq!(label, expected);
+            assert_eq!(serde_json::to_value(shape).unwrap(), key);
+            let config: TerminalConfig =
+                serde_json::from_value(json!({"cursor_shape": key})).unwrap();
+            assert_eq!(cursor_style_label(config.cursor_shape.unwrap()), label);
+        }
+        assert_eq!(cursor_style_label(CursorShapeConfig::Hollow), "Empty box");
+    }
+
+    #[test]
+    fn typography_resolves_steps_and_preserves_italic() {
+        use crate::fonts::Face;
+        let faces = [
+            Face {
+                italic: false,
+                weight: 400,
+                name: "Regular".into(),
+            },
+            Face {
+                italic: true,
+                weight: 400,
+                name: "Italic".into(),
+            },
+            Face {
+                italic: true,
+                weight: 700,
+                name: "Bold Italic".into(),
+            },
+        ];
+        assert_eq!(closest_face(&faces, Some("Italic"), 700), Some(&faces[2]));
+        assert_eq!(closest_face(&faces, None, 400), Some(&faces[0]));
+        assert_eq!(rounded_weight(375), 400);
+        assert_eq!(Slider::Weight.at(42.), 6.);
+        assert_eq!(Slider::Height.at(108.), 25.);
+        assert_eq!(Slider::Height.at(-1.), 0.);
+    }
 
     #[test]
     fn font_search_ignores_the_newline_and_tab_macos_sends() {

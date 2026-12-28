@@ -151,7 +151,7 @@
     },
     "font_family": {
       "type": ["string", "null"],
-      "description": "Font family. Default: bundled JetBrainsMono Nerd Font Mono. Accepts the aliases '.PaneflowMono' and 'JetBrainsMono NFM' for that default, '.PaneflowSans' for bundled Geist, the concrete embedded names ('JetBrainsMono Nerd Font Mono', 'Geist Mono', 'Geist', 'Lilex', 'IBM Plex Mono', 'IBM Plex Sans'), or any installed system monospace family. Unknown families fall back to the default with a warning."
+      "description": "Font family. Default: bundled JetBrainsMono Nerd Font Mono. Accepts the aliases '.PaneflowMono' and 'JetBrainsMono NFM' for that default, '.PaneflowSans' for bundled Geist, the concrete embedded names ('JetBrainsMono Nerd Font Mono', 'Geist Mono', 'Geist', 'Lilex', 'IBM Plex Mono', 'IBM Plex Sans'), or any installed system font family. Unknown families fall back to the default with a warning."
     },
     "font_fallbacks": {
       "type": ["array", "null"],
@@ -163,20 +163,36 @@
     "font_size": {
       "type": ["number", "null"],
       "description": "Font size in points. Default 13.0.",
-      "minimum": 8.0,
-      "maximum": 32.0,
+      "minimum": 1.0,
+      "maximum": 255.0,
       "default": 13.0
+    },
+    "font_style": {
+      "type": ["string", "null"],
+      "description": "Installed face of the terminal font."
+    },
+    "font_show_all": {
+      "type": ["boolean", "null"],
+      "default": false
+    },
+    "render_bold_and_italic": {
+      "enum": ["both", "bold_only", "italic_only", "neither", null],
+      "default": "both"
+    },
+    "force_bold_and_italic_styles": {
+      "type": ["boolean", "null"],
+      "default": true
     },
     "font_weight": {
       "type": ["string", "null"],
       "description": "Terminal font weight. Default normal.",
-      "enum": ["thin", "extra_light", "light", "semi_light", "normal", "medium", "semi_bold", "bold", "extra_bold", "black", "extra_black", null],
+      "enum": ["thin", "extra_light", "light", "semi_light", "normal", "medium", "semi_bold", "bold", "extra_bold", "black", "extra_black", "100", "150", "200", "250", "300", "350", "400", "450", "500", "550", "600", "650", "700", "750", "800", "850", "900", null],
       "default": "normal"
     },
     "line_height": {
       "type": ["number", "null"],
       "description": "Line height as a multiplier of the font's own line height (ascent + descent + line gap). Default 1.0.",
-      "minimum": 0.8,
+      "minimum": 0.75,
       "maximum": 2.5,
       "default": 1.0
     },

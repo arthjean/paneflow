@@ -319,6 +319,20 @@ impl PaneFlowApp {
         );
 
         crate::startup_trace::mark("app_fields_prepared");
+        if startup.runs_desktop_services() {
+            cx.spawn(async move |this, cx| {
+                smol::unblock(crate::fonts::load_catalog).await;
+                let _ = this.update(cx, |this, cx| {
+                    if crate::terminal::element::apply_font_config(&this.cached_config) {
+                        for ws in &this.workspaces {
+                            ws.propagate_config(&this.cached_config, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let mut app = Self {
             workspaces: Vec::new(),
             active_idx: 0,
@@ -431,6 +445,7 @@ impl PaneFlowApp {
             mono_font_names: Vec::new(),
             font_dropdown_open: false,
             font_search: String::new(),
+            font_size_input: String::new(),
             theme_mode,
             theme_strips: crate::settings::tabs::appearance::ThemeStrips::default(),
             workspace_menu_open: None,

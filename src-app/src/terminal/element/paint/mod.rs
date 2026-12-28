@@ -46,6 +46,13 @@ pub(crate) fn take_paint_steps() -> Vec<PaintStep> {
 
 fn display_font_for_intensity(font: &Font, base_weight: FontWeight) -> Font {
     let mut display_font = font.clone();
+    let flags = super::font::style_flags();
+    if flags & 1 == 0 {
+        display_font.weight = base_weight;
+    }
+    if flags & 2 == 0 {
+        display_font.style = gpui::FontStyle::Normal;
+    }
     if font.weight == FontWeight::BOLD && base_weight.0 >= FontWeight::BOLD.0 {
         display_font.weight = base_weight;
     }

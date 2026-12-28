@@ -545,8 +545,12 @@ impl PaneFlowApp {
         use crate::settings::tabs::terminal::{FontMatches, FontPick};
 
         let default_font = crate::terminal::element::resolve_font_family(None);
-        let value = match FontMatches::new(&self.mono_font_names, &default_font, &self.font_search)
-            .first()
+        let value = match FontMatches::new(
+            &self.terminal_font_names(),
+            &default_font,
+            &self.font_search,
+        )
+        .first()
         {
             Some(FontPick::Default) => serde_json::Value::Null,
             Some(FontPick::Named(name)) => serde_json::Value::String(name.to_string()),

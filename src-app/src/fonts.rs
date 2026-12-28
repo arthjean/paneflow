@@ -1,3 +1,122 @@
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct Face {
+    pub italic: bool,
+    pub weight: u16,
+    pub name: String,
+}
+
+type Catalog = BTreeMap<String, Vec<Face>>;
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+pub(crate) fn faces(family: &str) -> &'static [Face] {
+    CATALOG
+        .get()
+        .and_then(|db| db.get(family))
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn families() -> impl Iterator<Item = &'static String> {
+    CATALOG.get().into_iter().flat_map(|db| db.keys())
+}
+
+fn named_weights(face: &ttf_parser::Face<'_>, italic: bool) -> Option<Vec<Face>> {
+    let table = face
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"fvar"))?;
+    let word = |offset: usize| {
+        Some(u16::from_be_bytes(
+            table.get(offset..offset + 2)?.try_into().ok()?,
+        ))
+    };
+    let axes = usize::from(word(8)?);
+    let start = usize::from(word(4)?) + axes * usize::from(word(10)?);
+    let stride = usize::from(word(14)?);
+    let axis = face
+        .variation_axes()
+        .into_iter()
+        .position(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght"))?;
+    let mut result = Vec::new();
+    if stride < 4 + 4 * axes || start > table.len() {
+        return None;
+    }
+    for record in table[start..]
+        .chunks_exact(stride)
+        .take(usize::from(word(12)?))
+    {
+        let id = u16::from_be_bytes([record[0], record[1]]);
+        let idx = 4 + axis * 4;
+        let weight = u16::from_be_bytes([*record.get(idx)?, *record.get(idx + 1)?]);
+        if let Some(name) = face
+            .names()
+            .into_iter()
+            .filter(|n| n.name_id == id)
+            .find_map(|n| n.to_string())
+        {
+            result.push(Face {
+                italic,
+                weight,
+                name,
+            });
+        }
+    }
+    Some(result)
+}
+
+pub(crate) fn load_catalog() {
+    CATALOG.get_or_init(|| {
+        use resvg::usvg::fontdb::{Database, Style};
+        let mut db = Database::new();
+        db.load_system_fonts();
+        for data in crate::assets::Assets.embedded_fonts().unwrap_or_default() {
+            db.load_font_data(data.into_owned());
+        }
+        let mut catalog = Catalog::new();
+        for info in db.faces() {
+            let Some((family, _)) = info.families.first() else {
+                continue;
+            };
+            let Some(name) = db
+                .with_face_data(info.id, |data, index| {
+                    use ttf_parser::name_id::{SUBFAMILY, TYPOGRAPHIC_SUBFAMILY};
+                    let face = ttf_parser::Face::parse(data, index).ok()?;
+                    if let Some(instances) = named_weights(&face, info.style != Style::Normal)
+                        && !instances.is_empty()
+                    {
+                        return Some(instances);
+                    }
+                    [TYPOGRAPHIC_SUBFAMILY, SUBFAMILY]
+                        .into_iter()
+                        .find_map(|id| {
+                            face.names()
+                                .into_iter()
+                                .filter(|n| n.name_id == id)
+                                .find_map(|n| n.to_string())
+                        })
+                        .map(|name| {
+                            vec![Face {
+                                name,
+                                weight: info.weight.0,
+                                italic: info.style != Style::Normal,
+                            }]
+                        })
+                })
+                .flatten()
+            else {
+                continue;
+            };
+            catalog.entry(family.clone()).or_default().extend(name);
+        }
+        for faces in catalog.values_mut() {
+            faces.sort();
+            faces.dedup();
+        }
+        catalog
+    });
+}
+
 #[cfg(windows)]
 pub fn load_mono_fonts() -> Vec<String> {
     use std::collections::BTreeSet;
