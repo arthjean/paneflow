@@ -321,7 +321,7 @@ enum SessionCommand {
         rows: u16,
         #[arg(
             long,
-            help = "Run the shell in the 'paneflow' sandbox, reachable only through its own pane endpoints"
+            help = "Run the shell in the 'paneflow' sandbox, reachable only through its own pane endpoints. On macOS its programs cannot open apps or the browser, control other apps, or compile Metal shaders at run time, but files they change, and Xcode's simulators, can still run code outside the sandbox"
         )]
         sandbox: bool,
         #[arg(

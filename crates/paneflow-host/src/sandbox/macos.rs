@@ -60,9 +60,254 @@ fn wrap_with(
 
 #[cfg(test)]
 mod tests {
-    use super::super::seatbelt::quoted;
+    use super::super::seatbelt::{
+        OPERATIONS_THAT_ACT_OUTSIDE, SERVICES_THAT_START_PROGRAMS_OUTSIDE, quoted,
+    };
     use super::*;
+    use std::ffi::{CStr, CString, c_char, c_int};
+    use std::io::BufRead as _;
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const NO_FILTER: c_int = 0;
+    const GLOBAL_NAME: c_int = 2;
+    const XPC_SERVICE_NAME: c_int = 12;
+    const HANG_DEADLINE: Duration = Duration::from_secs(120);
+
+    unsafe extern "C" {
+        static SANDBOX_CHECK_NO_REPORT: c_int;
+
+        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
+    }
+
+    struct Waiting(std::process::Child);
+
+    impl Waiting {
+        fn under(profile: &str) -> Self {
+            let mut child = Command::new(SANDBOX_EXEC)
+                .args(["-p", profile, "/bin/sh", "-c", "echo ready; read _"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line, "ready\n");
+            Self(child)
+        }
+
+        fn is_refused(&self, operation: &CStr, filter: c_int, name: &str) -> bool {
+            let name = CString::new(name).unwrap();
+            let answer = unsafe {
+                sandbox_check(
+                    self.0.id() as libc::pid_t,
+                    operation.as_ptr(),
+                    filter | SANDBOX_CHECK_NO_REPORT,
+                    name.as_ptr(),
+                )
+            };
+            assert!(answer >= 0, "{operation:?} {name:?}");
+            answer != 0
+        }
+    }
+
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn macos_refuses_a_pane_everything_that_starts_or_drives_a_program_outside_its_sandbox() {
+        let home = tempfile::tempdir().unwrap();
+        let pane = Waiting::under(&profile(&plan_in(home.path())));
+        for operation in OPERATIONS_THAT_ACT_OUTSIDE {
+            let name = CString::new(operation).unwrap();
+            assert!(pane.is_refused(&name, NO_FILTER, ""), "{operation}");
+        }
+        for service in SERVICES_THAT_START_PROGRAMS_OUTSIDE {
+            assert!(
+                pane.is_refused(c"mach-lookup", GLOBAL_NAME, service),
+                "{service}"
+            );
+        }
+        assert!(pane.is_refused(c"mach-lookup", XPC_SERVICE_NAME, "dev.paneflow.bundled"));
+        assert!(!pane.is_refused(c"process-fork", NO_FILTER, ""));
+        for service in [
+            "com.apple.SecurityServer",
+            "com.apple.securityd.xpc",
+            "com.apple.trustd.agent",
+            "com.apple.pasteboard.1",
+            "com.apple.CoreSimulator.CoreSimulatorService",
+        ] {
+            assert!(
+                !pane.is_refused(c"mach-lookup", GLOBAL_NAME, service),
+                "{service}"
+            );
+        }
+    }
+
+    struct LaunchdJob(String);
+
+    impl Drop for LaunchdJob {
+        fn drop(&mut self) {
+            let _ = Command::new("/bin/launchctl")
+                .args(["remove", &self.0])
+                .output();
+        }
+    }
+
+    fn app_that_writes(folder: &Path, name: &str, marker: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let app = folder.join(format!("{name}.app"));
+        let programs = app.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&programs).unwrap();
+        let program = programs.join("start");
+        std::fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            app.join("Contents").join("Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>start</string>
+<key>CFBundleIdentifier</key><string>dev.paneflow.test.{name}-{}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+<key>LSBackgroundOnly</key><true/>
+<key>LSRequiresNativeExecution</key><true/>
+</dict></plist>
+"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        app
+    }
+
+    fn wait_for_marker(marker: &Path, asked: &std::process::Output) {
+        let deadline = Instant::now() + HANG_DEADLINE;
+        while !marker.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "nothing started outside a sandbox either, so the refusal proves nothing: {asked:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_pane_cannot_open_an_app_that_macos_starts_outside_the_sandbox() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (of_the_pane, of_the_user) = (root.join("pane-ran"), root.join("user-ran"));
+        let app = app_that_writes(&root, "pane", &of_the_pane);
+        let refused = sandboxed(
+            &profile(&plan_in(&root.join("home"))),
+            &format!("/usr/bin/open -g -j '{}'", app.display()),
+        );
+        assert!(!refused.status.success(), "{refused:?}");
+        let app = app_that_writes(&root, "user", &of_the_user);
+        let opened = Command::new("/usr/bin/open")
+            .args(["-g", "-j"])
+            .arg(app)
+            .output()
+            .unwrap();
+        wait_for_marker(&of_the_user, &opened);
+        assert!(!of_the_pane.exists(), "{refused:?}");
+    }
+
+    #[test]
+    fn a_pane_cannot_have_launchd_run_a_job() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (of_the_pane, of_the_user) = (root.join("pane-ran"), root.join("user-ran"));
+        let label = |of: &str| LaunchdJob(format!("dev.paneflow.test.{of}-{}", std::process::id()));
+        let (pane, user) = (label("pane"), label("user"));
+        let refused = sandboxed(
+            &profile(&plan_in(&root.join("home"))),
+            &format!(
+                "/bin/launchctl submit -l {} -- /usr/bin/touch '{}'",
+                pane.0,
+                of_the_pane.display()
+            ),
+        );
+        let submitted = Command::new("/bin/launchctl")
+            .args(["submit", "-l", &user.0, "--", "/usr/bin/touch"])
+            .arg(&of_the_user)
+            .output()
+            .unwrap();
+        wait_for_marker(&of_the_user, &submitted);
+        let known = Command::new("/bin/launchctl")
+            .args(["list", &pane.0])
+            .output()
+            .unwrap();
+        assert!(!known.status.success(), "{refused:?}: {known:?}");
+        assert!(!of_the_pane.exists(), "{refused:?}");
+    }
+
+    #[test]
+    fn a_pane_leaves_no_launch_agent_for_the_next_login() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (user, dotfiles) = (root.join("user"), root.join("dotfiles"));
+        let library = user.join("Library");
+        let agents = library.join("LaunchAgents");
+        std::fs::create_dir_all(library.join("Caches")).unwrap();
+        std::fs::create_dir(&dotfiles).unwrap();
+        let plan = SandboxPlan {
+            user_home: Some(user.clone()),
+            ..plan_in(&root.join("home"))
+        };
+        let run = |script: &str| {
+            let script = format!("cd '{}' && {script}", user.display());
+            sandboxed(&profile(&plan), &script)
+        };
+        let refuse = |script: &str| {
+            let refused = run(script);
+            assert!(!refused.status.success(), "{script}: {refused:?}");
+        };
+        refuse("mkdir Library/LaunchAgents");
+        refuse("ln -s /tmp Library/LaunchAgents");
+        refuse("mv Library Library2");
+        std::os::unix::fs::symlink(&dotfiles, &agents).unwrap();
+        refuse(": > Library/LaunchAgents/a.plist");
+        refuse(&format!(": > '{}/a.plist'", dotfiles.display()));
+        refuse("rm Library/LaunchAgents");
+        std::fs::remove_file(&agents).unwrap();
+        std::fs::create_dir(&agents).unwrap();
+        refuse(": > Library/LaunchAgents/a.plist");
+        refuse(": > a.plist && mv a.plist Library/LaunchAgents/");
+        assert_eq!(std::fs::read_dir(&agents).unwrap().count(), 0);
+        let allowed = run(": > Library/Caches/a && : > .profile && mkdir Library/Other");
+        assert!(allowed.status.success(), "{allowed:?}");
+    }
+
+    #[test]
+    fn the_keychain_and_the_developer_tools_answer_a_pane_as_they_answer_the_user() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = profile(&plan_in(home.path()));
+        for script in [
+            "/usr/bin/security list-keychains",
+            "/usr/bin/security find-generic-password -s dev.paneflow.test.missing",
+            "/usr/bin/git --version",
+            "/usr/bin/xcrun --find clang",
+            "/usr/bin/id",
+        ] {
+            let outside = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let inside = sandboxed(&profile, script);
+            assert_eq!(inside.status, outside.status, "{script}: {inside:?}");
+            assert_eq!(inside.stdout, outside.stdout, "{script}: {inside:?}");
+        }
+    }
 
     #[test]
     fn the_profile_denies_the_shared_sockets_and_other_panes_but_allows_its_own() {

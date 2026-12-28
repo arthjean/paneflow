@@ -35,6 +35,7 @@ pub struct SandboxPlan {
     pub helper: Result<PathBuf, String>,
     pub scope_pathname_unix: bool,
     pub ssh_agent: Option<PathBuf>,
+    pub user_home: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +74,7 @@ impl SandboxPlan {
             helper: host_executable(),
             scope_pathname_unix: false,
             ssh_agent: ssh_agent_socket(),
+            user_home: std::env::home_dir().filter(|home| home.is_absolute()),
         }
     }
 

@@ -9,6 +9,29 @@ use super::workdir::worktree_holding;
 
 const MOST_LINKS_MACOS_FOLLOWS: usize = 32;
 
+pub(super) const OPERATIONS_THAT_ACT_OUTSIDE: [&str; 4] =
+    ["job-creation", "lsopen", "appleevent-send", "hid-control"];
+
+pub(super) const SERVICES_THAT_START_PROGRAMS_OUTSIDE: [&str; 15] = [
+    "com.apple.xpc.smd",
+    "com.apple.xpc.loginitemregisterd",
+    "com.apple.backgroundtaskmanagement",
+    "com.apple.backgroundtaskmanagement.agent",
+    "com.apple.backgroundtaskmanagement.registrar",
+    "com.apple.backgroundtaskmanagement.sfl",
+    "com.apple.backgroundtaskmanagementagent",
+    "com.apple.backgroundtaskmanagementd",
+    "com.apple.coreservices.sharedfilelistd",
+    "com.apple.coreservices.sharedfilelistd.xpc",
+    "com.apple.shortcuts",
+    "com.apple.shortcuts.systemshortcutservice.runner",
+    "com.apple.siri.VoiceShortcuts.xpc",
+    "com.apple.siriactionsd",
+    "com.apple.siriactionsd.xpc",
+];
+
+const ANY_SERVICE_BUNDLED_IN_AN_APP: &str = "(xpc-service-name-prefix \"\")";
+
 pub(super) fn quoted(path: &Path) -> String {
     let mut out = String::from("\"");
     for character in path.display().to_string().chars() {
@@ -124,12 +147,20 @@ pub(super) fn profile(plan: &SandboxPlan) -> String {
             quoted(&form)
         ));
     }
+    let launch_agents = plan
+        .user_home
+        .as_ref()
+        .map(|user| user.join("Library").join("LaunchAgents"));
+    for form in launch_agents.iter().flat_map(|path| named_or_reached(path)) {
+        rules.push(format!("(deny file-write* (subpath {}))", quoted(&form)));
+    }
     let mut fixed: Vec<PathBuf> = Vec::new();
     let anchors = plan
         .shared_endpoints
         .iter()
         .chain(std::iter::once(&plan.home))
-        .chain(panes.is_symlink().then_some(&panes));
+        .chain(panes.is_symlink().then_some(&panes))
+        .chain(&launch_agents);
     let forms = anchors.flat_map(|anchor| {
         let links = links_crossed_to(anchor);
         named_or_reached(anchor).into_iter().chain(links)
@@ -148,6 +179,15 @@ pub(super) fn profile(plan: &SandboxPlan) -> String {
         rules.push(format!("(deny {operation})"));
         rules.push(format!("(allow {operation} (target same-sandbox))"));
     }
+    for operation in OPERATIONS_THAT_ACT_OUTSIDE {
+        rules.push(format!("(deny {operation})"));
+    }
+    for service in SERVICES_THAT_START_PROGRAMS_OUTSIDE {
+        rules.push(format!("(deny mach-lookup (global-name \"{service}\"))"));
+    }
+    rules.push(format!(
+        "(deny mach-lookup {ANY_SERVICE_BUNDLED_IN_AN_APP})"
+    ));
     rules.join("\n")
 }
 
@@ -170,6 +210,68 @@ mod tests {
 
     fn plan_in(home: &Path) -> SandboxPlan {
         SandboxPlan::new(home, "s-1", home, [home.join("host.sock")])
+    }
+
+    #[test]
+    fn nothing_that_starts_or_drives_a_program_outside_the_sandbox_is_left_open() {
+        let profile = profile(&plan_in(Path::new("/Users/u/.paneflow")));
+        let rules: Vec<&str> = profile.lines().collect();
+        for denied in [
+            "(deny job-creation)",
+            "(deny lsopen)",
+            "(deny appleevent-send)",
+            "(deny hid-control)",
+            "(deny mach-lookup (global-name \"com.apple.xpc.smd\"))",
+            "(deny mach-lookup (global-name \"com.apple.backgroundtaskmanagementagent\"))",
+            "(deny mach-lookup (global-name \"com.apple.coreservices.sharedfilelistd\"))",
+            "(deny mach-lookup (global-name \"com.apple.shortcuts\"))",
+            "(deny mach-lookup (xpc-service-name-prefix \"\"))",
+        ] {
+            assert!(rules.contains(&denied), "{denied}: {profile}");
+        }
+        let reopened = [
+            "job-creation",
+            "lsopen",
+            "appleevent-send",
+            "hid-control",
+            "mach",
+        ]
+        .map(|operation| format!("(allow {operation}"));
+        assert!(
+            !rules
+                .iter()
+                .any(|rule| reopened.iter().any(|open| rule.starts_with(open))),
+            "{profile}"
+        );
+    }
+
+    #[test]
+    fn the_launch_agents_of_the_user_are_closed_wherever_they_lie() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let (user, dotfiles) = (root.join("user"), root.join("dotfiles"));
+        let library = user.join("Library");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::create_dir(&dotfiles).unwrap();
+        let agents = library.join("LaunchAgents");
+        let plan = SandboxPlan {
+            user_home: Some(user),
+            ..plan_in(&root.join("home"))
+        };
+        let assert_closed = |folder: &Path| {
+            let profile = profile(&plan);
+            let closed = closes(&profile, folder);
+            let last_opened = profile.rfind("(allow file-write*");
+            assert!(closed > last_opened, "{folder:?}: {profile}");
+            for fixed in folder.ancestors().filter(|path| path.parent().is_some()) {
+                let rule = format!("(deny file-write* (literal {}))", quoted(fixed));
+                assert!(profile.contains(&rule), "{fixed:?}: {profile}");
+            }
+        };
+        assert_closed(&agents);
+        link_directory(&dotfiles, &agents).unwrap();
+        assert_closed(&agents);
+        assert_closed(&dotfiles.canonicalize().unwrap());
     }
 
     #[test]

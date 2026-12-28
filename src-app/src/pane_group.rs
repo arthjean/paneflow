@@ -607,7 +607,11 @@ const CLOSE_REVEAL_START_SCALE: f32 = 0.5;
 
 pub(crate) const PANE_TAB_CLOSE_SLOT: &str = "pane-tab-close-slot";
 
-const SANDBOXED_TAB_TOOLTIP: &str = "Sandboxed: Paneflow and other panes are out of reach";
+const SANDBOXED_TAB_TOOLTIP: &str = if cfg!(target_os = "macos") {
+    "Sandboxed: Paneflow and other panes are out of reach.\nPrograms here cannot open apps or your browser, so open their links yourself."
+} else {
+    "Sandboxed: Paneflow and other panes are out of reach"
+};
 
 const SANDBOX_TAB_MARKER_SIZE: f32 = 12.;
 
