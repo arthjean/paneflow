@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+use std::ffi::OsString;
+#[cfg(target_os = "windows")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
@@ -449,38 +451,110 @@ fn wait_for_parent_exit(parent_pid: u32, relay_log_path: &Path) {
 
 #[cfg(target_os = "windows")]
 fn relaunch_paneflow(restart_path: &Path, relay_log_path: &Path) -> Result<()> {
-    if let Some(explorer) = explorer_exe() {
-        match Command::new(&explorer)
-            .arg(restart_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(_) => {
-                append_relay_log(
-                    relay_log_path,
-                    &format!("relaunch requested through {}", explorer.display()),
-                );
-                return Ok(());
-            }
-            Err(err) => {
-                append_relay_log(relay_log_path, &format!("explorer relaunch failed: {err}"))
-            }
-        }
-    }
+    relaunch_with(
+        restart_path,
+        relay_log_path,
+        paneflow_process::desktop::start_as_the_user_would,
+        open_through_explorer,
+    )
+}
 
-    Command::new(restart_path)
+#[cfg(target_os = "windows")]
+fn open_through_explorer(program: &Path) -> std::io::Result<()> {
+    let explorer = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("explorer.exe"))
+        .filter(|explorer| explorer.is_absolute())
+        .ok_or_else(|| std::io::Error::other("SystemRoot names no Windows folder"))?;
+    Command::new(explorer)
+        .arg(program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("relaunch {}", restart_path.display()))?;
+        .map(drop)
+}
+
+#[cfg(target_os = "windows")]
+fn relaunch_with(
+    restart_path: &Path,
+    relay_log_path: &Path,
+    start: impl FnOnce(
+        &Path,
+        &Path,
+        Vec<(OsString, OsString)>,
+    ) -> std::io::Result<paneflow_process::desktop::Started>,
+    open_without_its_variables: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let folder = std::env::var_os("SystemRoot").map_or_else(std::env::temp_dir, |root| {
+        PathBuf::from(root).join("System32")
+    });
+    let environment = match paneflow_process::sign_in_environment() {
+        Ok(sign_in) => environment_for_relaunch(sign_in, std::env::vars_os()),
+        Err(error) => {
+            append_relay_log(relay_log_path, &error);
+            std::env::vars_os().collect()
+        }
+    };
+    let started = match start(restart_path, &folder, environment) {
+        Ok(started) => started,
+        Err(refused) => {
+            append_relay_log(
+                relay_log_path,
+                &format!("cannot start {}: {refused}", restart_path.display()),
+            );
+            open_without_its_variables(restart_path)
+                .inspect_err(|error| {
+                    append_relay_log(
+                        relay_log_path,
+                        &format!("explorer relaunch failed: {error}"),
+                    );
+                })
+                .with_context(|| {
+                    format!(
+                        "relaunch {} ({refused}), then through explorer.exe",
+                        restart_path.display()
+                    )
+                })?;
+            append_relay_log(
+                relay_log_path,
+                "relaunch requested through explorer.exe: the PANEFLOW_* variables of the updated app, PANEFLOW_HOME included, were lost",
+            );
+            return Ok(());
+        }
+    };
+    if let Some(refused) = &started.refused_by_the_desktop {
+        append_relay_log(
+            relay_log_path,
+            &format!("the desktop could not start the app: {refused}"),
+        );
+    }
     append_relay_log(
         relay_log_path,
-        &format!("relaunch requested through {}", restart_path.display()),
+        &format!(
+            "relaunched {} pid={} with the rights of {:?}",
+            restart_path.display(),
+            started.pid,
+            started.rights
+        ),
     );
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn environment_for_relaunch(
+    sign_in: Vec<(OsString, OsString)>,
+    of_the_updated_app: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let is_read_by_paneflow = |(name, _): &(OsString, OsString)| {
+        name.to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("PANEFLOW_")
+    };
+    sign_in
+        .into_iter()
+        .filter(|variable| !is_read_by_paneflow(variable))
+        .chain(of_the_updated_app.filter(is_read_by_paneflow))
+        .collect()
 }
 
 fn binary_path_in_install_dir(install_path: &Path) -> PathBuf {
@@ -489,13 +563,6 @@ fn binary_path_in_install_dir(install_path: &Path) -> PathBuf {
         exe.set_extension(std::env::consts::EXE_EXTENSION);
     }
     exe
-}
-
-#[cfg(target_os = "windows")]
-fn explorer_exe() -> Option<PathBuf> {
-    let system_root = std::env::var_os("SystemRoot")?;
-    let candidate = PathBuf::from(system_root).join("explorer.exe");
-    candidate.exists().then_some(candidate)
 }
 
 #[cfg(target_os = "windows")]
@@ -967,6 +1034,124 @@ pub(crate) fn exercise_relay(home: &Path, on_relaunch: impl Fn()) {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    const RELAUNCHED: &str = "relaunched after the update";
+
+    fn variables_read_by_paneflow() -> Vec<String> {
+        let mut read: Vec<String> = std::env::vars()
+            .filter(|(name, _)| name.starts_with("PANEFLOW_"))
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        read.sort();
+        read
+    }
+
+    #[ctor::ctor(unsafe, priority = late)]
+    fn tell_the_home_when_relaunched() {
+        let Ok(program) = std::env::current_exe() else {
+            return;
+        };
+        if program.file_stem() != Some(RELAUNCHED.as_ref()) {
+            return;
+        }
+        let home = paneflow_home::paneflow_home().unwrap_or_default();
+        let told = format!(
+            "{}\n{}",
+            home.display(),
+            variables_read_by_paneflow().join("\n")
+        );
+        let unfinished = program.with_extension("part");
+        let told = std::fs::write(&unfinished, told)
+            .and_then(|()| std::fs::rename(&unfinished, program.with_extension("txt")));
+        std::process::exit(i32::from(told.is_err()));
+    }
+
+    #[test]
+    fn the_app_relaunched_after_an_update_opens_the_home_of_the_one_that_was_updated() {
+        if crate::app::layout_pins::ran_in_a_home_named(
+            "l'été de Zoé & 日本",
+            the_app_relaunched_after_an_update_opens_the_home_of_the_one_that_was_updated,
+        ) {
+            return;
+        }
+        let home = paneflow_home::paneflow_home().unwrap();
+        assert!(home.ends_with("l'été de Zoé & 日本"));
+        let install = tempfile::tempdir().unwrap();
+        let app = install.path().join(format!("{RELAUNCHED}.exe"));
+        std::fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+        let relay_log = install.path().join("relay.log");
+        run_relay_with(
+            RelayInvocation {
+                parent_pid: 0,
+                msi_path: install.path().join("update.msi"),
+                msi_log_path: install.path().join("install.log"),
+                restart_path: app.clone(),
+                relay_log_path: relay_log.clone(),
+            },
+            |_, _, _, _| RelayInstallResult { exit_code: 0 },
+            relaunch_paneflow,
+        )
+        .unwrap();
+
+        let told = app.with_extension("txt");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !told.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                std::fs::read_to_string(&relay_log).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let told = std::fs::read_to_string(told).unwrap();
+        let (opened, read) = told.split_once('\n').unwrap();
+        assert_eq!(Path::new(opened), home);
+        assert_eq!(read, variables_read_by_paneflow().join("\n"));
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_started_directly_comes_back_through_explorer_and_the_log_says_so() {
+        const ELEVATION_REQUIRED: i32 = 740;
+        let folder = tempfile::tempdir().unwrap();
+        let app = folder.path().join("paneflow.exe");
+        let relay_log = folder.path().join("relay.log");
+        let mut opened = None;
+        let relaunched = relaunch_with(
+            &app,
+            &relay_log,
+            |_, _, _| Err(std::io::Error::from_raw_os_error(ELEVATION_REQUIRED)),
+            |program| {
+                opened = Some(program.to_path_buf());
+                Ok(())
+            },
+        );
+        relaunched.unwrap();
+        assert_eq!(opened, Some(app));
+        let logged = std::fs::read_to_string(&relay_log).unwrap();
+        assert!(logged.contains("os error 740"), "{logged}");
+        assert!(
+            logged.contains("PANEFLOW_HOME included, were lost"),
+            "{logged}"
+        );
+    }
+
+    #[test]
+    fn a_relaunch_takes_paneflow_variables_from_the_app_and_the_others_from_windows() {
+        let pairs = |given: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            given
+                .iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect()
+        };
+        let relaunched = environment_for_relaunch(
+            pairs(&[("Path", "new"), ("Paneflow_Home", r"C:\settings")]),
+            pairs(&[("PATH", "old"), ("PANEFLOW_CONFIG", r"C:\my init.lua")]).into_iter(),
+        );
+        assert_eq!(
+            relaunched,
+            pairs(&[("Path", "new"), ("PANEFLOW_CONFIG", r"C:\my init.lua")])
+        );
+    }
 
     #[test]
     fn a_release_without_its_msi_says_so_and_stages_nothing() {

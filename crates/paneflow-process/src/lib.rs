@@ -12,6 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub mod desktop;
 mod login_path;
 #[cfg(windows)]
 pub mod rights;
@@ -23,6 +25,8 @@ mod without_shares;
 #[cfg(unix)]
 pub use login_path::is_posix_capture_shell;
 pub use login_path::login_path;
+#[cfg(windows)]
+pub use login_path::sign_in_environment;
 #[cfg(windows)]
 pub use without_shares::Attributes as StartAttributes;
 

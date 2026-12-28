@@ -336,7 +336,6 @@ fn command_line(program: &Path, command: &Command) -> io::Result<Vec<u16>> {
 }
 
 fn environment_of(command: &Command) -> io::Result<Vec<u16>> {
-    let known_as = |key: &OsStr| key.to_string_lossy().to_uppercase();
     let mut environment: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
         .map(|(key, value)| (known_as(&key), (key, value)))
         .collect();
@@ -348,8 +347,22 @@ fn environment_of(command: &Command) -> io::Result<Vec<u16>> {
             None => environment.remove(&known_as(key)),
         };
     }
+    environment_block(environment.into_values())
+}
+
+fn known_as(key: &OsStr) -> String {
+    key.to_string_lossy().to_uppercase()
+}
+
+pub(crate) fn environment_block(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+) -> io::Result<Vec<u16>> {
+    let sorted: BTreeMap<String, (OsString, OsString)> = variables
+        .into_iter()
+        .map(|(key, value)| (known_as(&key), (key, value)))
+        .collect();
     let mut block = Vec::new();
-    for (key, value) in environment.into_values() {
+    for (key, value) in sorted.into_values() {
         let mut entry = key;
         entry.push("=");
         entry.push(value);
@@ -374,7 +387,7 @@ fn without_verbatim_prefix(folder: &Path) -> PathBuf {
         .map_or_else(|| folder.to_path_buf(), PathBuf::from)
 }
 
-fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     ended(text.encode_wide().collect())
 }
 

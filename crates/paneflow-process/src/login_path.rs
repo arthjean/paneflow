@@ -4,12 +4,12 @@ mod unix;
 #[cfg(unix)]
 pub use unix::{is_posix_capture_shell, login_path};
 #[cfg(windows)]
-pub use windows::login_path;
+pub use windows::{login_path, sign_in_environment};
 
 #[cfg(windows)]
 mod windows {
     use std::ffi::{c_void, OsString};
-    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
@@ -60,7 +60,7 @@ mod windows {
         }
     }
 
-    pub fn login_path() -> Result<String, String> {
+    pub fn sign_in_environment() -> Result<Vec<(OsString, OsString)>, String> {
         let mut token: HANDLE = std::ptr::null_mut();
         let opened = unsafe {
             OpenProcessToken(
@@ -77,12 +77,26 @@ mod windows {
         if unsafe { CreateEnvironmentBlock(&mut block, token.0, 0) } == 0 {
             return Err(failed("the user's environment cannot be read"));
         }
-        entries(&Block(block))
+        Ok(entries(&Block(block)).iter().filter_map(pair).collect())
+    }
+
+    fn pair(entry: &OsString) -> Option<(OsString, OsString)> {
+        let entry: Vec<u16> = entry.encode_wide().collect();
+        let equals = entry.iter().position(|unit| *unit == u16::from(b'='))?;
+        (equals > 0).then(|| {
+            (
+                OsString::from_wide(&entry[..equals]),
+                OsString::from_wide(&entry[equals + 1..]),
+            )
+        })
+    }
+
+    pub fn login_path() -> Result<String, String> {
+        sign_in_environment()?
             .into_iter()
-            .find_map(|entry| {
-                let entry = entry.into_string().ok()?;
-                let (name, value) = entry.split_once('=')?;
-                (name.eq_ignore_ascii_case("PATH") && !value.is_empty()).then(|| value.to_string())
+            .find_map(|(name, value)| {
+                let value = value.into_string().ok()?;
+                (name.eq_ignore_ascii_case("PATH") && !value.is_empty()).then_some(value)
             })
             .ok_or_else(|| "the user's environment has no PATH".to_string())
     }
