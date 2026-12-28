@@ -565,7 +565,7 @@ fn a_server_killed_between_the_snapshot_and_the_deletion_loses_nothing_and_ends_
     let held = bench.path.join("held");
     std::fs::create_dir(&held).unwrap();
     std::fs::write(held.join("file"), "x\n").unwrap();
-    let blocked = Blocked::from_deletion(&held);
+    let blocked = Blocked::from_deletion(&bench.path, &held);
     bench.close(&bench.link, bench.feature, 0);
     let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
     while bench.snapshots().is_empty() {
@@ -591,7 +591,7 @@ struct Blocked(#[expect(dead_code, reason = "held open")] std::fs::File);
 
 #[cfg(windows)]
 impl Blocked {
-    fn from_deletion(folder: &Path) -> Self {
+    fn from_deletion(_worktree: &Path, folder: &Path) -> Self {
         use std::os::windows::fs::OpenOptionsExt as _;
         let mut options = std::fs::OpenOptions::new();
         let file = options.read(true).share_mode(3).open(folder.join("file"));
@@ -604,7 +604,8 @@ struct Blocked(PathBuf);
 
 #[cfg(unix)]
 impl Blocked {
-    fn from_deletion(folder: &Path) -> Self {
+    fn from_deletion(worktree: &Path, _folder: &Path) -> Self {
+        let folder = worktree.parent().unwrap();
         set_mode(folder, 0o500);
         Self(folder.to_path_buf())
     }

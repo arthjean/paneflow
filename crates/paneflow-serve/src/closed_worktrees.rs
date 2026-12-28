@@ -393,10 +393,6 @@ fn remove_or_hand_over(worker: &Arc<Worker>, closed: &Closed) -> Outcome {
 }
 
 fn hand_over(worker: &Arc<Worker>, closed: &Closed, workspace: WorkspaceId) -> Outcome {
-    let managed = closed.managed();
-    if let Err(error) = worktree::forget_what_was_saved(&managed.repo_root, &managed.path) {
-        log::warn!("paneflow-serve: {error}");
-    }
     record_unlisted_worktree(worker, workspace, &closed.entry.record);
     Outcome::Later { keep: false }
 }
@@ -440,7 +436,7 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let mut opening = std::fs::OpenOptions::new();
         let open = opening.read(true).share_mode(0).open(&file).unwrap();
-        let refused = paneflow_home::held::Folder::delete_whole_at(&folder, None).unwrap_err();
+        let refused = paneflow_home::held::Folder::delete_whole_at(&folder).unwrap_err();
         drop(open);
         let place = InUse::told_by(&refused).unwrap();
         assert!(!worktree::is_still_in_use(&place));

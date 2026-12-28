@@ -1761,7 +1761,7 @@ fn a_repository_that_does_not_name_the_folder_back_is_never_changed() {
             worktree::switch_checkout(&repo, "other", None),
             switch_branch(&repo, "other").map(drop),
             worktree::create_branch_checkout(&repo, "planted", None).map(drop),
-            worktree::prune(&repo),
+            worktree::prune(&repo).map(drop),
         ] {
             let refused = refused.expect_err(how);
             assert!(
@@ -2010,7 +2010,7 @@ fn a_repository_swapped_for_another_while_paneflow_waits_is_not_the_one_changed(
     let actions: [Action; 3] = [
         |repo, _| worktree::create_branch_here(repo, repo, "planted"),
         |repo, _| worktree::create_branch_checkout(repo, "planted", None).map(drop),
-        |repo, _| worktree::prune(repo),
+        |repo, _| worktree::prune(repo).map(drop),
     ];
     let moved = bench.at("pane/moved");
     for act in actions {

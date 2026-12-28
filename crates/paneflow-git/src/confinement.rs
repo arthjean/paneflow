@@ -216,7 +216,7 @@ pub fn copy_file(from: &Path, to: &Path) -> Result<(), Refusal> {
 
 pub fn delete_canceled_clone(destination: &Path) -> Result<(), String> {
     let deleted = match real_path_in_a_restricted_folder(destination)? {
-        Some(real) => crate::deletion::delete_folder(&real, None),
+        Some(real) => crate::deletion::delete_folder(&real),
         None => std::fs::remove_dir_all(destination),
     };
     match deleted {

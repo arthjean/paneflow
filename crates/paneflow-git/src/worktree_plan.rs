@@ -69,6 +69,7 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
     let hashed_path = worktree::worktree_dir_hashed(&repo_root, branch);
     let mut path = legacy_path.clone();
 
+    worktree::finish_earlier_removals(&repo_root);
     let entries = worktree::list_worktrees(&repo_root).map_err(|e| format!("pane {idx}: {e}"))?;
     let exists =
         worktree::branch_exists(&repo_root, branch).map_err(|e| format!("pane {idx}: {e}"))?;
@@ -246,6 +247,11 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
     let Some(create_branch) = plan.create else {
         return Ok(notices);
     };
+    let kept = worktree::finish_earlier_removals(&plan.repo_root);
+    notices.extend(
+        kept.iter()
+            .map(|kept| format!("pane {}: {kept}", plan.pane_idx)),
+    );
     let hold = crate::work_tree::hold_for_a_new_worktree(&plan.repo_root, &plan.path)
         .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
     let commit = worktree::add_held_worktree(

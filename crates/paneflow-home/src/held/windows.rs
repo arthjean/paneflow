@@ -28,17 +28,19 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
-    FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo,
+    FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
+    FileFullDirectoryRestartInfo, FileStandardInfo, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::Kernel::OBJ_DONT_REPARSE;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK;
 
-use super::{ANY_ROOM, Held, Names, Room, failed, joined, refused, replaced};
+use super::{
+    FileState, Held, Names, Room, Use, Walk, failed, failed_with, is_in_use, joined, refused,
+};
 
 const LEADS_ELSEWHERE: &str = "leads to another folder";
 
@@ -57,6 +59,8 @@ const THE_FOLDER_IT_IS_IN: HANDLE = std::ptr::null_mut();
 const TO_LIST: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 const TO_DELETE: u32 = DELETE | TO_LIST;
+
+const SHARED_WITH_NONE: u32 = 0;
 
 const SHARED_WITH_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
@@ -105,6 +109,51 @@ pub(super) fn open_to_delete(path: &Path) -> io::Result<()> {
     open_itself(path, TO_DELETE, SHARED_WITH_ALL).map(drop)
 }
 
+pub(super) fn open_alone(path: &Path) -> io::Result<()> {
+    open_itself(path, TO_DELETE, SHARED_WITH_NONE).map(drop)
+}
+
+fn is_open(path: &Path, _is_a_folder: bool) -> Option<io::Error> {
+    let error = open_alone(path).err().filter(is_in_use)?;
+    Some(failed_with(path, &error, Some(Use::Inside)))
+}
+
+fn is_running(path: &Path, is_a_folder: bool) -> Option<io::Error> {
+    if is_a_folder {
+        return None;
+    }
+    let error = open_to_change(path).err().filter(is_in_use)?;
+    let opened = open_to_delete(path);
+    opened
+        .is_ok()
+        .then(|| failed_with(path, &error, Some(Use::Running)))
+}
+
+pub(super) fn first_open_in(folder: PathBuf) -> Option<io::Error> {
+    first_in(folder, is_open)
+}
+
+pub(super) fn first_running_in(folder: PathBuf) -> Option<io::Error> {
+    first_in(folder, is_running)
+}
+
+fn first_in(folder: PathBuf, used: impl Fn(&Path, bool) -> Option<io::Error>) -> Option<io::Error> {
+    let mut left = vec![folder];
+    while let Some(path) = left.pop() {
+        let Ok(found) = path.symlink_metadata() else {
+            continue;
+        };
+        if let Some(error) = used(&path, found.is_dir()) {
+            return Some(error);
+        }
+        if found.is_dir() {
+            let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
+            left.extend(entries.map(|entry| entry.path()));
+        }
+    }
+    None
+}
+
 pub(super) fn open_to_change(path: &Path) -> io::Result<()> {
     open_itself(path, FILE_WRITE_DATA, SHARED_WITH_ALL).map(drop)
 }
@@ -119,20 +168,13 @@ impl Folder {
         Self::opened_where_it_says(path, TO_LIST, SHARED_WITH_ALL)
     }
 
-    pub(super) fn delete_whole_if(
-        path: &Path,
-        last: Option<&OsStr>,
-        is_the_one: impl FnOnce(&File) -> io::Result<bool>,
-    ) -> io::Result<()> {
+    pub fn delete_whole_at(path: &Path) -> io::Result<()> {
         let opened = match Self::opened_where_it_says(path, TO_DELETE, SHARED_WITH_ALL) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
         let folder = opened.ok_or_else(|| refused(path, LEADS_ELSEWHERE))?;
-        if !is_the_one(&folder.handle)? {
-            return Err(replaced(path));
-        }
-        folder.delete_with_what_it_holds(last, false, ANY_ROOM)
+        folder.walk_to_the_end(&mut Walk::to_delete())
     }
 
     fn opened_where_it_says(path: &Path, access: u32, share: u32) -> io::Result<Option<Self>> {
@@ -336,7 +378,7 @@ impl Folder {
     }
 
     pub fn delete_whole_named(&self, name: &OsStr) -> io::Result<()> {
-        self.delete_whole_named_in(name, false, ANY_ROOM)
+        self.delete_whole_named_in(name, false, super::ANY_ROOM)
     }
 
     pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
@@ -354,7 +396,11 @@ impl Folder {
         }
         match self.folder_to_delete(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            opened => opened?.delete_with_what_it_holds(None, unlocking, room),
+            opened => opened?.walk_to_the_end(&mut Walk {
+                unlocking,
+                room,
+                ..Walk::to_delete()
+            }),
         }
     }
 
@@ -543,24 +589,52 @@ impl Folder {
     }
 
     pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
-        folder.delete_with_what_it_holds(None, false, ANY_ROOM)
+        self.delete_opened_in(folder, &mut Walk::to_delete())
     }
 
-    fn delete_with_what_it_holds(
-        self,
-        last: Option<&OsStr>,
-        unlocking: bool,
-        room: Room,
+    pub(super) fn delete_opened_in(&self, folder: Self, walk: &mut Walk) -> io::Result<()> {
+        folder.walk_to_the_end(walk)
+    }
+
+    pub(super) fn delete_file_if(
+        &self,
+        name: &OsStr,
+        check: super::known::FileCheck,
     ) -> io::Result<()> {
-        let mut left = self.list_in(room)?;
-        if let Some(last) = last {
-            left.put_first(|name| name.eq_ignore_ascii_case(last));
-        }
+        let path = joined(&self.path, name);
+        let file = match self.regular_file(name, DELETE, SHARED_WITH_ALL) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
+        };
+        check(&path, &state_of(&file, &path)?)?;
+        delete(&file, &path)
+    }
+
+    pub(super) fn walk(&self, walk: &mut Walk) -> io::Result<()> {
+        let itself = Self {
+            handle: self
+                .handle
+                .try_clone()
+                .map_err(|error| failed(&self.path, &error))?,
+            path: self.path.clone(),
+        };
+        itself.walk_to_the_end(walk)
+    }
+
+    fn walk_to_the_end(self, walk: &mut Walk) -> io::Result<()> {
+        let access = if walk.deletes {
+            TO_DELETE
+        } else {
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE
+        };
+        let left = self.list_in(walk.room)?;
         let mut above: Vec<Emptied> = Vec::new();
         let mut current = Emptied { folder: self, left };
         loop {
             let Some(name) = current.left.pop() else {
-                delete(&current.folder.handle, &current.folder.path)?;
+                if walk.deletes {
+                    delete(&current.folder.handle, &current.folder.path)?;
+                }
                 let Some(mut parent) = above.pop() else {
                     return Ok(());
                 };
@@ -571,26 +645,41 @@ impl Folder {
             };
             let path = joined(&current.folder.path, &name);
             #[cfg(test)]
-            super::tests::about_to_delete(&path);
-            if unlocking {
+            if walk.deletes {
+                super::tests::about_to_delete(&path);
+            }
+            if walk.unlocking {
                 let _ = current.folder.unlock(&name);
             }
-            let handle = current.folder.open(
+            let opened = current.folder.open(
                 &name,
                 &Opening {
-                    access: TO_DELETE,
+                    access,
                     share: SHARED_WITH_ALL,
                     disposition: FILE_OPEN,
                     options: FILE_OPEN_FOR_BACKUP_INTENT,
                 },
-            )?;
+            );
+            let handle = match opened {
+                Err(error) if !walk.deletes && error.kind() == io::ErrorKind::NotFound => continue,
+                opened => opened?,
+            };
             if is_a_real_folder(&handle, &path)? {
-                let folder = Self { handle, path };
-                let left = folder.list_in(room)?;
+                let folder = if walk.deletes {
+                    Self { handle, path }
+                } else {
+                    current.folder.movable_folder(&name)?
+                };
+                let left = folder.list_in(walk.room)?;
                 current.folder.path = PathBuf::new();
                 above.push(std::mem::replace(&mut current, Emptied { folder, left }));
             } else {
-                delete(&handle, &path)?;
+                if let Some(check) = &mut walk.check {
+                    check(&path, &state_of(&handle, &path)?)?;
+                }
+                if walk.deletes {
+                    delete(&handle, &path)?;
+                }
             }
         }
     }
@@ -848,6 +937,38 @@ fn attributes_of(handle: &File, path: &Path) -> io::Result<u32> {
         return Err(failed(path, &io::Error::last_os_error()));
     }
     Ok(info.FileAttributes)
+}
+
+fn told_by<T>(handle: &File, path: &Path, class: i32) -> io::Result<T> {
+    let mut told = std::mem::MaybeUninit::<T>::zeroed();
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            class,
+            told.as_mut_ptr().cast(),
+            size::<T>(),
+        )
+    };
+    if read == 0 {
+        return Err(failed(path, &io::Error::last_os_error()));
+    }
+    Ok(unsafe { told.assume_init() })
+}
+
+fn state_of(handle: &File, path: &Path) -> io::Result<FileState> {
+    let tag: FILE_ATTRIBUTE_TAG_INFO = told_by(handle, path, FileAttributeTagInfo)?;
+    let times: FILE_BASIC_INFO = told_by(handle, path, FileBasicInfo)?;
+    let sizes: FILE_STANDARD_INFO = told_by(handle, path, FileStandardInfo)?;
+    let identity =
+        crate::places::identity_of_opened(handle).map_err(|error| failed(path, &error))?;
+    let is_the_only_name = sizes.NumberOfLinks == 1;
+    Ok(FileState {
+        kind: tag.ReparseTag.into(),
+        size: sizes.EndOfFile.cast_unsigned(),
+        written: times.LastWriteTime.into(),
+        changed: is_the_only_name.then_some(times.ChangeTime.into()),
+        file: identity.file,
+    })
 }
 
 fn is_a_real_folder(handle: &File, path: &Path) -> io::Result<bool> {

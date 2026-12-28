@@ -10,9 +10,9 @@ use std::time::UNIX_EPOCH;
 const SHORT_NAME_MARK: char = '~';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Identity {
+pub(crate) struct Identity {
     volume: u64,
-    file: u128,
+    pub(crate) file: u128,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +226,7 @@ fn identity_of(path: &Path) -> io::Result<Identity> {
 }
 
 #[cfg(windows)]
-fn identity_of_opened(opened: &File) -> io::Result<Identity> {
+pub(crate) fn identity_of_opened(opened: &File) -> io::Result<Identity> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,

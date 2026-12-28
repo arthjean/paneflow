@@ -385,7 +385,7 @@ fn a_place_in_use_swapped_for_a_link_to_a_share_is_never_visited() {
     let mut opening = std::fs::OpenOptions::new();
     let opened = opening.read(true).share_mode(0).open(&file);
     let real = used.canonicalize().unwrap();
-    let refused = paneflow_home::held::Folder::delete_whole_at(&real, None).unwrap_err();
+    let refused = paneflow_home::held::Folder::delete_whole_at(&real).unwrap_err();
     let place = paneflow_home::held::InUse::told_by(&refused).unwrap();
     bench.give_to_a_sandbox(&pane);
     assert!(worktree::is_still_in_use(&place));

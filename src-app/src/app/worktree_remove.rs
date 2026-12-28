@@ -509,12 +509,13 @@ impl PaneFlowApp {
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let probe_path = path.clone();
-                let outcome = smol::unblock(move || {
-                    remove_unless_blocked(
+                let (outcome, is_gone) = smol::unblock(move || {
+                    let outcome = remove_unless_blocked(
                         recheck,
                         crate::terminal::host_link::live_sessions,
                         || crate::workspace::worktree::snapshot_and_remove(&repo_root, &probe_path),
-                    )
+                    );
+                    (outcome, !probe_path.exists())
                 })
                 .await;
                 let _ = cx.update(|cx| {
@@ -529,6 +530,10 @@ impl PaneFlowApp {
                                 app.show_toast(blocked_removal_message(&path, &blockers), cx)
                             }
                             RemovalOutcome::Failed(message) => {
+                                if is_gone {
+                                    app.forget_removed_worktree(&path, cx);
+                                    app.forget_managed_paths(std::slice::from_ref(&path), cx);
+                                }
                                 app.show_toast(failed_removal_message(&path, message), cx)
                             }
                         }

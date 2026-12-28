@@ -76,13 +76,6 @@ impl Names {
         spans.sort_unstable_by(|one, other| self.at(*other).cmp(self.at(*one)));
         self.spans = spans;
     }
-
-    pub(super) fn put_first(&mut self, is_the_one: impl Fn(&OsStr) -> bool) {
-        let at = self.iter().position(is_the_one);
-        if let Some(at) = at {
-            self.spans.swap(0, at);
-        }
-    }
 }
 
 #[cfg(test)]

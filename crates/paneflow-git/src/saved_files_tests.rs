@@ -1482,3 +1482,261 @@ fn a_program_a_submodule_names_to_check_signatures_never_runs() {
 
     assert!(!ran.exists());
 }
+
+struct OpenElsewhere {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    #[cfg(unix)]
+    folder: PathBuf,
+}
+
+impl OpenElsewhere {
+    fn at(file: &Path) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const SHARED_BUT_NOT_FOR_DELETION: u32 = 3;
+            let mut opening = std::fs::OpenOptions::new();
+            opening.read(true).share_mode(SHARED_BUT_NOT_FOR_DELETION);
+            Self {
+                _file: opening.open(file).unwrap(),
+            }
+        }
+        #[cfg(unix)]
+        {
+            let is_checked_out = |folder: &&Path| folder.join(".git").exists();
+            let checkout = file.ancestors().filter(is_checked_out).last().unwrap();
+            let folder = checkout.parent().unwrap().to_path_buf();
+            set_mode(&folder, 0o500);
+            Self { folder }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OpenElsewhere {
+    fn drop(&mut self) {
+        set_mode(&self.folder, 0o700);
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(folder: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn bench_with_repositories_inside() -> (Bench, PathBuf) {
+    let bench = Bench::with(&[
+        (".gitignore", "/cloned/\n/bare/\n"),
+        ("!first/a", "a\n"),
+        ("zlast/a", "a\n"),
+    ]);
+    let origin = bench.at("origin");
+    let files = [
+        (".gitignore", "*.o\n"),
+        ("lib.rs", "lib\n"),
+        ("src/a", "a\n"),
+    ];
+    fixture::committed_repo(&origin, &files);
+    let origin = origin.to_string_lossy().into_owned();
+    let allow = "protocol.file.allow=always";
+    let add = ["-c", allow, "submodule", "add", "-q", &origin, "libs/sub"];
+    fixture::run(&bench.repo, &add);
+    fixture::commit_all(&bench.repo, "submodule");
+    let checkout = bench.checkout();
+    let init = ["-c", allow, "submodule", "update", "-q", "--init"];
+    fixture::run(&checkout, &init);
+    fixture::run(&checkout, &["clone", "-q", &origin, "cloned"]);
+    fixture::run(&checkout, &["clone", "-q", "--bare", &origin, "bare"]);
+    let remotes = "+refs/heads/*:refs/remotes/origin/*";
+    fixture::run(&checkout.join("bare"), &["fetch", "-q", "origin", remotes]);
+    (bench, checkout)
+}
+
+fn cut_a_removal(bench: &Bench, checkout: &Path, held: &str) {
+    let held = OpenElsewhere::at(&checkout.join(held));
+    let cut = worktree::snapshot_and_remove(&bench.repo, checkout).expect_err("a file is held");
+    assert!(cut.contains("could not be deleted"), "{cut}");
+    drop(held);
+}
+
+#[test]
+fn a_removal_cut_outside_of_the_repositories_inside_is_finished_by_the_next_one() {
+    finishes_a_removal_cut_at(&["!first/a", "zlast/a"]);
+}
+
+#[test]
+fn a_removal_cut_in_a_submodule_is_finished_by_the_next_one() {
+    finishes_a_removal_cut_at(&[
+        "libs/sub/lib.rs",
+        "libs/sub/src/a",
+        "libs/sub/.gitignore",
+        "libs/sub/.git",
+    ]);
+}
+
+#[test]
+fn a_removal_cut_in_a_clone_is_finished_by_the_next_one() {
+    finishes_a_removal_cut_at(&[
+        "cloned/src/a",
+        "cloned/.gitignore",
+        "cloned/.git/HEAD",
+        "cloned/.git/config",
+        "cloned/.git/refs/remotes/origin/HEAD",
+    ]);
+}
+
+#[test]
+fn a_removal_cut_in_a_bare_repository_is_finished_by_the_next_one() {
+    finishes_a_removal_cut_at(&["bare/config", "bare/HEAD"]);
+}
+
+fn finishes_a_removal_cut_at(held: &[&str]) {
+    for held in held {
+        let (bench, checkout) = bench_with_repositories_inside();
+        cut_a_removal(&bench, &checkout, held);
+
+        let removed = worktree::snapshot_and_remove(&bench.repo, &checkout);
+
+        assert_eq!(removed, Ok(None), "{held}");
+        assert!(!checkout.exists(), "{held}");
+        assert_eq!(worktree::list_snapshots(&bench.repo).unwrap(), []);
+    }
+}
+
+#[test]
+fn work_done_in_a_repository_inside_after_a_cut_removal_still_stops_the_next_one() {
+    for (held, inside) in [
+        ("libs/sub/.gitignore", "libs/sub"),
+        ("cloned/.gitignore", "cloned"),
+    ] {
+        let (bench, checkout) = bench_with_repositories_inside();
+        cut_a_removal(&bench, &checkout, held);
+        for name in ["lib.rs", "new.rs"] {
+            write(&checkout.join(inside), name, "new work\n");
+            bench.refuses_to_remove(&checkout, "has uncommitted changes");
+            assert_eq!(read(&checkout.join(inside), name), "new work\n");
+            std::fs::remove_file(checkout.join(inside).join(name)).unwrap();
+        }
+        write(&checkout.join(inside), "lib.rs", "lib\n");
+        assert_eq!(bench.remove(&checkout), None, "{held}");
+    }
+}
+
+fn leave_only_a_git_directory_without_its_head(clone: &Path) {
+    for entry in std::fs::read_dir(clone).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && !path.ends_with(".git") {
+            std::fs::remove_dir_all(path).unwrap();
+        } else if path.is_file() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::remove_file(clone.join(".git/HEAD")).unwrap();
+}
+
+#[test]
+fn commits_made_in_a_clone_after_a_cut_removal_are_never_deleted_unsaid() {
+    let (bench, checkout) = bench_with_repositories_inside();
+    cut_a_removal(&bench, &checkout, "zlast/a");
+    let clone = checkout.join("cloned");
+    write(&clone, "lib.rs", "never pushed\n");
+    fixture::commit_all(&clone, "never pushed");
+    let commit = fixture::run(&clone, &["rev-parse", "HEAD"]);
+    let commit = commit.trim();
+    leave_only_a_git_directory_without_its_head(&clone);
+
+    let removed = worktree::snapshot_and_remove(&bench.repo, &checkout);
+
+    let object = Path::new(".git/objects").join(&commit[..2]);
+    let object = clone.join(object).join(&commit[2..]);
+    assert!(object.is_file(), "{removed:?}");
+    removed.unwrap_err();
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_during_a_removal_never_costs_the_repository_behind_it() {
+    use crate::hardening::{Moment, while_a_live_pane};
+    const ONCE_CHECKED: Option<usize> = None;
+    for was_emptied in [true, false] {
+        for at in [Some(1), Some(6), ONCE_CHECKED] {
+            let (bench, checkout) = bench_with_repositories_inside();
+            cut_a_removal(&bench, &checkout, "zlast/a");
+            if was_emptied {
+                leave_only_a_git_directory_without_its_head(&checkout.join("cloned"));
+            }
+            let outside = bench.at("outside");
+            fixture::committed_repo(&outside, &[("kept", "kept\n")]);
+            let aside = bench.at("aside");
+            let calls = std::cell::Cell::new(0);
+            let swap = {
+                let (outside, aside) = (outside.clone(), aside.clone());
+                let parent = checkout.parent().unwrap().to_path_buf();
+                move |moment| {
+                    let is_a_check = matches!(moment, Moment::BeforeGit | Moment::BeforeTheClaim);
+                    calls.set(calls.get() + usize::from(is_a_check));
+                    let is_now = at.map_or(!is_a_check, |at| is_a_check && at == calls.get());
+                    if !is_now || aside.exists() {
+                        return;
+                    }
+                    let worktrees = std::fs::read_dir(&parent).unwrap().flatten();
+                    let mut clones = worktrees.flat_map(|worktree| {
+                        ["cloned", "worktree/cloned"].map(|clone| worktree.path().join(clone))
+                    });
+                    let clone = clones.find(|clone| clone.is_dir()).unwrap();
+                    std::fs::rename(&clone, &aside).unwrap();
+                    paneflow_home::links::link_directory(&outside, &clone).unwrap();
+                }
+            };
+
+            let removed = while_a_live_pane(swap, || {
+                worktree::snapshot_and_remove(&bench.repo, &checkout)
+            });
+
+            let when = format!("emptied: {was_emptied}, at {at:?}: {removed:?}");
+            assert_eq!(read(&outside, "kept"), "kept\n", "{when}");
+            assert!(outside.join(".git/HEAD").is_file(), "{when}");
+            assert!(was_emptied || aside.exists(), "{when}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_submodule_is_saved_once_when_its_removal_is_cut() {
+    for held in ["libs/sub/.gitignore", "!first/a", "zlast/a"] {
+        let (bench, checkout) = bench_with_repositories_inside();
+        let submodule = checkout.join("libs/sub");
+        write(&submodule, "lib.rs", "edited\n");
+        fixture::commit_all(&submodule, "work");
+        let push = ["push", "-q", "origin", "HEAD:refs/heads/work"];
+        fixture::run(&submodule, &push);
+        let moved = fixture::run(&submodule, &["rev-parse", "HEAD"]);
+        cut_a_removal(&bench, &checkout, held);
+
+        let snapshot = bench
+            .remove(&checkout)
+            .expect("the moved submodule is saved");
+
+        assert_eq!(
+            worktree::list_snapshots(&bench.repo).unwrap().len(),
+            1,
+            "{held}"
+        );
+        let restored = worktree::restore_snapshot(&bench.repo, &snapshot).unwrap();
+        assert_eq!(fixture::run(&restored, &["rev-parse", ":libs/sub"]), moved);
+    }
+}
+
+#[test]
+fn a_gitignore_held_open_leaves_no_snapshot_of_its_line_ends() {
+    let bench = Bench::with(&[
+        (".gitattributes", "* text eol=crlf\n"),
+        (".gitignore", "*.o\n"),
+    ]);
+    let checkout = bench.checkout();
+    assert_eq!(read(&checkout, ".gitignore"), "*.o\r\n");
+    cut_a_removal(&bench, &checkout, ".gitignore");
+
+    assert_eq!(bench.remove(&checkout), None);
+}

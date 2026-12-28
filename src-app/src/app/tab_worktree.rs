@@ -899,8 +899,11 @@ impl PaneFlowApp {
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 let (probe_root, probe_path) = (repo_root.clone(), path.clone());
-                let removed =
-                    smol::unblock(move || remove_checkout(&probe_root, &probe_path)).await;
+                let (removed, is_gone) = smol::unblock(move || {
+                    let removed = remove_checkout(&probe_root, &probe_path);
+                    (removed, !probe_path.exists())
+                })
+                .await;
                 let _ = cx.update(|cx| {
                     this.update(cx, |app: &mut Self, cx: &mut Context<Self>| {
                         match removed {
@@ -909,7 +912,13 @@ impl PaneFlowApp {
                                 app.forget_managed_paths(std::slice::from_ref(&path), cx);
                                 app.notify_snapshot_kept(snapshot, cx);
                             }
-                            Err(message) => app.show_toast(message, cx),
+                            Err(message) => {
+                                if is_gone {
+                                    app.forget_removed_worktree(&path, cx);
+                                    app.forget_managed_paths(std::slice::from_ref(&path), cx);
+                                }
+                                app.show_toast(message, cx);
+                            }
                         }
                         cx.notify();
                     })

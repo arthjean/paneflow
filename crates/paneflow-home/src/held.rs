@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 
 use crate::FolderIdentity;
 
+mod known;
 mod names;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+use known::{FileState, Walk};
+pub use known::{KnownFiles, is_unknown};
 pub use names::{Names, Room};
 #[cfg(unix)]
 pub use unix::{Folder, NewFile};
@@ -39,6 +42,8 @@ struct At {
 enum Use {
     Open,
     #[cfg(windows)]
+    Inside,
+    #[cfg(windows)]
     Running,
 }
 
@@ -63,10 +68,12 @@ impl InUse {
 
     #[cfg(windows)]
     pub fn open_again(&self) -> io::Result<()> {
-        let opened = windows::open_to_delete(&self.path).and_then(|()| match self.how {
-            Use::Open => Ok(()),
-            Use::Running => windows::open_to_change(&self.path),
-        });
+        let opened = match self.how {
+            Use::Open => windows::open_to_delete(&self.path),
+            Use::Inside => windows::open_alone(&self.path),
+            Use::Running => windows::open_to_delete(&self.path)
+                .and_then(|()| windows::open_to_change(&self.path)),
+        };
         opened.map_err(|error| failed(&self.path, &error))
     }
 
@@ -100,20 +107,6 @@ impl Folder {
         Ok(self.list()?.iter().map(OsStr::to_owned).collect())
     }
 
-    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
-        Self::delete_whole_if(path, last, |_| Ok(true))
-    }
-
-    pub fn delete_whole_known(
-        path: &Path,
-        last: Option<&OsStr>,
-        known: &FolderIdentity,
-    ) -> io::Result<()> {
-        Self::delete_whole_if(path, last, |folder| {
-            Ok(FolderIdentity::of_opened(folder)? == *known)
-        })
-    }
-
     pub fn identity(&self) -> io::Result<FolderIdentity> {
         FolderIdentity::of_opened(&self.handle).map_err(|error| failed(self.path(), &error))
     }
@@ -143,6 +136,40 @@ impl Folder {
     pub fn delete_known_whole(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<()> {
         self.known_to_delete(name, known)?
             .map_or(Ok(()), |folder| self.delete_opened_whole(folder))
+    }
+
+    pub fn rename_known(
+        &self,
+        name: &OsStr,
+        known: &FolderIdentity,
+        to: &Self,
+        new_name: &OsStr,
+    ) -> io::Result<()> {
+        let path = joined(self.path(), name);
+        if self.known_to_delete(name, known)?.is_none() {
+            return Err(failed(&path, &io::ErrorKind::NotFound.into()));
+        }
+        #[cfg(windows)]
+        if let Some(running) = windows::first_running_in(path.clone()) {
+            return Err(running);
+        }
+        if let Err(error) = self.move_to(name, to, new_name, false) {
+            #[cfg(windows)]
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && let Some(open) = windows::first_open_in(path.clone())
+            {
+                return Err(open);
+            }
+            return Err(failed(&path, cause(&error)));
+        }
+        let moved = to
+            .movable_folder(new_name)
+            .and_then(|moved| moved.identity());
+        if moved.is_ok_and(|moved| moved == *known) {
+            return Ok(());
+        }
+        to.move_to(new_name, self, name, false)?;
+        Err(replaced(&path))
     }
 
     fn known_to_delete(&self, name: &OsStr, known: &FolderIdentity) -> io::Result<Option<Self>> {
@@ -539,10 +566,7 @@ mod tests {
                 };
 
                 let deleted = while_deleting(swap, || {
-                    Folder::delete_whole_at(
-                        &real.join("top/above/folder"),
-                        Some(OsStr::new(".git")),
-                    )
+                    Folder::delete_whole_at(&real.join("top/above/folder"))
                 });
 
                 let case = format!("{swapped} at step {step}: {deleted:?}");
@@ -560,22 +584,71 @@ mod tests {
     }
 
     #[test]
-    fn the_file_to_delete_last_outlives_the_others() {
+    fn a_folder_that_took_the_name_of_the_known_one_is_not_renamed() {
         let (_dir, real) = real_folder();
-        plant_files_in(&real);
-        let folder = real.join("top/above/folder");
-        let last = folder.join(".git");
-        let steps = std::rc::Rc::new(RefCell::new(Vec::new()));
-        let seen = std::rc::Rc::clone(&steps);
+        let holder = Folder::at(&real).unwrap();
+        let folder = holder.new_folder("folder".as_ref()).unwrap();
+        let known = folder.identity().unwrap();
+        drop(folder);
+        std::fs::rename(real.join("folder"), real.join("moved")).unwrap();
+        std::fs::create_dir(real.join("folder")).unwrap();
+        std::fs::write(real.join("folder/kept"), "").unwrap();
 
-        while_deleting(
-            move |path| seen.borrow_mut().push(path.to_path_buf()),
-            || Folder::delete_whole_at(&folder, last.file_name()),
-        )
-        .unwrap();
+        let rename =
+            |name: &str| holder.rename_known(name.as_ref(), &known, &holder, "aside".as_ref());
 
-        assert_eq!(steps.borrow().last(), Some(&last));
-        assert!(!real.join("top/above/folder").exists());
+        rename("folder").unwrap_err();
+        assert!(real.join("folder/kept").is_file());
+        assert_eq!(rename("gone").unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::create_dir(real.join("aside")).unwrap();
+        let taken = rename("moved").unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{taken}");
+        std::fs::remove_dir(real.join("aside")).unwrap();
+        rename("moved").unwrap();
+        assert!(real.join("aside").is_dir());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_use_keeps_its_name_and_tells_what_uses_it() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        for place in ["", "inside", "inside/open"] {
+            for shared in [0, 3, 4, 7] {
+                let (_dir, real) = real_folder();
+                let holder = Folder::at(&real).unwrap();
+                let folder = holder.new_folder("used".as_ref()).unwrap();
+                let known = folder.identity().unwrap();
+                drop(folder);
+                let used = real.join("used");
+                std::fs::create_dir(used.join("inside")).unwrap();
+                std::fs::write(used.join("inside/open"), "").unwrap();
+                let place = place.split('/').filter(|name| !name.is_empty());
+                let place = place.fold(used.clone(), |path, name| path.join(name));
+                let open = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(shared)
+                    .custom_flags(BACKUP_SEMANTICS)
+                    .open(&place)
+                    .unwrap();
+                let rename =
+                    || holder.rename_known("used".as_ref(), &known, &holder, "aside".as_ref());
+
+                let refused = rename();
+
+                if place == used && shared == 7 {
+                    refused.unwrap();
+                    continue;
+                }
+                let told = InUse::told_by(&refused.unwrap_err()).unwrap();
+                assert_eq!(told.path, place, "{shared}");
+                assert!(lasts(&told), "{shared}");
+                assert!(used.join("inside/open").is_file());
+                drop(open);
+                assert!(!lasts(&told), "{shared}");
+                rename().unwrap();
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -587,7 +660,7 @@ mod tests {
 
     #[cfg(windows)]
     fn refused_deletion_of(folder: &Path) -> io::Error {
-        Folder::delete_whole_at(folder, None).unwrap_err()
+        Folder::delete_whole_at(folder).unwrap_err()
     }
 
     #[cfg(windows)]
@@ -615,7 +688,7 @@ mod tests {
             assert!(lasts(&place), "{shared}");
             drop(open);
             assert!(!lasts(&place), "{shared}");
-            Folder::delete_whole_at(&folder, None).unwrap();
+            Folder::delete_whole_at(&folder).unwrap();
         }
     }
 
@@ -635,6 +708,9 @@ mod tests {
             .spawn()
             .unwrap();
 
+        let holder = Folder::at(&real).unwrap();
+        let known = FolderIdentity::of(&folder).unwrap();
+        let moved = holder.rename_known("used".as_ref(), &known, &holder, "aside".as_ref());
         let place = InUse::told_by(&refused_deletion_of(&folder));
         let lasted = place.as_ref().is_some_and(lasts);
         running.kill().unwrap();
@@ -643,7 +719,9 @@ mod tests {
         let place = place.expect("a running program is in use");
         assert_eq!(place.path, program);
         assert!(lasted);
-        Folder::delete_whole_at(&folder, None).unwrap();
+        let moved = moved.expect_err("its folder keeps its name");
+        assert_eq!(InUse::told_by(&moved).as_ref(), Some(&place));
+        Folder::delete_whole_at(&folder).unwrap();
         assert!(!lasts(&place));
     }
 
@@ -706,7 +784,7 @@ mod tests {
                 }
             };
 
-            let error = while_deleting(act, || Folder::delete_whole_at(&wide, None)).unwrap_err();
+            let error = while_deleting(act, || Folder::delete_whole_at(&wide)).unwrap_err();
 
             assert_eq!(error.kind(), io::ErrorKind::DirectoryNotEmpty, "{into}");
             assert_eq!(std::fs::read(&moved).unwrap(), b"kept", "{into}");
@@ -782,7 +860,7 @@ mod tests {
             }
         };
 
-        let error = while_deleting(act, || Folder::delete_whole_at(&wide, None)).err();
+        let error = while_deleting(act, || Folder::delete_whole_at(&wide)).err();
 
         assert_eq!(steps.get(), THERE);
         assert_eq!(error.unwrap().kind(), io::ErrorKind::DirectoryNotEmpty);
@@ -800,7 +878,7 @@ mod tests {
         }
         drop(deepest);
 
-        Folder::delete_whole_at(&real.join(name), None).unwrap();
+        Folder::delete_whole_at(&real.join(name)).unwrap();
 
         assert!(is_empty(&real));
     }

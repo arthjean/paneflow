@@ -155,13 +155,24 @@ impl PaneFlowApp {
         if roots.is_empty() {
             return;
         }
-        cx.background_spawn(smol::unblock(move || {
-            for root in roots {
-                if let Err(error) = crate::workspace::worktree::prune(&root) {
+        let pruned = smol::unblock(move || {
+            let prune = |root: PathBuf| match crate::workspace::worktree::prune(&root) {
+                Ok(kept) => kept,
+                Err(error) => {
                     log::debug!("worktree prune skipped for {}: {error}", root.display());
+                    Vec::new()
                 }
-            }
-        }))
+            };
+            roots.into_iter().flat_map(prune).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let kept = pruned.await;
+            let _ = this.update(cx, |app, cx| {
+                for told in kept {
+                    app.show_toast(told, cx);
+                }
+            });
+        })
         .detach();
     }
 

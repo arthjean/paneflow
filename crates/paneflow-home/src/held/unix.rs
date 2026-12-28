@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use super::{ANY_ROOM, Held, Names, Room, changed, failed, joined, refused, replaced};
+use super::{ANY_ROOM, FileState, Held, Names, Room, Walk, changed, failed, joined, refused};
 
 const FILE_MODE: libc::c_uint = 0o666;
 
@@ -383,7 +383,10 @@ impl Folder {
 
     pub fn delete_whole_named_on_same_mount(&self, name: &OsStr) -> io::Result<()> {
         let folder = self.folder_on_same_mount(name)?;
-        folder.delete_what_it_holds(None, false, ANY_ROOM, true)?;
+        folder.walk(&mut Walk {
+            same_mount: true,
+            ..Walk::to_delete()
+        })?;
         self.delete_emptied(&folder)
     }
 
@@ -400,8 +403,14 @@ impl Folder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             opened => opened?,
         };
-        folder.delete_what_it_holds(None, unlocking, room, false)?;
-        self.delete_emptied(&folder)
+        self.delete_opened_in(
+            folder,
+            &mut Walk {
+                unlocking,
+                room,
+                ..Walk::to_delete()
+            },
+        )
     }
 
     pub fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
@@ -538,15 +547,26 @@ impl Folder {
     }
 
     pub(super) fn delete_opened_whole(&self, folder: Self) -> io::Result<()> {
-        folder.delete_what_it_holds(None, false, ANY_ROOM, false)?;
+        self.delete_opened_in(folder, &mut Walk::to_delete())
+    }
+
+    pub(super) fn delete_opened_in(&self, folder: Self, walk: &mut Walk) -> io::Result<()> {
+        folder.walk(walk)?;
         self.delete_emptied(&folder)
     }
 
-    pub(super) fn delete_whole_if(
-        path: &Path,
-        last: Option<&OsStr>,
-        is_the_one: impl FnOnce(&File) -> io::Result<bool>,
+    pub(super) fn delete_file_if(
+        &self,
+        name: &OsStr,
+        check: super::known::FileCheck,
     ) -> io::Result<()> {
+        if let Some(told) = self.told_of(name)? {
+            check(&joined(&self.path, name), &state_of(&told))?;
+        }
+        self.unlink(name, 0)
+    }
+
+    pub fn delete_whole_at(path: &Path) -> io::Result<()> {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(failed(path, &io::ErrorKind::InvalidInput.into()));
         };
@@ -565,46 +585,40 @@ impl Folder {
             handle,
             path: path.to_path_buf(),
         };
-        if !is_the_one(&folder.handle)? {
-            return Err(replaced(path));
-        }
-        folder.delete_what_it_holds(last, false, ANY_ROOM, false)?;
-        parent.delete_emptied(&folder)
+        parent.delete_opened_whole(folder)
     }
 
-    fn delete_what_it_holds(
-        &self,
-        last: Option<&OsStr>,
-        unlocking: bool,
-        room: Room,
-        same_mount: bool,
-    ) -> io::Result<()> {
+    pub(super) fn walk(&self, walk: &mut Walk) -> io::Result<()> {
         let mut current = Self {
             handle: self.handle.try_clone()?,
             path: self.path.clone(),
         };
-        let mut left = self.list_in(room)?;
-        left.put_first(|name| Some(name) == last);
+        let mut left = self.list_in(walk.room)?;
         let mut above: Vec<Above> = Vec::new();
         loop {
             while let Some(name) = left.pop() {
                 #[cfg(test)]
-                super::tests::about_to_delete(&joined(&current.path, &name));
-                if unlocking {
+                if walk.deletes {
+                    super::tests::about_to_delete(&joined(&current.path, &name));
+                }
+                if walk.unlocking {
                     let _ = current.unlock(&name);
                 }
-                let Ok(inside) = current.folder(&name) else {
-                    current.unlink(&name, 0)?;
-                    continue;
+                let inside = match current.folder(&name) {
+                    Ok(inside) => inside,
+                    Err(error) => {
+                        current.pass_a_file(&name, &error, walk)?;
+                        continue;
+                    }
                 };
-                if same_mount {
+                if walk.same_mount {
                     current.check_same_mount(&inside)?;
                 }
                 let held = current.handle.metadata()?;
                 above.push(Above {
                     device: held.dev(),
                     inode: held.ino(),
-                    left: std::mem::replace(&mut left, inside.list_in(room)?),
+                    left: std::mem::replace(&mut left, inside.list_in(walk.room)?),
                     entered: name,
                 });
                 current = inside;
@@ -612,10 +626,33 @@ impl Folder {
             let Some(parent) = above.pop() else {
                 return Ok(());
             };
-            current = current.back_in(&parent, same_mount)?;
-            current.unlink(&parent.entered, libc::AT_REMOVEDIR)?;
+            current = current.back_in(&parent, walk.same_mount)?;
+            if walk.deletes {
+                current.unlink(&parent.entered, libc::AT_REMOVEDIR)?;
+            }
             left = parent.left;
         }
+    }
+
+    fn pass_a_file(
+        &self,
+        name: &OsStr,
+        not_entered: &io::Error,
+        walk: &mut Walk,
+    ) -> io::Result<()> {
+        if let Some(check) = &mut walk.check {
+            let Some(told) = self.told_of(name)? else {
+                return Ok(());
+            };
+            if told.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                return Err(failed(&joined(&self.path, name), super::cause(not_entered)));
+            }
+            check(&joined(&self.path, name), &state_of(&told))?;
+        }
+        if walk.deletes {
+            self.unlink(name, 0)?;
+        }
+        Ok(())
     }
 
     fn back_in(mut self, parent: &Above, check_mount: bool) -> io::Result<Self> {
@@ -673,6 +710,20 @@ impl Folder {
         }
         unsafe { libc::closedir(listing) };
         kept.map(|()| names)
+    }
+}
+
+fn state_of(told: &libc::stat) -> FileState {
+    let nanoseconds = |seconds: libc::time_t, more: libc::c_long| {
+        i128::from(seconds) * 1_000_000_000 + i128::from(more)
+    };
+    let is_the_only_name = told.st_nlink == 1;
+    FileState {
+        kind: told.st_mode.into(),
+        size: told.st_size.cast_unsigned(),
+        written: nanoseconds(told.st_mtime, told.st_mtime_nsec),
+        changed: is_the_only_name.then(|| nanoseconds(told.st_ctime, told.st_ctime_nsec)),
+        file: u128::from(told.st_ino),
     }
 }
 
