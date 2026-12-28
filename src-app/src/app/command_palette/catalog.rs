@@ -122,12 +122,6 @@ impl Section {
     }
 }
 
-impl Needs {
-    pub(crate) fn is_contextual(self) -> bool {
-        matches!(self, Needs::TerminalSearch | Needs::MarkdownSearch)
-    }
-}
-
 pub(crate) enum Kind {
     Action(&'static str),
     Run(RunFn),

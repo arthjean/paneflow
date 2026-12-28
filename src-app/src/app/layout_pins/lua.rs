@@ -463,6 +463,30 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
             .any(|node| node.label() == Some("New tab")
                 && node.keyboard_shortcut() == Some(expected.as_str()))
     );
+    for stroke in ["ctrl-enter", "shift-enter"] {
+        cx.simulate_keystrokes(stroke);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.recording_shortcut, Some("new_tab"));
+            let options = app.command_palette_exposed_options(cx);
+            assert_eq!(
+                options[0].keyboard_shortcut(),
+                Some(crate::settings::tabs::shortcuts::LISTENING_FACE)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert!(app.recording_shortcut.is_none());
+            assert!(app.command_palette_is_open());
+            assert_eq!(
+                app.command_palette_exposed_options(cx)[0].keyboard_shortcut(),
+                Some(expected.as_str())
+            );
+        });
+    }
     let failed = crate::app::lua_config::fetch_keymap(|method| {
         assert_eq!(method, "client.keymap");
         Err("unavailable".into())

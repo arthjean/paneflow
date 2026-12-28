@@ -64,7 +64,7 @@ const FINDING_NOTE: &str = "Press the keys to see what they do. Escape cancels."
 const SEARCH_LABEL: &str = "Search shortcuts";
 pub(crate) const SEARCH_PLACEHOLDER: &str = "Search by name or keys";
 const FINDING_PLACEHOLDER: &str = "Press the keys to look up\u{2026}";
-const LISTENING_FACE: &str = "Press a shortcut\u{2026}";
+pub(crate) const LISTENING_FACE: &str = "Press a shortcut\u{2026}";
 const UNASSIGNED: &str = "Unassigned";
 const UNASSIGNED_FACE: &str = "None";
 

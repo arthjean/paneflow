@@ -797,8 +797,30 @@ fn pin_the_palette_keys_complete_a_command_and_open_a_category(cx: &mut TestAppC
         app.command_palette_filter("", cx);
     });
     let top = rig.act(|app, _, cx| app.command_palette_entries(cx));
+    assert!(top.iter().any(|(label, _)| label == "Split vertical"));
+    press(&mut rig, "up");
+    assert_eq!(
+        rig.act(|app, _, _| app.command_palette_selected),
+        top.len() - 1
+    );
+    press(&mut rig, "down");
+    assert_eq!(rig.act(|app, _, _| app.command_palette_selected), 0);
+    rig.act(|app, _, cx| app.command_palette_filter("pan:split", cx));
+    rig.act(|app, _, cx| {
+        let rows = app.command_palette_entries(cx);
+        assert_eq!(rows[0].0, "Split vertical");
+        assert_eq!(rows[1].0, "Split horizontal");
+    });
+    rig.act(|app, _, cx| app.command_palette_filter("", cx));
+    let page = rig.act(|_, window, _| super::super::command_palette::visible_rows(window));
     press(&mut rig, "pagedown");
-    press(&mut rig, "pagedown");
+    assert_eq!(
+        rig.act(|app, _, _| app.command_palette_selected),
+        page.min(top.len() - 1)
+    );
+    for _ in 1..top.len().div_ceil(page) {
+        press(&mut rig, "pagedown");
+    }
     let last = rig.act(|app, _, _| app.command_palette_selected);
     assert_eq!(last, top.len() - 1);
     press(&mut rig, "tab");

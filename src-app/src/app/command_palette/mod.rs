@@ -1,5 +1,6 @@
 mod catalog;
 pub(crate) mod matcher;
+mod search;
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use crate::PaneFlowApp;
 use crate::pane::PaneSurface;
 use crate::settings::components::with_alpha;
 use crate::ui_primitives::compact_pick::{
-    self, FIELD_HEIGHT, FIELD_MARGIN, GLYPH_SIZE, LIST_PADDING, PAGE, ROW_HEIGHT,
+    self, FIELD_HEIGHT, FIELD_MARGIN, GLYPH_SIZE, LIST_PADDING, ROW_HEIGHT,
 };
 use crate::ui_primitives::filter_field;
 use crate::ui_primitives::interface_style::with_rounded_shape;
@@ -78,6 +79,13 @@ struct PaletteRow {
     trailing: Trailing,
 }
 
+pub(super) fn visible_rows(window: &Window) -> usize {
+    compact_pick::whole_rows(
+        window.viewport_size().height - px(PALETTE_TOP_MARGIN + PALETTE_MARGIN),
+        PALETTE_MAX_ROWS,
+    )
+}
+
 impl PaneFlowApp {
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompts.shown.is_some() {
@@ -90,6 +98,7 @@ impl PaneFlowApp {
         let context = self.capture_palette_context(window, cx);
         let restore = window.focused(cx);
         self.dismiss_transient_surfaces();
+        self.cancel_shortcut_recording();
         self.command_palette_open = true;
         self.command_palette_scope = None;
         self.command_palette_section = None;
@@ -109,6 +118,7 @@ impl PaneFlowApp {
         if !self.command_palette_open {
             return;
         }
+        self.cancel_shortcut_recording();
         self.command_palette_open = false;
         self.command_palette_scope = None;
         self.command_palette_section = None;
@@ -238,10 +248,40 @@ impl PaneFlowApp {
         }
     }
 
+    fn palette_shortcut(&self, name: &'static str) -> Option<String> {
+        use crate::settings::tabs::shortcuts::{LISTENING_FACE, PageNote};
+        if self.recording_shortcut != Some(name) {
+            return self.shortcut_for_action(name).map(str::to_string);
+        }
+        Some(match &self.shortcut_conflict {
+            Some(conflict) => PageNote::Taken {
+                keys: &conflict.label,
+                owner: &conflict.owner,
+            }
+            .text(),
+            None => LISTENING_FACE.to_string(),
+        })
+    }
+
+    fn editable_palette_action(&self, source: Source) -> Option<&'static str> {
+        let Source::Command(idx) = source else {
+            return None;
+        };
+        let Kind::Action(name) = COMMANDS[idx].kind else {
+            return None;
+        };
+        (!self.remote_hosts.active()
+            && self
+                .effective_shortcuts
+                .iter()
+                .any(|entry| entry.action_name == name))
+        .then_some(name)
+    }
+
     fn command_palette_rows(&self, cx: &App) -> Vec<PaletteRow> {
         let query = self.palette_query(cx);
         let query = query.trim();
-        let mut ranked: Vec<(matcher::Rank, PaletteRow)> = Vec::new();
+        let mut ranked: Vec<(i64, PaletteRow)> = Vec::new();
 
         match self.command_palette_scope {
             Some(scope) => {
@@ -255,12 +295,17 @@ impl PaneFlowApp {
                         ),
                         _ => (Source::Value(idx), None, None, ""),
                     };
-                    let Some(matched) = matcher::match_entry(&value.label, None, keywords, query)
-                    else {
+                    let Some(matched) = search::search(
+                        &value.label,
+                        keywords,
+                        details.as_deref().unwrap_or_default(),
+                        "",
+                        query,
+                    ) else {
                         continue;
                     };
                     ranked.push((
-                        matched.rank,
+                        matched.score,
                         PaletteRow {
                             source,
                             icon,
@@ -290,7 +335,7 @@ impl PaneFlowApp {
                 for (idx, command) in COMMANDS.iter().enumerate() {
                     let listed = match section {
                         Some(section) => command.section == section,
-                        None => !browsing || command.needs.is_contextual(),
+                        None => true,
                     };
                     if !listed || !self.command_is_available(command) {
                         continue;
@@ -299,10 +344,15 @@ impl PaneFlowApp {
                         Kind::Scope(scope) => scope.current(self, cx),
                         _ => None,
                     };
-                    let Some(matched) = matcher::match_entry(
+                    let Some(matched) = search::search(
                         command.label,
-                        value.as_deref(),
-                        command.keywords,
+                        &command.keywords.replace(' ', "|"),
+                        value.as_deref().unwrap_or_default(),
+                        if section.is_none() {
+                            command.section.title()
+                        } else {
+                            ""
+                        },
                         query,
                     ) else {
                         continue;
@@ -313,7 +363,7 @@ impl PaneFlowApp {
                         _ => Trailing::None,
                     };
                     ranked.push((
-                        matched.rank,
+                        matched.score,
                         PaletteRow {
                             source: Source::Command(idx),
                             icon: command.icon,
@@ -321,23 +371,23 @@ impl PaneFlowApp {
                             highlights: matched.highlights,
                             value,
                             shortcut: match command.kind {
-                                Kind::Action(name) => {
-                                    self.shortcut_for_action(name).map(str::to_string)
-                                }
+                                Kind::Action(name) => self.palette_shortcut(name),
                                 _ => None,
                             },
                             trailing,
                         },
                     ));
                 }
-                if section.is_none() && !browsing {
-                    self.push_lua_action_rows(None, query, &mut ranked);
+                if section.is_none() {
+                    if !browsing {
+                        self.push_lua_action_rows(None, query, &mut ranked);
+                    }
                     self.push_config_command_rows(query, &mut ranked);
                 }
                 if browsing {
                     for (idx, category) in self.lua_config.categories().into_iter().enumerate() {
                         ranked.push((
-                            matcher::Rank::LabelWordStart,
+                            0,
                             PaletteRow {
                                 source: Source::LuaCategory(idx),
                                 icon: Some(LUA_CATEGORY_ICON),
@@ -354,7 +404,7 @@ impl PaneFlowApp {
                             continue;
                         }
                         ranked.push((
-                            matcher::Rank::LabelWordStart,
+                            0,
                             PaletteRow {
                                 source: Source::Section(section),
                                 icon: Some(section.icon()),
@@ -370,15 +420,34 @@ impl PaneFlowApp {
             }
         }
 
-        if !query.is_empty()
-            && let Some(best) = ranked
-                .iter()
-                .enumerate()
-                .min_by_key(|(position, (rank, _))| (*rank, *position))
-                .map(|(position, _)| position)
-        {
-            let promoted = ranked.remove(best);
-            ranked.insert(0, promoted);
+        if !query.is_empty() {
+            ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            let mut rows = Vec::new();
+            let mut groups: Vec<(&str, Vec<PaletteRow>)> = Vec::new();
+            for (_, row) in ranked {
+                let name = match row.source {
+                    Source::Command(idx) if self.command_palette_section.is_none() => {
+                        COMMANDS[idx].section.title()
+                    }
+                    Source::LuaAction(idx) if self.command_palette_lua_category.is_none() => {
+                        self.lua_config.actions[idx].category.as_str()
+                    }
+                    _ => "",
+                };
+                if name.is_empty() {
+                    rows.push(row);
+                } else if let Some((_, group)) =
+                    groups.iter_mut().find(|(section, _)| *section == name)
+                {
+                    group.push(row);
+                } else {
+                    groups.push((name, vec![row]));
+                }
+            }
+            for (_, group) in groups {
+                rows.extend(group);
+            }
+            return rows;
         }
 
         ranked.into_iter().map(|(_, row)| row).collect()
@@ -388,25 +457,28 @@ impl PaneFlowApp {
         &self,
         category: Option<&str>,
         query: &str,
-        ranked: &mut Vec<(matcher::Rank, PaletteRow)>,
+        ranked: &mut Vec<(i64, PaletteRow)>,
     ) {
         for (idx, action) in self.lua_config.actions.iter().enumerate() {
             if category.is_some_and(|category| category != action.category) {
                 continue;
             }
             let keywords = std::iter::once(action.name.as_str())
-                .chain(action.description.as_deref())
                 .chain(action.keywords.iter().map(String::as_str))
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join("|");
             let value = category.is_none().then(|| action.category.clone());
-            let Some(matched) =
-                matcher::match_entry(&action.title, value.as_deref(), &keywords, query)
-            else {
+            let Some(matched) = search::search(
+                &action.title,
+                &keywords,
+                action.description.as_deref().unwrap_or_default(),
+                value.as_deref().unwrap_or_default(),
+                query,
+            ) else {
                 continue;
             };
             ranked.push((
-                matched.rank,
+                matched.score,
                 PaletteRow {
                     source: Source::LuaAction(idx),
                     icon: Some(LUA_ACTION_ICON),
@@ -423,7 +495,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn push_config_command_rows(&self, query: &str, ranked: &mut Vec<(matcher::Rank, PaletteRow)>) {
+    fn push_config_command_rows(&self, query: &str, ranked: &mut Vec<(i64, PaletteRow)>) {
         if self.shown_workspace_idx().is_none() {
             return;
         }
@@ -443,14 +515,18 @@ impl PaneFlowApp {
                 .map(String::as_str)
                 .chain(std::iter::once(shell))
                 .collect::<Vec<_>>()
-                .join(" ");
-            let Some(matched) =
-                matcher::match_entry(&command.name, value.as_deref(), &keywords, query)
-            else {
+                .join("|");
+            let Some(matched) = search::search(
+                &command.name,
+                &keywords,
+                value.as_deref().unwrap_or_default(),
+                "",
+                query,
+            ) else {
                 continue;
             };
             ranked.push((
-                matched.rank,
+                matched.score,
                 PaletteRow {
                     source: Source::ConfigCommand(idx),
                     icon: Some(CONFIG_COMMAND_ICON),
@@ -559,7 +635,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let moved = std::mem::replace(&mut self.command_palette_pointer, pointer) != pointer;
-        if moved && idx != self.command_palette_selected {
+        if moved && self.recording_shortcut.is_none() && idx != self.command_palette_selected {
             self.command_palette_select(idx, cx);
         }
     }
@@ -814,9 +890,14 @@ impl PaneFlowApp {
     fn handle_command_palette_capture_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.recording_shortcut.is_some() {
+            self.handle_shortcut_recording(&event.keystroke, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key != "backspace" || !self.palette_query(cx).is_empty() {
             return;
         }
@@ -831,13 +912,28 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let len = self.command_palette_rows(cx).len();
+        let rows = self.command_palette_rows(cx);
+        let len = rows.len();
         let last = len.saturating_sub(1);
+        let page = visible_rows(window);
         let selected = self.command_palette_selected;
         match event.keystroke.key.as_str() {
             "escape" => {
                 if !self.leave_palette_level(cx) {
                     self.close_command_palette(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "enter"
+                if event.keystroke.modifiers == gpui::Modifiers::control()
+                    || event.keystroke.modifiers == gpui::Modifiers::shift() =>
+            {
+                if let Some(name) = rows
+                    .get(selected)
+                    .and_then(|row| self.editable_palette_action(row.source))
+                {
+                    self.start_shortcut_recording(name);
+                    cx.notify();
                 }
                 cx.stop_propagation();
             }
@@ -852,19 +948,23 @@ impl PaneFlowApp {
                 cx.stop_propagation();
             }
             "up" => {
-                self.command_palette_step(selected.saturating_sub(1), window, cx);
+                self.command_palette_step(selected.checked_sub(1).unwrap_or(last), window, cx);
                 cx.stop_propagation();
             }
             "down" => {
-                self.command_palette_step((selected + 1).min(last), window, cx);
+                self.command_palette_step(
+                    if selected >= last { 0 } else { selected + 1 },
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }
             "pageup" => {
-                self.command_palette_step(selected.saturating_sub(PAGE), window, cx);
+                self.command_palette_step(selected.saturating_sub(page), window, cx);
                 cx.stop_propagation();
             }
             "pagedown" => {
-                self.command_palette_step((selected + PAGE).min(last), window, cx);
+                self.command_palette_step((selected + page).min(last), window, cx);
                 cx.stop_propagation();
             }
             _ => {}
@@ -952,9 +1052,16 @@ impl PaneFlowApp {
             idx == self.command_palette_selected,
             ui,
             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.command_palette_run(idx, window, cx);
+                if this.recording_shortcut.is_some() {
+                    this.cancel_shortcut_recording();
+                    cx.notify();
+                } else {
+                    this.command_palette_run(idx, window, cx);
+                }
                 cx.stop_propagation();
             }),
+            self.editable_palette_action(row.source)
+                .map(|name| (&mut *cx, name)),
         )
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             this.command_palette_point_at(idx, event.position, cx);
@@ -996,10 +1103,7 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let rows = Rc::new(self.command_palette_rows(cx));
         let viewport = window.viewport_size();
-        let shown = compact_pick::whole_rows(
-            viewport.height - px(PALETTE_TOP_MARGIN + PALETTE_MARGIN),
-            PALETTE_MAX_ROWS,
-        );
+        let shown = visible_rows(window);
 
         let list = if rows.is_empty() {
             compact_pick::notice("command-palette-empty", self.palette_empty_notice(cx), ui)
@@ -1101,6 +1205,7 @@ fn palette_option(
     selected: bool,
     ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    edit: Option<(&mut Context<PaneFlowApp>, &'static str)>,
 ) -> Stateful<Div> {
     let muted_color = ui.text_muted_color;
     let mut element = compact_pick::row(
@@ -1137,13 +1242,36 @@ fn palette_option(
     }
 
     if let Some(shortcut) = &row.shortcut {
-        element = element.child(
-            div()
-                .relative()
-                .flex_none()
-                .text_color(muted_color)
-                .child(SharedString::from(shortcut.clone())),
-        );
+        let keys = div()
+            .relative()
+            .flex_none()
+            .max_w(px(260.))
+            .overflow_x_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(muted_color)
+            .child(SharedString::from(shortcut.clone()));
+        element = if let Some((cx, name)) = edit {
+            element.child(
+                keys.id(("palette-shortcut", idx))
+                    .role(Role::Button)
+                    .aria_label(format!("Edit shortcut for {}", row.label))
+                    .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        if this.recording_shortcut == Some(name) {
+                            this.cancel_shortcut_recording();
+                        } else {
+                            this.command_palette_select(idx, cx);
+                            this.start_shortcut_recording(name);
+                        }
+                        let focus = this.command_palette_input.read(cx).focus_handle.clone();
+                        window.focus(&focus, cx);
+                        cx.notify();
+                    })),
+            )
+        } else {
+            element.child(keys)
+        };
     }
 
     match row.trailing {
@@ -1213,6 +1341,7 @@ impl PaneFlowApp {
                     idx == self.command_palette_selected,
                     crate::theme::active_palette(),
                     |_, _, _| {},
+                    None,
                 ))
             })
             .collect()
@@ -1282,6 +1411,7 @@ mod tests {
                     idx == selected,
                     crate::theme::active_palette(),
                     |_, _, _| {},
+                    None,
                 ))
             })
             .collect()
