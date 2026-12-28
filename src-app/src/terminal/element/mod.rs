@@ -2374,7 +2374,7 @@ impl LayoutState {
         );
         let _ = writeln!(
             s,
-            "bg={} thumb={} track={} link={}",
+            "bg={} thumb={} active={} link={}",
             hsla_repr(self.background_color),
             hsla_repr(self.scrollbar_thumb),
             hsla_repr(self.scrollbar_thumb_active),
