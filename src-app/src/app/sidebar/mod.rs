@@ -47,7 +47,7 @@ use tab_row::{checkout_diffstat_visible, tab_has_own_checkout, workspace_checkou
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::{
-    PaneFlowApp, SIDEBAR_WIDTH, TabDrag, TabKey, WorkspaceDrag, WorkspaceDragPreview, ai_types,
+    PaneFlowApp, SIDEBAR_WIDTH, TabDrag, TabKey, WorkspaceDrag, ai_types,
     app::pull_request::PullRequest,
     pane_drag::{PaneDrag, SurfaceDrag},
     settings::components::with_alpha,
@@ -1199,6 +1199,12 @@ impl PaneFlowApp {
                     .into_any_element(),
             };
             let key = *row;
+            let (SidebarRow::Folder(ws_idx) | SidebarRow::Tab(ws_idx, _)) = *row;
+            let ends_its_workspace = !matches!(
+                animated_rows.get(k + 1),
+                Some((SidebarRow::Tab(next, _), _)) if *next == ws_idx
+            );
+            let workspace = (query.is_empty() && !animating).then(|| self.workspaces[ws_idx].id);
             let app = cx.weak_entity();
             let tab_id = match *row {
                 SidebarRow::Tab(i, tab_idx) => self
@@ -1211,7 +1217,19 @@ impl PaneFlowApp {
             let (offset, lifted) = tab_id.map_or((0., false), |id| {
                 self.sidebar_tab_drag.row_offset(id, dragging, now)
             });
-            let content = if lifted {
+            let (shift, moving) = self
+                .sidebar_tab_drag
+                .drops
+                .workspace_offset(self.workspaces[ws_idx].id, now);
+            let heading = if tab_id.is_none() {
+                self.sidebar_tab_drag
+                    .drops
+                    .heading_correction(self.workspaces[ws_idx].id, now)
+            } else {
+                0.
+            };
+            let offset = offset + shift + heading;
+            let content = if lifted || moving {
                 gpui::deferred(content)
                     .with_priority(tab_drag::LIFTED_ROW_LAYER)
                     .into_any_element()
@@ -1232,6 +1250,15 @@ impl PaneFlowApp {
                                     .borrow_mut()
                                     .heights
                                     .insert(key, f32::from(bounds.size.height));
+                                let drops = &mut this.sidebar_tab_drag.drops;
+                                if k == 0 {
+                                    drops.clear_groups();
+                                }
+                                if let Some(workspace) = workspace {
+                                    let mut resting = bounds;
+                                    resting.origin.y -= px(offset);
+                                    drops.record(workspace, tab_id, resting, ends_its_workspace);
+                                }
                                 if let Some(id) = tab_id {
                                     this.sidebar_tab_drag.record_rect(
                                         id,
@@ -1246,6 +1273,8 @@ impl PaneFlowApp {
                         |_, _, _, _| {},
                     )
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
                 );
             let height = self
@@ -1256,26 +1285,49 @@ impl PaneFlowApp {
                 .copied()
                 .unwrap_or(SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT);
             let row_slot = edge_faded(sidebar_list_row(natural, *amount, height), edge_fade);
-            let (SidebarRow::Folder(ws_idx) | SidebarRow::Tab(ws_idx, _)) = *row;
-            let ends_its_workspace = !matches!(
-                animated_rows.get(k + 1),
-                Some((SidebarRow::Tab(next, _), _)) if *next == ws_idx
-            );
             let detached = if ends_its_workspace {
                 self.sidebar_detached_rows(ws_idx, &query, compact, cx)
             } else {
                 Vec::new()
             };
-            list =
-                if detached.is_empty() {
-                    list.child(row_slot)
-                } else {
-                    list.child(div().flex_none().w_full().child(row_slot).children(
-                        detached.into_iter().map(|held| {
-                            edge_faded(self.render_detached_row(held, ui, cx), edge_fade)
-                        }),
-                    ))
-                };
+            list = if detached.is_empty() {
+                list.child(row_slot)
+            } else {
+                let app = cx.weak_entity();
+                let measure = gpui::canvas(
+                    move |bounds, _, cx| {
+                        if let Some(id) = workspace {
+                            let _ = app.update(cx, |this, _| {
+                                this.sidebar_tab_drag.drops.extend_group(id, bounds)
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+                list.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .child(row_slot)
+                        .children(detached.into_iter().map(|held| {
+                            let row = self.render_detached_row(held, ui, cx);
+                            let row = if moving {
+                                gpui::deferred(row)
+                                    .with_priority(tab_drag::LIFTED_ROW_LAYER)
+                                    .into_any_element()
+                            } else {
+                                row.into_any_element()
+                            };
+                            edge_faded(div().relative().top(px(shift)).child(row), edge_fade)
+                        }))
+                        .child(measure),
+                )
+            };
         }
         if self.sidebar_tab_drag.is_animating(now) {
             window.request_animation_frame();
@@ -1329,9 +1381,17 @@ impl PaneFlowApp {
             .flex_col()
             .min_h_0()
             .on_drag_move(
+                cx.listener(|this, e: &gpui::DragMoveEvent<WorkspaceDrag>, _, cx| {
+                    this.sidebar_tab_drag
+                        .drops
+                        .move_workspace(e.drag(cx).id, e.event.position);
+                    cx.notify();
+                }),
+            )
+            .on_drag_move(
                 cx.listener(|this, e: &gpui::DragMoveEvent<TabDrag>, _window, cx| {
                     let drag = e.drag(cx).clone();
-                    if this.drag_sidebar_tab(&drag, e.event.position, cx) {
+                    if this.drag_sidebar_tab(&drag, e.event.position) {
                         cx.notify();
                     }
                 }),

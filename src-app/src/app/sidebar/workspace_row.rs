@@ -42,7 +42,6 @@ impl PaneFlowApp {
 
         let title_tooltip =
             (title.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS).then(|| ws_title.clone());
-        let drag_preview_width = self.sidebar_width() - 2. * SIDEBAR_ROW_MARGIN_X;
         let compact = sidebar_is_compact(self.sidebar_width());
         let row_shell = if compact {
             sidebar_compact_divider(ui, first)
@@ -66,18 +65,16 @@ impl PaneFlowApp {
             })
             .group(group_name.clone())
             .when(!compact, |shell| {
-                shell.on_drag(
-                    WorkspaceDrag {
-                        id: ws_id,
-                        title: ws_title.clone(),
-                    },
-                    move |drag, _offset, _window, cx| {
-                        cx.new(|_| WorkspaceDragPreview {
-                            title: drag.title.clone(),
-                            width: drag_preview_width,
-                        })
-                    },
-                )
+                shell
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
+                            this.sidebar_tab_drag.drops.press(ws_id, e.position);
+                        }),
+                    )
+                    .on_drag(WorkspaceDrag { id: ws_id }, |_, _, _, cx| {
+                        cx.new(|_| gpui::EmptyView)
+                    })
             })
             .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.sidebar_selection_click(SidebarRow::Folder(idx), e.modifiers(), window, cx)

@@ -57,6 +57,7 @@ impl Render for SidebarView {
         let sidebar = self
             .app
             .update(cx, |app, cx| {
+                app.sync_sidebar_drop();
                 app.prune_sidebar_selection();
                 app.render_sidebar(window, cx).into_any_element()
             })

@@ -1,11 +1,8 @@
-use gpui::{
-    Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
-};
+use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 
 #[derive(Clone)]
 pub(crate) struct WorkspaceDrag {
     pub(crate) id: u64,
-    pub(crate) title: SharedString,
 }
 
 #[derive(Clone)]
@@ -45,31 +42,5 @@ impl Render for FileTreeDrag {
                     .map(|icon| gpui::img(icon).size(px(16.)).flex_none()),
             )
             .child(self.label.clone())
-    }
-}
-
-pub(crate) struct WorkspaceDragPreview {
-    pub(crate) title: SharedString,
-    pub(crate) width: f32,
-}
-
-impl Render for WorkspaceDragPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = crate::theme::active_palette();
-        div()
-            .w(px(self.width))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(ui.chrome_color)
-            .border_1()
-            .border_color(ui.text_color.opacity(0.12))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .text_size(crate::ui_primitives::BODY_EMPHASIS)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ui.text_color)
-            .child(self.title.clone())
     }
 }

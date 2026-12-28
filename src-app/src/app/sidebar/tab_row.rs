@@ -191,11 +191,16 @@ impl PaneFlowApp {
                     on_screen: is_active_tab && is_active_workspace,
                     animated: notifications.animate_blocked_tabs_enabled(),
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
-                    lifted: self.sidebar_tab_drag.is_lifted(
-                        tab_id,
-                        cx.has_active_drag(),
-                        std::time::Instant::now(),
-                    ),
+                    lifted: self
+                        .sidebar_tab_drag
+                        .drops
+                        .workspace_offset(ws_id, std::time::Instant::now())
+                        .1
+                        || self.sidebar_tab_drag.is_lifted(
+                            tab_id,
+                            cx.has_active_drag(),
+                            std::time::Instant::now(),
+                        ),
                 },
             )
         });

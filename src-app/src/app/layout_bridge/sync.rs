@@ -209,7 +209,7 @@ impl LayoutSync {
         }
     }
 
-    fn holds_every_view(&self) -> bool {
+    pub(in crate::app) fn holds_every_view(&self) -> bool {
         self.phase == Phase::Live
             && self.pending.is_empty()
             && self.wanted.is_empty()

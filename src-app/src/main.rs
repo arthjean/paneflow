@@ -124,7 +124,7 @@ pub(crate) use app::bootstrap::warn_if_legacy_run_install;
 pub(crate) use app::constants::{
     CLOSED_SESSION_GRACE_MS, RESIZE_BORDER, SIDEBAR_WIDTH, TOAST_HOLD_MS,
 };
-pub(crate) use app::drag::{TabDrag, WorkspaceDrag, WorkspaceDragPreview};
+pub(crate) use app::drag::{TabDrag, WorkspaceDrag};
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use app::macos_menu::install_macos_menu_action_fallbacks;
 #[cfg(target_os = "macos")]

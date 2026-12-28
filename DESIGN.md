@@ -1165,7 +1165,18 @@ A workspace of another server has the same rows under its title and the same que
 `Close “orbit” on studio?`. A server too old to send its detached terminals shows no row
 and closes at once.
 
-Drop placeholder while dragging: margin 6, radius 8, blue at 0.10 with a 0.22
+A tab follows the pointer as soon as the drag begins. Reordering starts
+after 12 px of movement for both tabs and workspaces. A workspace moves
+with its visible tabs. When the leading edge crosses the next group's
+midpoint, that group slides into the open space over 150 ms with cubic
+ease-out. Release commits the order and settles the lifted group.
+Tabs exchange places the same way within a workspace. Over another workspace,
+the pointer picks the insertion point between tab centers. The list opens
+a gap as tall as the dragged tab. On release the tab glides from its last
+visible position into the slot. The sidebar keeps the preview in place
+until the server confirms the order. Escape cancels either drag.
+
+Folder drop placeholder while dragging: margin 6, radius 8, blue at 0.10 with a 0.22
 border and a 2 px line.
 
 The footer stacks, top to bottom: the manual-check failed
