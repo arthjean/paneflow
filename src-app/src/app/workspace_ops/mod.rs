@@ -182,17 +182,6 @@ impl PaneFlowApp {
         }
 
         self.sync_files_sidebar_session(cx);
-        if self.agent_sessions.sessions_sidebar_open {
-            let keep_sidebar_focus = self.agent_sessions.sessions_focus.is_focused(window);
-            match self.workspaces[idx].active_tab().first_pane() {
-                Some(pane) => self.open_sessions_sidebar_for_pane(
-                    &pane,
-                    keep_sidebar_focus.then_some(window),
-                    cx,
-                ),
-                None => self.close_sessions_sidebar(cx),
-            }
-        }
         self.refresh_owned_sessions(cx);
         if changed {
             self.probe_workspace_git_now(idx, cx);
@@ -213,9 +202,6 @@ impl PaneFlowApp {
         let changed = self.select_workspace_through_model(idx, cx);
         self.dismiss_transient_surfaces();
         self.sync_files_sidebar_session(cx);
-        if self.agent_sessions.sessions_sidebar_open {
-            self.close_sessions_sidebar(cx);
-        }
         if changed {
             self.probe_workspace_git_now(idx, cx);
         }

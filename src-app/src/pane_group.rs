@@ -10,7 +10,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, SharedString, Size, Styled, Window, deferred, div,
-    ease_out_quint, prelude::*, px, rgb, svg,
+    ease_out_quint, prelude::*, px, svg,
 };
 
 use paneflow_api::methods::availability::Availability;
@@ -25,7 +25,7 @@ use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 
 use crate::pane::{Pane, PaneSurface, truncate_surface_title};
 use crate::pane_drag::{
-    DragPreview, DropEdge, PaneDrag, PaneDragCarrier, SPLIT_EDGE_BAND, SessionDrag, SurfaceDrag,
+    DragPreview, DropEdge, PaneDrag, PaneDragCarrier, SPLIT_EDGE_BAND, SurfaceDrag,
     compute_drop_edge, split_rect,
 };
 use crate::pane_text::PaneText;
@@ -294,8 +294,6 @@ const TAB_BAR_DIVIDER_WIDTH: f32 = 1.0;
 const TAB_BAR_DIVIDER_MARGIN: f32 = 6.0;
 pub(crate) const UNIFIED_TAB_CLOSE_GLYPH_SIZE: f32 = 12.0;
 const OVERLAY_RADIUS: f32 = 8.0;
-const DROP_OVERLAY_BLUE: u32 = 0x007aff;
-const DROP_OVERLAY_BACKGROUND_ALPHA: f32 = 0.10;
 
 const SWAP_OVERLAY_FILL_ALPHA: f32 = 0.10;
 const SWAP_OVERLAY_BORDER_ALPHA: f32 = 0.22;
@@ -868,15 +866,8 @@ pub enum PaneEvent {
     CloseViewRequested(gpui::EntityId),
     Split(crate::layout::SplitDirection),
     ToggleZoom,
-    ToggleAgentSessions,
     OpenPaneMenu {
         position: Point<Pixels>,
-    },
-    DropSessionSplit {
-        edge: Option<DropEdge>,
-        agent: crate::agent_sessions::SessionAgent,
-        session_id: String,
-        cwd: String,
     },
     DropSurfaceOnTab {
         source_pane_id: u64,
@@ -2035,7 +2026,7 @@ impl PaneGroup {
                     |drag, _, _, cx| {
                         cx.new(|_| DragPreview {
                             title: drag.title.clone(),
-                            icon: crate::pane_drag::DragIcon::Path(drag.icon.clone()),
+                            icon: drag.icon.clone(),
                         })
                     },
                 )
@@ -2559,28 +2550,7 @@ impl Render for PaneGroup {
             self.overlay_seq
         ));
 
-        let overlay_blue = Hsla::from(rgb(DROP_OVERLAY_BLUE));
         let swap_tint = pane_colors().text_color;
-        let session_veil = div()
-            .absolute()
-            .inset_0()
-            .invisible()
-            .group_drag_over::<SessionDrag>(group_name.clone(), |s| s.visible())
-            .child(card_shape.drop_veil(
-                card_background,
-                overlay_blue.opacity(DROP_OVERLAY_BACKGROUND_ALPHA),
-                overlay_blue,
-            ))
-            .on_drop(cx.listener(move |this, drag: &SessionDrag, _window, cx| {
-                let edge = this.drag_split_direction.take();
-                cx.emit(PaneEvent::DropSessionSplit {
-                    edge,
-                    agent: drag.agent,
-                    session_id: drag.session_id.clone(),
-                    cwd: drag.cwd.clone(),
-                });
-                cx.notify();
-            }));
         let move_veil = div()
             .absolute()
             .inset_0()
@@ -2601,7 +2571,6 @@ impl Render for PaneGroup {
             }));
         let overlay = div()
             .absolute()
-            .child(session_veil)
             .children(self.tab_under_drag.is_none().then_some(move_veil))
             .with_animation(
                 overlay_anim_id,
@@ -2639,11 +2608,6 @@ impl Render for PaneGroup {
             .flex_1()
             .size_full()
             .overflow_hidden()
-            .on_drag_move::<SessionDrag>(cx.listener(
-                |this, e: &DragMoveEvent<SessionDrag>, _window, cx| {
-                    this.apply_drag_edge(e.bounds, e.event.position, cx);
-                },
-            ))
             .on_drag_move::<SurfaceDrag>(cx.listener(
                 |this, e: &DragMoveEvent<SurfaceDrag>, _, cx| {
                     this.apply_drag_edge(e.bounds, e.event.position, cx);

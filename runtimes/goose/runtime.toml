@@ -33,9 +33,6 @@ session_id_pattern = '^[0-9]{8}_[0-9]+$'
 [[resume.trust]]
 command = ["goose", "session", "--resume", "--session-id", { match = "id" }]
 
-[sessions]
-reader = "goose"
-
 [update]
 self_update = ["goose", "update"]
 

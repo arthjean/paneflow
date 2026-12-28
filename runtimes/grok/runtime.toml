@@ -81,9 +81,6 @@ except = ["agent", "clone", "completions", "dashboard", "doctor", "du", "disk-us
 "--help" = { action = "refuse", aliases = ["-h"] }
 "--version" = { action = "refuse", aliases = ["-v"] }
 
-[sessions]
-reader = "grok"
-
 [update]
 self_update = ["grok", "update"]
 latest_argv = ["grok", "update", "--check", "--json"]

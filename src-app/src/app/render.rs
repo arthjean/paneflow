@@ -281,22 +281,8 @@ impl Render for PaneFlowApp {
         let content_width =
             f32::from(window.viewport_size().width - content_frame.left - content_frame.right);
         let settings_open = self.settings_section.is_some();
-        let sessions_sidebar_width = self.rendered_sessions_sidebar_width(window);
-        let sessions_sidebar_mounted = self.agent_sessions.sessions_sidebar_open
-            || self.agent_sessions.sessions_sidebar_animation.is_some();
-        let sessions_sidebar_opacity = (sessions_sidebar_width
-            / crate::app::sessions_sidebar::SESSIONS_SIDEBAR_WIDTH.max(1.))
-        .clamp(0., 1.);
-        let right_rail_width = if sessions_sidebar_mounted {
-            sessions_sidebar_width
-        } else {
-            0.
-        };
-        let sidebar_ceiling = crate::app::sidebar::SidebarResize::ceiling_for(
-            content_width,
-            right_rail_width,
-            self.main_panel_floor(),
-        );
+        let sidebar_ceiling =
+            crate::app::sidebar::SidebarResize::ceiling_for(content_width, self.main_panel_floor());
         if self.sidebar_resize.begin_frame(
             std::time::Instant::now(),
             sidebar_ceiling,
@@ -397,7 +383,7 @@ impl Render for PaneFlowApp {
             crate::window_chrome::title_band::OpenWindowEdges {
                 top: panel_in_title_band,
                 left: primary_sidebar_width <= 0.,
-                right: right_rail_width <= 0.,
+                right: true,
             },
         );
         let flush_panel_radius = |at_window_corner: bool| {
@@ -409,11 +395,8 @@ impl Render for PaneFlowApp {
             }
         };
         let main_panel_corner_mask_bg = panel_corner_mask_bg;
-        let main_panel_width = content_width
-            - primary_sidebar_width
-            - right_rail_width
-            - main_panel_left_inset
-            - panel_inset;
+        let main_panel_width =
+            content_width - primary_sidebar_width - main_panel_left_inset - panel_inset;
         #[cfg(target_os = "linux")]
         crate::window_chrome::linux_backdrop::sync_window_backdrop(
             window,
@@ -682,7 +665,7 @@ impl Render for PaneFlowApp {
             } else {
                 2. + crate::window_chrome::title_band::trailing_inset(
                     trailing_origin,
-                    content_width - right_rail_width,
+                    content_width,
                 )
             }
         } else {
@@ -739,7 +722,7 @@ impl Render for PaneFlowApp {
                 trailing_inset: if flush_shell || window_controls_card {
                     crate::window_chrome::title_band::band_trailing_inset(
                         trailing_origin,
-                        content_width - right_rail_width,
+                        content_width,
                         dock_zone_x,
                     )
                 } else {
@@ -1025,21 +1008,6 @@ impl Render for PaneFlowApp {
                                     )
                             }),
                     )
-                    .when(sessions_sidebar_mounted, |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .h_full()
-                                .w(px(sessions_sidebar_width))
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .opacity(sessions_sidebar_opacity)
-                                .pt(content_top)
-                                .child(self.render_sessions_sidebar(cx))
-                                .into_any_element(),
-                        )
-                    })
                     .when(primary_sidebar_resizable, |row| {
                         row.child(self.render_primary_sidebar_resize_handle(
                             primary_sidebar_width,
@@ -1052,7 +1020,7 @@ impl Render for PaneFlowApp {
         if flush_shell {
             let zone_x = dock_zone_x;
             if !panes_in_title_band {
-                let top_line_right = zone_x.unwrap_or(content_width - right_rail_width);
+                let top_line_right = zone_x.unwrap_or(content_width);
                 app_content = app_content.child(
                     div()
                         .absolute()
@@ -1073,18 +1041,6 @@ impl Render for PaneFlowApp {
                         .w(px(1.))
                         .bg(ui.divider_color)
                         .opacity(primary_sidebar_opacity),
-                );
-            }
-            if sessions_sidebar_mounted {
-                app_content = app_content.child(
-                    div()
-                        .absolute()
-                        .top(title_bar_h)
-                        .bottom_0()
-                        .right(px(sessions_sidebar_width))
-                        .w(px(1.))
-                        .bg(ui.divider_color)
-                        .opacity(sessions_sidebar_opacity),
                 );
             }
             if let Some(zone_x) = zone_x {

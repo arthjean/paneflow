@@ -110,9 +110,6 @@ config = "claude"
 events = ["SessionStart"]
 session_id_field = "session_id"
 
-[sessions]
-reader = "claude"
-
 [update]
 npm_package = "@anthropic-ai/claude-code"
 self_update = ["claude", "update"]

@@ -28,8 +28,6 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
   at a pane: the new pane opens next to it and focus stays where it was.
 - [x] IPC split aimed at a surface that is not the shown tab of its pane: the
   pane splits. Changed on purpose: 0.20.0 answered `Surface not found`.
-- [x] Drop an agent session from the sessions sidebar on a pane edge: a pane
-  opens on that edge and resumes the session.
 
 ## Close
 

@@ -1,5 +1,3 @@
-pub(crate) const MAX_LINE_BYTES: u64 = 64 * 1024;
-
 pub(crate) const MAX_OSC52_BYTES: usize = 100 * 1024;
 
 pub(crate) const MAX_MARKDOWN_STATE_SIZE_BYTES: u64 = 1024 * 1024;

@@ -54,9 +54,6 @@ except = ["upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp"
 "--help" = { action = "refuse", aliases = ["-h"] }
 "--version" = { action = "refuse", aliases = ["-v"] }
 
-[sessions]
-reader = "opencode"
-
 [update]
 npm_package = "@opencode/cli"
 npm_postinstall = true

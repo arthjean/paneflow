@@ -8,6 +8,7 @@ use crate::agent_launcher::{AgentCommandSpec, TerminalAgent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConversationTemplate {
+    #[cfg(test)]
     Resume,
     Fork,
 }
@@ -33,11 +34,22 @@ fn compiled_pattern(pattern: &'static str) -> Option<regex::Regex> {
         .clone()
 }
 
+const MAX_SESSION_ID_CHARS: usize = 128;
+
+fn is_valid_session_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > MAX_SESSION_ID_CHARS {
+        return false;
+    }
+    let mut chars = id.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 pub(crate) fn accepts_session_id(agent: TerminalAgent, session_id: &str) -> bool {
     let Some(resume) = runtime_resume_of(agent) else {
         return false;
     };
-    crate::agent_sessions::is_valid_session_id(session_id)
+    is_valid_session_id(session_id)
         && compiled_pattern(resume.session_id_pattern)
             .is_some_and(|pattern| pattern.is_match(session_id))
 }
@@ -50,6 +62,7 @@ pub(crate) fn conversation_spec(
 ) -> Option<AgentCommandSpec> {
     let resume = runtime_resume_of(agent)?;
     let argv = match template {
+        #[cfg(test)]
         ConversationTemplate::Resume => resume.session_argv,
         ConversationTemplate::Fork => resume.fork_argv?,
     };
@@ -87,6 +100,34 @@ pub(crate) fn conversation_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valid_session_id_accepts_every_agent_format() {
+        assert!(is_valid_session_id("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_valid_session_id("019dc9ea-38d7-7372-9cc4-253ce944d41b"));
+        assert!(is_valid_session_id("ses_1f80d49aeffeaKV4Lq4mc0c3cu"));
+        assert!(is_valid_session_id("s"));
+        assert!(is_valid_session_id(&"a".repeat(MAX_SESSION_ID_CHARS)));
+    }
+    #[test]
+    fn valid_session_id_rejects_injection_and_control_chars() {
+        assert!(!is_valid_session_id(""));
+        assert!(!is_valid_session_id("ses_x; rm -rf ~"));
+        assert!(!is_valid_session_id("$(reboot)"));
+        assert!(!is_valid_session_id("id with space"));
+        assert!(!is_valid_session_id("a/b"));
+        assert!(!is_valid_session_id("`id`"));
+        assert!(!is_valid_session_id("abc\r\nrm -rf ~"));
+        assert!(!is_valid_session_id(&"a".repeat(MAX_SESSION_ID_CHARS + 1)));
+    }
+    #[test]
+    fn valid_session_id_rejects_leading_dash_argument_injection() {
+        assert!(!is_valid_session_id("--dangerously-skip-permissions"));
+        assert!(!is_valid_session_id("-x"));
+        assert!(!is_valid_session_id("-"));
+        assert!(is_valid_session_id("a-b-c"));
+        assert!(is_valid_session_id("_internal"));
+    }
 
     const UUID: &str = "019dc9ea-38d7-7372-9cc4-253ce944d41b";
 

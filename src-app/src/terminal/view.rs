@@ -454,16 +454,6 @@ impl TerminalView {
         Self::with_cwd_and_env(workspace_id, cwd, initial_size, None, cx)
     }
 
-    pub fn with_cwd_and_profile(
-        workspace_id: u64,
-        cwd: Option<std::path::PathBuf>,
-        initial_size: Option<(usize, usize)>,
-        profile: TerminalSurfaceProfile,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_cwd_env_and_profile(workspace_id, cwd, initial_size, None, profile, cx)
-    }
-
     pub fn with_cwd_and_env(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,

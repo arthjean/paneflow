@@ -255,10 +255,6 @@ impl Workspace {
         }
     }
 
-    pub fn tab_index_containing_pane(&self, pane: &Entity<PaneGroup>) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.contains_pane(pane))
-    }
-
     pub fn is_empty_shell(&self) -> bool {
         match self.tabs.as_slice() {
             [tab] => tab.name().is_none() && !tab.has_panes(),

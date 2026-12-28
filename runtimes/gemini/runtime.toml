@@ -25,9 +25,6 @@ hook_adapter = "none"
 session_argv = ["gemini", "--resume", "{session_id}"]
 session_id_pattern = '^[A-Za-z0-9_][A-Za-z0-9_-]*$'
 
-[sessions]
-reader = "gemini"
-
 [update]
 npm_package = "@google/gemini-cli"
 

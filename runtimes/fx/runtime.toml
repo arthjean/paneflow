@@ -36,9 +36,6 @@ command = ["fx", "--resume", { match = "under", dir = "~/.fx/sessions/v2" }]
 [[resume.trust]]
 command = ["fx", "--resume", { match = "name" }]
 
-[sessions]
-reader = "fx"
-
 [[suggested_presets]]
 id = "fx"
 command = "fx"

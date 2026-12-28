@@ -172,19 +172,6 @@ pub(super) fn render_diff_tab_strip(
                 }),
         )
         .child(render_diff_header_icon_button(
-            "diff-dock-agent-sessions",
-            "Agent sessions",
-            "icons/dock/ai-chat-02.svg",
-            cx.listener(|this, _: &ClickEvent, window, cx| {
-                if let Some(pane) = this.focused_or_first_pane(window, cx) {
-                    pane.update(cx, |_, cx| {
-                        cx.emit(crate::pane_group::PaneEvent::ToggleAgentSessions)
-                    });
-                }
-            }),
-            ui.text_muted_color,
-        ))
-        .child(render_diff_header_icon_button(
             "diff-dock-maximize",
             if maximized {
                 "Restore panel"

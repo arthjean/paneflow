@@ -63,19 +63,6 @@ pub(crate) fn workspace_env(
 
 pub(crate) use paneflow_git::directory_env::publish as publish_directory_envs;
 
-pub(crate) fn claude_paths(
-    config: &PaneFlowConfig,
-    space: Option<&SpaceId>,
-) -> Option<paneflow_agent_config::ClaudePaths> {
-    match space_env(config, space).filter(|env| env.contains_key("CLAUDE_CONFIG_DIR")) {
-        Some(env) => paneflow_agent_config::ClaudePaths::from_env(
-            |name| env.get(name).map(std::ffi::OsString::from),
-            dirs::home_dir(),
-        ),
-        None => paneflow_agent_config::ClaudePaths::current(),
-    }
-}
-
 pub(crate) fn integration_target(
     config: &PaneFlowConfig,
     space: &SpaceId,

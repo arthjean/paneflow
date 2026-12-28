@@ -243,6 +243,7 @@ impl PaneFlowApp {
         self.layout.app_tab_id(tab)
     }
 
+    #[cfg(test)]
     pub(crate) fn split_with_pane_through_model(
         &mut self,
         target: &Entity<PaneGroup>,

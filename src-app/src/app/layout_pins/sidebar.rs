@@ -1457,7 +1457,6 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
             );
             let centers: Vec<_> = [
                 "diff-dock-tab-new",
-                "diff-dock-agent-sessions",
                 "diff-dock-maximize",
                 "toggle-diff-dock",
             ]
@@ -1471,7 +1470,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
             .collect();
             let steps: Vec<_> = centers.windows(2).map(|pair| pair[1] - pair[0]).collect();
             assert_eq!(
-                steps, [steps[0]; 3],
+                steps, [steps[0]; 2],
                 "the dock actions keep their rhythm up to the dock toggle: {centers:?}"
             );
             cx.update(|_, cx| {
@@ -1518,11 +1517,7 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
                 }
             }
         }
-        for selector in [
-            "diff-dock-tab-new",
-            "diff-dock-agent-sessions",
-            "diff-dock-maximize",
-        ] {
+        for selector in ["diff-dock-tab-new", "diff-dock-maximize"] {
             let button = cx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{style:?}: {selector} is painted"));

@@ -159,40 +159,6 @@ impl RuntimeTrustRule {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuntimeSessionReader {
-    Claude,
-    Codex,
-    OpenCode,
-    Pi,
-    Gemini,
-    Grok,
-    Vibe,
-    Goose,
-    Fx,
-}
-
-impl RuntimeSessionReader {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Pi => "pi",
-            Self::Gemini => "gemini",
-            Self::Grok => "grok",
-            Self::Vibe => "vibe",
-            Self::Goose => "goose",
-            Self::Fx => "fx",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct RuntimeSessions {
-    pub reader: RuntimeSessionReader,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeSuggestedPreset {
     pub id: &'static str,
@@ -221,7 +187,6 @@ pub struct Runtime {
     pub environment: RuntimeEnvironment,
     pub integration: RuntimeIntegration,
     pub program_resume_hook: Option<RuntimeProgramResumeHook>,
-    pub sessions: Option<RuntimeSessions>,
     pub update: RuntimeUpdate,
     pub suggested_presets: &'static [RuntimeSuggestedPreset],
 }
@@ -629,11 +594,6 @@ mod tests {
         assert_eq!(vibe.display.visibility_config_key, "vibe_button_visible");
         assert_eq!(vibe.update.pypi_package, Some("mistral-vibe"));
         assert_eq!(vibe.update.npm_package, None);
-        assert_eq!(
-            vibe.sessions.map(|sessions| sessions.reader),
-            Some(RuntimeSessionReader::Vibe)
-        );
-        assert_eq!(RuntimeSessionReader::Vibe.name(), "vibe");
         for platform in [
             RuntimePlatform::Linux,
             RuntimePlatform::Macos,
@@ -747,11 +707,6 @@ mod tests {
             [r#"{"command":["goose","session","--resume","--session-id",{"match":"id"}]}"#]
         );
         assert!(keeps_program_resume_token("goose"));
-        assert_eq!(
-            goose.sessions.map(|sessions| sessions.reader),
-            Some(RuntimeSessionReader::Goose)
-        );
-        assert_eq!(RuntimeSessionReader::Goose.name(), "goose");
     }
 
     #[test]

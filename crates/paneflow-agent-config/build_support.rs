@@ -18,7 +18,6 @@ pub struct Descriptor {
     pub environment: Environment,
     pub integration: Integration,
     pub resume: Option<Resume>,
-    pub sessions: Option<Sessions>,
     #[serde(default)]
     pub update: Option<Update>,
     #[serde(default)]
@@ -244,66 +243,7 @@ impl TryFrom<String> for HookAdapter {
     }
 }
 
-pub const ACCEPTED_SESSION_READERS: &str =
-    "claude, codex, opencode, pi, gemini, grok, vibe, goose, fx";
 pub const VISIBILITY_CONFIG_KEY_SUFFIX: &str = "_button_visible";
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sessions {
-    pub reader: SessionReader,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
-pub enum SessionReader {
-    Claude,
-    Codex,
-    OpenCode,
-    Pi,
-    Gemini,
-    Grok,
-    Vibe,
-    Goose,
-    Fx,
-}
-
-impl SessionReader {
-    fn variant(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude",
-            Self::Codex => "Codex",
-            Self::OpenCode => "OpenCode",
-            Self::Pi => "Pi",
-            Self::Gemini => "Gemini",
-            Self::Grok => "Grok",
-            Self::Vibe => "Vibe",
-            Self::Goose => "Goose",
-            Self::Fx => "Fx",
-        }
-    }
-}
-
-impl TryFrom<String> for SessionReader {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "claude" => Ok(Self::Claude),
-            "codex" => Ok(Self::Codex),
-            "opencode" => Ok(Self::OpenCode),
-            "pi" => Ok(Self::Pi),
-            "gemini" => Ok(Self::Gemini),
-            "grok" => Ok(Self::Grok),
-            "vibe" => Ok(Self::Vibe),
-            "goose" => Ok(Self::Goose),
-            "fx" => Ok(Self::Fx),
-            other => Err(format!(
-                "sessions.reader '{other}' is not a session reader; accepted readers: {ACCEPTED_SESSION_READERS}"
-            )),
-        }
-    }
-}
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 pub const MAX_SESSION_ID_PATTERN_BYTES: usize = 1 << 20;
@@ -1324,13 +1264,6 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
             )),
             None => output.push_str("program_resume_hook: None,\n"),
         }
-        match &runtime.sessions {
-            Some(sessions) => output.push_str(&format!(
-                "sessions: Some(RuntimeSessions {{ reader: RuntimeSessionReader::{} }}),\n",
-                sessions.reader.variant()
-            )),
-            None => output.push_str("sessions: None,\n"),
-        }
         let update = runtime.update.as_ref();
         output.push_str(&format!(
             "update: RuntimeUpdate {{ npm_package: {}, pypi_package: {}, self_update: {}, curl_script: {}, powershell_script: {}, npm_postinstall: {}, min_version: {}, latest_argv: {}, latest_json_pointer: {} }},\n",
@@ -1368,12 +1301,8 @@ pub fn generate_catalog(descriptors: &[LocatedDescriptor]) -> Result<String, Str
     }
     output.push_str("];\n");
     output.push_str(&format!(
-        "pub const RUNTIME_COUNT: usize = {};\npub const SESSION_RUNTIME_COUNT: usize = {};\n",
+        "pub const RUNTIME_COUNT: usize = {};\n",
         descriptors.len(),
-        descriptors
-            .iter()
-            .filter(|located| located.descriptor.sessions.is_some())
-            .count()
     ));
     output.push_str("#[macro_export]\nmacro_rules! runtime_identity_constants {\n($ty:ident) => {\n#[allow(non_upper_case_globals)]\nimpl $ty {\n");
     for located in descriptors {
@@ -2601,25 +2530,6 @@ command = "{alias}"
     }
 
     #[test]
-    fn an_unknown_session_reader_fails_listing_the_accepted_readers() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let text = descriptor("alpha", "com.example.alpha", "alpha").replace(
-            "[[suggested_presets]]",
-            "[sessions]\nreader = \"inconnu\"\n\n[[suggested_presets]]",
-        );
-        write_runtime(temp.path(), "alpha", &text);
-        let error = discover_and_validate(temp.path()).unwrap_err();
-        assert!(error.contains("runtime.toml"), "{error}");
-        assert!(error.contains("sessions.reader 'inconnu'"), "{error}");
-        assert!(
-            error.contains(
-                "accepted readers: claude, codex, opencode, pi, gemini, grok, vibe, goose, fx"
-            ),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn a_visibility_key_outside_the_button_visible_convention_or_duplicated_is_refused() {
         let temp = tempfile::TempDir::new().unwrap();
         let text = descriptor("alpha", "com.example.alpha", "alpha")
@@ -2777,7 +2687,6 @@ fn main() {{
     assert_eq!(Agent::Alpha.0, "dev.example.alpha");
     assert_eq!(Agent::ClaudeCode.0, "com.anthropic.claude-code");
     assert_eq!(RUNTIME_COUNT, RUNTIMES.len());
-    assert!(runtime_by_id("dev.example.alpha").is_some_and(|runtime| runtime.sessions.is_none()));
 }}
 "#
         );

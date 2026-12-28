@@ -14,7 +14,6 @@ use paneflow_agents::launcher as agent_launcher;
 #[path = "../../crates/test_support/administrator_files.rs"]
 mod administrator_files;
 mod agent_resume;
-mod agent_sessions;
 mod agent_updates;
 mod agents;
 use paneflow_agents::session as ai_types;
@@ -23,12 +22,9 @@ mod allocation_probe;
 mod app;
 mod app_icon;
 mod assets;
-mod claude_sessions;
-mod codex_sessions;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod color_emoji_raster;
-mod command_sessions;
 mod config_snapshot;
 mod config_writer;
 mod control_link;
@@ -48,8 +44,6 @@ use paneflow_git::command as git_command;
 mod git_command_tests;
 #[cfg(test)]
 use paneflow_git::fixture as git_fixture;
-mod goose_sessions;
-mod grok_sessions;
 mod host_bootstrap;
 mod instance;
 mod keybindings;
@@ -61,14 +55,12 @@ mod layout_ids;
 mod limits;
 mod login_shell_env;
 mod markdown;
-mod opencode_sessions;
 mod pane;
 mod pane_drag;
 mod pane_group;
 mod pane_state;
 mod pane_text;
 mod perform_queue;
-mod pi_sessions;
 mod probe_log;
 #[cfg(test)]
 mod redraw_guard;
@@ -104,7 +96,6 @@ use paneflow_host::tmux_compat;
 mod ui_primitives;
 mod update;
 mod user_clipboard;
-mod vibe_sessions;
 mod widgets;
 mod window_chrome;
 mod window_state;
@@ -154,23 +145,6 @@ struct SelfUpdateState {
     dismissed_version: Option<String>,
     staged_msi: Option<update::windows::msi::StagedMsiUpdate>,
     restart_requested: bool,
-}
-
-struct AgentSessionsState {
-    sessions_sidebar_open: bool,
-    sessions_sidebar_animation: Option<SidebarWidthAnimation>,
-    sessions_by_agent: [Vec<agent_sessions::SessionMeta>; agent_sessions::SESSION_AGENT_COUNT],
-    sessions_omitted: [usize; agent_sessions::SESSION_AGENT_COUNT],
-    sessions_cwd: Option<String>,
-    sessions_surface_id: Option<u64>,
-    sessions_scroll: gpui::ScrollHandle,
-    sessions_scan_generation: u64,
-    sessions_selected: usize,
-    sessions_focus: FocusHandle,
-    sessions_group_collapsed: [bool; agent_sessions::SESSION_AGENT_COUNT],
-    sessions_group_show_all: [bool; agent_sessions::SESSION_AGENT_COUNT],
-    sessions_scanning: [bool; agent_sessions::SESSION_AGENT_COUNT],
-    sessions_in_flight: [Option<(String, u64)>; agent_sessions::SESSION_AGENT_COUNT],
 }
 
 struct DiffDockState {
@@ -367,7 +341,6 @@ struct PaneFlowApp {
     user_moved_focus: bool,
     window_touched: bool,
     window_size: Option<gpui::Size<gpui::Pixels>>,
-    agent_sessions: AgentSessionsState,
     files_sidebar_open: bool,
     files_sidebar_animation: Option<SidebarWidthAnimation>,
     files_tree_width: f32,

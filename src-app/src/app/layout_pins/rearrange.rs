@@ -6,7 +6,6 @@ use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::{Value, json};
 
 use super::Rig;
-use crate::agent_sessions::SessionAgent;
 use crate::app::drag::TabDrag;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::PaneDensity;
@@ -537,55 +536,6 @@ fn pin_a_surface_drop_on_a_zoomed_tab_is_refused(cx: &mut TestAppContext) {
         },
     );
     assert_eq!(rig.shape(0, 0), "V(0.500 a+c*, 0.500 b)");
-    assert_eq!(rig.requests(), Vec::<String>::new());
-}
-
-#[gpui::test]
-fn pin_dropping_an_agent_session_splits_at_the_edge_or_opens_a_tab(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_dropping_an_agent_session_splits_at_the_edge_or_opens_a_tab) {
-        return;
-    }
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.requests();
-    let agent = SessionAgent::all().next().expect("an agent with sessions");
-    rig.emit(
-        "a",
-        PaneEvent::DropSessionSplit {
-            edge: Some(DropEdge::Right),
-            agent,
-            session_id: "abc123".into(),
-            cwd: String::new(),
-        },
-    );
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-    assert_eq!(rig.focused().as_deref(), Some("b"));
-    rig.emit(
-        "a",
-        PaneEvent::DropSessionSplit {
-            edge: None,
-            agent,
-            session_id: "abc124".into(),
-            cwd: String::new(),
-        },
-    );
-    assert_eq!(rig.tabs(0).len(), 2);
-    assert_eq!(rig.focused().as_deref(), Some("c"));
-    assert_eq!(rig.requests(), ["create b", "create c"]);
-    zoom(&mut rig, "c");
-    rig.act(|app, window, cx| app.select_workspace_tab(0, 0, window, cx));
-    zoom(&mut rig, "a");
-    rig.requests();
-    rig.emit(
-        "a",
-        PaneEvent::DropSessionSplit {
-            edge: Some(DropEdge::Left),
-            agent,
-            session_id: "abc125".into(),
-            cwd: String::new(),
-        },
-    );
-    assert_eq!(rig.toasts(), ["Unzoom before splitting panes"]);
     assert_eq!(rig.requests(), Vec::<String>::new());
 }
 

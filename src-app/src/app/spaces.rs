@@ -258,9 +258,6 @@ impl PaneFlowApp {
             window.focus(&self.welcome_focus, cx);
         }
         self.sync_files_sidebar_session(cx);
-        if self.agent_sessions.sessions_sidebar_open {
-            self.close_sessions_sidebar(cx);
-        }
         self.save_session(cx);
         cx.notify();
     }

@@ -34,9 +34,6 @@ flags = {}
 command = ["pi", "--session-dir", { match = "absolute" }, "--session", { match = "name" }]
 flags = {}
 
-[sessions]
-reader = "pi"
-
 [update]
 npm_package = "@earendil-works/pi-coding-agent"
 self_update = ["pi", "update", "--self"]

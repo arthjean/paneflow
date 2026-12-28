@@ -71,9 +71,6 @@ events = ["SessionStart"]
 session_id_field = "session_id"
 ignored_cwds = ["$CODEX_HOME/memories", "~/.codex/memories"]
 
-[sessions]
-reader = "codex"
-
 [update]
 npm_package = "@openai/codex"
 
