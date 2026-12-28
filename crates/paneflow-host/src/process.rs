@@ -1298,13 +1298,13 @@ pub(crate) mod tests {
         owner.signal(true);
         #[cfg(windows)]
         owner.terminate(Instant::now() + WINDOWS_PROCESS_TREE_TERMINATION_BUDGET);
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
         let stopped = loop {
             let ended = program.try_wait().unwrap();
             if ended.is_some() || Instant::now() >= deadline {
                 break ended.is_some_and(|status| !status.success());
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let ended_by_themselves = [
             &mut older_than_the_shell,
