@@ -59,13 +59,16 @@ pub(super) fn render_diff_options_button(
             .text_color(ui.text_muted_color),
     )
     .when(open, |trigger| {
-        trigger.child(render_dock_options_menu(chrome, ui, cx))
+        let mut menu = diff_options_menu(chrome.options);
+        trigger
+            .child(menu.trigger_probe())
+            .child(render_dock_options_menu(menu, ui, cx))
     })
     .into_any_element()
 }
 
 fn render_dock_options_menu(
-    chrome: &DiffChrome<'_>,
+    menu: ActionMenu<DiffOptions>,
     ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
@@ -75,7 +78,6 @@ fn render_dock_options_menu(
         })),
         dismiss: Rc::new(cx.listener(|this, _: &(), _, cx| this.close_diff_options_menu(cx))),
     };
-    let menu = diff_options_menu(chrome.options);
 
     deferred(crate::ui_primitives::menu_reveal(
         "diff-options-menu-reveal",

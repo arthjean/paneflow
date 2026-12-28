@@ -214,6 +214,7 @@ pub(crate) enum MenuEntry<A> {
 
 pub(crate) struct ActionMenu<A> {
     entries: Vec<MenuEntry<A>>,
+    trigger_bounds: Option<BoundsCell>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -270,6 +271,7 @@ impl<A: Clone + 'static> ActionMenu<A> {
     pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
+            trigger_bounds: None,
         }
     }
 
@@ -524,6 +526,11 @@ impl<A: Clone + 'static> ActionMenu<A> {
         size(width.ceil(), height.ceil())
     }
 
+    pub(crate) fn trigger_probe(&mut self) -> AnyElement {
+        let bounds = self.trigger_bounds.get_or_insert_with(Rc::default);
+        bounds_probe(bounds.clone()).into_any_element()
+    }
+
     pub(crate) fn render(
         self,
         id: impl Into<ElementId>,
@@ -579,6 +586,15 @@ impl<A: Clone + 'static> ActionMenu<A> {
                 return;
             }
             restore_focus(&out_state, window, cx);
+            if event.button == MouseButton::Left
+                && menu
+                    .trigger_bounds
+                    .as_ref()
+                    .and_then(|bounds| bounds.get())
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+            {
+                return;
+            }
             (out_handlers.dismiss)(&(), window, cx);
         })
     }

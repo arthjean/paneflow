@@ -9,7 +9,6 @@ use super::new_tab_menu::render_diff_new_tab_menu;
 use super::options_menu::render_diff_options_button;
 use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
-use crate::diff::{ComparisonPolicy, DiffOptions};
 use crate::layout::CardFrame;
 use crate::pane_group::CardShape;
 use crate::settings::components::with_alpha;
@@ -198,7 +197,7 @@ fn new_tab_trigger(open: bool) -> gpui::Stateful<gpui::Div> {
         div()
             .id("diff-dock-tab-new")
             .debug_selector(|| "diff-dock-tab-new".into())
-            .cursor(CursorStyle::PointingHand),
+            .cursor(CursorStyle::Arrow),
         gpui::size(px(DOCK_ACTION_SIZE), px(DOCK_ACTION_SIZE)),
         crate::app::constants::icon_button_background(),
         open,
@@ -773,35 +772,6 @@ pub(super) fn render_diff_files_toolbar(
     }
 
     right = right.child(render_layout_segments(chrome.split, ui, cx));
-
-    let options = chrome.options;
-    let hides_whitespace = options.whitespace == ComparisonPolicy::IgnoreWhitespaces;
-    right = right.child(toolbar_toggle(
-        "diff-dock-whitespace",
-        if hides_whitespace {
-            "Show whitespace changes"
-        } else {
-            "Hide whitespace changes"
-        },
-        icon::WHITESPACE,
-        TOOLBAR_CONTROL,
-        hides_whitespace,
-        ui,
-        cx.listener(move |this, _: &ClickEvent, _w, cx| {
-            let whitespace = if hides_whitespace {
-                ComparisonPolicy::Default
-            } else {
-                ComparisonPolicy::IgnoreWhitespaces
-            };
-            this.set_diff_dock_options(
-                DiffOptions {
-                    whitespace,
-                    ..options
-                },
-                cx,
-            );
-        }),
-    ));
 
     if files.is_some() {
         let tree_open = chrome.tree_open;

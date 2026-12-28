@@ -1353,6 +1353,12 @@ fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
         viewport.left(),
         panel.left() + crate::app::constants::DIFF_DOCK_CONTENT_INSET
     );
+    let options = cx.debug_bounds("diff-dock-options").unwrap().center();
+    for open in [true, false] {
+        cx.simulate_click(options, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("diff-options-whitespace").is_some(), open);
+    }
     let bounds = |cx: &mut VisualTestContext, selector: String| {
         cx.debug_bounds(Box::leak(selector.into_boxed_str()))
     };

@@ -1352,8 +1352,9 @@ separators, active chip on the active tint, inactive chips wash in on hover.
 The Changes tab follows T3 Code. Its toolbar is one 28 px row with no border
 above or below: `Uncommitted` and the branch chip on the left; on the right
 the total diffstat (hidden under 460 px of width), refresh, collapse or expand
-all, the Unified and Split segments, the whitespace toggle, the file tree
-toggle and the `…` options menu. The tree lists the changed files at the right
+all, the Unified and Split segments, the file tree toggle and the `…` options
+menu. The `Whitespace` submenu offers `Default`, `Trim` and `Ignore`.
+The tree lists the changed files at the right
 of the diff, single-child folders flattened, with the language icon and a
 status letter per file; a click reveals the file in the diff.
 
