@@ -1193,7 +1193,9 @@ show, from the first launch until it is used or dismissed (36 px tall, inset
 13 px Semibold over a field of white dots on solid blue. Below 180 px the
 label shortens to `Star`. The background darkens on hover and returns to
 its original blue on exit. The tooltip names the repository. The link opens it in the
-browser. The 24 px dismiss button has its own hover and click target.
+browser. The 24 px dismiss button fades in when the pointer enters the
+banner and fades out on exit. Its space stays reserved so the label stays
+centered. Both the link and the dismiss button use the default arrow cursor.
 Either action retires the invitation through `~/.paneflow/star-prompt.json`.
 Below the banners, a 36 px footer has a flexible
 fully rounded capsule filter on the left and a 36 px icon-only Settings button on the right. The

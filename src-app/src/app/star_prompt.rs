@@ -111,6 +111,7 @@ impl PaneFlowApp {
             white,
         )
         .debug_selector(|| "sidebar-star-dismiss".into())
+        .cursor_default()
         .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.dismiss_star_prompt(cx);
@@ -132,7 +133,7 @@ impl PaneFlowApp {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor_default()
             .active(|style| style.opacity(0.75))
             .role(gpui::accesskit::Role::Link)
             .aria_label(STAR_PROMPT_LABEL)
@@ -166,7 +167,7 @@ impl PaneFlowApp {
                     squircle_background_fill(ROW_RADIUS, fill.into()),
                     stars,
                     link.into_any_element(),
-                    dismiss.into_any_element(),
+                    dismiss.opacity(hover).into_any_element(),
                 ]);
             });
         Some(banner.into_any_element())
