@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,12 +16,14 @@ use paneflow_plugin::protocol::{
 use paneflow_plugin::{Acknowledgement, Block, CallScope, Context, SnapshotError};
 use serde_json::{Map, Value, json};
 
+use super::failure::Report;
 use super::frame::{ENTER, Frame, LEAVE};
 use super::vm::{Failure, ServerCall, Source, Vm, declared_method};
 use super::widgets::Field;
 
 const DRAW: Duration = Duration::from_millis(250);
 const MAX_TIMEOUTS: u8 = 3;
+const MOST_TIMERS: usize = 1024;
 const REQUEST_WAIT: Duration = Duration::from_secs(11);
 const PACKETS: usize = 64;
 
@@ -196,7 +199,9 @@ impl Drop for Window {
     }
 }
 
+#[derive(Clone)]
 struct Timer {
+    name: String,
     due: Instant,
     repeat: Option<Duration>,
     call: Function,
@@ -230,15 +235,36 @@ struct Prompt {
     field: Field,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Person,
+    Block,
+    Caller,
+    Drawing,
+}
+
+impl Origin {
+    fn of(event: &str) -> Self {
+        match event {
+            "key" | "mouse" | "paste" => Self::Person,
+            _ => Self::Block,
+        }
+    }
+}
+
 struct Actor {
     vm: Vm,
+    creator: String,
+    block: String,
     spec: Table,
     this: Table,
     pending: Rc<RefCell<Pending>>,
     window: Option<Window>,
     context: Context,
-    timeouts: u8,
+    timeouts: BTreeMap<String, u8>,
     faulted: bool,
+    failed: Option<Report>,
+    undrawn: Option<Report>,
     waiting: Option<Thread>,
 }
 
@@ -255,7 +281,7 @@ impl Actor {
             .raw_get(block.creator.as_str())
             .map_err(|error| error.to_string())?;
         let this = vm.lua.create_table().map_err(|error| error.to_string())?;
-        this.set("id", block.block_id)
+        this.set("id", block.block_id.as_str())
             .map_err(|error| error.to_string())?;
         let restored = match &block.dir {
             Some(folder) => {
@@ -289,19 +315,25 @@ impl Actor {
         methods(&vm, &this, &pending, &context).map_err(|error| error.to_string())?;
         let mut actor = Self {
             vm,
+            creator: block.creator,
+            block: block.block_id,
             spec,
             this,
             pending,
             window: None,
             context,
-            timeouts: 0,
+            timeouts: BTreeMap::new(),
             faulted: false,
+            failed: None,
+            undrawn: None,
             waiting: None,
         };
         let starting =
             crate::json::to_lua(&actor.vm.lua, &json!({"restored": block.dir.is_some()}))
                 .map_err(|error| error.to_string())?;
-        let created = actor.callback("create", starting)?;
+        let created = actor.callback("create", starting).inspect_err(|message| {
+            let _ = actor.context.fault(message.clone());
+        })?;
         if block.dir.is_none()
             && let LuaValue::Table(state) = created
         {
@@ -435,26 +467,54 @@ impl Actor {
         self.pending.borrow_mut().prompt = None;
     }
 
-    fn complete<T>(&mut self, result: Result<T, Failure>) -> Result<T, String> {
-        match result {
+    fn complete<T>(
+        &mut self,
+        name: &str,
+        origin: Origin,
+        result: Result<T, Failure>,
+    ) -> Result<T, String> {
+        let failure = match result {
             Ok(value) => {
-                self.timeouts = 0;
-                Ok(value)
+                self.timeouts.remove(name);
+                match origin {
+                    Origin::Person => self.failed = None,
+                    Origin::Drawing => self.undrawn = None,
+                    Origin::Block | Origin::Caller => {}
+                }
+                return Ok(value);
             }
-            Err(error) => {
-                if error.timed_out {
-                    self.timeouts = self.timeouts.saturating_add(1);
-                }
-                if !error.timed_out || self.timeouts >= MAX_TIMEOUTS {
-                    self.faulted = true;
-                    let _ = self.context.fault(error.message.clone());
-                    if let Some(mut window) = self.window.take() {
-                        window.end(Some(error.message.clone()));
-                    }
-                }
-                Err(error.message)
+            Err(failure) => failure,
+        };
+        let message = failure.message.clone();
+        if failure.timed_out {
+            let timeouts = self.timeouts.entry(name.to_owned()).or_default();
+            *timeouts = timeouts.saturating_add(1);
+            self.faulted = *timeouts >= MAX_TIMEOUTS;
+        }
+        let report = Report::new(name, failure);
+        if origin != Origin::Drawing
+            || self
+                .undrawn
+                .as_ref()
+                .is_none_or(|known| known.message != report.message)
+        {
+            report.log(&self.creator, &self.block);
+        }
+        match origin {
+            Origin::Drawing => self.undrawn = Some(report),
+            Origin::Person | Origin::Block => {
+                self.failed = Some(report);
+                self.pending.borrow_mut().redraw = true;
+            }
+            Origin::Caller => {}
+        }
+        if self.faulted {
+            let _ = self.context.fault(message.clone());
+            if let Some(mut window) = self.window.take() {
+                window.end(Some(message.clone()));
             }
         }
+        Err(message)
     }
 
     fn callback(&mut self, name: &str, event: LuaValue) -> Result<LuaValue, String> {
@@ -465,7 +525,7 @@ impl Actor {
                 let result = self
                     .vm
                     .call(name, CALL, || function.call((self.this.clone(), event)));
-                self.complete(result)
+                self.complete(name, Origin::Block, result)
             }
             None => Ok(LuaValue::Nil),
         }
@@ -502,7 +562,7 @@ impl Actor {
             function.call((self.this.clone(), args, caller_value))
         });
         self.vm.set_server_call(None);
-        let payload = self.complete(result)?;
+        let payload = self.complete(name, Origin::Caller, result)?;
         self.changed();
         crate::json::to_json(&self.vm.lua, &payload)
     }
@@ -549,15 +609,8 @@ impl Actor {
                 .or(function)
                 .or_else(|| self.spec.raw_get("key").ok().flatten());
             if let Some(function) = function {
-                let result = self
-                    .vm
-                    .lua
-                    .create_thread(function)
-                    .map_err(|error| Failure {
-                        message: error.to_string(),
-                        timed_out: false,
-                    });
-                if let Ok(thread) = self.complete(result) {
+                let result = self.vm.lua.create_thread(function).map_err(Failure::from);
+                if let Ok(thread) = self.complete(name, Origin::Block, result) {
                     self.resume_key(thread, (self.this.clone(), argument));
                 }
             }
@@ -567,7 +620,7 @@ impl Actor {
             let result = self.vm.call(name, CALL, || {
                 function.call::<()>((self.this.clone(), argument))
             });
-            if self.complete(result).is_ok() {
+            if self.complete(name, Origin::of(name), result).is_ok() {
                 self.changed();
             }
         }
@@ -579,7 +632,7 @@ impl Actor {
         }
         let result = self.vm.call("key", CALL, || thread.resume::<()>(args));
         self.pending.borrow_mut().key_thread = None;
-        if self.complete(result).is_ok() {
+        if self.complete("key", Origin::Person, result).is_ok() {
             if thread.status() == LuaThreadStatus::Resumable
                 && self.pending.borrow().prompt.is_some()
             {
@@ -675,32 +728,43 @@ impl Actor {
 
     fn run_timers(&mut self) {
         let now = Instant::now();
-        let mut timers = std::mem::take(&mut self.pending.borrow_mut().timers);
-        for mut timer in timers.drain(..) {
-            if self.faulted || timer.stopped.get() {
+        let due: Vec<Timer> = {
+            let timers = &mut self.pending.borrow_mut().timers;
+            timers.retain(|timer| !timer.stopped.get());
+            timers
+                .iter()
+                .filter(|timer| timer.due <= now)
+                .cloned()
+                .collect()
+        };
+        for timer in due {
+            if self.faulted {
+                self.pending.borrow_mut().timers.clear();
+                return;
+            }
+            if timer.stopped.get() {
                 continue;
             }
-            if now < timer.due {
-                self.pending.borrow_mut().timers.push(timer);
-                continue;
-            }
-            let result = self.vm.call(
-                if timer.repeat.is_some() {
-                    "every"
-                } else {
-                    "after"
-                },
-                CALL,
-                || timer.call.call::<()>(self.this.clone()),
-            );
-            if self.complete(result).is_ok() {
+            let kind = if timer.repeat.is_some() {
+                "every"
+            } else {
+                "after"
+            };
+            let result = self
+                .vm
+                .call(kind, CALL, || timer.call.call::<()>(self.this.clone()));
+            if self.complete(&timer.name, Origin::Block, result).is_ok() {
                 self.changed();
             }
-            if let Some(after) = timer.repeat
-                && !timer.stopped.get()
-            {
-                timer.due = Instant::now() + after;
-                self.pending.borrow_mut().timers.push(timer);
+            match timer.repeat {
+                Some(after) => {
+                    let mut pending = self.pending.borrow_mut();
+                    let same = |kept: &&mut Timer| Rc::ptr_eq(&kept.stopped, &timer.stopped);
+                    if let Some(kept) = pending.timers.iter_mut().find(same) {
+                        kept.due = Instant::now() + after;
+                    }
+                }
+                None => timer.stopped.set(true),
             }
         }
     }
@@ -713,32 +777,36 @@ impl Actor {
             self.window = None;
             return;
         }
-        let Some(window) = self.window.as_ref() else {
+        let Some(size) = self.window.as_ref().map(|window| window.size) else {
             return;
         };
         if !std::mem::take(&mut self.pending.borrow_mut().redraw) {
             return;
         }
-        let frame = Frame::new(window.size, self.vm.dark.get());
+        let mut frame = Frame::new(size, self.vm.dark.get());
         let result = self
             .spec
             .raw_get::<Option<Function>>("draw")
             .and_then(|draw| {
                 draw.ok_or_else(|| mlua::Error::runtime("the surface does not declare draw"))
             });
-        let rendered = result
-            .map_err(|error| Failure {
-                message: error.to_string(),
-                timed_out: false,
+        let rendered = result.map_err(Failure::from).and_then(|draw| {
+            self.vm.call("draw", DRAW, || {
+                draw.call::<()>((self.this.clone(), frame.clone()))
             })
-            .and_then(|draw| {
-                self.vm.call("draw", DRAW, || {
-                    draw.call::<()>((self.this.clone(), frame.clone()))
-                })
-            });
-        if self.complete(rendered).is_err() {
-            self.pending.borrow_mut().redraw = !self.faulted;
-            return;
+        });
+        let was_stopped = matches!(&rendered, Err(failure) if failure.timed_out);
+        if self.complete("draw", Origin::Drawing, rendered).is_err() {
+            if self.faulted {
+                return;
+            }
+            self.pending.borrow_mut().redraw |= was_stopped;
+        }
+        if let Some(undrawn) = &self.undrawn {
+            frame = Frame::new(size, self.vm.dark.get());
+            frame.report_alone(self.failed.as_ref(), undrawn);
+        } else if let Some(failed) = &self.failed {
+            frame.report_below(failed);
         }
         if let Some(window) = self.window.as_mut() {
             if let Some(prompt) = &self.pending.borrow().prompt {
@@ -840,15 +908,24 @@ fn methods(
         this.set(
             name,
             vm.lua
-                .create_function(move |_, (_, delay, call): (Table, f64, Function)| {
+                .create_function(move |lua, (_, delay, call): (Table, f64, Function)| {
                     if !delay.is_finite() || !(0.001..=86_400.0).contains(&delay) {
                         return Err(mlua::Error::runtime(
                             "a timer needs a positive delay in seconds",
                         ));
                     }
                     let delay = Duration::from_secs_f64(delay);
+                    let timers = &mut pending.borrow_mut().timers;
+                    timers.retain(|timer| !timer.stopped.get());
+                    if timers.len() >= MOST_TIMERS {
+                        return Err(mlua::Error::runtime(format!(
+                            "self:{name}: too many timers: a surface may have at most {MOST_TIMERS} at once"
+                        )));
+                    }
                     let stopped = Rc::new(Cell::new(false));
-                    pending.borrow_mut().timers.push(Timer {
+                    let place = crate::error::location(lua);
+                    timers.push(Timer {
+                        name: format!("timer made at {}", place.trim_end_matches(": ")),
                         due: Instant::now() + delay,
                         repeat: repeat.then_some(delay),
                         call,

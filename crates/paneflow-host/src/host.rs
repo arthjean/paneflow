@@ -19,6 +19,7 @@ use crate::manifest::{
     HostedSessionRuntime, MANIFEST_SCHEMA_VERSION, ManifestError, SessionLaunch, SessionLifecycle,
     SessionManifest, now_ms, read_manifest, write_atomically,
 };
+use crate::pane_folder::FolderThere;
 use crate::persistence::{
     ManifestRevision, PersistError, Persistence, QueueReport, QueuedWrite, SessionPersistence,
     WriteClass,
@@ -269,7 +270,7 @@ impl SessionRecord {
             .manifest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .current_cwd
+            .reported_folder()
             .is_some();
         TerminalSignals {
             size: Some(self.size()),
@@ -1541,6 +1542,7 @@ impl SessionHost {
                     .then(|| self.program_feed(&summary.manifest.session))
                     .flatten()
                     .map(Box::new);
+                let folder = summary.manifest.folder();
                 AgentSnapshotEntry {
                     read_order,
                     terminal,
@@ -1554,10 +1556,10 @@ impl SessionHost {
                     account_env: crate::agent::account_env(&summary.manifest.launch.env),
                     lifecycle: summary.manifest.lifecycle,
                     process: summary.manifest.process,
+                    cwd: Some(folder.into_shown()),
                     on_another_host: summary.manifest.launch.host.is_some(),
                     workspace: summary.manifest.workspace,
                     title: summary.manifest.title,
-                    cwd: Some(summary.manifest.current_cwd.unwrap_or(summary.manifest.cwd)),
                     last_hook: summary.manifest.last_hook,
                     generation_started_at_ms: summary.manifest.generation_started_at_ms,
                     declared_status: summary.manifest.declared_status,
@@ -1982,6 +1984,7 @@ impl SessionHost {
             title: asked.label.clone(),
             ..CreateSession::default()
         };
+        let shown = request.session.clone();
         let mut created = None;
         self.create_with(
             request,
@@ -1991,6 +1994,9 @@ impl SessionHost {
             None,
         )
         .inspect_err(|_| opened.terminal.end())?;
+        if let Some((session, folder)) = shown.zip(opened.terminal.folder()) {
+            self.note_far_folder(&session, folder);
+        }
         Ok(crate::far::FarSession {
             created,
             types_its_command: opened.types_its_command,
@@ -2026,6 +2032,18 @@ impl SessionHost {
                 stream.bytes.end(EndCode::ReconnectRequired);
             }
             Err(_) => stream.bytes.end(EndCode::SurfaceClosed),
+        }
+    }
+
+    pub(crate) fn note_far_folder(&self, session: &SessionId, folder: String) {
+        let held = self
+            .lock_sessions()
+            .get(session)
+            .map(|record| (Arc::clone(&record.manifest), record.durability.clone()));
+        if let Some((manifest, durability)) = held {
+            self.commit(&manifest, &durability, None, WriteClass::Metadata, |held| {
+                held.folder_there = Some(FolderThere::named(folder));
+            });
         }
     }
 
@@ -2145,6 +2163,10 @@ impl SessionHost {
             name: request.title.clone(),
             title: request.title.clone(),
             current_cwd: None,
+            folder_there: far
+                .as_ref()
+                .and_then(|far| far.folder())
+                .map(FolderThere::named),
             last_hook: None,
             hook_revision: 0,
             generation_started_at_ms: Some(created),
@@ -2383,7 +2405,11 @@ impl SessionHost {
         self.restart_session(session, generation, resume, None, None)
     }
 
-    fn launch_to_restart(&self, session: &SessionId, ran: &SessionLaunch) -> SessionLaunch {
+    pub(super) fn launch_to_restart(
+        &self,
+        session: &SessionId,
+        ran: &SessionLaunch,
+    ) -> SessionLaunch {
         if ran.drawn || ran.host.is_some() {
             return SessionLaunch {
                 args: Vec::new(),
@@ -2530,6 +2556,10 @@ impl SessionHost {
             guard.process = None;
             guard.process_session = None;
             guard.current_cwd = None;
+            guard.folder_there = far
+                .as_ref()
+                .and_then(|far| far.folder())
+                .map(FolderThere::named);
             guard.last_hook = None;
             guard.generation_started_at_ms = Some(now_ms());
             guard.declared_status = None;

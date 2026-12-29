@@ -1,6 +1,7 @@
 use super::set_aside::spoil;
 use super::undo::{idle, live_pid, undo, wait_for_end};
 use super::*;
+use crate::remote_surfaces::{Machine, line_that_reports};
 use paneflow_api::methods::config::WORKTREE_REPLY_DEADLINE;
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -224,6 +225,53 @@ fn a_program_of_another_workspace_keeps_the_worktree_until_it_is_no_longer_neede
     bench.close(&bench.link, bench.stays, 0);
     wait_for_end(&bench.link, &session);
     bench.is_removed();
+}
+
+#[test]
+fn a_program_of_another_server_in_a_folder_of_the_same_name_keeps_no_worktree() {
+    let bench = Bench::start();
+    let far = Machine::listening();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moves = line_that_reports(elsewhere.path(), &bench.path);
+    let address = format!("ws://{}", far.address());
+    let known = call(
+        &bench.link,
+        "hosts.put",
+        json!({"host": {"label": "lab", "endpoints": [address]}}),
+    );
+    let made = call(
+        &bench.link,
+        "surface.create",
+        json!({"variant": "terminal.shell", "host": known["host"]["id"],
+            "workspace_id": bench.stays, "detached": true,
+            "options": {"cwd": elsewhere.path()}}),
+    );
+    call(
+        &bench.link,
+        "terminal.input",
+        json!({"session": made["session"], "parts": [{"text": format!("{moves}\r")}]}),
+    );
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let listed = call(&bench.link, "session.list", json!({}));
+        let rows = listed["sessions"].as_array().unwrap();
+        if rows
+            .iter()
+            .any(|row| row["session"] == made["session"] && row["cwd"] == json!(bench.path))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bench.close(&bench.link, bench.feature, 0);
+    let deadline = Instant::now() + WORKTREE_REPLY_DEADLINE;
+    while bench.path.exists() {
+        assert_eq!(bench.recorded(), None, "no other workspace takes it");
+        assert!(Instant::now() < deadline, "the folder is never removed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bench.recorded(), None);
 }
 
 #[test]

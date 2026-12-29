@@ -530,6 +530,65 @@
       "additionalProperties": { "type": "string" },
       "default": {}
     },
+    "server": {
+      "type": "object",
+      "description": "How the Paneflow server of this home can be reached besides its local endpoint. listen, allow_anonymous, allowed_origins and tailnet are read when the server starts.",
+      "additionalProperties": false,
+      "properties": {
+        "listen": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "More addresses to listen on: a loopback TCP address such as tcp://127.0.0.1:7000, which needs allow_anonymous, or a network added by a plugin, such as lab://studio.",
+          "default": []
+        },
+        "allow_anonymous": {
+          "type": "boolean",
+          "description": "Let any program of this computer use the loopback addresses in listen. Default false.",
+          "default": false
+        },
+        "allowed_origins": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Origins whose web pages may use the loopback addresses, such as https://*.example.com.",
+          "default": []
+        },
+        "tailnet": {
+          "type": "object",
+          "description": "Listen on the address of this computer's own Tailscale service.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Default false.",
+              "default": false
+            },
+            "port": {
+              "type": ["integer", "null"],
+              "description": "The port to listen on, required when enabled is true.",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "pairing": {
+          "type": "object",
+          "description": "How paired devices reach this server.",
+          "additionalProperties": false,
+          "properties": {
+            "listen": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Addresses on which paired devices connect directly, such as 192.168.1.20:7443.",
+              "default": []
+            },
+            "relay": {
+              "type": ["string", "null"],
+              "description": "Address of the relay for devices on other networks, such as https://relay.example.com/. Set it with paneflow pair relay ADDRESS, which also checks it. http:// is accepted only for a relay on this computer."
+            }
+          }
+        }
+      }
+    },
     "terminal": {
       "type": ["object", "null"],
       "description": "Terminal-scoped settings.",

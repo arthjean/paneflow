@@ -298,7 +298,12 @@ impl Runtime {
         if revision < DATA_REVISION.max(hello.api_min_revision) {
             return Err(io::Error::other("no shared protocol revision"));
         }
-        plugin.initialize(&hello).map_err(io::Error::other)?;
+        if let Err(reason) = plugin.initialize(&hello) {
+            self.send(PluginFrame::Bye {
+                reason: reason.clone(),
+            })?;
+            return Err(io::Error::other(reason));
+        }
         self.hello = Some(hello);
         self.send(PluginFrame::Welcome(Welcome {
             api_revision: revision,

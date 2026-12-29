@@ -115,12 +115,7 @@ pub struct TerminalFacts {
 impl TerminalFacts {
     fn from_manifest(manifest: &SessionManifest) -> Self {
         Self {
-            cwd: Some(
-                manifest
-                    .current_cwd
-                    .clone()
-                    .unwrap_or_else(|| manifest.cwd.clone()),
-            ),
+            cwd: Some(manifest.folder().into_shown()),
             title: manifest.title.clone(),
             bell_at_ms: None,
             bell_known: false,
@@ -366,7 +361,7 @@ impl SessionEntry {
             unsettled_launch: unsettled_launch(&manifest.lifecycle),
             workspace: manifest.workspace,
             title: manifest.title,
-            cwd: Some(manifest.current_cwd.unwrap_or(manifest.cwd)),
+            cwd: terminal.cwd.clone(),
             lifecycle: manifest.lifecycle,
             process: manifest.process,
             drawn: manifest.launch.drawn,
@@ -1554,6 +1549,7 @@ mod tests {
             name: None,
             title: None,
             current_cwd: None,
+            folder_there: None,
             last_hook,
             hook_revision: 0,
             generation_started_at_ms: Some(LAUNCHED_AT),

@@ -37,6 +37,7 @@ pub mod input_mode;
 mod input_parts;
 mod kept_output;
 pub mod keystroke;
+mod local_folder;
 pub mod machine;
 pub mod maintenance;
 #[cfg(windows)]
@@ -48,6 +49,7 @@ pub mod owner_watch;
 mod paced_input;
 pub mod pairing;
 pub mod pane_facts;
+pub mod pane_folder;
 pub mod peer;
 pub mod persistence;
 pub mod port_watch;

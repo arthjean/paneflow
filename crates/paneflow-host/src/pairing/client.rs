@@ -1,3 +1,4 @@
+use super::obstacle::Obstacle;
 use super::quic::{self, Entrance, Paths, Stream};
 use super::registry;
 use super::relay::{host, http};
@@ -60,20 +61,25 @@ pub(super) enum Unreached {
     Refused,
     Offline,
     Expired,
-    Relay,
+    Relay(Obstacle),
     Silent,
 }
 
 impl From<Unreached> for io::Error {
     fn from(unreached: Unreached) -> Self {
         let (kind, message) = match unreached {
+            Unreached::Relay(obstacle) => {
+                return joining::told(
+                    io::ErrorKind::NotConnected,
+                    format!("Could not reach the relay. {}", obstacle.advice()),
+                );
+            }
             Unreached::Refused | Unreached::Expired => {
                 (io::ErrorKind::PermissionDenied, joining::EXPIRED)
             }
             Unreached::Offline | Unreached::Silent => {
                 (io::ErrorKind::NotConnected, joining::NO_ANSWER)
             }
-            Unreached::Relay => (io::ErrorKind::NotConnected, "Could not reach the relay."),
         };
         joining::told(kind, message)
     }
@@ -84,12 +90,12 @@ async fn look_at(http: &reqwest::Client, space: &str) -> Result<(), Unreached> {
         .get(format!("{space}relay"))
         .send()
         .await
-        .map_err(|_| Unreached::Relay)?;
+        .map_err(|error| Unreached::Relay(Obstacle::of(&error)))?;
     match answer.status().as_u16() {
         400 => Ok(()),
         404 => Err(Unreached::Offline),
         410 => Err(Unreached::Expired),
-        _ => Err(Unreached::Relay),
+        _ => Err(Unreached::Relay(Obstacle::Other)),
     }
 }
 
@@ -106,10 +112,14 @@ pub(super) async fn reach(
     entrance: &Entrance<'_>,
     server: &Hash,
 ) -> Result<(Endpoint, Connection), Unreached> {
-    let http = http(entrance.paths).map_err(|_| Unreached::Relay)?;
+    let http = http(entrance.paths).map_err(|_| Unreached::Relay(Obstacle::Other))?;
     look_at(&http, entrance.space).await?;
-    let target = quic::address(server, entrance.space).map_err(|_| Unreached::Relay)?;
-    let endpoint = entrance.bind().await.map_err(|_| Unreached::Relay)?;
+    let target =
+        quic::address(server, entrance.space).map_err(|_| Unreached::Relay(Obstacle::Other))?;
+    let endpoint = entrance
+        .bind()
+        .await
+        .map_err(|_| Unreached::Relay(Obstacle::Other))?;
     let outcome = tokio::time::timeout(STEP, async {
         tokio::select! {
             connected = endpoint.connect(target, entrance.protocol) => {
@@ -209,11 +219,12 @@ impl Invitation {
         let (endpoint, connection) = quic::runtime()?
             .block_on(reach(&entrance, server))
             .map_err(|unreached| match (unreached, route.relay()) {
-                (Unreached::Relay, Ok(relay)) => joining::told(
+                (Unreached::Relay(obstacle), Ok(relay)) => joining::told(
                     io::ErrorKind::NotConnected,
                     format!(
-                        "Could not reach the relay {}. It may be off, or this computer may be offline.",
-                        host(&relay)
+                        "Could not reach the relay {}. {}",
+                        host(&relay),
+                        obstacle.advice()
                     ),
                 ),
                 (unreached, _) => unreached.into(),

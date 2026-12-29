@@ -2740,6 +2740,76 @@ impl Client {
     }
 }
 
+pub(crate) fn line_that_reports(folder: &Path, reported: &Path) -> String {
+    let address = reported.to_str().unwrap().replace('\\', "/");
+    let report = format!("\x1b]7;file:///{}\x07", address.trim_start_matches('/'));
+    std::fs::write(folder.join("moved"), report).unwrap();
+    let reads = if cfg!(windows) { "type" } else { "cat" };
+    format!("{reads} moved")
+}
+
+#[test]
+fn a_terminal_of_another_server_is_listed_in_its_folder_there() {
+    let (near, far) = (Machine::start(&[]), Machine::listening());
+    let folder = tempfile::tempdir().unwrap();
+    let inside = folder.path().join("inside");
+    let moves = line_that_reports(folder.path(), &inside);
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &far.address(), folder.path());
+    let listed = || near.sessions()[0]["cwd"].clone();
+    assert_eq!(listed(), json!(folder.path()));
+
+    shows(&mut client.follow(&created["session"]), ">");
+    client.type_in(&created["session"], &moves);
+    wait_for("the folder the far shell moved to", || {
+        (listed() == json!(inside)).then_some(())
+    });
+    let shown = client.call("surface.list", json!({}));
+    let shown = shown["surfaces"].as_array().unwrap();
+    assert!(
+        shown.iter().any(|pane| pane["cwd"] == json!(inside)),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_folder_of_another_server_is_never_a_folder_of_this_one() {
+    let (mut near, far) = (Machine::start(&[]), Machine::listening());
+    let folder = tempfile::tempdir().unwrap();
+    let inside = folder.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    let moves = line_that_reports(folder.path(), &inside);
+    let mut client = Client::of(&near);
+    let created = client.open_a_terminal_there(&near, &far.address(), folder.path());
+    let session = created["session"].clone();
+    shows(&mut client.follow(&session), ">");
+    client.type_in(&session, &moves);
+    let listed_there = |near: &Machine| {
+        let rows = near.sessions();
+        rows.iter()
+            .any(|row| row["session"] == session && row["cwd"] == json!(inside))
+            .then_some(())
+    };
+    wait_for("the folder the far shell moved to", || listed_there(&near));
+    let folder_here = |client: &mut Client| {
+        let known = client.call("session.inspect", json!({"session": session}));
+        assert_eq!(known["current_cwd"], Value::Null, "{known}");
+        known["cwd"].clone()
+    };
+    let before = folder_here(&mut client);
+    assert_ne!(before, json!(folder.path()));
+
+    client.call("server.stop", json!({}));
+    drop(client);
+    let child = near.server.child.take().unwrap();
+    assert!(stop_child(near.home.path(), child));
+    near.server = serve(near.home.path(), &server_executable(), &["--restore"]);
+    wait_for("the recovered terminal in its folder there", || {
+        listed_there(&near)
+    });
+    assert_eq!(folder_here(&mut Client::of(&near)), before);
+}
+
 #[test]
 fn a_file_and_a_folder_dropped_here_land_beside_the_shell_of_another_server() {
     let (near, far) = (Machine::start(&[]), Machine::listening());

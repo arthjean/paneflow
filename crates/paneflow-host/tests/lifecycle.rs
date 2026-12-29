@@ -180,7 +180,7 @@ fn confirmed_restart_replaces_the_server_and_restores_every_terminal() {
         let current = restored.iter().find(|r| r.session == row.session).unwrap();
         assert!(current.live);
         assert_eq!(current.generation, row.generation.next());
-        assert_eq!(current.cwd, row.cwd);
+        assert_eq!(current.folder, row.folder);
     }
     let mut successor = std::process::Command::new(host_executable())
         .arg("--home")

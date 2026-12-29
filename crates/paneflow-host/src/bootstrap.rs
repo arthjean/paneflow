@@ -775,8 +775,16 @@ impl<'a> PreviousServer<'a> {
 }
 
 fn request_shutdown(client: &mut HostClient) -> Result<(), String> {
-    match client.shut_down(serde_json::json!({"force": true, "save": true})) {
-        Ok(_) => Ok(()),
+    let asked = client.shut_down(serde_json::json!({"force": true, "save": true}));
+    accepted_shutdown(client, asked.map(drop)).map_err(|error| format!("host.shutdown: {error}"))
+}
+
+fn accepted_shutdown(
+    client: &HostClient,
+    asked: Result<(), HostClientError>,
+) -> Result<(), String> {
+    match asked {
+        Ok(()) => Ok(()),
         Err(error) if error.is_unanswered() => Err(format!(
             "the Paneflow server (process {}) is still stopping after {SHUTDOWN_REPLY_WAIT:?}. It was left running. Wait a moment, then try again",
             client.identity().pid
@@ -785,7 +793,7 @@ fn request_shutdown(client: &mut HostClient) -> Result<(), String> {
             log::info!("paneflow-host: the stopping server closed the connection: {error}");
             Ok(())
         }
-        Err(error) => Err(format!("host.shutdown: {error}")),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -844,7 +852,8 @@ pub fn stop_incompatible_host(
         log::warn!("paneflow-host: the steps of this stop are not reported: {error}");
     }
     let without_its_lock = runs_without_its_lock(home, stopped.pid);
-    let asked = request_shutdown(&mut client);
+    let asked = client.stop_server();
+    let asked = accepted_shutdown(&client, asked);
     drop(stopping);
     asked?;
     drop(client);

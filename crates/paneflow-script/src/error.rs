@@ -45,6 +45,25 @@ fn without_traceback(message: &str) -> &str {
         .map_or(message, |(head, _)| head)
 }
 
+pub fn trace(error: &mlua::Error) -> Vec<String> {
+    let raised = match error {
+        mlua::Error::RuntimeError(message) => message.split_once("\nstack traceback:"),
+        mlua::Error::CallbackError { traceback, .. } => Some(("", traceback.as_str())),
+        mlua::Error::WithContext { cause, .. } | mlua::Error::BadArgument { cause, .. } => {
+            return trace(cause);
+        }
+        _ => None,
+    };
+    raised.map_or_else(Vec::new, |(_, frames)| {
+        frames
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && *line != "stack traceback:")
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
 pub fn describe(error: &mlua::Error) -> String {
     match error {
         mlua::Error::SyntaxError { message, .. } => message.clone(),

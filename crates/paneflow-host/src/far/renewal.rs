@@ -44,6 +44,7 @@ impl From<SavedWorkspace> for OwnWorkspace {
 
 pub(super) struct Place {
     remote: Remote,
+    folder: Option<String>,
     renewed_at: Option<Instant>,
 }
 
@@ -51,6 +52,7 @@ impl Place {
     pub(super) fn at(remote: Remote) -> Self {
         Self {
             remote,
+            folder: None,
             renewed_at: None,
         }
     }
@@ -409,6 +411,19 @@ impl Far {
         Ok(true)
     }
 
+    pub(crate) fn folder(&self) -> Option<String> {
+        lock(&self.place).folder.clone()
+    }
+
+    pub(super) fn moved_to(&self, folder: &str) -> bool {
+        let known = &mut lock(&self.place).folder;
+        let moved = known.as_deref() != Some(folder);
+        if moved {
+            *known = Some(folder.to_owned());
+        }
+        moved
+    }
+
     fn moves_to(&self, lost: &Remote, renewed: Remote) {
         {
             let mut attached = lock(&self.machine.terminals);
@@ -418,6 +433,7 @@ impl Far {
         }
         *lock(&self.place) = Place {
             remote: renewed.clone(),
+            folder: None,
             renewed_at: Some(Instant::now()),
         };
         if let Some(surface) = lost.surface {

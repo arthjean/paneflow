@@ -46,6 +46,15 @@ fn start_from(home: &Path, executable: &Path) -> Server {
 }
 
 pub(crate) fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
+    serve_logging_to(home, executable, flags, Stdio::null())
+}
+
+pub(crate) fn serve_logging_to(
+    home: &Path,
+    executable: &Path,
+    flags: &[&str],
+    log: Stdio,
+) -> Server {
     let child = Command::new(executable)
         .arg("--home")
         .arg(home)
@@ -53,7 +62,7 @@ pub(crate) fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
         .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .expect("the server starts");
     Server {
@@ -363,7 +372,7 @@ fn a_confirmed_restart_restores_both_workspaces() {
         let row = window.inspect(&prior.session).unwrap();
         assert!(row.live);
         assert_eq!(row.manifest.generation, prior.generation.next());
-        assert_eq!(row.manifest.cwd, prior.cwd);
+        assert_eq!(Some(row.manifest.cwd.as_str()), prior.folder.here());
     }
     let mut link = control(home);
     let views = link.call("workspace.list", json!({})).unwrap();

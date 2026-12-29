@@ -1,4 +1,5 @@
 use super::*;
+use crate::pane_folder::PaneFolder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -527,7 +528,8 @@ pub struct SessionRow {
     pub workspace: Option<WorkspaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    pub cwd: String,
+    #[serde(flatten)]
+    pub folder: PaneFolder,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub shell: String,
@@ -547,6 +549,7 @@ pub struct SessionRow {
 impl SessionRow {
     pub(super) fn of(summary: SessionSummary, owner: &HostInstanceToken) -> Self {
         let reconnection = summary.reconnection(owner);
+        let folder = summary.manifest.folder();
         let SessionSummary {
             manifest,
             live,
@@ -558,7 +561,7 @@ impl SessionRow {
             generation: manifest.generation,
             workspace: manifest.workspace,
             title: manifest.title,
-            cwd: manifest.current_cwd.unwrap_or(manifest.cwd),
+            folder,
             agent: manifest.last_hook.map(|hook| hook.tool),
             shell: manifest.launch.shell,
             pid: manifest.process.map(|process| process.pid),

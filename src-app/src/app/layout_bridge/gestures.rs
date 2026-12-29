@@ -122,16 +122,24 @@ impl PaneFlowApp {
         launch: SurfaceLaunch,
         cx: &mut Context<Self>,
     ) -> paneflow_layout::NewPane {
+        let beside = source
+            .filter(|_| launch.cwd.is_none())
+            .and_then(|source| super::shown_from_another_host(source, cx));
         let source_cwd = launch.cwd.or_else(|| {
             source?
                 .read(cx)
                 .active_terminal_opt()
                 .and_then(|tv| tv.read(cx).terminal.cwd_now())
         });
-        let spawn = self.new_terminal_cwd(source_cwd);
+        let mut spawn = self.new_terminal_cwd(source_cwd);
+        let beside = beside.filter(|_| spawn.confine_to.is_none());
+        if beside.is_some() {
+            spawn.cwd = dirs::home_dir();
+        }
         let start = crate::terminal::view::SurfaceStart {
             env: launch.env,
             shell: launch.shell,
+            beside,
             ..Default::default()
         };
         self.layout.reserve_pane(

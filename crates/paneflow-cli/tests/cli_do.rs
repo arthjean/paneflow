@@ -439,6 +439,28 @@ fn config_check_prints_problems_with_their_line_and_exits_1_on_an_error() {
     .unwrap();
     let output = paneflow(home.path(), &["config", "check", config.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    let program = std::env::current_exe().unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "paneflow.plugin{{ name = 'kept', command = {{{program:?}}} }}\npaneflow.plugin{{ name = 'left', command = {{'relative'}} }}"
+        ),
+    )
+    .unwrap();
+    let output = paneflow(home.path(), &["config", "check", config.to_str().unwrap()]);
+    let found = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{found}");
+    assert!(found.contains("\nplugins: 1\n  kept: "), "{found}");
+    assert!(
+        found
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("init.lua:2: warning:"),
+        "{found}"
+    );
+    assert!(!found.contains(": ok"), "{found}");
     assert!(!paneflow_home::serve_dir_in(home.path()).exists());
 }
 

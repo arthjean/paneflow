@@ -65,6 +65,21 @@ impl PaneFlowApp {
         }
     }
 
+    fn new_surface_place(
+        &self,
+        pane: &Entity<PaneGroup>,
+        ws_id: u64,
+        cx: &Context<Self>,
+    ) -> (
+        Option<std::path::PathBuf>,
+        Option<paneflow_config::schema::SessionId>,
+    ) {
+        match crate::app::layout_bridge::shown_from_another_host(pane, cx) {
+            Some(session) => (dirs::home_dir(), Some(session)),
+            None => (self.new_surface_cwd(pane, ws_id, cx), None),
+        }
+    }
+
     pub(crate) fn new_surface_cwd(
         &self,
         pane: &Entity<PaneGroup>,
@@ -159,15 +174,22 @@ impl PaneFlowApp {
                     );
                     return;
                 }
-                let cwd = self.new_surface_cwd(&pane, ws_id, cx);
+                let (cwd, beside) = self.new_surface_place(&pane, ws_id, cx);
                 let added = self.add_surface_through_model(
                     &pane,
                     None,
                     Box::new(move |_, ws_id, cx| {
-                        crate::app::layout_bridge::subscribed_terminal(
-                            cx.new(|cx| TerminalView::with_cwd(ws_id, cwd, None, cx)),
-                            cx,
-                        )
+                        let start = crate::terminal::view::SurfaceStart {
+                            beside,
+                            ..Default::default()
+                        };
+                        let profile = paneflow_config::schema::TerminalSurfaceProfile::Normal;
+                        let view = cx.new(|cx| {
+                            TerminalView::with_cwd_env_and_profile(
+                                ws_id, cwd, None, start, profile, cx,
+                            )
+                        });
+                        crate::app::layout_bridge::subscribed_terminal(view, cx)
                     }),
                     cx,
                 );
@@ -225,7 +247,7 @@ impl PaneFlowApp {
                         return;
                     }
                 };
-                let cwd = self.new_surface_cwd(&pane, ws_id, cx);
+                let (cwd, beside) = self.new_surface_place(&pane, ws_id, cx);
                 let added = self.add_surface_through_model(
                     &pane,
                     shell.clone(),
@@ -233,6 +255,7 @@ impl PaneFlowApp {
                         let start = crate::terminal::view::SurfaceStart {
                             env,
                             shell,
+                            beside,
                             ..Default::default()
                         };
                         let view = cx.new(|cx| {

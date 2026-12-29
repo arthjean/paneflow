@@ -10,7 +10,9 @@ use paneflow_wire::client::{Control, Opened, hello};
 use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use serde_json::{Value, json};
 
-use crate::one_server::{PATIENCE, host_identity, serve, server_executable, stop_server};
+use crate::one_server::{
+    PATIENCE, Server, host_identity, serve, serve_logging_to, server_executable, stop_server,
+};
 
 const LIST: &str = include_str!("../../paneflow-script/examples/surface_list.lua");
 
@@ -60,6 +62,37 @@ fn shown(client: &mut Control, session: &str, wanted: &str) {
             .as_str()
             .filter(|text| text.contains(wanted))
             .map(str::to_string)
+    });
+}
+
+fn text(client: &mut Control, session: &str) -> String {
+    call(client, "surface.read", json!({"session": session}))["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn press(client: &mut Control, session: &str, key: &str) {
+    let sent = call(
+        client,
+        "surface.send_keystroke",
+        json!({"session": session, "keystroke": key}),
+    );
+    assert_eq!(sent["sent"], true);
+}
+
+fn serve_with_a_log(home: &Path) -> Server {
+    let log = std::fs::File::create(home.join("log.txt")).unwrap();
+    serve_logging_to(home, &server_executable(), &[], log.into())
+}
+
+fn logged(home: &Path, wanted: &str) {
+    until(wanted, || {
+        std::fs::read_to_string(home.join("log.txt"))
+            .ok()?
+            .lines()
+            .find(|line| line.contains(wanted))
+            .map(str::to_owned)
     });
 }
 
@@ -2232,19 +2265,23 @@ fn a_lua_surface_draws_takes_input_reloads_and_retains_its_state() {
         json!({"session": session_id}),
     )["generation"]
         .clone();
-    let pressed = call(
-        &mut client,
-        "surface.event",
-        json!({
-            "workspace_id": workspace, "surface_id": surface,
-            "attachment": {"session": session_id, "generation": generation},
-            "event": {"type": "mouse", "payload": {
-                "action": "press", "button": "left", "x_px": 15, "y_px": 70, "mods": ""
-            }}
-        }),
-    );
-    assert_eq!(pressed["sent"], true);
+    for row in [0, 12, 3] {
+        let pressed = call(
+            &mut client,
+            "surface.event",
+            json!({
+                "workspace_id": workspace, "surface_id": surface,
+                "attachment": {"session": session_id, "generation": generation},
+                "event": {"type": "mouse", "payload": {
+                    "action": "press", "button": "left", "x_px": 15, "y_px": row * 20 + 10,
+                    "mods": ""
+                }}
+            }),
+        );
+        assert_eq!(pressed["sent"], true, "row {row}");
+    }
     shown(&mut client, &session_id, "> Linus");
+    assert!(!text(&mut client, &session_id).contains("failed"));
 
     std::fs::write(&module, "paneflow.surface_type {").unwrap();
     until("the rejected update", || {
@@ -2308,6 +2345,96 @@ fn a_lua_surface_whose_drawing_failed_is_drawn_again_by_the_corrected_module() {
 }
 
 #[test]
+fn a_lua_callback_that_fails_is_shown_in_its_surface_which_goes_on() {
+    const SHAKY: &str = r#"
+paneflow.surface_type {
+  name = "shaky",
+  create = function(self) self.state.count = 0 end,
+  key = function(self, event)
+    if event.key == "x" then error("a wrong turn") end
+    if event.key == "d" then self.cache.lost = true end
+    if event.key == "f" then self.cache.lost = false end
+    self.state.count = self.state.count + 1
+  end,
+  draw = function(self, frame)
+    if self.cache.lost then error("a lost drawing") end
+    frame:print(1, 1, "Count " .. self.state.count)
+  end,
+}
+"#;
+    let (home, _module) = setup(SHAKY);
+    let server = serve_with_a_log(home.path());
+    let mut client = connect(home.path());
+    until("the Lua plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "shaky.plain");
+    let session_id = session(&mut client, surface);
+    shown(&mut client, &session_id, "Count 0");
+
+    press(&mut client, &session_id, "x");
+    shown(&mut client, &session_id, "key failed");
+    let screen = text(&mut client, &session_id);
+    assert!(screen.contains("Count 0"), "{screen}");
+    assert!(screen.contains("list.lua:6: a wrong turn"), "{screen}");
+    logged(home.path(), "key failed: ");
+    logged(home.path(), "list.lua:6: a wrong turn");
+
+    press(&mut client, &session_id, "a");
+    shown(&mut client, &session_id, "Count 1");
+    until("the surface without its failure", || {
+        (!text(&mut client, &session_id).contains("failed")).then_some(())
+    });
+
+    press(&mut client, &session_id, "d");
+    shown(&mut client, &session_id, "draw failed");
+    shown(&mut client, &session_id, "a lost drawing");
+    press(&mut client, &session_id, "f");
+    shown(&mut client, &session_id, "Count 3");
+    client.close();
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_file_that_fails_to_load_says_why_in_the_status_and_the_log() {
+    let (home, module) = setup("local missing = nil\nmissing.name = 1\n");
+    let server = serve_with_a_log(home.path());
+    let mut client = connect(home.path());
+    let refused = until("the refusal", || {
+        let error = list_plugin(&mut client)["last_error"].clone();
+        error.is_object().then_some(error)
+    });
+    assert_eq!(refused["message"], "The plugin refused to start.");
+    let said = refused["plugin_message"].as_str().unwrap();
+    assert!(said.contains("list.lua:2: "), "{said}");
+    assert!(said.contains("missing"), "{said}");
+    assert!(!said.contains("traceback"), "{said}");
+    logged(home.path(), "list.lua:2: ");
+
+    std::fs::write(&module, LIST).unwrap();
+    until("the corrected plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    client.close();
+    stop_server(server);
+}
+
+fn surface_failure(client: &mut Control, workspace: u64, surface: u64) -> Option<Value> {
+    let view = call(client, "workspace.view", json!({"workspace_id": workspace}));
+    view["tabs"]
+        .as_array()?
+        .iter()
+        .filter_map(|tab| tab["panes"].as_array())
+        .flatten()
+        .map(|pane| &pane["surface"])
+        .filter(|pane| pane["surface_id"] == surface)
+        .map(|pane| &pane["availability"])
+        .find(|availability| availability["reason"] == "plugin_block_failed")
+        .cloned()
+}
+
+#[test]
 fn lua_drawing_deadlines_stop_only_the_affected_surfaces() {
     let source = format!(
         "{LIST}\n{}",
@@ -2331,21 +2458,7 @@ paneflow.surface_type {name = "protected_deadline", draw = function() pcall(no_r
     for kind in ["direct_deadline.plain", "protected_deadline.plain"] {
         let surface = create(&mut client, terminal, kind);
         let availability = until("the Lua surface deadline in the workspace view", || {
-            let view = call(
-                &mut client,
-                "workspace.view",
-                json!({"workspace_id": workspace}),
-            );
-            view["tabs"]
-                .as_array()?
-                .iter()
-                .filter_map(|tab| tab["panes"].as_array())
-                .flatten()
-                .map(|pane| &pane["surface"])
-                .filter(|pane| pane["surface_id"] == surface)
-                .map(|pane| &pane["availability"])
-                .find(|availability| availability["reason"] == "plugin_block_failed")
-                .cloned()
+            surface_failure(&mut client, workspace, surface)
         });
         let message = availability["message"].as_str().unwrap();
         let (_, source_line) = message.split_once("list.lua:").expect(message);
@@ -2358,6 +2471,87 @@ paneflow.surface_type {name = "protected_deadline", draw = function() pcall(no_r
         );
         assert_eq!(list_plugin(&mut client)["pid"], pid);
         shown(&mut client, &healthy_session, "> Ada");
+    }
+    client.close();
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_timer_that_never_returns_stops_its_surface_beside_one_that_works() {
+    const TIMERS: &str = r#"
+paneflow.surface_type {
+  name = "clock",
+  create = function(self)
+    self:every(0.01, function() end)
+    self:every(0.02, function()
+      while true do end
+    end)
+  end,
+  draw = function(self, frame) frame:print(1, 1, "Clock") end,
+}
+"#;
+    let (home, _module) = setup(TIMERS);
+    let server = serve_with_a_log(home.path());
+    let mut client = connect(home.path());
+    until("the Lua plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (workspace, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "clock.plain");
+    let stopped = until("the stopped surface in the workspace view", || {
+        surface_failure(&mut client, workspace, surface)
+    });
+    let message = stopped["message"].as_str().unwrap();
+    assert!(message.contains("list.lua:7: "), "{message}");
+    logged(home.path(), ": timer made at ");
+    logged(home.path(), "list.lua:6 was stopped: ");
+    client.close();
+    stop_server(server);
+}
+
+#[test]
+fn a_lua_surface_holds_1024_timers_and_the_next_one_is_refused() {
+    const TIMERS: &str = r#"
+local function nothing() end
+local function refusal(call)
+  local made, said = pcall(call)
+  return made and "made" or tostring(said):match("self:[^\n]*")
+end
+paneflow.surface_type {
+  name = "clock",
+  create = function(self)
+    local first = self:after(3600, nothing)
+    for _ = 1, 1022 do self:after(3600, nothing) end
+    self:after(0.01, function()
+      self.cache.within = refusal(function() self:after(3600, nothing) end)
+      self:redraw()
+    end)
+    self.cache.full = refusal(function() self:every(3600, nothing) end)
+    first:stop()
+    self.cache.freed = refusal(function() self:every(3600, nothing) end)
+  end,
+  draw = function(self, frame)
+    frame:print(1, 1, self.cache.full)
+    frame:print(1, 2, "freed: " .. self.cache.freed)
+    frame:print(1, 3, "within: " .. (self.cache.within or ""))
+  end,
+}
+"#;
+    let (home, _module) = setup(TIMERS);
+    let server = serve(home.path(), &server_executable(), &[]);
+    let mut client = connect(home.path());
+    until("the Lua plugin", || {
+        list_plugin(&mut client)["pid"].as_u64()
+    });
+    let (_, terminal) = workspace(&mut client, home.path());
+    let surface = create(&mut client, terminal, "clock.plain");
+    let session_id = session(&mut client, surface);
+    for text in [
+        "self:every: too many timers: a surface may have at most 1024 at once",
+        "freed: made",
+        "within: self:after: too many timers",
+    ] {
+        shown(&mut client, &session_id, text);
     }
     client.close();
     stop_server(server);

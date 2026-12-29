@@ -173,6 +173,61 @@ struct CallScope {
     departure: Option<Arc<Departure>>,
 }
 
+#[derive(Debug)]
+pub(super) enum StartFailure {
+    Refused(Option<String>),
+    OtherRevision(String),
+    Missing(String),
+    NotRun(String),
+    Other(String),
+}
+
+impl StartFailure {
+    pub fn summary(&self) -> &'static str {
+        match self {
+            Self::Refused(_) => "The plugin refused to start.",
+            Self::OtherRevision(_) => {
+                "The plugin asked for an API revision that this server does not support, so the plugin and Paneflow are probably different versions."
+            }
+            Self::Missing(_) => "The plugin's program could not be started, because it is missing.",
+            Self::NotRun(_) => "The plugin's program could not be started.",
+            Self::Other(_) => "The plugin could not start.",
+        }
+    }
+
+    pub fn said(self) -> Option<String> {
+        match self {
+            Self::Refused(said) => said,
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(Some(said)) => write!(formatter, "the plugin refused to start: {said}"),
+            Self::Refused(None) => formatter.write_str("the plugin refused to start"),
+            Self::OtherRevision(detail)
+            | Self::Missing(detail)
+            | Self::NotRun(detail)
+            | Self::Other(detail) => formatter.write_str(detail),
+        }
+    }
+}
+
+impl From<String> for StartFailure {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for StartFailure {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.to_owned())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Failure {
     pub message: String,
@@ -257,7 +312,7 @@ impl Connection {
         scratch: tempfile::TempDir,
         declaration: &Declaration,
         starting: impl FnOnce(&Arc<Self>) -> Result<(), String>,
-    ) -> Result<(Arc<Self>, Welcome), String> {
+    ) -> Result<(Arc<Self>, Welcome), StartFailure> {
         let data = Data::listen().map_err(|error| error.to_string())?;
         hello.data_endpoint = Some(data.address());
         let PipedSession {
@@ -310,16 +365,20 @@ impl Connection {
         let frame = welcome
             .recv_timeout(START_TIMEOUT)
             .map_err(|_| "the plugin did not answer hello".to_string())??;
+        if frame["type"] == "bye" {
+            let said = frame["reason"].as_str().and_then(super::plugin_text);
+            return Err(StartFailure::Refused(said));
+        }
         if frame["type"] != "welcome" {
             return Err("the plugin's first message must be welcome".into());
         }
         let welcome: Welcome = serde_json::from_value(frame)
             .map_err(|_| "the plugin sent an invalid welcome".to_string())?;
         if !(API_MIN..=API_MAX).contains(&welcome.api_revision) {
-            return Err(format!(
+            return Err(StartFailure::OtherRevision(format!(
                 "the plugin chose API revision {}, outside the server's range {API_MIN} through {API_MAX}",
                 welcome.api_revision
-            ));
+            )));
         }
         link.revision.store(welcome.api_revision, Ordering::Release);
         Ok((link, welcome))

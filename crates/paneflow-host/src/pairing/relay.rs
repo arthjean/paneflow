@@ -1,5 +1,6 @@
 use super::clock::Deadline;
 use super::front::Front;
+use super::obstacle::Obstacle;
 use super::quic::{self, Entrance, Paths, Standing, Stream};
 use super::{Hash, Message, STEP, Token};
 use iroh::endpoint::{Connection, Incoming};
@@ -347,8 +348,11 @@ impl Link {
             Ok::<_, serde_json::Error>(self.key.sign(message).to_bytes().to_vec())
         })
         .map_err(|_| "Could not sign for the relay.".to_owned())?;
-        let unreachable = |_| {
-            format!("Could not reach the relay {relay}. Check its address, and that it is running.")
+        let unreachable = |error| {
+            format!(
+                "Could not reach the relay {relay}. {}",
+                Obstacle::of(&error).advice()
+            )
         };
         let mut response = self
             .http

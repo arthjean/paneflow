@@ -1,5 +1,6 @@
 use super::STEP;
 use super::client::{Credentials, Entry, Unreached, reach};
+use super::obstacle::Obstacle;
 use super::quic::{self, Entrance, Paths, Stream};
 use crate::server::network::Network;
 use iroh::Endpoint;
@@ -324,7 +325,8 @@ impl Pool {
             paths: &self.paths,
             takes_calls: false,
         };
-        let runtime = quic::runtime().map_err(|_| explain(Unreached::Relay, entry))?;
+        let runtime =
+            quic::runtime().map_err(|_| explain(Unreached::Relay(Obstacle::Other), entry))?;
         let (endpoint, connection) = runtime
             .block_on(reach(&entrance, server))
             .map_err(|unreached| explain(unreached, entry))?;
@@ -361,9 +363,9 @@ fn explain(unreached: Unreached, entry: &Entry) -> ApiError {
     let name = entry.name();
     match unreached {
         Unreached::Refused | Unreached::Expired => refused_unpaired_device(),
-        Unreached::Relay => ApiError::new(
+        Unreached::Relay(obstacle) => ApiError::new(
             ErrorCode::Internal,
-            format!("Could not reach the relay of {name}."),
+            format!("Could not reach the relay of {name}. {}", obstacle.advice()),
         )
         .with_status(502),
         Unreached::Offline | Unreached::Silent => ApiError::new(

@@ -4,7 +4,7 @@ use mlua::{Function, Table, UserData, UserDataFields, UserDataMethods, Value};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{Frame, Style, coordinate};
+use super::{Frame, Style};
 
 #[derive(Clone)]
 struct Row {
@@ -273,12 +273,14 @@ impl UserData for List {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("at", |_, list, y: u16| {
-            let Some(row) = coordinate(y)?.checked_sub(list.header) else {
-                return Ok(None);
-            };
-            let index = list.top + row as usize;
-            Ok((row < list.height && index <= list.count).then_some(index))
+        methods.add_method("at", |_, list, y: i64| {
+            let row = y
+                .checked_sub(1 + i64::from(list.header))
+                .and_then(|row| u16::try_from(row).ok())
+                .filter(|row| *row < list.height);
+            Ok(row
+                .map(|row| list.top + usize::from(row))
+                .filter(|index| *index <= list.count))
         });
         methods.add_method_mut("move", |_, list, difference: isize| {
             let selected = list

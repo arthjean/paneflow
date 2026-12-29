@@ -42,6 +42,27 @@ impl Source {
 pub(super) struct Failure {
     pub message: String,
     pub timed_out: bool,
+    pub trace: Vec<String>,
+}
+
+impl Failure {
+    fn late(message: String) -> Self {
+        Self {
+            message,
+            timed_out: true,
+            trace: Vec::new(),
+        }
+    }
+}
+
+impl From<mlua::Error> for Failure {
+    fn from(error: mlua::Error) -> Self {
+        Self {
+            message: crate::error::describe(&error),
+            timed_out: false,
+            trace: crate::error::trace(&error),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -360,24 +381,15 @@ impl Vm {
         let _ = self.watchdog.send(None);
         self.active.set(None);
         if let Some(message) = error.borrow_mut().take() {
-            return Err(Failure {
-                message,
-                timed_out: true,
-            });
+            return Err(Failure::late(message));
         }
         if start.elapsed() >= limit {
-            return Err(Failure {
-                message: format!(
-                    "{}:1: callback exceeded its deadline",
-                    self.source.file.display()
-                ),
-                timed_out: true,
-            });
+            return Err(Failure::late(format!(
+                "{}:1: callback exceeded its deadline",
+                self.source.file.display()
+            )));
         }
-        result.map_err(|error| Failure {
-            message: display(error),
-            timed_out: false,
-        })
+        result.map_err(Failure::from)
     }
 }
 

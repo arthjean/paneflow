@@ -417,7 +417,7 @@ fn live_programs(core: &crate::core::Core) -> Result<Vec<(SessionId, String)>, S
     Ok(rows
         .into_iter()
         .filter(|row| row.live)
-        .map(|row| (row.session, row.cwd))
+        .filter_map(|row| Some((row.session, row.folder.here()?.to_owned())))
         .collect())
 }
 

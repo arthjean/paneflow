@@ -237,6 +237,7 @@ impl Bench {
             cell: None,
             resume: None,
             surface: None,
+            beside: None,
         }
     }
 

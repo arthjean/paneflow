@@ -555,12 +555,13 @@ fn owner_name(record: &Record, program: &str) -> String {
 }
 
 pub(super) fn restart_cwd(prior: &SessionManifest) -> PathBuf {
-    let resumed = prior
-        .current_cwd
-        .as_deref()
-        .filter(|cwd| std::path::Path::new(cwd).is_dir())
-        .unwrap_or(prior.cwd.as_str());
-    super::resolve_cwd(Some(resumed))
+    let current = prior.folder_here();
+    let resumed = if std::path::Path::new(&current).is_dir() {
+        current
+    } else {
+        prior.cwd.clone()
+    };
+    super::resolve_cwd(Some(&resumed))
 }
 
 fn is_paneflow_helper(executable: &Fact<String>, helper_dir: Option<&str>) -> bool {
@@ -619,6 +620,33 @@ impl SessionHost {
         };
         crate::resume_launch::may_reopen_as_another_shell(shell, args)
             || self.shell_delivery(&view, &manifest.session).is_some()
+    }
+
+    pub(super) fn stops_its_restoration(
+        &self,
+        manifest: &SessionManifest,
+        candidate: &ResumeCandidate,
+    ) -> bool {
+        let opens_in_another_shell = || {
+            let SessionLaunch {
+                shell, args, env, ..
+            } = self.launch_to_restart(&manifest.session, &manifest.launch);
+            let view = ShellView {
+                shell: &shell,
+                args: &args,
+                env: &env,
+            };
+            let shell_takes_it = self.shell_delivery(&view, &manifest.session).is_some();
+            manifest
+                .program_resume
+                .get(candidate.record)
+                .is_some_and(|record| record_block(shell_takes_it, record).is_none())
+        };
+        match candidate.blocked {
+            None => false,
+            Some(ResumeRefusal::ShellUnsupported) => !opens_in_another_shell(),
+            Some(_) => true,
+        }
     }
 
     pub(super) fn plan_resume(

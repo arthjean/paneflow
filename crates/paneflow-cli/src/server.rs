@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::host::ServerPluginStatus;
 use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
 use paneflow_api::methods::server::SERVER_STOP;
 use paneflow_api::surface_numbers::{
@@ -179,6 +180,14 @@ fn summary(status: &Value) -> String {
             text(&listener["admission"])
         ));
     }
+    lines.extend(
+        status["plugins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|plugin| serde_json::from_value(plugin.clone()).ok())
+            .flat_map(|plugin| plugin_lines(&plugin)),
+    );
     if let Some(service) = status["service"]["summary"].as_str() {
         lines.push(format!("service: {service}"));
     }
@@ -190,6 +199,52 @@ fn summary(status: &Value) -> String {
         lines.push(format!("layout: the last change was not saved: {cause}"));
     }
     lines.join("\n")
+}
+
+fn plugin_lines(plugin: &ServerPluginStatus) -> Vec<String> {
+    let mut state = match &plugin.availability {
+        None => "running".to_owned(),
+        Some(availability) => availability.explanation().to_owned(),
+    };
+    if let Some(at) = plugin
+        .availability
+        .as_ref()
+        .and_then(|availability| availability.retry_at.as_ref())
+    {
+        state = format!("{state} It starts again at {at}.");
+    }
+    let details: Vec<_> = [
+        plugin.pid.map(|pid| format!("pid {pid}")),
+        plugin
+            .version
+            .as_ref()
+            .map(|version| format!("version {version}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !details.is_empty() {
+        state = format!("{state} ({})", details.join(", "));
+    }
+    let mut lines = vec![format!("plugin: {}: {state}", plugin.name)];
+    if !plugin.creators.is_empty() {
+        lines.push(format!("  creators: {}", plugin.creators.join(", ")));
+    }
+    if plugin.restarts > 0 {
+        lines.push(format!("  restarts: {}", plugin.restarts));
+    }
+    if plugin.update_pending {
+        lines.push("  update: a new version runs after the next restart".into());
+    }
+    if let Some(error) = &plugin.last_error {
+        let said = error
+            .plugin_message
+            .as_ref()
+            .map(|said| format!(" (the plugin said: \"{said}\")"))
+            .unwrap_or_default();
+        lines.push(format!("  last error: {}{said}", error.message));
+    }
+    lines
 }
 
 pub(super) fn only_the_local_server() -> Result<(PathBuf, PathBuf), CliError> {
@@ -1123,6 +1178,31 @@ mod tests {
             assert!(prompt.contains("ends everything"));
             assert!(prompt.contains("Only programs that report Program Resume"));
         }
+    }
+
+    #[test]
+    fn the_status_shows_each_plugin_and_what_it_said_when_it_failed() {
+        let shown = summary(&json!({
+            "version": "1.0.0", "pid": 7, "started_at": "now", "session_count": 0,
+            "plugins": [
+                {"name": "shop", "pid": 12, "version": "2", "restarts": 1, "creators": ["cart", "till"],
+                 "update_pending": true},
+                {"name": "list",
+                 "availability": {"state": "unavailable", "reason": "plugin_failed",
+                                  "message": "The plugin could not start."},
+                 "last_error": {"message": "The plugin refused to start.",
+                                "plugin_message": "list.lua:2: a missing name", "at": "now"}},
+            ],
+        }));
+        assert!(
+            shown.ends_with(
+                "\nplugin: shop: running (pid 12, version 2)\n  creators: cart, till\n  \
+                 restarts: 1\n  update: a new version runs after the next restart\n\
+                 plugin: list: The plugin could not start.\n  last error: The plugin refused to start. \
+                 (the plugin said: \"list.lua:2: a missing name\")"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]

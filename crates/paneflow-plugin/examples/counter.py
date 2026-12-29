@@ -170,8 +170,6 @@ for line in sys.stdin:
                              "owner_changed", "block_closed"):
             with notices.open("a", encoding="utf-8") as log:
                 print(json.dumps(event), file=log)
-        if event["type"] == "mouse" and event["payload"]["action"] == "press":
-            increment(blocks[frame["block_id"]])
         send({"type": "ack", "block_id": frame["block_id"], "seq": frame["seq"]})
         continue
     if kind in ("ack", "cancel"):

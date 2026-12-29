@@ -8,14 +8,22 @@ use paneflow_plugin::protocol::TerminalSize;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::failure::Report;
+
 mod list;
 
 pub(super) const ENTER: &[u8] = b"\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h";
 pub(super) const LEAVE: &[u8] = b"\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ink {
+    Rgb([u8; 3]),
+    Red,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Style {
-    foreground: Option<[u8; 3]>,
+    foreground: Option<Ink>,
     background: Option<[u8; 3]>,
     modes: [Option<bool>; 5],
     underline: Option<u8>,
@@ -80,7 +88,7 @@ impl Style {
             .raw_get::<Option<String>>("link")?
             .filter(|url| !url.chars().any(char::is_control));
         Ok(Self {
-            foreground: color(table.raw_get("fg")?, dark)?,
+            foreground: color(table.raw_get("fg")?, dark)?.map(Ink::Rgb),
             background: color(table.raw_get("bg")?, dark)?,
             modes,
             underline,
@@ -112,12 +120,33 @@ impl Style {
         if let Some(link) = &self.link {
             let _ = write!(output, "\x1b]8;;{link}\x1b\\");
         }
-        for (color, mode) in [(self.foreground, 38), (self.background, 48)] {
-            if let Some([r, g, b]) = color {
-                let _ = write!(output, "\x1b[{mode};2;{r};{g};{b}m");
+        match self.foreground {
+            Some(Ink::Rgb([r, g, b])) => {
+                let _ = write!(output, "\x1b[38;2;{r};{g};{b}m");
             }
+            Some(Ink::Red) => output.push_str("\x1b[31m"),
+            None => {}
+        }
+        if let Some([r, g, b]) = self.background {
+            let _ = write!(output, "\x1b[48;2;{r};{g};{b}m");
         }
     }
+}
+
+fn report_styles() -> [Style; 3] {
+    let red = Style {
+        foreground: Some(Ink::Red),
+        ..Style::default()
+    };
+    let title = Style {
+        modes: [Some(true), None, None, Some(true), None],
+        ..red.clone()
+    };
+    let trace = Style {
+        modes: [None, Some(true), None, None, None],
+        ..Style::default()
+    };
+    [title, red, trace]
 }
 
 impl UserData for Style {
@@ -176,6 +205,56 @@ impl Frame {
         }
         out.push_str("\x1b]8;;\x1b\\\x1b[0m\x1b[?2026l");
         out.into_bytes()
+    }
+
+    fn report_lines(&self, report: &Report) -> Vec<(String, Style)> {
+        let [title, red, dim] = report_styles();
+        let room = usize::from(self.width);
+        let mut lines = vec![(report.title.clone(), title)];
+        for line in report.message.lines() {
+            lines.extend(
+                super::widgets::wrapped(line, room)
+                    .into_iter()
+                    .map(|row| (row.to_owned(), red.clone())),
+            );
+        }
+        lines.extend(
+            report
+                .trace
+                .iter()
+                .map(|line| (format!("  {line}"), dim.clone())),
+        );
+        lines
+    }
+
+    pub fn report_below(&self, report: &Report) {
+        let lines = self.report_lines(report);
+        let shown = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
+            .min((self.height / 2).max(1))
+            .min(self.height);
+        let blank = " ".repeat(usize::from(self.width));
+        let first = self.height - shown;
+        for (row, (text, style)) in (first..self.height).zip(&lines) {
+            self.print(0, row, &blank, &Style::default());
+            let used = self.print(0, row, text, style);
+            if shown == 1
+                && let Some((message, red)) = lines.get(1)
+            {
+                self.print(used + 1, row, message, red);
+            }
+        }
+    }
+
+    pub fn report_alone(&self, earlier: Option<&Report>, report: &Report) {
+        let mut lines = earlier.map_or_else(Vec::new, |earlier| self.report_lines(earlier));
+        if !lines.is_empty() {
+            lines.push((String::new(), Style::default()));
+        }
+        lines.extend(self.report_lines(report));
+        for (row, (text, style)) in (0..self.height).zip(&lines) {
+            self.print(0, row, text, style);
+        }
     }
 
     pub fn prompt(&self, title: &str, text: &str) {
@@ -438,12 +517,12 @@ struct Hints {
 
 impl UserData for Hints {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("at", |lua, hints, (x, y): (u16, Option<u16>)| {
-            let x = coordinate(x)?;
+        methods.add_method("at", |lua, hints, (x, y): (i64, Option<i64>)| {
+            let cell = |at: i64| at.checked_sub(1).and_then(|at| u16::try_from(at).ok());
             let x = match y {
-                Some(y) if coordinate(y)? == hints.y => x.checked_sub(hints.x),
+                Some(y) if cell(y) == Some(hints.y) => cell(x).and_then(|x| x.checked_sub(hints.x)),
                 Some(_) => None,
-                None => Some(x),
+                None => cell(x),
             };
             let hit = x.and_then(|x| hints.locations.iter().find(|(range, _)| range.contains(&x)));
             match hit {

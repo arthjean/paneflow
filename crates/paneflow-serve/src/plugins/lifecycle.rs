@@ -450,7 +450,7 @@ impl Plugins {
                 return Err("the server stopped while the plugin started".into());
             }
             if let Some(failure) = loaded.connection.failure() {
-                return Err(failure.message);
+                return Err(failure.message.into());
             }
             let mut old = None;
             worker.replace_plugin_surface_types(name, loaded.drivers, |names| {
@@ -498,13 +498,15 @@ impl Plugins {
                 if let Some(starting) = starting {
                     starting.cancel_start();
                 }
+                let summary = error.summary();
+                let told = error.to_string();
+                log::warn!("paneflow-serve: plugin {name}: {told}");
                 let names = {
                     let mut rows = self.entries();
                     let entry = rows
                         .entry(name.clone())
                         .or_insert_with(|| Entry::new(declaration));
-                    entry.status.last_error =
-                        Some(trace("The plugin could not start.".into(), None));
+                    entry.status.last_error = Some(trace(summary.into(), error.said()));
                     if entry.link.is_some() {
                         Vec::new()
                     } else {
@@ -527,7 +529,7 @@ impl Plugins {
                     );
                 }
                 self.changed(worker);
-                Err(error)
+                Err(told)
             }
         }
     }

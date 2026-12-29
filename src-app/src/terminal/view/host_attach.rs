@@ -201,6 +201,7 @@ impl TerminalView {
             fallback_to: None,
             space_env: None,
             declared,
+            beside: None,
         };
         let (mut terminal, pending) = TerminalState::new_pending_with_shell_quoting(
             80,
@@ -409,6 +410,7 @@ impl TerminalView {
                 }),
             resume,
             surface: self.surface_to_start_in(intent),
+            beside: self.launch.beside.clone(),
         };
         let spawn_rule = crate::workspace::SpawnCwd {
             cwd: None,

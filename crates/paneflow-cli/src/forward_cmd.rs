@@ -9,33 +9,67 @@ use crate::{CliError, EXIT_OK, print_json};
 pub(super) enum ForwardCommand {
     #[command(about = "Start one or more persistent forwards")]
     New {
-        #[arg(long, short = 'L', value_name = "BIND:TARGET", action = clap::ArgAction::Append)]
+        #[arg(
+            long,
+            short = 'L',
+            value_name = "BIND:TARGET",
+            action = clap::ArgAction::Append,
+            help = "Listen here on a port or socket, and connect to TARGET from the other server (repeatable)"
+        )]
         local: Vec<String>,
-        #[arg(long, short = 'R', value_name = "BIND:TARGET", action = clap::ArgAction::Append)]
+        #[arg(
+            long,
+            short = 'R',
+            value_name = "BIND:TARGET",
+            action = clap::ArgAction::Append,
+            help = "Listen on the other server on a port or socket, and connect to TARGET from here (repeatable)"
+        )]
         remote: Vec<String>,
         #[command(flatten)]
         where_to: Destination,
     },
     #[command(about = "Listen here for a service on another server")]
     Open {
+        #[arg(
+            help = "A URL such as http://localhost:8080/app, HOST:PORT, or a port of the other server"
+        )]
         target: String,
-        #[arg(long, default_value = "127.0.0.1")]
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            default_value = "127.0.0.1",
+            help = "Listen on this address (* means every interface)"
+        )]
         bind: String,
-        #[arg(long, default_value_t = 0)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Listen on this port (0 picks a free port)"
+        )]
         port: u16,
-        #[arg(long)]
+        #[arg(long, help = "Print the URL without opening it")]
         url_only: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print the URL without opening it, as --url-only does")]
         no_open: bool,
         #[command(flatten)]
         where_to: Destination,
     },
     #[command(about = "Listen on another server for a service here")]
     Share {
+        #[arg(help = "A URL such as http://localhost:3000, HOST:PORT, or a port of this computer")]
         target: String,
-        #[arg(long, default_value = "127.0.0.1")]
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            default_value = "127.0.0.1",
+            help = "Listen on this address of the other server (* means every interface)"
+        )]
         bind: String,
-        #[arg(long, default_value_t = 0)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Listen on this port of the other server (0 picks a free port)"
+        )]
         port: u16,
         #[command(flatten)]
         where_to: Destination,
@@ -52,20 +86,27 @@ pub(super) enum ForwardCommand {
     },
     #[command(about = "List the servers' tunnel surfaces")]
     Ls {
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Workspace title or ID to list, instead of the active workspace"
+        )]
         session: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "List the tunnels of every workspace")]
         all: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print the tunnels as JSON")]
         json: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print only the surface IDs")]
         quiet: bool,
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", help = "Use compact IDs; numeric Paneflow IDs already use their full compact form")]
         short: Option<bool>,
     },
     #[command(about = "Close tunnel surfaces and their connections")]
     Close {
-        #[arg(required_unless_present_any = ["all", "orphaned"], conflicts_with_all = ["all", "orphaned"])]
+        #[arg(
+            required_unless_present_any = ["all", "orphaned"],
+            conflicts_with_all = ["all", "orphaned"],
+            help = "IDs of the tunnel surfaces to close, as paneflow forward ls prints them"
+        )]
         surfaces: Vec<u64>,
         #[arg(long, help = "Workspace title or ID for the tunnels to close")]
         session: Option<String>,

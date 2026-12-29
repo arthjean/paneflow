@@ -379,7 +379,7 @@ enum ServerCommand {
     Tailscale {
         #[command(subcommand)]
         action: TailscaleCommand,
-        #[arg(long, global = true)]
+        #[arg(long, global = true, help = "Print the resulting state as JSON")]
         json: bool,
     },
     #[command(about = "Restart the local server and resume programs that report Program Resume")]
@@ -406,27 +406,57 @@ enum ServerCommand {
 
 #[derive(Subcommand, Debug)]
 enum TailscaleCommand {
+    #[command(about = "Serve the API over the tailnet")]
     On {
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Name of the tailnet device when this call starts the node"
+        )]
         hostname: Option<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "URL",
+            help = "Register a node this call starts with this control server, such as Headscale"
+        )]
         control_url: Option<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Allow any caller the tailnet admits, instead of only this node's owner"
+        )]
         allow_tailnet_members: bool,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Also let commands and apps on this computer reach tailnet hosts through the node"
+        )]
         outbound: bool,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "TAG",
+            help = "Advertise this ACL tag, written tag:name, when this call enrolls a new node (repeatable)"
+        )]
         advertise_tag: Vec<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Enroll a new node with the one-time auth key read from this file, or from '-' for standard input"
+        )]
         auth_key_file: Option<std::path::PathBuf>,
     },
+    #[command(about = "Stop serving the API over the tailnet")]
     Off,
+    #[command(about = "Request a Tailscale sign-in link")]
     Login,
+    #[command(about = "Sign out of Tailscale and stop serving the tailnet")]
     Logout,
+    #[command(about = "Rename the enabled Tailscale node")]
     Rename {
+        #[arg(value_name = "NAME", help = "The new name of the tailnet device")]
         hostname: String,
     },
+    #[command(about = "Show the state of the built-in Tailscale node")]
     Status,
+    #[command(about = "Show a QR code and the address that connect another tailnet device")]
     Pair,
 }
 
@@ -673,15 +703,27 @@ enum Commands {
     Terminfo(terminfo_cmd::TerminfoCommand),
     #[command(about = "Open files in a new pane using the server's file opener")]
     Open {
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", help = "Files to open")]
         paths: Vec<std::path::PathBuf>,
         #[arg(long = "from", value_name = "PANE", help = TARGET_HELP)]
         opener: Option<String>,
-        #[arg(long = "with", value_name = "VARIANT")]
+        #[arg(
+            long = "with",
+            value_name = "VARIANT",
+            help = "Open with this surface type variant instead of the default for the file"
+        )]
         variant: Option<String>,
-        #[arg(long, default_value_t = 0)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Which of the files to show first, counted from 0 in the order given"
+        )]
         index: usize,
-        #[arg(long, value_parser = ["horizontal", "vertical"])]
+        #[arg(
+            long,
+            value_parser = ["horizontal", "vertical"],
+            help = "How to split the pane the file opens beside"
+        )]
         direction: Option<String>,
     },
     #[command(flatten)]
@@ -1450,6 +1492,39 @@ pub(crate) fn reject_legacy_error(result: Value) -> Result<Value, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_that_reach_other_machines_and_files_say_what_every_option_does() {
+        use clap::CommandFactory;
+        fn silent(command: &clap::Command, path: &str, found: &mut Vec<String>) {
+            for inner in command
+                .get_subcommands()
+                .filter(|inner| !inner.is_hide_set() && inner.get_name() != "help")
+            {
+                let path = format!("{path} {}", inner.get_name());
+                if inner.get_about().is_none() {
+                    found.push(path.clone());
+                }
+                found.extend(
+                    inner
+                        .get_arguments()
+                        .filter(|arg| !arg.is_hide_set() && arg.get_help().is_none())
+                        .map(|arg| format!("{path} {arg}")),
+                );
+                silent(inner, &path, found);
+            }
+        }
+        let mut found = Vec::new();
+        let mut cli = Cli::command();
+        cli.build();
+        silent(&cli, "paneflow", &mut found);
+        found.retain(|option| {
+            ["server", "forward", "hosts", "open"]
+                .iter()
+                .any(|command| option.starts_with(&format!("paneflow {command}")))
+        });
+        assert!(found.is_empty(), "without help:\n{}", found.join("\n"));
+    }
 
     #[cfg(unix)]
     #[test]

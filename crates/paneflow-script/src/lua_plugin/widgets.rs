@@ -190,7 +190,7 @@ impl TextView {
     }
 }
 
-fn wrapped(line: &str, room: usize) -> Vec<&str> {
+pub(super) fn wrapped(line: &str, room: usize) -> Vec<&str> {
     if room == 0 {
         return vec![line];
     }

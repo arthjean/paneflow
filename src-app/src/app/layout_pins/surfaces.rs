@@ -1,10 +1,19 @@
 use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
-use paneflow_config::schema::{LayoutNode, SessionId, SessionState, SurfaceDefinition};
+use paneflow_config::schema::{
+    LayoutNode, SessionId, SessionState, SurfaceDefinition, TerminalSurfaceProfile,
+};
+
+use paneflow_host::host::SessionSummary;
+use paneflow_host::protocol::ClientHello;
 
 use super::Rig;
+use crate::app::workspace_ops::SurfaceLaunch;
+use crate::layout::SplitDirection;
 use crate::pane::PaneSurface;
+use crate::pane_group::PaneEvent;
+use crate::terminal::host_link::{HostAttachment, HostRoute, HostedAttachment};
 
 fn saved_with(surfaces: Vec<SurfaceDefinition>) -> SessionState {
     let mut saved: SessionState = serde_json::from_value(serde_json::json!({
@@ -16,6 +25,86 @@ fn saved_with(surfaces: Vec<SurfaceDefinition>) -> SessionState {
     .expect("a saved session");
     saved.workspaces[0].tabs[0].layout = Some(LayoutNode::Pane { surfaces });
     saved
+}
+
+#[gpui::test]
+fn pin_a_pane_opened_beside_another_server_starts_in_the_folder_it_announced(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_pane_opened_beside_another_server_starts_in_the_folder_it_announced,
+    ) {
+        return;
+    }
+    let there = "//192.0.2.1/share";
+    let here = std::env::temp_dir().display().to_string();
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let (terminal, pane, session) = (rig.terminal("a"), rig.pane("a"), rig.session_of("a"));
+    let live: SessionSummary = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "session": session,
+        "generation": 1,
+        "host_instance": "123e4567-e89b-42d3-a456-426614174000",
+        "cwd": here,
+        "current_cwd": there,
+        "folder_there": there,
+        "launch": {"shell": "", "cols": 80, "rows": 24, "host": "lab"},
+        "lifecycle": {"state": "running"},
+        "created_at_ms": 1,
+        "updated_at_ms": 1,
+        "live": true,
+        "owned": true,
+    }))
+    .expect("a terminal of another server");
+    let attachment = HostAttachment {
+        route: HostRoute::Local("none".into()),
+        hello: ClientHello::control("test"),
+        session: session.clone(),
+        generation: live.manifest.generation,
+        host_instance: live.manifest.host_instance.clone(),
+    };
+    let (opened, saved) = rig.act(|app, _, cx| {
+        terminal.update(cx, |view, _| {
+            view.terminal.on_another_host = true;
+            view.terminal
+                .promote_hosted(HostedAttachment::of(attachment, live));
+        });
+        let normal = TerminalSurfaceProfile::Normal;
+        let bounds = serde_json::from_value(serde_json::json!({
+            "x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5,
+        }))
+        .expect("the place of a floating pane");
+        let split = app
+            .split_pane_through_model(
+                &pane,
+                SplitDirection::Vertical,
+                normal,
+                SurfaceLaunch::default(),
+                cx,
+            )
+            .expect("a split");
+        let floating = app
+            .open_floating_through_model(Some(&pane), bounds, normal, SurfaceLaunch::default(), cx)
+            .expect("a floating pane");
+        app.handle_pane_event(pane.clone(), &PaneEvent::NewTab, cx);
+        let tab = pane.read(cx).active_terminal_opt().expect("a tab").clone();
+        let given = SurfaceLaunch {
+            cwd: Some(here.clone().into()),
+            ..SurfaceLaunch::default()
+        };
+        let beside_a_local_pane = app
+            .split_pane_through_model(&pane, SplitDirection::Vertical, normal, given, cx)
+            .expect("a split in a given folder");
+        let opened = [split, floating, tab, beside_a_local_pane]
+            .map(|terminal| terminal.read(cx).opens_in_for_test());
+        (opened, app.build_session_state(cx))
+    });
+    let beside = (dirs::home_dir(), Some(session));
+    let given = (Some(here.into()), None);
+    assert_eq!(opened, [beside.clone(), beside.clone(), beside, given]);
+    let saved = serde_json::to_string(&saved).expect("the saved layout");
+    assert!(!saved.contains("192.0.2.1"), "{saved}");
 }
 
 #[gpui::test]

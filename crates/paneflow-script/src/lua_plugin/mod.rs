@@ -1,4 +1,5 @@
 mod actor;
+mod failure;
 mod frame;
 mod vm;
 mod widgets;

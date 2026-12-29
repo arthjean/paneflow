@@ -358,28 +358,31 @@ impl SessionHost {
                 .as_deref()
                 .map(|host| self.restore_remote_terminal(host, session))
                 .transpose()?;
-            let resume =
-                far.is_none()
-                    .then(|| {
-                        self.resume_candidate(&manifest)
-                            .filter(|candidate| candidate.settled && candidate.blocked.is_none())
-                            .filter(|candidate| {
-                                manifest.program_resume.get(candidate.record).is_some_and(
-                                    |record| {
-                                        ProcessIdentity {
-                                            pid: record.owner.pid,
-                                            started_at: Some(record.owner.started_at),
-                                        }
-                                        .verify()
-                                            == ProcessVerdict::Gone
-                                    },
-                                )
-                            })
-                            .map(|candidate| ResumeRequest {
-                                record: Some(candidate.record),
-                            })
-                    })
-                    .flatten();
+            let resume = far
+                .is_none()
+                .then(|| {
+                    self.resume_candidate(&manifest)
+                        .filter(|candidate| {
+                            candidate.settled && !self.stops_its_restoration(&manifest, candidate)
+                        })
+                        .filter(|candidate| {
+                            manifest
+                                .program_resume
+                                .get(candidate.record)
+                                .is_some_and(|record| {
+                                    ProcessIdentity {
+                                        pid: record.owner.pid,
+                                        started_at: Some(record.owner.started_at),
+                                    }
+                                    .verify()
+                                        == ProcessVerdict::Gone
+                                })
+                        })
+                        .map(|candidate| ResumeRequest {
+                            record: Some(candidate.record),
+                        })
+                })
+                .flatten();
             let starting = self.restart_when_a_slot_is_free(
                 ticket,
                 manifest.generation,

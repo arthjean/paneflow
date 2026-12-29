@@ -314,7 +314,7 @@ impl TerminalState {
             .unwrap_or_default()
     }
 
-    pub(super) fn promote_hosted(&mut self, hosted: HostedAttachment) {
+    pub(crate) fn promote_hosted(&mut self, hosted: HostedAttachment) {
         if let super::host_link::HostRoute::Local(endpoint) = hosted.attachment.route {
             self.child_pid = hosted.pid;
             self.current_cwd = Some(hosted.cwd);

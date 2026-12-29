@@ -780,6 +780,47 @@ fn a_stop_succeeds_while_a_client_stays_connected_to_the_stopping_server() {
 }
 
 #[test]
+fn a_stop_typed_in_a_pane_ends_the_server() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    answer(&paneflow(home, &["host", "start"]));
+    let server = paneflow_host::bootstrap::read_instance_record(home).expect("a server runs");
+    let process = paneflow_host::process::ProcessIdentity::capture(server.pid);
+    let mut client = paneflow_host::HostClient::connect(
+        &paneflow_home::host_endpoint_path(home),
+        &paneflow_host::ClientHello::local("pane-reader"),
+    )
+    .expect("a client joins the server");
+    let pane = client
+        .create(&paneflow_host::CreateSession {
+            workspace: Some(paneflow_config::schema::WorkspaceId::new()),
+            shell: Some(crate::paneflow_executable().to_string()),
+            args: ["server", "stop", "--yes"].map(String::from).to_vec(),
+            cwd: Some(home.display().to_string()),
+            cols: Some(160),
+            rows: Some(24),
+            ..Default::default()
+        })
+        .expect("the pane starts")
+        .manifest
+        .session;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut shown = String::new();
+    while process.verify() != paneflow_host::process::ProcessVerdict::Gone {
+        if let Ok(text) = client.call("session.text", serde_json::json!({"session": pane})) {
+            shown = text["text"].as_str().unwrap_or_default().trim().to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server still runs, and the pane shows: {shown}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn a_stop_ends_only_once_the_server_has_released_its_home() {
     let temp = isolated_home();
     let home = temp.path();

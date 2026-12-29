@@ -665,6 +665,47 @@ fn reload_keeps_a_working_plugin_until_a_replacement_can_run_and_removes_its_typ
 }
 
 #[test]
+fn a_plugin_that_does_not_start_says_why_in_its_own_words() {
+    const SILENT: &str = "import sys; sys.exit('a private detail')";
+    const LEAVING: &str = "import json, sys; sys.stdin.readline(); print(json.dumps({'type': 'bye', 'reason': 'the shop needs a key'}), flush=True)";
+    let home = saved::new_home();
+    let program = python();
+    let declared = |name: &str, script: &str| {
+        format!(
+            "paneflow.plugin{{ name = {name:?}, command = {{{:?}, \"-c\", {script:?}}} }}\n",
+            program.to_str().unwrap()
+        )
+    };
+    std::fs::write(
+        home.path().join("init.lua"),
+        declared("leaving", LEAVING) + &declared("silent", SILENT),
+    )
+    .unwrap();
+    let server = support::open(home.path()).unwrap();
+    let mut client = saved::client(home.path());
+    let report = loaded(&mut client);
+    let problems = report["problems"].to_string();
+    assert!(problems.contains("the shop needs a key"), "{report}");
+    let leaving = plugin_status(&mut client, "leaving");
+    assert_eq!(
+        leaving["last_error"]["message"],
+        "The plugin refused to start."
+    );
+    assert_eq!(
+        leaving["last_error"]["plugin_message"],
+        "the shop needs a key"
+    );
+    let silent = plugin_status(&mut client, "silent");
+    assert_eq!(
+        silent["last_error"]["message"],
+        "The plugin could not start."
+    );
+    assert!(silent["last_error"].get("plugin_message").is_none());
+    drop(client);
+    server.stop();
+}
+
+#[test]
 fn a_stalled_surface_is_reported_without_holding_the_terminal_and_its_plugin_recovers() {
     let (home, executable, fixture) = setup();
     std::fs::write(

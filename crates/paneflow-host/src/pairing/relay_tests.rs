@@ -887,6 +887,57 @@ fn a_relay_is_set_checked_and_removed_without_touching_the_other_settings() {
     assert!(ask_to_pair(&link).is_err());
 }
 
+#[test]
+fn a_person_reads_which_obstacle_keeps_the_relay_out_of_reach() {
+    let site = Site::new();
+    let reason = |address: &str| {
+        let status = site.set_relay(Some(address)).unwrap();
+        status.relay.unwrap().error.unwrap()
+    };
+
+    let unknown = reason("https://relay.invalid/");
+    assert_eq!(
+        unknown,
+        "Could not reach the relay relay.invalid. No computer has this name. Check its address, and that this computer is online."
+    );
+
+    for answer in ["HTTP/1.1 400 Bad Request\r\n\r\n", ""] {
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let name = service.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for stream in service.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        assert_eq!(
+            reason(&format!("https://{name}/")),
+            format!(
+                "Could not reach the relay {name}. What answers there does not use a secure connection (HTTPS). Check its address."
+            )
+        );
+    }
+
+    let mut relay = LocalRelay::new(true);
+    let name = relay.address.trim_start_matches("https://");
+    let name = name.trim_end_matches('/').to_owned();
+    assert_eq!(
+        reason(&relay.address),
+        format!(
+            "Could not reach the relay {name}. Nothing answers there. Check that it is running."
+        )
+    );
+
+    relay.serve_for(&site);
+    assert_eq!(
+        reason(&relay.address),
+        format!(
+            "Could not reach the relay {name}. This computer does not trust its certificate. The relay needs one from a public certificate authority."
+        )
+    );
+}
+
 fn ask_to_pair(link: &str) -> Result<Pending, String> {
     super::ask(link, "Laptop")
 }
@@ -968,7 +1019,8 @@ fn a_device_reads_why_it_could_not_pair() {
     relay.stop();
     let reason = ask_to_pair(&link).err().unwrap();
     assert!(
-        reason.starts_with("Could not reach the relay 127.0.0.1:"),
+        reason.starts_with("Could not reach the relay 127.0.0.1:")
+            && reason.ends_with("Nothing answers there. Check that it is running."),
         "{reason}"
     );
 }

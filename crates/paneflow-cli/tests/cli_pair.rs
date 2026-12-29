@@ -208,6 +208,16 @@ fn two_command_lines_pair_through_a_relay_set_from_one_of_them() {
     relay.allowing(&[(&shown[1], &shown[2])]);
     let ready = ok(studio, &["pair", "relay", &relay.address]);
     assert!(ready.contains("State: ready"), "{ready}");
+    relay.allowing(&[(&somebody, "somebody")]);
+    let revoked = ok(studio, &["pair", "relay"]);
+    assert!(
+        revoked.contains("State: does not allow this server"),
+        "{revoked}"
+    );
+    relay.allowing(&[(&shown[1], &shown[2])]);
+    ok(studio, &["pair", "relay", &relay.address]);
+    let ready = ok(studio, &["pair", "relay"]);
+    assert!(ready.contains("State: ready"), "{ready}");
 
     let owner = Terminal::running(studio, &["pair", "--name", "Studio"]);
     owner.wait_for("Press Ctrl+C to cancel it.");

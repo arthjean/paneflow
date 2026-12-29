@@ -3,6 +3,7 @@ mod clock;
 mod confidential;
 mod front;
 mod joining;
+mod obstacle;
 mod quic;
 mod registry;
 mod relay;

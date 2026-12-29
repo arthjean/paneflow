@@ -2,6 +2,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::server::SERVER_STOP;
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
 
@@ -494,6 +495,15 @@ impl HostClient {
 
     pub fn shut_down(&mut self, params: Value) -> Result<Value, HostClientError> {
         self.call_within("host.shutdown", params, SHUTDOWN_REPLY_WAIT)
+    }
+
+    pub(crate) fn stop_server(&mut self) -> Result<(), HostClientError> {
+        match self.call_within(SERVER_STOP, json!({}), SHUTDOWN_REPLY_WAIT) {
+            Err(error) if error.code() == Some(protocol::ERR_METHOD_NOT_FOUND) => self
+                .shut_down(json!({"force": true, "save": true}))
+                .map(drop),
+            answered => answered.map(drop),
+        }
     }
 
     pub fn limit_calls_until(&mut self, until: Option<Instant>) {

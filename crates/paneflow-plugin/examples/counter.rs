@@ -92,9 +92,6 @@ impl Block for Counter {
         {
             let _ = writeln!(notices, "{event}");
         }
-        if event["type"] == "mouse" && event["payload"]["action"] == "press" {
-            self.increment();
-        }
     }
 
     fn snapshot(&self, dir: &Path) -> Result<(), SnapshotError> {

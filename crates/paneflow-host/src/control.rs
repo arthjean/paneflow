@@ -108,12 +108,7 @@ pub fn surface_name(summary: &SessionSummary) -> String {
     {
         return label.to_string();
     }
-    let cwd = summary
-        .manifest
-        .current_cwd
-        .as_deref()
-        .unwrap_or(summary.manifest.cwd.as_str());
-    Path::new(cwd)
+    Path::new(summary.manifest.folder().shown())
         .file_name()
         .and_then(|name| name.to_str())
         .map(str::to_string)
@@ -127,7 +122,7 @@ fn surface_value(alias: u64, summary: &SessionSummary, detached: bool) -> Value 
         "generation": summary.manifest.generation,
         "name": surface_name(summary),
         "title": summary.manifest.title,
-        "cwd": summary.manifest.current_cwd.clone().or_else(|| Some(summary.manifest.cwd.clone())),
+        "cwd": summary.manifest.folder().shown(),
         "cmd": foreground_command(summary),
         "workspace_id": Value::Null,
         "workspace": summary.manifest.workspace,
@@ -790,6 +785,7 @@ mod tests {
                 name: None,
                 title: title.map(str::to_string),
                 current_cwd: None,
+                folder_there: None,
                 last_hook: None,
                 hook_revision: 0,
                 generation_started_at_ms: None,

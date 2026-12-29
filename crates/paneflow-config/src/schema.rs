@@ -263,6 +263,7 @@ mod tests {
         let mut schema_top_level = object_keys(&schema["properties"]);
         schema_top_level.remove("$schema");
         schema_top_level.remove("$schemaVersion");
+        assert!(schema_top_level.remove("server"));
 
         assert_eq!(
             object_keys(&serialized),

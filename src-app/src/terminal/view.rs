@@ -445,27 +445,18 @@ impl TerminalView {
         Self::with_cwd(workspace_id, None, None, cx)
     }
 
+    #[cfg(test)]
     pub fn with_cwd(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
         initial_size: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_cwd_and_env(workspace_id, cwd, initial_size, None, cx)
-    }
-
-    pub fn with_cwd_and_env(
-        workspace_id: u64,
-        cwd: Option<std::path::PathBuf>,
-        initial_size: Option<(usize, usize)>,
-        user_env: Option<std::collections::HashMap<String, String>>,
-        cx: &mut Context<Self>,
-    ) -> Self {
         Self::with_cwd_env_and_profile(
             workspace_id,
             cwd,
             initial_size,
-            user_env,
+            None,
             TerminalSurfaceProfile::Normal,
             cx,
         )
@@ -484,6 +475,7 @@ impl TerminalView {
             shell,
             on_another_host,
             declared,
+            beside,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -499,6 +491,7 @@ impl TerminalView {
                 shell,
                 on_another_host,
                 declared,
+                beside,
             },
             SessionIntent::Create,
             None,
@@ -518,6 +511,7 @@ impl TerminalView {
             shell,
             on_another_host,
             declared,
+            beside,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -533,6 +527,7 @@ impl TerminalView {
                 shell,
                 on_another_host,
                 declared,
+                beside,
             },
             SessionIntent::Create,
             None,
@@ -552,6 +547,7 @@ impl TerminalView {
             shell,
             on_another_host,
             declared,
+            beside,
         } = start.into();
         Self::open(
             HostedLaunch {
@@ -567,6 +563,7 @@ impl TerminalView {
                 shell,
                 on_another_host,
                 declared,
+                beside,
             },
             SessionIntent::Reattach,
             Some(session),
@@ -664,6 +661,16 @@ impl TerminalView {
             crate::terminal::pty_session::SelectionCopy::Text(text) => Some(text),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn opens_in_for_test(
+        &self,
+    ) -> (
+        Option<std::path::PathBuf>,
+        Option<paneflow_config::schema::SessionId>,
+    ) {
+        (self.launch.cwd.clone(), self.launch.beside.clone())
     }
 
     #[cfg(test)]
@@ -1114,6 +1121,7 @@ impl TerminalView {
                 shell: None,
                 on_another_host: false,
                 declared: None,
+                beside: None,
             },
             terminal,
             cx,
@@ -1133,6 +1141,7 @@ pub(crate) struct SurfaceStart {
     pub(crate) shell: Option<String>,
     pub(crate) on_another_host: bool,
     pub(crate) declared: Option<crate::surface_ui::DeclaredType>,
+    pub(crate) beside: Option<paneflow_config::schema::SessionId>,
 }
 
 impl From<Option<std::collections::HashMap<String, String>>> for SurfaceStart {
@@ -1151,6 +1160,7 @@ impl From<&paneflow_config::schema::SurfaceDefinition> for SurfaceStart {
             shell: definition.shell.clone(),
             on_another_host: definition.host.is_some(),
             declared: crate::surface_ui::DeclaredType::of(definition),
+            beside: None,
         }
     }
 }
@@ -1169,6 +1179,7 @@ struct HostedLaunch {
     shell: Option<String>,
     on_another_host: bool,
     declared: Option<crate::surface_ui::DeclaredType>,
+    beside: Option<paneflow_config::schema::SessionId>,
 }
 
 impl HostedLaunch {
@@ -2465,6 +2476,7 @@ mod tests {
                 ("GIT_AUTHOR_NAME".to_string(), "Work Me".to_string()),
             ])),
             declared: None,
+            beside: None,
         };
         let env = launch.launch_env().expect("a launch env");
         assert_eq!(

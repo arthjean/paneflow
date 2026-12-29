@@ -61,11 +61,7 @@ impl HostApi {
                 session: summary.manifest.session.to_string(),
                 workspace: summary.manifest.workspace.as_ref().map(ToString::to_string),
                 label: crate::control::surface_name(summary),
-                cwd: summary
-                    .manifest
-                    .current_cwd
-                    .clone()
-                    .or_else(|| Some(summary.manifest.cwd.clone())),
+                cwd: Some(summary.manifest.folder().into_shown()),
                 cmd: crate::control::foreground_command(summary).map(str::to_owned),
             })
             .collect();

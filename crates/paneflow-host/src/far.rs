@@ -31,6 +31,7 @@ use crate::ssh::Questions;
 use crate::worker_lane::{ERR_NOT_FOUND, LostRemote};
 
 mod blocks;
+mod folder;
 mod heard;
 pub(crate) mod receipt;
 mod records;
@@ -1050,6 +1051,7 @@ fn hear(terminals: &Terminals, settling: &settle::Settling, event: LinkEvent) {
                         .as_str()
                         .and_then(|session| lock(terminals).get(session)?.upgrade());
                     if let Some(terminal) = terminal {
+                        terminal.hear_row(row);
                         terminal.hear_runtime(row);
                     }
                 }
@@ -1540,6 +1542,7 @@ impl Far {
 
     pub(crate) fn shown_by(&self, host: Weak<SessionHost>, session: SessionId) {
         let _ = self.shown_by.set((host, session));
+        self.ask_its_folder();
     }
 
     pub(crate) fn reconnect_with(&self, asker: impl crate::ssh::Asker + 'static) -> bool {
@@ -1675,6 +1678,7 @@ impl Far {
     }
 
     fn hear(&self, mut frame: Value) {
+        self.hear_row(&frame);
         self.hear_runtime(&frame);
         let Some((host, session)) = self.shown_by.get() else {
             return;

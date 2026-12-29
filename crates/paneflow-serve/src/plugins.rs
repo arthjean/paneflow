@@ -2,13 +2,14 @@ mod action;
 mod control;
 mod data;
 mod lifecycle;
+mod output;
 mod projection;
 pub(crate) use lifecycle::Plugins;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::{
@@ -16,6 +17,7 @@ use paneflow_api::methods::surface_type::{
 };
 use paneflow_host::drawn::Screen;
 use paneflow_plugin::protocol::{API_MAX, API_MIN, BlockNotice, Creator, Hello, OpenClaim};
+use paneflow_process::ProcError;
 use paneflow_script::plugins::Declaration;
 use serde_json::{Map, Value, json};
 
@@ -24,7 +26,8 @@ use crate::server::Worker;
 use crate::surface_states::NotSaved;
 use crate::surface_types::{RunningSurface, Starting, SurfaceCaller, SurfaceDriver, SurfaceStream};
 
-use control::{CALL_TIMEOUT, Connection, fields};
+use control::{CALL_TIMEOUT, Connection, StartFailure, fields};
+use output::Output;
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -129,7 +132,7 @@ fn launch(
     declaration: &Declaration,
     starting: impl FnOnce(&Arc<Connection>) -> Result<(), String>,
     blocked: Arc<Mutex<BTreeSet<String>>>,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, StartFailure> {
     let owned = worker.home.join("plugins").join(&declaration.name);
     let state = owned.join("state");
     std::fs::create_dir_all(&state).map_err(|error| error.to_string())?;
@@ -147,8 +150,12 @@ fn launch(
         .args(&declaration.args)
         .envs(&declaration.env)
         .current_dir(scratch.path());
-    let pipes = paneflow_process::spawn_with_supervised_pipes(command)
-        .map_err(|error| error.to_string())?;
+    let pipes = paneflow_process::spawn_with_supervised_pipes(command).map_err(not_run)?;
+    let mut output = Output::of(&declaration.name, |line| log::info!("{line}"));
+    pipes
+        .session
+        .stderr_tail()
+        .follow(move |printed| output.take(printed, Instant::now()));
     let hello = Hello {
         api_revision: API_MAX,
         api_min_revision: API_MIN,
@@ -181,6 +188,17 @@ fn launch(
         drivers,
         version,
     })
+}
+
+fn not_run(error: ProcError) -> StartFailure {
+    let detail = error.to_string();
+    match error {
+        ProcError::NotFound(_) => StartFailure::Missing(detail),
+        ProcError::Spawn(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+            StartFailure::Missing(detail)
+        }
+        _ => StartFailure::NotRun(detail),
+    }
 }
 
 fn plugin_text(text: &str) -> Option<String> {

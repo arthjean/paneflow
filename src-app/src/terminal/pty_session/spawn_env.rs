@@ -199,6 +199,7 @@ mod tests {
             cell: case.cell,
             resume: None,
             surface: None,
+            beside: None,
         };
         let created = crate::terminal::host_link::create_request(&request);
         let mut text = serde_json::to_string_pretty(&created).expect("the request serializes");

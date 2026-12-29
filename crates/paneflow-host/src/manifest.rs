@@ -9,6 +9,7 @@ use paneflow_config::schema::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::pane_folder::{FolderThere, PaneFolder};
 use crate::process::ProcessIdentity;
 use crate::runtime_observer::RuntimeObservation;
 
@@ -97,6 +98,8 @@ pub struct SessionManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_there: Option<FolderThere>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_hook: Option<HookRecord>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hook_revision: u64,
@@ -128,6 +131,25 @@ pub struct SessionManifest {
     pub host_build_id: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+impl SessionManifest {
+    pub fn folder(&self) -> PaneFolder {
+        if self.launch.host.is_some() {
+            return PaneFolder::of_another_host(self.folder_there.as_ref());
+        }
+        PaneFolder::of_this_host(self.current_cwd.as_ref().unwrap_or(&self.cwd).clone())
+    }
+
+    pub fn folder_here(&self) -> String {
+        let folder = self.folder();
+        folder.here().unwrap_or(&self.cwd).to_owned()
+    }
+
+    pub fn reported_folder(&self) -> Option<PaneFolder> {
+        let reported = self.current_cwd.is_some() || self.folder_there.is_some();
+        reported.then(|| self.folder())
+    }
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -408,6 +430,7 @@ mod tests {
             name: None,
             title: None,
             current_cwd: None,
+            folder_there: None,
             last_hook: None,
             hook_revision: 0,
             generation_started_at_ms: None,

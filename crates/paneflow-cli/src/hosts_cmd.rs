@@ -23,23 +23,35 @@ enum HostsCommand {
     Ls,
     #[command(about = "Save a server with one or more addresses in connection order")]
     Add {
+        #[arg(help = "Name to give the server; no other saved server may have it")]
         label: String,
-        #[arg(required = true, value_name = "ADDRESS")]
+        #[arg(
+            required = true,
+            value_name = "ADDRESS",
+            help = "Addresses to try in turn, in the forms --server takes, such as ssh://dev@studio"
+        )]
         addresses: Vec<String>,
         #[arg(long, value_name = "NAME", help = "Set the saved server's icon")]
         icon: Option<String>,
     },
     #[command(about = "Edit a saved server by label")]
     Edit {
+        #[arg(help = "Label of the saved server to edit")]
         label: String,
         #[command(flatten)]
         changes: EditOptions,
     },
     #[command(visible_alias = "rm", about = "Remove a saved server by label")]
-    Remove { label: String },
+    Remove {
+        #[arg(help = "Label of the saved server to remove")]
+        label: String,
+    },
     #[command(about = "Check each saved server and report connection failures")]
     Check {
-        #[arg(value_name = "LABEL")]
+        #[arg(
+            value_name = "LABEL",
+            help = "Labels of the saved servers to check, every one by default"
+        )]
         labels: Vec<String>,
         #[arg(long, help = "Print the connection results as JSON")]
         json: bool,

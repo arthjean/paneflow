@@ -809,6 +809,17 @@ pub(crate) struct HostedAttachment {
     pub(crate) resume_attempt: Option<paneflow_host::host::ResumeAttemptReport>,
 }
 
+impl HostedAttachment {
+    pub(crate) fn of(attachment: HostAttachment, live: SessionSummary) -> Self {
+        Self {
+            attachment,
+            pid: live.manifest.process.map(|p| p.pid).unwrap_or(0),
+            cwd: live.manifest.folder_here(),
+            resume_attempt: live.resume_attempt,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct AttachRequest {
     pub(super) intent: SessionIntent,
@@ -819,6 +830,7 @@ pub(super) struct AttachRequest {
     pub(super) cell: Option<CellSize>,
     pub(super) resume: Option<paneflow_host::host::ResumeRequest>,
     pub(super) surface: Option<u64>,
+    pub(super) beside: Option<SessionId>,
 }
 
 pub(crate) enum ResolveOutcome {
@@ -924,6 +936,17 @@ fn create_for(
     }
 }
 
+fn folder_beside(client: &mut HostClient, source: &SessionId) -> Option<std::path::PathBuf> {
+    let there = inspect_optional(client, source)
+        .inspect_err(|error| log::warn!("paneflow: the folder beside {source}: {error}"))
+        .ok()??
+        .manifest
+        .folder_there?;
+    paneflow_launch::cwd::run_bounded(crate::workspace::CONFINE_TIMEOUT, move || {
+        there.existing_here()
+    })?
+}
+
 fn inspect_optional(
     client: &mut HostClient,
     session: &SessionId,
@@ -1008,7 +1031,7 @@ fn resolve_unless(
 }
 
 fn resolve_at_home(
-    request: AttachRequest,
+    mut request: AttachRequest,
     target: HostEndpoint,
     server: ResolveServer,
     abandoned: &dyn Fn() -> bool,
@@ -1030,13 +1053,19 @@ fn resolve_at_home(
         (_, Some(summary)) if summary.owned && summary.pending_launch => {
             return Ok(ResolveOutcome::Starting);
         }
-        (SessionIntent::Create, None) => match create_for(&mut client, &request) {
-            Ok(created) => created,
-            Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
-                return Ok(ResolveOutcome::Starting);
+        (SessionIntent::Create, None) => {
+            let beside = request.beside.take();
+            if let Some(folder) = beside.and_then(|source| folder_beside(&mut client, &source)) {
+                request.params.cwd = folder;
             }
-            Err(error) => return refused_start(error),
-        },
+            match create_for(&mut client, &request) {
+                Ok(created) => created,
+                Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
+                    return Ok(ResolveOutcome::Starting);
+                }
+                Err(error) => return refused_start(error),
+            }
+        }
         (SessionIntent::Create, Some(summary)) => {
             let end = end_of(&client, &summary);
             return ended_with_final_text(&mut client, &request.session, end, abandoned);
@@ -1206,16 +1235,7 @@ fn attach_live(
         host_instance: client.identity().host_instance.clone(),
     };
     Ok(ResolveOutcome::Attached(
-        Box::new(HostedAttachment {
-            attachment,
-            pid: live.manifest.process.map(|p| p.pid).unwrap_or(0),
-            cwd: live
-                .manifest
-                .current_cwd
-                .clone()
-                .unwrap_or(live.manifest.cwd),
-            resume_attempt: live.resume_attempt,
-        }),
+        Box::new(HostedAttachment::of(attachment, live)),
         Box::new(stream),
     ))
 }
@@ -1787,18 +1807,19 @@ pub(crate) enum LiveSessionProbe {
     Unknown(String),
 }
 
-fn live_session_row(row: SessionRow) -> LiveSession {
+fn live_session_here(row: SessionRow) -> Option<LiveSession> {
+    let cwd = PathBuf::from(row.folder.here()?);
     let title = row
         .title
         .clone()
         .filter(|title| !title.trim().is_empty())
         .or_else(|| row.agent.clone())
         .unwrap_or_else(|| row.session.to_string());
-    LiveSession {
+    Some(LiveSession {
         session: row.session,
         title,
-        cwd: PathBuf::from(row.cwd),
-    }
+        cwd,
+    })
 }
 
 pub(crate) fn live_sessions() -> LiveSessionProbe {
@@ -1807,7 +1828,7 @@ pub(crate) fn live_sessions() -> LiveSessionProbe {
             sessions
                 .into_iter()
                 .filter(|row| row.live)
-                .map(live_session_row)
+                .filter_map(live_session_here)
                 .collect(),
         ),
         Err(HostLinkError::NoHome) => LiveSessionProbe::NoHost,
@@ -2196,7 +2217,7 @@ mod tests {
         let listed = serde_json::json!({"sessions": [broken, good]});
         let rows = parse_session_rows(&listed);
         assert_eq!(rows.len(), 1, "one unreadable record never hides the rest");
-        assert_eq!(rows[0].cwd, "/repo");
+        assert_eq!(rows[0].folder.here(), Some("/repo"));
         assert!(parse_session_rows(&serde_json::json!({})).is_empty());
     }
 
@@ -2227,6 +2248,7 @@ mod tests {
             }),
             resume: None,
             surface: None,
+            beside: None,
         };
         let created = create_request(&request);
         assert_eq!(created.session, Some(session));
@@ -2310,6 +2332,7 @@ mod tests {
                     cell: None,
                     resume: None,
                     surface: None,
+                    beside: None,
                 },
                 target.clone(),
             )
@@ -2396,6 +2419,7 @@ mod tests {
                         cell: None,
                         resume: None,
                         surface: None,
+                        beside: None,
                     },
                     HostEndpoint {
                         home: home.path().into(),
@@ -2620,7 +2644,89 @@ mod tests {
             cell: None,
             resume: None,
             surface: None,
+            beside: None,
         }
+    }
+
+    #[test]
+    fn a_pane_beside_another_host_starts_in_the_folder_announced_there_when_it_exists_here() {
+        use paneflow_host::manifest::{SessionManifest, write_manifest};
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let open = || {
+            paneflow_host::SessionHost::open(
+                home.path(),
+                &endpoint,
+                paneflow_host::HostTimings::default(),
+            )
+            .unwrap()
+        };
+        let host = open();
+        let failed = SessionId::new();
+        assert!(
+            host.create(CreateSession {
+                session: Some(failed.clone()),
+                shell: Some(home.path().join("absent").display().to_string()),
+                ..CreateSession::default()
+            })
+            .is_err()
+        );
+        let template = serde_json::to_value(host.inspect(&failed).unwrap().manifest).unwrap();
+        drop(host);
+        let both = tempfile::tempdir().unwrap();
+        let both = both.path().display().to_string();
+        let usual = std::env::temp_dir().display().to_string();
+        let absent = home.path().join("absent").display().to_string();
+        let share = if cfg!(windows) {
+            r"\\192.0.2.1\share"
+        } else {
+            "/net/192.0.2.1"
+        };
+        let cases = [
+            (Some(both.as_str()), &both),
+            (Some(absent.as_str()), &usual),
+            (Some(share), &usual),
+            (Some("//192.0.2.1/share"), &usual),
+            (None, &usual),
+        ]
+        .map(|(announced, expected)| {
+            let source = SessionId::new();
+            let mut manifest = template.clone();
+            manifest["session"] = serde_json::json!(source);
+            manifest["launch"]["host"] = "lab".into();
+            manifest["folder_there"] = announced.into();
+            let manifest: SessionManifest = serde_json::from_value(manifest).unwrap();
+            write_manifest(home.path(), &manifest).unwrap();
+            (source, announced, expected)
+        });
+        let host = open();
+        let server =
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
+        for (source, announced, expected) in cases {
+            let session = SessionId::new();
+            let outcome = resolve_at(
+                AttachRequest {
+                    beside: Some(source),
+                    ..shell_request(SessionIntent::Create, session.clone())
+                },
+                HostEndpoint {
+                    home: home.path().into(),
+                    endpoint: endpoint.clone(),
+                },
+            )
+            .unwrap();
+            assert!(matches!(outcome, ResolveOutcome::Attached(..)));
+            let folder = host.inspect(&session).unwrap().manifest.folder_here();
+            assert_eq!(
+                std::fs::canonicalize(folder).unwrap(),
+                std::fs::canonicalize(expected).unwrap(),
+                "{announced:?}"
+            );
+            drop(outcome);
+            host.stop(&session, None).unwrap();
+        }
+        server.stop().unwrap();
     }
 
     #[test]

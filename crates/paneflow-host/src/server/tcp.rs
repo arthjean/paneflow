@@ -687,6 +687,46 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     #[test]
+    fn the_public_schema_offers_every_setting_the_server_reads() {
+        fn offered(schema: &serde_json::Value) -> Option<serde_json::Value> {
+            let properties = schema["properties"].as_object()?;
+            assert_eq!(schema["additionalProperties"], false);
+            Some(
+                properties
+                    .iter()
+                    .map(|(name, value)| {
+                        let inner = offered(value).unwrap_or(serde_json::Value::Null);
+                        (name.clone(), inner)
+                    })
+                    .collect(),
+            )
+        }
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../schemas/paneflow.schema.json")).unwrap();
+        let Server {
+            listen: _,
+            allow_anonymous: _,
+            allowed_origins: _,
+            tailnet: Tailnet {
+                enabled: _,
+                port: _,
+            },
+            pairing: Pairing {
+                listen: _,
+                relay: _,
+            },
+        } = Server::default();
+        assert_eq!(
+            offered(&schema["properties"]["server"]),
+            Some(json!({
+                "listen": null, "allow_anonymous": null, "allowed_origins": null,
+                "tailnet": {"enabled": null, "port": null},
+                "pairing": {"listen": null, "relay": null},
+            }))
+        );
+    }
+
+    #[test]
     fn a_server_that_keeps_administrator_rights_refuses_every_network_address() {
         let home = tempfile::tempdir().unwrap();
         let refusal = |config: serde_json::Value, listen: &[&str]| {

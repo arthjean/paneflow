@@ -321,15 +321,24 @@ fn relay(
     client: &Server,
 ) -> Result<i32, CliError> {
     let is_a_change = remove || address.is_some();
-    let status = if is_a_change {
+    let set = |address: Option<String>| {
         let result = call(
             client,
             "server.pairing.set_relay",
             json!({"address": address}),
         )?;
-        read(result["pairing"].clone())?
+        read(result["pairing"].clone())
+    };
+    let status = if is_a_change {
+        set(address)?
     } else {
-        status(client)?
+        let known = status(client)?;
+        match &known.relay {
+            Some(relay) if relay.state == RelayState::Ready => {
+                set(Some(relay.address.clone())).unwrap_or(known)
+            }
+            _ => known,
+        }
     };
     let failed = status.relay.as_ref().is_some_and(|relay| {
         is_a_change && !matches!(relay.state, RelayState::Ready | RelayState::Connected)

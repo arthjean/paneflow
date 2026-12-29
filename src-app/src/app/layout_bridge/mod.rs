@@ -508,6 +508,16 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
         .map(|ws| ws.id.0)
 }
 
+pub(crate) fn shown_from_another_host(
+    pane: &Entity<PaneGroup>,
+    cx: &gpui::App,
+) -> Option<paneflow_config::schema::SessionId> {
+    let terminal = &pane.read(cx).active_terminal_opt()?.read(cx).terminal;
+    terminal
+        .on_another_host
+        .then(|| terminal.session_id.clone())
+}
+
 pub(crate) fn subscribed_terminal(
     view: Entity<crate::terminal::TerminalView>,
     cx: &mut Context<PaneFlowApp>,

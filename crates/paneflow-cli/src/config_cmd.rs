@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
@@ -21,7 +21,8 @@ pub enum ConfigCommand {
         json: bool,
     },
     #[command(
-        about = "Load a configuration file in this process and print its problems with file and line; exits 1 when any is an error"
+        about = "Load a configuration file in this process and print what it found",
+        long_about = "Load a configuration file in this process and print what it found: its key bindings, modes, actions, handlers, timers and plugins, then its problems with file and line.\n\nAn entry with a mistake is left out with a warning. The command exits 1 only when a problem is an error."
     )]
     Check {
         #[arg(
@@ -160,6 +161,29 @@ impl Sink for CheckSink {
     }
 }
 
+fn found(path: &Path, report: &paneflow_script::LoadReport) -> String {
+    let mut lines = vec![
+        format!("path: {}", path.display()),
+        format!("bindings: {}", report.keymap.bindings.len()),
+        format!("removals: {}", report.keymap.unbound.len()),
+        format!("modes: {}", report.keymap.modes.len()),
+        format!("actions: {}", report.actions.len()),
+        format!("handlers: {}", report.handlers),
+        format!("timers: {}", report.timers),
+        format!("plugins: {}", report.plugins.len()),
+    ];
+    lines.extend(report.plugins.iter().map(|plugin| {
+        let runs = match &plugin.lua_source {
+            Some(module) => format!("Lua module {}", module.display()),
+            None => plugin.program.display().to_string(),
+        };
+        let state = if plugin.enabled { "" } else { ", disabled" };
+        format!("  {}: {runs}{state} ({})", plugin.name, plugin.source)
+    }));
+    lines.extend(report.problems.iter().map(problem_line));
+    lines.join("\n")
+}
+
 fn check(path: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
     let chosen = match path {
         Some(_) => None,
@@ -220,21 +244,13 @@ fn check(path: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
     if json {
         super::print_json(&json!({"path":path,"ok":ok,"problems":report.problems,
             "actions":report.actions.len(),"bindings":report.keymap.bindings.len(),
-            "handlers":report.handlers,"timers":report.timers}))?;
+            "handlers":report.handlers,"timers":report.timers,
+            "plugins":report.plugins.iter().map(|plugin| json!({
+                "name":plugin.name,"program":plugin.program,"module":plugin.lua_source,
+                "enabled":plugin.enabled,"source":plugin.source
+            })).collect::<Vec<_>>()}))?;
     } else {
-        for problem in &report.problems {
-            println!("{}", problem_line(problem));
-        }
-    }
-    if !json && ok {
-        println!(
-            "{}: ok ({} actions, {} bindings, {} handlers, {} timers)",
-            path.display(),
-            report.actions.len(),
-            report.keymap.bindings.len(),
-            report.handlers,
-            report.timers
-        );
+        println!("{}", found(&path, &report));
     }
     Ok(if ok { EXIT_OK } else { EXIT_RUNTIME })
 }

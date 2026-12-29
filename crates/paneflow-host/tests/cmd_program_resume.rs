@@ -569,6 +569,30 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
 }
 
 #[test]
+fn an_agent_comes_back_when_the_default_shell_was_one_that_cannot_resume_it() {
+    for former_shell in ["nu.exe", "sh.exe"] {
+        let mut bench = Bench::new();
+        let session = bench.create_cmd();
+        bench.lose_with_record(&session, &bench.trusted_argv());
+        bench.kill_host();
+        let path = manifest_path(&bench.home, &session);
+        let mut manifest = read_manifest(&path).unwrap();
+        former_shell.clone_into(&mut manifest.launch.shell);
+        write_manifest(&bench.home, &manifest).unwrap();
+        let config = paneflow_home::config_path_in(&bench.home);
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        settings["default_shell"] = "cmd.exe".into();
+        std::fs::write(&config, settings.to_string()).unwrap();
+
+        bench.restore(&session);
+
+        let (dump, _) = bench.dump();
+        assert_exact_dump(&dump, &bench.trusted_argv());
+    }
+}
+
+#[test]
 fn a_cmd_pane_under_a_home_with_a_space_and_an_accent_resumes_its_record() {
     let mut bench = Bench::under("Jérôme Dupré");
     let session = bench.create_cmd();

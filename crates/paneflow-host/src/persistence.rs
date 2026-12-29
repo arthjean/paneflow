@@ -1051,6 +1051,7 @@ mod tests {
             name: None,
             title: Some(title.to_string()),
             current_cwd: None,
+            folder_there: None,
             last_hook: None,
             hook_revision: 0,
             generation_started_at_ms: None,

@@ -74,12 +74,9 @@ impl Shown {
 
     pub(super) fn folder(&self, host: &SessionHost, session: &SessionId) -> Option<PathBuf> {
         let process = self.foreground.as_ref()?;
-        let reported = host.terminal_cwd(session, None).ok()?;
-        if reported
-            .owner
-            .as_ref()
-            .is_some_and(|owner| owner.pid == process.pid)
-            && let Some(folder) = reported.cwd.as_deref().and_then(absolute_folder)
+        let (reported, owner) = host.folder_here(session).ok()?;
+        if owner.is_some_and(|owner| owner.pid == process.pid)
+            && let Some(folder) = reported.as_deref().and_then(absolute_folder)
         {
             return Some(folder);
         }
@@ -97,7 +94,7 @@ impl Shown {
         session: &SessionId,
     ) -> Option<PathBuf> {
         self.folder(host, session).or_else(|| {
-            let reported = host.terminal_cwd(session, None).ok()?.cwd;
+            let (reported, _) = host.folder_here(session).ok()?;
             let live = || crate::owner_facts::cwd(self.foreground.as_ref()?.pid);
             reported
                 .as_deref()
