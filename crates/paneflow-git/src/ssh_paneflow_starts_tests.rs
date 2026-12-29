@@ -100,11 +100,11 @@ const WAYS: [Way; 7] = [
 
 #[test]
 fn the_ssh_paneflow_starts_runs_no_program_a_pane_wrote() {
-    let path = std::env::var("PATH").unwrap();
     let mut wrong = Vec::new();
     for folder in ["pane", "kept"] {
         for way in &WAYS {
             let (bench, writable) = bench_with(folder);
+            let path = std::env::var("PATH").unwrap();
             let bin = bench.at("bin");
             unsafe { std::env::set_var("PATH", before(&path, &bin)) };
             let options = (way.options)(&bench, &writable);

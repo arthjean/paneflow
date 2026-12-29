@@ -177,9 +177,40 @@ pub(super) fn arguments(text: &str) -> Vec<String> {
     arguments
 }
 
+fn arguments_before_openssh_9_9(text: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        let ends = |letter: char| letter.is_whitespace() || "\"=".contains(letter);
+        let (before, after) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
+        if let Some(quoted) = after.strip_prefix('"') {
+            let Some((quoted, after)) = quoted.split_once('"') else {
+                break;
+            };
+            arguments.push(format!("{before}{quoted}"));
+            rest = after.trim_start();
+        } else {
+            arguments.push(before.to_string());
+            let after = after.trim_start();
+            rest = after.strip_prefix('=').unwrap_or(after).trim_start();
+        }
+    }
+    arguments
+}
+
 pub(super) fn commands_of_a_match(criteria: &str) -> Vec<String> {
+    let mut commands = commands_among(arguments(criteria));
+    for command in commands_among(arguments_before_openssh_9_9(criteria)) {
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    commands
+}
+
+fn commands_among(criteria: Vec<String>) -> Vec<String> {
     let mut commands = Vec::new();
-    let mut criteria = arguments(criteria).into_iter();
+    let mut criteria = criteria.into_iter();
     while let Some(criterion) = criteria.next() {
         let criterion = criterion.trim_start_matches('!');
         let (name, value) = match criterion.split_once('=') {
@@ -257,11 +288,15 @@ mod tests {
         for (criteria, commands) in [
             (
                 "host a exec \"test -f \\\"b c\\\"\" user d",
-                &["test -f \"b c\""][..],
+                &["test -f \"b c\"", "test -f \\"][..],
+            ),
+            (
+                "exec \"cd \\\" exec = \"sh a/b\" # \"",
+                &["cd \" exec = sh", "cd \\", "sh a/b"],
             ),
             (
                 "exec=C:\\a\\b.exe !exec 'c d' # exec e",
-                &["C:\\a\\b.exe", "c d"],
+                &["C:\\a\\b.exe", "c d", "'c", "e"],
             ),
             ("host exec.example.com user exec-er", &[]),
             ("all", &[]),

@@ -254,8 +254,23 @@ pub(super) fn before(path: &str, folder: &Path) -> String {
     format!("{}{separator}{path}", folder.display())
 }
 
+#[cfg(windows)]
+fn put_the_ssh_of_git_first() {
+    static IS_FIRST: std::sync::Once = std::sync::Once::new();
+    IS_FIRST.call_once(|| {
+        let programs = fixture::run(&std::env::temp_dir(), &["--exec-path"]);
+        let root = Path::new(programs.trim()).ancestors().nth(3).unwrap();
+        let programs = root.join("usr").join("bin");
+        assert!(programs.join("ssh.exe").is_file(), "{programs:?}");
+        let path = before(&std::env::var("PATH").unwrap(), &programs);
+        unsafe { std::env::set_var("PATH", path) };
+    });
+}
+
 pub(super) fn bench_with(folder: &str) -> (Bench, PathBuf) {
     let bench = Bench::new();
+    #[cfg(windows)]
+    put_the_ssh_of_git_first();
     std::fs::create_dir_all(bench.at("home/.ssh")).unwrap();
     the_user_has(&bench, "");
     the_user_connects_with(&bench, "");
@@ -525,6 +540,7 @@ fn every_setting_of_ssh_that_runs_a_program_is_looked_at() {
         |_: &str| "Include ../../pane/*.conf".to_string(),
         |_: &str| "Include ${HOME}/../pane/none".to_string(),
         |pane: &str| format!("Match host a !exec \"{pane}/run\""),
+        |pane: &str| format!("Match exec \"cd \\\" exec \"sh {pane}/run\" # \""),
     ] {
         let is_led = is_led_with(|bench| write(&text_of(&bench.at("pane"))));
         assert!(is_led, "{}", write("<pane>"));

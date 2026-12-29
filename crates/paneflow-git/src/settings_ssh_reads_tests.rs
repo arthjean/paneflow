@@ -442,7 +442,7 @@ fn a_file_of_the_repository_of_a_pane_never_runs_wherever_a_command_names_it() {
             "PATH=.:$PATH x",
             "PATH=$PWD:$PATH x",
             "D=tools; PATH=$D:$PATH x",
-            "D=tools; PATH=\\\"${PATH}:$D\\\" x",
+            "D=tools; PATH=${PATH}:$D x",
             "PATH=$(echo tools):$PATH x",
             "PATH+=:tools; x",
             "nice -n 5 tools/y",
